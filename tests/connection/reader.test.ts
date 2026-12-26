@@ -13,7 +13,7 @@ import type { LiveChange } from '../../src/net/live'
 import type { SessionLink } from '../../src/net/session'
 import { FULL, READ } from '../access'
 import { fakeEngine, peer } from './fakeEngine'
-import { fakeComputer, message, until } from './helpers'
+import { fakeComputer, message, tick, until } from './helpers'
 
 const step = (name: string, view: string) => recording.filter((entry) => entry.step === name && entry.view === view).map((entry) => entry.data)
 
@@ -320,9 +320,27 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
   })
 
   it('keeps a level saved without whose the phone is as not known when the phone starts again', async () => {
-    const { connection, heard } = await desk(() => OWNER, { level: 'full' })
-    await connection.openComputer('desk')
-    expect(heard).toEqual([])
+    for (const kept of [{ level: 'full' }, { level: 'full', isMe: false, isMeUnknown: true }]) {
+      const { connection, heard } = await desk(() => OWNER, kept)
+      await connection.openComputer('desk')
+      expect(heard).toEqual([])
+    }
+  })
+
+  it('still sees a hand change across a level said without whose the phone is, also after the phone starts again', async () => {
+    for (const [from, to] of [[OWNER, GUEST], [GUEST, OWNER]]) {
+      let access: Access | undefined = from
+      const { connection, heard, change } = await desk(() => access)
+      await connection.openComputer('desk')
+      access = accessOf({ level: 'full' })
+      change(access)
+      // Not said keeps whose it was last known to be, also in what is saved for the next start.
+      expect(connection.accessTo('desk')).toEqual(from)
+      expect(heard).toEqual([])
+      access = to
+      change(access)
+      expect(heard).toEqual(['ended', 'available'])
+    }
   })
 
   it('sends nothing the last person left waiting offline once the phone is back: messages, bot messages, answers, secrets', async () => {
@@ -351,8 +369,10 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     store.endAccess()
     store.paired()
     await until(() => answer !== offline)
-    // The open from before the change answers late: nothing takes it.
+    // The open from before the change answers late: nothing takes it, not even for a moment.
     offline!()
+    await tick()
+    expect(store.view().link).not.toBe('open')
     answer!()
     await until(() => store.view().link === 'open')
     expect(store.view().session).toBe(session)

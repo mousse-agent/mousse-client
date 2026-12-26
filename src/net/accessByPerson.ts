@@ -22,9 +22,10 @@ export interface Access {
 }
 
 export function accessOf(value: unknown): Access | undefined {
-  const { level, isMe } = (value ?? {}) as Partial<Access>
+  const { level, isMe, isMeUnknown } = (value ?? {}) as Partial<Access>
   if (level !== 'off' && level !== 'read' && level !== 'full') return undefined
-  return typeof isMe === 'boolean' ? { level, isMe } : { level, isMe: false, isMeUnknown: true }
+  // Also as saved on the phone, where an unknown one was kept with `isMeUnknown`.
+  return typeof isMe === 'boolean' && isMeUnknown !== true ? { level, isMe } : { level, isMe: false, isMeUnknown: true }
 }
 
 /** Everything, as its owner. Not known allows nothing that writes. */

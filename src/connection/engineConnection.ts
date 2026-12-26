@@ -828,6 +828,8 @@ export class EngineMousseConnection implements MousseConnection {
   private sameAccess(identity: string, access: Access | undefined): boolean {
     if (!access) return true
     const was = this.access.get(identity)
+    // Not said keeps whose the phone was last known to be, so a change on either side of it is still seen.
+    if (access.isMeUnknown && was && !was.isMeUnknown) access = { level: access.level, isMe: was.isMe }
     const before = was?.level ?? 'full'
     if (was && (was.level !== access.level || was.isMe !== access.isMe)) this.accessGenerations.set(identity, (this.accessGenerations.get(identity) ?? 0) + 1)
     this.access.set(identity, access)
