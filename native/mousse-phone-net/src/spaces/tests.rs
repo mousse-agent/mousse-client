@@ -187,6 +187,17 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         }),
         "invalid_request",
     );
+    // Older messages reach the client, which wants a canonical sequence
+    // above zero and no other fields, before any network call.
+    for input in [
+        serde_json::json!({"groupId":"unknown","channelId":channel,"before":"0"}),
+        serde_json::json!({"groupId":"unknown","channelId":channel,"before":"00"}),
+        serde_json::json!({
+            "groupId": "unknown", "channelId": channel, "before": "1", "unexpected": true
+        }),
+    ] {
+        check("groups.history".into(), input, "invalid_request");
+    }
     // Join, approvals, leave, delete and recovery reach the client and
     // reject malformed input before any network call.
     for operation in [
@@ -216,6 +227,40 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
             " ".repeat(mousse_spaces_client::LIMIT)
         ),
         Err(failure("limit"))
+    );
+}
+
+#[test]
+fn history_is_refused_busy_and_closed_exactly_like_open() {
+    let root = Root::new();
+    let profile = root.open().unwrap();
+    let channel = "01010101010101010101010101010101";
+    let group = hex(&GROUP);
+    let ask = |group: &str| {
+        let open = profile.request(
+            "groups.open".into(),
+            serde_json::json!({"groupId":group,"channelId":channel}).to_string(),
+        );
+        let history = profile.request(
+            "groups.history".into(),
+            serde_json::json!({"groupId":group,"channelId":channel,"before":"1"}).to_string(),
+        );
+        (open, history)
+    };
+    // A Group this phone is not in, and one whose server fails the pin.
+    for group in ["unknown", group.as_str()] {
+        let (open, history) = ask(group);
+        assert!(open.is_err());
+        assert_eq!(history, open);
+    }
+    {
+        let _held = super::acquire(&profile.profile).unwrap();
+        assert_eq!(ask(&group), (Err(failure("busy")), Err(failure("busy"))));
+    }
+    profile.shutdown().unwrap();
+    assert_eq!(
+        ask(&group),
+        (Err(failure("closed")), Err(failure("closed")))
     );
 }
 
