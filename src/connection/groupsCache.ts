@@ -5,7 +5,7 @@
 // computer answered is saved; every change still goes to the computer, which decides whether this
 // phone may. Each save replaces the entry, so a group, channel or message gone there is gone here too.
 import { Capacitor } from '@capacitor/core'
-import type { ChannelInfo, GroupInfo, GroupSummary, Message } from '../ui/groups/contract'
+import { isMessage, type ChannelInfo, type GroupInfo, type GroupSummary, type Message } from '../ui/groups/contract'
 import { groupsCacheKeyStorage } from '../storage'
 import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
 
@@ -37,10 +37,6 @@ export type GroupsCacheScope = ThreadCacheScope<CachedGroups>
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const isMessage = (value: unknown): value is Message =>
-  isObject(value) && typeof value.messageId === 'string' && typeof value.sequence === 'string'
-  && typeof value.memberId === 'string' && typeof value.text === 'string'
 
 // Every field the Groups screen reads without a guard; anything else drops the whole entry.
 const isGroup = (value: unknown): value is GroupSummary =>

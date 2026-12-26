@@ -1,10 +1,19 @@
-import type { Message, Page } from './contract'
+import { isMessage, type Message, type Page } from './contract'
 
 /** A run of a channel's messages with no gap. Messages never change once sent; only retention (`floor`) removes them. */
 export type History = Pick<Page, 'head' | 'floor' | 'messages'>
 
 /** The messages a chat keeps on screen, as the desktop. */
 export const SHOWN_MESSAGES = 240
+/** Older pages read to close a gap to the messages shown, as the desktop. */
+export const GAP_PAGES = 4
+/** How long a chat reads older pages at most, so a server that does not answer never holds the newest messages back. */
+export const GAP_MS = 10_000
+/**
+ * How long what the person reads stays on screen while a gap fills. Each older page goes over the network here (on the
+ * desktop it is local), so after this the newest page shows alone until the pages connect.
+ */
+export const GAP_SHOW_MS = 2_000
 
 const sequenced = (messages: readonly Message[]) => messages.every(m => /^\d+$/.test(m.sequence))
 
@@ -38,4 +47,19 @@ export function joinHistory(older: readonly Message[], newer: History): History 
     ...kept.filter(m => end !== undefined && BigInt(m.sequence) > end),
   ].slice(-SHOWN_MESSAGES)
   return { head: messages.at(-1)?.sequence ?? newer.head, ...(floor ? { floor: String(floor) } : {}), messages }
+}
+
+const canonical = (sequence: string) => /^(0|[1-9]\d*)$/.test(sequence)
+
+/** Whether rows are messages that follow one another by sequence with no gap, each once: a page as the server gives it. */
+export function isRun(messages: readonly unknown[]): messages is Message[] {
+  if (!messages.every(isMessage)) return false
+  return messages.every((m, i) => canonical(m.sequence) && (i === 0 || BigInt(m.sequence) === BigInt(messages[i - 1]!.sequence) + 1n))
+    && new Set(messages.map(m => m.messageId)).size === messages.length
+}
+
+/** The run without what retention removed up to `floor`, when that is more than it knew of. */
+export function above(history: History, floor: bigint): History {
+  if (!floor || (history.floor && canonical(history.floor) && BigInt(history.floor) >= floor)) return history
+  return { ...history, floor: String(floor), messages: history.messages.filter(m => !canonical(m.sequence) || BigInt(m.sequence) > floor) }
 }
