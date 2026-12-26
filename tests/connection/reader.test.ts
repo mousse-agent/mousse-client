@@ -8,7 +8,7 @@ import { NetError } from '../../src/net/errors'
 import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
 import type { ChatItem, ComputerLists, ComputerSession, ThreadDisplayState } from '../../src/connection/types'
-import type { Access } from '../../src/net/accessByPerson'
+import { accessOf, type Access } from '../../src/net/accessByPerson'
 import type { LiveChange } from '../../src/net/live'
 import type { SessionLink } from '../../src/net/session'
 import { FULL, READ } from '../access'
@@ -212,37 +212,46 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     vi.unstubAllGlobals()
   })
 
-  /** The engine connection to Desk, whose hellos say `hello()` and whose `changed` tells a change mid-session. */
-  async function desk(hello: () => Access | undefined, kept?: Access) {
-    void fakeEngine([peer('desk')])
+  /**
+   * The engine connection to Desk and Attic. Desk's hellos say `hello()` and its `change` tells a change mid-session;
+   * Attic's owner keeps the phone as it is. `kept` is what the phone saved of Desk's access before, as stored.
+   */
+  async function desk(hello: () => Access | undefined, kept?: unknown) {
+    void fakeEngine([peer('desk'), peer('attic')])
     const data = new Map<string, string>()
     const bootStorage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value), removeItem: (key: string) => void data.delete(key) }
     if (kept) bootStorage.setItem('mousse.bootCache.v1', JSON.stringify({ version: 1, savedAt: 1, computers: [{ nodeId: 'desk', name: 'Desk', online: true, access: kept }], threads: {} }))
     const cache = new ThreadCache(memoryThreadCacheBackend())
     let changed!: (access: Access | undefined) => void
-    const openSessionLink = async () => ({
-      access: hello(), state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
-      rpc: async () => ({}), view: () => ({ close: () => undefined }), onAccessChange: (fn: typeof changed) => { changed = fn; return () => undefined },
+    const openSessionLink = async ({ peer: nodeId }: { peer: string }) => ({
+      access: nodeId === 'desk' ? hello() : GUEST, state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
+      rpc: async () => ({}), view: () => ({ close: () => undefined }),
+      onAccessChange: (fn: typeof changed) => { if (nodeId === 'desk') changed = fn; return () => undefined },
     }) as unknown as SessionLink
     const plugin = {
       start: async () => ({ bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } }), stop: async () => undefined, forgetComputer: async () => undefined,
-      listComputers: async () => ({ revision: 1, computers: [{ identity: 'desk', name: 'Desk', kind: 'connected' }] }), addListener: async () => ({ remove: async () => undefined }),
+      listComputers: async () => ({ revision: 1, computers: [{ identity: 'desk', name: 'Desk', kind: 'connected' }, { identity: 'attic', name: 'Attic', kind: 'connected' }] }),
+      addListener: async () => ({ remove: async () => undefined }),
     }
-    const connection = new EngineMousseConnection({ plugin: plugin as never, openSessionLink, threadCache: cache, bootStorage })
+    const connection = new EngineMousseConnection({ plugin: plugin as never, openSessionLink: openSessionLink as never, threadCache: cache, bootStorage })
     await connection.start()
     started.push(connection)
+    /** What Desk's access did; Attic's goes in `elsewhere`. */
     const heard: string[] = []
-    connection.onComputerAccessChange((_, state) => heard.push(state))
-    const saved = () => cache.scope(ENGINE_CACHE_ACCOUNT, 'desk').write('fix', { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 })
-    const savedNow = async () => { await cache.settle(); return cache.scope(ENGINE_CACHE_ACCOUNT, 'desk').read('fix') }
-    return { connection, heard, saved, savedNow, change: (access: Access | undefined) => changed(access) }
+    const elsewhere: string[] = []
+    connection.onComputerAccessChange((nodeId, state) => (nodeId === 'desk' ? heard : elsewhere).push(state))
+    const saved = (nodeId = 'desk') => cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).write('fix', { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 })
+    const savedNow = async (nodeId = 'desk') => { await cache.settle(); return cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).read('fix') }
+    return { connection, heard, elsewhere, saved, savedNow, change: (access: Access | undefined) => changed(access) }
   }
 
-  it('ends what the owner left, and opens anew as the guest, at the same level', async () => {
+  it('ends what the owner left, and opens anew as the guest, at the same level; another computer keeps its own', async () => {
     let access = OWNER
-    const { connection, heard, saved, savedNow, change } = await desk(() => access)
+    const { connection, heard, elsewhere, saved, savedNow, change } = await desk(() => access)
     const first = await connection.openComputer('desk')
+    const attic = await connection.openComputer('attic')
     saved()
+    saved('attic')
     access = GUEST
     change(access)
     expect(heard).toEqual(['ended', 'available'])
@@ -250,6 +259,10 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     const second = await connection.openComputer('desk')
     expect(second).not.toBe(first)
     expect(connection.accessTo('desk')).toMatchObject(GUEST)
+    // Attic's owner changed nothing: its session and what it kept stay.
+    expect(elsewhere).toEqual([])
+    expect(await savedNow('attic')).toBeDefined()
+    expect(await connection.openComputer('attic')).toBe(attic)
   })
 
   it('ends what the guest left when the owner takes it back', async () => {
@@ -265,7 +278,8 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
   })
 
   it('ends it when the change came while the phone was away: the first hello back says so before anything goes', async () => {
-    const { connection, heard, savedNow } = await desk(() => GUEST, OWNER)
+    const { connection, heard, saved, savedNow } = await desk(() => GUEST, OWNER)
+    saved()
     await expect(connection.openComputer('desk')).rejects.toMatchObject({ code: 'peer_offline' })
     expect(heard).toEqual(['ended', 'available'])
     expect(await savedNow()).toBeUndefined()
@@ -291,6 +305,26 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     expect(await connection.openComputer('desk')).toBe(first)
   })
 
+  it('takes a level said without whose the phone is as not known, either way, and ends nothing for it', async () => {
+    // Kept as the owner's; the computer then says only the level.
+    let access = accessOf({ level: 'full' })
+    const { connection, heard, saved, savedNow, change } = await desk(() => access, OWNER)
+    const first = await connection.openComputer('desk')
+    saved()
+    // Then says whose it is again.
+    access = OWNER
+    change(access)
+    expect(heard).toEqual([])
+    expect(await savedNow()).toBeDefined()
+    expect(await connection.openComputer('desk')).toBe(first)
+  })
+
+  it('keeps a level saved without whose the phone is as not known when the phone starts again', async () => {
+    const { connection, heard } = await desk(() => OWNER, { level: 'full' })
+    await connection.openComputer('desk')
+    expect(heard).toEqual([])
+  })
+
   it('sends nothing the last person left waiting offline once the phone is back: messages, bot messages, answers, secrets', async () => {
     const went: string[] = []
     const session = {
@@ -298,9 +332,12 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
       answerQuestions: async () => { went.push('answer'); return { ok: true } },
       secretRequests: { send: async () => { went.push('secret'); return { ok: true } } },
     } as unknown as ComputerSession
+    /** The session the first open, from before the change, would have given, had it come back at all. */
+    const stale = { ...session, answerQuestions: async () => { went.push('stale answer'); return { ok: true } } } as unknown as ComputerSession
     // Each open waits until the computer answers (`answer`): offline until then.
     let answer: (() => void) | undefined
-    const store = new ComputerStore({ nodeId: 'desk', accountId: '', cache: storageListsCache(), open: () => new Promise((resolve) => { answer = () => resolve(session) }), drop: () => undefined })
+    let opened = 0
+    const store = new ComputerStore({ nodeId: 'desk', accountId: '', cache: storageListsCache(), open: () => { const n = ++opened; return new Promise((resolve) => { answer = () => resolve(n === 1 ? stale : session) }) }, drop: () => undefined })
     store.subscribe(() => undefined)
     await until(() => !!answer)
     const settled = [
@@ -314,8 +351,11 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     store.endAccess()
     store.paired()
     await until(() => answer !== offline)
+    // The open from before the change answers late: nothing takes it.
+    offline!()
     answer!()
     await until(() => store.view().link === 'open')
+    expect(store.view().session).toBe(session)
     await Promise.all(settled)
     expect(went).toEqual([])
     expect([store.outbox.items().length, store.answers.pending(), store.secrets.pending()]).toEqual([0, 0, 0])
