@@ -412,11 +412,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       fail(reason)
     }
   }, [request, groupId, channelId, setMessages])
-  // Closing the chat, or another channel or sign-in in its place, ends a fill on its way.
-  useEffect(() => {
-    void load()
-    return endFill
-  }, [load])
+  useEffect(() => { void load() }, [load])
+  // Only closing the chat ends a fill on its way: another channel or sign-in opens a chat of its own (both are keys of
+  // the screen), and a new `request` for the same sign-in keeps the fill going.
+  useEffect(() => endFill, [])
   // Lost from anywhere (a send refused in an earlier chat, another screen, the list): the history goes now, and no read
   // already on its way brings it back.
   useEffect(() => {

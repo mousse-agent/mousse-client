@@ -750,3 +750,43 @@ it('clears the moment’s timer when the pages connect before it ends', async ()
     expect(timer.cleared()).toBe(true)
   } finally { timer.restore() }
 })
+
+/** The directory gives the chat a new `request` for the same sign-in, as a refresh does. */
+function refresh(c: ReturnType<typeof computer>, view: ReturnType<typeof render>) {
+  const swapped = vi.fn((method: string, input: unknown) => c.request(method as never, input as never)) as unknown as Request
+  bindGroupsScope(swapped, c.scope)
+  const group = atlas()
+  view.rerender(<ChannelChat group={group} channel={design(group)} request={swapped} writable />)
+}
+
+it('keeps filling the same gap when the directory gives the chat a new request before the newest page shows', async () => {
+  const c = computer()
+  const view = await gap(c, range(1, 10), range(30, 35))
+  const held = await nextPage(c)
+  refresh(c, view)
+  await (await c.next('groups.open')).answer(page(range(30, 35)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  await held.answer(older(range(18, 29)))
+  const last = await nextPage(c)
+  expect(last.input.before).toBe('18')
+  await last.answer(older(range(6, 17)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 35).map(m => m.messageId)))
+})
+
+it('keeps filling the same gap when the directory gives the chat a new request after the newest page showed', () => withFakeTimers(async () => {
+  const c = computer()
+  const view = await gap(c, range(1, 10), range(30, 35))
+  const held = await nextPage(c)
+  await ahead(GAP_SHOW_MS)
+  await waitFor(() => expect(shownSequences()).toEqual(ids(30, 35)))
+  refresh(c, view)
+  await (await c.next('groups.open')).answer(page(range(30, 35)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  await held.answer(older(range(18, 29)))
+  const last = await nextPage(c)
+  expect(last.input.before).toBe('18')
+  await last.answer(older(range(6, 17)))
+  await waitFor(() => expect(shownSequences()).toEqual(ids(1, 35)))
+}))
