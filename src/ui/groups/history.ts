@@ -46,8 +46,12 @@ export function joinHistory(older: readonly Message[], newer: History): History 
 
 const canonical = (sequence: string) => /^(0|[1-9]\d*)$/.test(sequence)
 
-/** Whether messages follow one another by sequence with no gap, each once: a page as the server gives it. */
-export function isRun(messages: readonly Message[]): boolean {
+const isMessage = (m: unknown): m is Message => typeof m === 'object' && m !== null
+  && typeof (m as Message).messageId === 'string' && typeof (m as Message).sequence === 'string'
+
+/** Whether rows are messages that follow one another by sequence with no gap, each once: a page as the server gives it. */
+export function isRun(messages: readonly unknown[]): messages is Message[] {
+  if (!messages.every(isMessage)) return false
   return messages.every((m, i) => canonical(m.sequence) && (i === 0 || BigInt(m.sequence) === BigInt(messages[i - 1]!.sequence) + 1n))
     && new Set(messages.map(m => m.messageId)).size === messages.length
 }
