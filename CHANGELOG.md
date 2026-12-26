@@ -244,6 +244,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A turn that ends while you read its earlier steps stays open. It folds once you go to the latest message.
 - The chat no longer jumps to the end when your computer connects or after a long time away. You stay where you read.
 - A Group channel stays open when you come back to the app, for example after allowing the microphone.
+- A Group chat that missed many messages reads a few older pages to fill the gap, so earlier messages stay in view.
 
 ## 0.4.9-rc.2 (2026-12-13)
 
