@@ -9,6 +9,8 @@ import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connecti
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
 import type { ChatItem, ComputerLists, ComputerSession, ThreadDisplayState } from '../../src/connection/types'
 import { accessOf, type Access } from '../../src/net/accessByPerson'
+import { readBootCache } from '../../src/connection/bootCache'
+import { handedOver, holderKey } from '../../src/connection/speech'
 import type { LiveChange } from '../../src/net/live'
 import type { SessionLink } from '../../src/net/session'
 import { FULL, READ } from '../access'
@@ -173,11 +175,12 @@ describe('when the owner changes the level', () => {
     vi.unstubAllGlobals()
   })
 
-  it('counts every change of whose the phone is at the same level, so a change and back still shows', async () => {
+  it('counts every change of whose the phone is at the same level, so a change and back still shows, and a recording begun before stops', async () => {
     void fakeEngine([peer('desk')])
+    let access: Access = FULL.access
     let changed!: (access: Access | undefined) => void
     const openSessionLink = async () => ({
-      access: FULL.access, state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
+      access, state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
       rpc: async () => ({}), view: () => ({ close: () => undefined }), onAccessChange: (fn: typeof changed) => { changed = fn; return () => undefined },
     }) as unknown as SessionLink
     const plugin = {
@@ -190,15 +193,31 @@ describe('when the owner changes the level', () => {
     connection.onComputerAccessChange((_, state) => heard.push(state))
     const first = await connection.openComputer('desk')
     expect(connection.accessTo('desk')).toEqual({ ...FULL.access, generation: 0 })
-    // Given to a guest with Full, then back to the owner: the session stays, the count moves twice.
-    changed({ level: 'full', isMe: false })
-    changed({ level: 'full', isMe: true })
+    // A recording begins as the owner's.
+    const began = holderKey(connection.accessTo('desk'))
+    // Given to a guest with Full: access ends and opens anew as the guest's (i325), and the count moves once.
+    access = { level: 'full', isMe: false }
+    changed(access)
+    expect(heard).toEqual(['ended', 'available'])
+    const second = await connection.openComputer('desk')
+    expect(second).not.toBe(first)
+    expect(connection.accessTo('desk')).toEqual({ level: 'full', isMe: false, generation: 1 })
+    // The recording begun as the owner's is stopped after the reopen: nothing of it goes as the guest's (#423).
+    expect(handedOver(began, holderKey(connection.accessTo('desk')))).toBe(true)
+    // Back to the owner: the same again, and the count moves a second time, so a change and back still shows.
+    access = FULL.access
+    changed(access)
+    expect(heard).toEqual(['ended', 'available', 'ended', 'available'])
+    const third = await connection.openComputer('desk')
     expect(connection.accessTo('desk')).toEqual({ level: 'full', isMe: true, generation: 2 })
-    // The same again changes nothing.
-    changed({ level: 'full', isMe: true })
+    expect(handedOver(began, holderKey(connection.accessTo('desk')))).toBe(true)
+    // The same person again changes nothing: the session and the count stay, and a recording begun now goes on.
+    const now = holderKey(connection.accessTo('desk'))
+    changed(FULL.access)
     expect(connection.accessTo('desk')?.generation).toBe(2)
-    expect(heard).toEqual([])
-    expect(await connection.openComputer('desk')).toBe(first)
+    expect(heard).toHaveLength(4)
+    expect(await connection.openComputer('desk')).toBe(third)
+    expect(handedOver(now, holderKey(connection.accessTo('desk')))).toBe(false)
     vi.unstubAllGlobals()
   })
 })
@@ -242,7 +261,7 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     connection.onComputerAccessChange((nodeId, state) => (nodeId === 'desk' ? heard : elsewhere).push(state))
     const saved = (nodeId = 'desk') => cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).write('fix', { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 })
     const savedNow = async (nodeId = 'desk') => { await cache.settle(); return cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).read('fix') }
-    return { connection, heard, elsewhere, saved, savedNow, change: (access: Access | undefined) => changed(access) }
+    return { connection, heard, elsewhere, saved, savedNow, bootStorage, change: (access: Access | undefined) => changed(access) }
   }
 
   it('ends what the owner left, and opens anew as the guest, at the same level; another computer keeps its own', async () => {
@@ -324,18 +343,22 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
       const { connection, heard } = await desk(() => OWNER, kept)
       await connection.openComputer('desk')
       expect(heard).toEqual([])
+      // Nor does it count as a change to a recording begun before (#423's count).
+      expect(connection.accessTo('desk')?.generation).toBe(0)
     }
   })
 
   it('still sees a hand change across a level said without whose the phone is, also after the phone starts again', async () => {
     for (const [from, to] of [[OWNER, GUEST], [GUEST, OWNER]]) {
       let access: Access | undefined = from
-      const { connection, heard, change } = await desk(() => access)
+      const { connection, heard, change, bootStorage } = await desk(() => access)
       await connection.openComputer('desk')
       access = accessOf({ level: 'full' })
       change(access)
       // Not said keeps whose it was last known to be, also in what is saved for the next start.
-      expect(connection.accessTo('desk')).toEqual(from)
+      expect(connection.accessTo('desk')).toMatchObject(from)
+      expect(connection.accessTo('desk')?.isMeUnknown).toBeUndefined()
+      expect(readBootCache(bootStorage).computers.find((c) => c.nodeId === 'desk')?.access).toEqual(from)
       expect(heard).toEqual([])
       access = to
       change(access)
