@@ -63,7 +63,10 @@ export interface VoiceConversation {
   waiting?: boolean
   /** The person's messages and the replies so far, oldest first. */
   messages: readonly VoiceMessage[]
-  send(text: string): Promise<boolean>
+  /** `mark`: what `mark()` said as the turn's words were given to voice chat to send, before any wait for a note. */
+  send(text: string, mark?: number): Promise<boolean>
+  /** Marks whose words these are as a turn is sent (a thread: its computer's handover count), handed back to `send`. */
+  mark?(): number
   /** Stops the reply being made. */
   stop(): void
   /** Tells the agent's computer what was not heard of its replies; the agent reads it with the next words. */
@@ -812,6 +815,7 @@ export class VoiceModeController {
 
   private async send(text: string, id: number): Promise<void> {
     if (!this.conversation) return
+    const mark = this.conversation.mark?.()
     const spokenOver = this.spokenOver
     this.spokenOver = null
     this.tellUnheard(true)
@@ -828,7 +832,7 @@ export class VoiceModeController {
       turn.waiting = false
       turn.seen = new Set(conversation.messages.map((message) => message.id))
       turn.sentAt = this.now()
-      const sending = conversation.send(text)
+      const sending = conversation.send(text, mark)
       this.sending = sending
       const settled = () => { if (this.sending === sending) this.sending = null }
       sending.then(settled, settled)

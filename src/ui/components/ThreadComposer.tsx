@@ -22,7 +22,7 @@ import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer } from '../lib/steerRetry'
 import { showToast } from '../toast/toastStore'
 import { useRouter } from '../state/router'
-import { returnToComposer, sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
+import { handoverOf, returnToComposer, sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
@@ -370,25 +370,32 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   // Voice chat speaks the replies to its message (threadVoiceMessages).
   const voiceMessages = useMemo(() => threadVoiceMessages(thread.items, !thread.display.live), [thread.items, thread.display.live])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
-  const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
-    // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
-    steering: active && !!options && sendMode === 'steer' && (connected || !store),
-    steer: (words, steerOptions) => {
-      movedOn()
-      return steerNow(words, steerOptions)
-    },
-    send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
-  }).then((sent) => {
-    // Not sent, or not known to be: they go back to the message box, as typed text does, and never again by themselves.
-    if (!sent) returnToComposer(scope, text)
-    return sent
-  })
+  // `since`: the handover count as voice chat took the words (`mark`); once it moved they were the last person's, and go
+  // nowhere, also when they waited for a note meanwhile.
+  const sendSpoken = (text: string, since = handoverOf(scope)): Promise<boolean> => {
+    if (handoverOf(scope) !== since) return Promise.resolve(false)
+    return sendVoiceTurn(text, {
+      // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
+      steering: active && !!options && sendMode === 'steer' && (connected || !store),
+      steer: (words, steerOptions) => {
+        movedOn()
+        return steerNow(words, steerOptions)
+      },
+      send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
+    }).then((sent) => {
+      // Not sent, or not known to be: they go back to the message box, as typed text does, and never again by themselves;
+      // unless the phone changed hands meanwhile, as they were the last person's.
+      if (!sent && handoverOf(scope) === since) returnToComposer(scope, text)
+      return sent
+    })
+  }
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => session.onVoiceAsk?.(threadId, listener) ?? (() => undefined), [session, threadId])
   const voice = useVoiceChat(speech, {
     working: active || thread.sending,
     waiting: replyWaits(thread.display),
     messages: voiceMessages,
     send: sendSpoken,
+    mark: () => handoverOf(scope),
     stop: () => void thread.stop(),
     noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
     // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).

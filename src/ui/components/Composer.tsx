@@ -471,6 +471,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     })
   }
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
+  // For the handover below, which outlives renders.
+  const dictationNow = useRef(dictation)
+  dictationNow.current = dictation
   // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
   const askedModel = dictation.chooser.pending
   /** Where the words will land: the caret or selection now, else the end of the text. */
@@ -590,8 +593,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
   }, [draftKey])
 
-  // The phone changed hands: what the box holds was the last person's, and so is a message offered back with Restore.
-  // What the next person writes from here on stays.
+  // The phone changed hands: what the box holds was the last person's, and so is a message offered back with Restore,
+  // and a failed recording's Retry; a recording still turning into text puts nothing in. What the next person writes
+  // from here on stays.
   const seenHandover = useRef(0)
   useEffect(() => {
     if (!draftKey) return undefined
@@ -600,6 +604,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       const now = handoverOf(draftKey)
       if (now === seenHandover.current) return
       seenHandover.current = now
+      dictationNow.current.discard()
       filesRef.current.forEach(releaseFile)
       setText('')
       setQuotes([])
@@ -740,6 +745,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       setQuotes([])
       setError(undefined)
       if (await onSteer(draft.trim())) return
+      // The phone changed hands since the send began: the words were the last person's.
+      if (handoverNow() !== since) return
       if (!here.current && draftKey) returnToComposer(draftKey, typed)
       setText((current) => current || typed)
       restoreQuotes()

@@ -2,12 +2,12 @@
 // message box for the next one. A change of level for the same person keeps the words (accessLowered.test.tsx).
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { AccessListener } from '../../src/connection/types'
+import { LinkDownError, type AccessListener } from '../../src/connection/types'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { handOverComposers, loadDraft, loadDraftSending, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
+import { handOverComposers, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { fakeIndexedDb } from './fakeIndexedDb'
@@ -34,6 +34,7 @@ beforeEach(() => {
   localStorage.clear()
   files.rows.clear()
   vi.stubGlobal('indexedDB', files.factory)
+  resetHandovers()
   installMatchMedia()
   resetOutgoing()
 })
@@ -449,4 +450,145 @@ it('adds a picture read late for the same person', async () => {
   await pickPicture('mine.png')
   await read()
   expect(await screen.findByRole('button', { name: 'Remove mine.png' })).toBeInTheDocument()
+})
+
+/** A new thread whose making waits: `made` answers with it, `refused` fails it. */
+function makingThread() {
+  const real = FakeSession.prototype.createThread
+  let answer!: (made: boolean) => void
+  const create = vi.spyOn(FakeSession.prototype, 'createThread').mockImplementation(function (this: FakeSession, input) {
+    return new Promise((resolve, reject) => { answer = (made) => (made ? resolve(real.call(this, input)) : reject(new Error('The computer refused it.'))) })
+  })
+  return { create, made: () => act(async () => answer(true)), refused: () => act(async () => answer(false)) }
+}
+const NEW = [{ name: 'home' as const }, { name: 'new' as const, nodeId: 'node-studio', projectId: 'p-mousse' }]
+
+it('puts no words of a new thread’s first message back when the thread is made after the phone changed hands', async () => {
+  const { handOver } = open(NEW)
+  await write('Fix the upload test')
+  const { create, made } = makingThread()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  await handOver()
+  const send = vi.spyOn(FakeSession.prototype, 'send')
+  await made()
+  // The thread is made, and what follows it has run: the screen stays, as the thread was the last person's.
+  const threadId = (await create.mock.results[0]!.value as { id: string }).id
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+  expect(screen.queryByRole('button', { name: /^Thread settings: / })).toBeNull()
+  expect(outgoingMessages(`node-studio.${threadId}`)).toEqual([])
+  expect([loadDraft(`node-studio.${threadId}`), loadDraft('node-studio.new')]).toEqual(['', ''])
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('shows none of the last person’s message while its thread is made after the phone changed hands, nor opens that thread', async () => {
+  const { handOver } = open(NEW)
+  await write('The owner’s idea')
+  const { create, made } = makingThread()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  expect(screen.getByText('The owner’s idea')).toBeInTheDocument()
+  await handOver()
+  expect(screen.queryByText('The owner’s idea')).toBeNull()
+  await made()
+  await create.mock.results[0]!.value
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+  expect(screen.queryByText('The owner’s idea')).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Thread settings: / })).toBeNull()
+  // The guest writes their own.
+  await write('The guest’s idea')
+  await waitFor(() => expect(loadDraft('node-studio.new')).toBe('The guest’s idea'))
+})
+
+it('shows the message while its thread is made, and opens it, when the phone stays in the same hands', async () => {
+  open(NEW)
+  await write('My idea')
+  const { create, made } = makingThread()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  expect(screen.getByText('My idea')).toBeInTheDocument()
+  await made()
+  expect(await screen.findByRole('button', { name: /^Thread settings: / })).toBeInTheDocument()
+})
+
+/** A new thread whose first making fails on a dropped link; the next try, once the link is back, makes it. */
+function droppedOnce() {
+  const real = FakeSession.prototype.createThread
+  return vi.spyOn(FakeSession.prototype, 'createThread')
+    .mockImplementationOnce(async () => { throw new LinkDownError() })
+    .mockImplementation(function (this: FakeSession, input) { return real.call(this, input) })
+}
+
+it('makes no thread for the last person when the phone changed hands while a dropped link waited to try again', async () => {
+  const { handOver } = open(NEW)
+  await write('The owner’s idea')
+  const create = droppedOnce()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  // The link is back for the next person before the next try.
+  await handOver()
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1500)))
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: /^Thread settings: / })).toBeNull()
+  expect(screen.queryByText('The owner’s idea')).toBeNull()
+})
+
+it('makes the thread once after a dropped link when the phone stays in the same hands', async () => {
+  open(NEW)
+  await write('My idea')
+  const create = droppedOnce()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('button', { name: /^Thread settings: / }, { timeout: 4000 })).toBeInTheDocument()
+  expect(create).toHaveBeenCalledTimes(2)
+})
+
+it('puts them back in the thread’s draft for the same person, as access ends before it is made', async () => {
+  const { sameHolder } = open(NEW)
+  await write('Fix the upload test')
+  const { create, made } = makingThread()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  await sameHolder()
+  await made()
+  const threadId = (await create.mock.results[0]!.value as { id: string }).id
+  await waitFor(() => expect(loadDraft(`node-studio.${threadId}`)).toBe('Fix the upload test'))
+})
+
+it('puts none back in the new thread’s box when making it fails after the phone changed hands', async () => {
+  const { handOver } = open(NEW)
+  await write('Fix the upload test')
+  const { create, refused } = makingThread()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  await handOver()
+  await refused()
+  expect(await screen.findByLabelText('Message')).toHaveValue('')
+  expect(loadDraft('node-studio.new')).toBe('')
+  // Nor does the last person's failure show.
+  expect(screen.queryByText('The computer refused it.')).toBeNull()
+})
+
+it('drops the draft of a bot chat opened here once its computer’s lists are gone, as after a removal and a new pairing', async () => {
+  const { tell } = open([{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }])
+  const field = await screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5000 })
+  fireEvent.change(field, { target: { value: 'The owner’s note to Pip' } })
+  await waitFor(() => expect(loadDraft('bot:bot-inbox')).toBe('The owner’s note to Pip'))
+  saveDraft('bot:elsewhere', 'Another computer’s bot')
+  // Removed: the lists go with the access. Paired again, the first hello says it is somebody else's phone.
+  await act(async () => tell('node-studio', 'ended'))
+  await act(async () => tell('node-studio', 'ended', { handedOver: true }))
+  expect(loadDraft('bot:bot-inbox')).toBe('')
+  expect(loadDraft('bot:elsewhere')).toBe('Another computer’s bot')
+})
+
+it('keeps the draft of a bot whose computer this app never saw it on, since it can’t tell whose it is', async () => {
+  // A limit: a bot draft key names no computer (`bot:<botId>`). A draft saved before the app started, for a bot whose
+  // computer's lists are gone since and whose chat has not opened again, stays: dropping it could drop another
+  // computer's draft, or the same person's.
+  const { tell } = open([{ name: 'home' }])
+  await screen.findAllByText('Studio Mac')
+  await act(async () => tell('node-studio', 'ended'))
+  saveDraft('bot:bot-from-before', 'Saved before this start')
+  await act(async () => tell('node-studio', 'ended', { handedOver: true }))
+  expect(loadDraft('bot:bot-from-before')).toBe('Saved before this start')
 })

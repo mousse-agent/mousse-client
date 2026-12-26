@@ -489,6 +489,17 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       cancel()
       setKept(null)
     },
+    /**
+     * Drops everything of this dictation, as when the phone changed hands: the recording and its text, a kept recording
+     * and its Retry, the model chooser's question (closing it brings no Retry back) and a first-use download.
+     */
+    discard: () => {
+      cancel()
+      setKept(null)
+      setError(undefined)
+      setChooser(null)
+      cancelPreparing()
+    },
     chooser: {
       open: chooser !== null,
       continues: chooser !== null,

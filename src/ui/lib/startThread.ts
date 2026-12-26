@@ -4,7 +4,7 @@
 // Not sent, it stays in the thread with why, Retry and Delete.
 import type { ComputerSession, SendOptions } from '../../connection/types'
 import { markNewThreadTrace, type NewThreadTrace } from '../../perf/newThread'
-import { returnToComposer } from './composerPrefs'
+import { handoverOf, returnToComposer } from './composerPrefs'
 import { addOutgoing, settleOutgoing, threadRows, updateOutgoing, type OutgoingTile } from './outgoingMessages'
 import { plainErrorMessage } from './plainError'
 import { sendQuietly } from './sendQuietly'
@@ -24,6 +24,8 @@ export interface FirstMessage {
   trace?: NewThreadTrace
   /** Ends with what the computer lets this phone do as the thread was asked for. */
   signal?: AbortSignal
+  /** `handoverOf` the computer's message boxes as the words were taken: the phone changed hands since if it moved. */
+  handover?: number
 }
 
 /** The tiles of a first message's pictures, as the sent message will show them. */
@@ -36,9 +38,10 @@ export function pictureTiles(images: SendOptions['images']): OutgoingTile[] {
  * screen shows how it goes. Once `signal` ends it is not sent any more, and its words are the thread's draft.
  */
 export function startFirstMessage(first: FirstMessage): void {
-  const { session, link, threadId, text, options, trace, signal } = first
+  const { session, link, threadId, text, options, trace, signal, handover } = first
   const scope = `${session.nodeId}.${threadId}`
-  if (signal?.aborted) return returnToComposer(scope, text)
+  // The words go back to the thread's draft, unless the phone changed hands meanwhile: they were the last person's.
+  if (signal?.aborted) return handover === undefined || handoverOf(scope) === handover ? returnToComposer(scope, text) : undefined
   // The message's key on every attempt, and its id in the thread until the computer's copy takes its place.
   const id = crypto.randomUUID()
   addOutgoing(scope, { id, text, tiles: pictureTiles(options.images), createdAt: Date.now(), state: 'sending', first: true }, signal)
