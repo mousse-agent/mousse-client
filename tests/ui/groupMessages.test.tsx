@@ -40,6 +40,10 @@ it('shows a bot\'s message with its name and colour, apart from its owner\'s, an
   const [asked, reply] = rows()
   expect(within(asked!).getByText('Jo')).toBeInTheDocument()
   expect(asked!.querySelector('.mg-mentions')).toHaveTextContent('Build')
+  // Select text starts in the words, not the sender's name, a screen reader's prefix or a chip (preselect.ts).
+  expect(within(asked!).getByText('Jo')).toHaveAttribute('data-not-words')
+  expect(asked!.querySelector('.mg-mentions')).toHaveAttribute('data-not-words')
+  expect(within(reply!).getByText('Build', { selector: '.mg-msg__name' })).toHaveAttribute('data-not-words')
   expect(reply).toHaveClass('is-from-bot', 'is-group-start')
   expect(within(reply!).getByText('Build')).toHaveClass('mg-msg__name')
   expect(reply!.style.getPropertyValue('--from-colour')).not.toBe('')

@@ -164,8 +164,11 @@ export interface ComposerProps {
   placeholder?: string
   /** Keeps the unsent text across visits (per thread). */
   draftKey?: string
-  /** Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text instead. */
-  prefill?: { text: string; key: number; append?: boolean }
+  /**
+   * Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text
+   * instead. `asWords`: the text goes in as it is, its leading `> ` lines staying words rather than becoming quotes.
+   */
+  prefill?: { text: string; key: number; append?: boolean; asWords?: boolean }
   controls?: ComposerControls
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
@@ -545,7 +548,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   useEffect(() => {
     if (!prefill) return
     if (prefill.append) setText((text) => (text.trim() ? `${text}\n\n${prefill.text}` : prefill.text))
-    else {
+    else if (prefill.asWords) {
+      setText(prefill.text)
+      setCaret(prefill.text.length)
+      requestAnimationFrame(() => field.current?.setSelectionRange(prefill.text.length, prefill.text.length))
+    } else {
       // A message moved back for editing gets its reply quotes back as quotes.
       const parts = quotesOfMessage(prefill.text)
       setText(parts.text)

@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Press and hold a Group message to reply, copy, share or hear it read aloud. Swipe left on it to reply.
 - Group chats use the bot chat's message box: type @ to pick a bot of the channel, and dictate with the microphone.
 - A Group message you send shows in the chat at once. One that wasn't sent offers Retry and Remove.
 - Group chats show messages as bubbles, with who wrote each one, a bot's face and colour, and the bots a message names.

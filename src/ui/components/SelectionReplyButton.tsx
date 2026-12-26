@@ -111,7 +111,16 @@ export function selectionSpeechKey(text: string): string {
  * words with the phone's own handles; this bar floats under the selection, past the handles and clear of the system's
  * own menu above it, and follows the handles as they move.
  */
-export function SelectionActions({ source, speech: given }: { source: RefObject<HTMLElement | null>; speech?: ComputerSpeech }) {
+export function SelectionActions({ source, speech: given, rules }: {
+  source: RefObject<HTMLElement | null>
+  speech?: ComputerSpeech
+  /**
+   * What the selected words of a message may do, by the message they are in (a Group channel's rules): Reply where it
+   * says `reply` (with the words, instead of a quote above the box), Read aloud where it says `read`. Copy and Select all
+   * always. Without it, as everywhere else: Reply into the box beside the conversation, and Read aloud.
+   */
+  rules?: (message: HTMLElement | null) => { reply?: (words: string) => void; read: boolean }
+}) {
   const [spot, setSpot] = useState<SelectionSpot | null>(null)
   const dragging = useRef(false)
   const fromContext = useComputerSpeech()
@@ -158,7 +167,16 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
 
   if (!spot) return null
   const target = spot.target
-  const reply = target
+  const anchor = window.getSelection()?.anchorNode
+  const message = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest<HTMLElement>('.m-msg-selectable') ?? null
+  const allowed = rules?.(message)
+  const reply = allowed
+    ? allowed.reply && (() => {
+        allowed.reply!(spot.text)
+        window.getSelection()?.removeAllRanges()
+        setSpot(null)
+      })
+    : target
     ? () => {
         const detail: ComposerQuoteDetail = { target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}) } }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
@@ -167,7 +185,7 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
       }
     : undefined
   const speechKey = selectionSpeechKey(spot.text)
-  const canRead = !reading.blocked
+  const canRead = !reading.blocked && (allowed?.read ?? true)
   const status = reading.activeKey === speechKey ? reading.status : 'idle'
   const speaking = status !== 'idle'
   const copy = () => {
@@ -176,8 +194,6 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
     setSpot(null)
   }
   // Android's own menu is hidden over page text (SelectionMenu.java), so Select all lives here: the whole message.
-  const anchor = window.getSelection()?.anchorNode
-  const message = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest<HTMLElement>('.m-msg-selectable')
   const selectAll = message ? () => { selectAllOf(message) } : undefined
   return createPortal(
     <div

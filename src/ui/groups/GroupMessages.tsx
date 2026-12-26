@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
+import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { BOT_COLOUR_HEX, type KnownBotLook } from '../bots/look'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo, Message } from './contract'
@@ -19,6 +20,15 @@ export type Outgoing = { id: string; messageId?: string; text: string; mentions:
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
 const mentionsOf = (message: Message) =>
   Array.isArray(message.mentions) ? message.mentions.filter((id): id is string => typeof id === 'string') : []
+/** Who wrote a message, as its bubble names them: a bot by its name, a person by theirs, or that they are gone. */
+export function senderName(message: Message, people: Pick<People, 'members' | 'bots'>): string {
+  const botId = botOf(message)
+  return botId
+    ? (people.bots.find(b => b.botId === botId)?.name ?? 'Former bot')
+    : (people.members.find(m => m.memberId === message.memberId)?.name ?? 'Former member')
+}
+/** Whether a message is one's own: written by this member, not by a bot of theirs. */
+export const isOwn = (message: Message, myMemberId: string) => !botOf(message) && message.memberId === myMemberId
 const senderKey = (message: Message) => (botOf(message) ? 'bot:' + botOf(message) : 'member:' + message.memberId)
 
 const TRANSFER_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
@@ -60,7 +70,7 @@ function PersonAvatar({ name }: { name: string }) {
 function MentionChips({ ids, people }: { ids: readonly string[]; people: People }) {
   if (!ids.length) return null
   return (
-    <span className="mg-mentions">
+    <span className="mg-mentions" data-not-words>
       {ids.map(id => {
         const bot = people.bots.find(b => b.botId === id)
         const look = parseWireBotLook(bot?.look)
@@ -95,12 +105,19 @@ type RowProps = { message: Message; people: People; starts: boolean; ends: boole
 function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry, onRemove }: RowProps) {
   const botId = botOf(message)
   const mentions = mentionsOf(message)
-  if (!botId && message.memberId === people.myMemberId) {
+  // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
+  // chat. Messages still on their way are not selectable.
+  const row = useMessageRow(message.messageId)
+  const rowClass = row.className ? ' ' + row.className : ''
+  if (isOwn(message, people.myMemberId)) {
     return (
-      <li className={'mg-msg is-own' + (starts ? ' is-group-start' : '')} data-message-id={message.messageId}>
+      <li ref={row.ref} style={row.style} className={'mg-msg is-own' + (starts ? ' is-group-start' : '') + rowClass} data-message-id={message.messageId}>
+        <SwipeReplyMark />
+        {/* For a keyboard or screen reader, which have no long press. */}
+        <SelectMessageButton id={message.messageId} className="m-sr-only" />
         <div className="mg-msg__bubble">
           {/* Only its place on the right says it is one's own: a screen reader hears it. */}
-          <span className="m-sr-only">You: </span>
+          <span className="m-sr-only" data-not-words>You: </span>
           <div className="mg-msg__text" dir="auto">{message.text}</div>
           <MentionChips ids={mentions} people={people} />
           {outgoing?.state === 'sending' && <SendingClock />}
@@ -110,17 +127,19 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
     )
   }
   const bot = botId ? people.bots.find(b => b.botId === botId) : undefined
-  const sender = botId ? (bot?.name ?? 'Former bot') : (people.members.find(m => m.memberId === message.memberId)?.name ?? 'Former member')
+  const sender = senderName(message, people)
   const look: KnownBotLook | undefined = botId ? parseWireBotLook(bot?.look) : undefined
-  const style = look ? ({ '--from-colour': BOT_COLOUR_HEX[look.colour] } as CSSProperties) : undefined
+  const style = look ? ({ '--from-colour': BOT_COLOUR_HEX[look.colour], ...row.style } as CSSProperties) : row.style
   return (
-    <li className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '')} data-message-id={message.messageId} style={style}>
+    <li ref={row.ref} className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '') + rowClass} data-message-id={message.messageId} style={style}>
+      <SwipeReplyMark />
+      <SelectMessageButton id={message.messageId} className="m-sr-only" />
       {/* The sender's face or initial at the foot of their run of messages, as on the desktop. */}
       {ends
         ? look ? <LazyBotFace look={look} state="idle" size={28} view="head" still className="mg-msg__face" /> : <PersonAvatar name={sender} />
         : <span className="mg-msg__gutter" aria-hidden="true" />}
       <div className="mg-msg__bubble">
-        {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')}>{sender}</strong> : <span className="m-sr-only">{sender}: </span>}
+        {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')} data-not-words>{sender}</strong> : <span className="m-sr-only" data-not-words>{sender}: </span>}
         <div className="mg-msg__text" dir="auto">{message.text}</div>
         <MentionChips ids={mentions} people={people} />
       </div>
