@@ -8,11 +8,13 @@ import { ACCENT_COLORS, accentInk, contrastRatio } from '../../src/ui/theme/appe
 
 beforeEach(() => installMatchMedia())
 afterEach(() => vi.useRealTimers())
+afterEach(() => vi.unstubAllEnvs())
 
 const dock = () => screen.getByRole('navigation', { name: 'Home' })
 
 describe('home dock', () => {
   it('holds three icon tabs and a button that makes what the open tab lists', async () => {
+    vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
     const nav = dock()
@@ -56,6 +58,7 @@ describe('home dock', () => {
   })
 
   it('names the app beside its mark on every tab, while screen readers get each tab’s heading', async () => {
+    vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
     const word = () => document.querySelector('.m-topbar .m-topbar__wordmark')

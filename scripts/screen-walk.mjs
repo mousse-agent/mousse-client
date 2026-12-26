@@ -25,7 +25,8 @@ export const SCREENS = [
   { name: 'new-thread', query: '?signedIn&screen=new:node-studio' },
   { name: 'settings', query: '?signedIn&screen=settings' },
   { name: 'bot-chat', query: '?signedIn&screen=bot:node-studio:bot-inbox' },
-  { name: 'groups', query: '?signedIn', tab: 'groups', ready: '.m-empty' },
+  // Hidden unless the walk runs with VITE_MOUSSE_GROUPS_PREVIEW=1 (src/ui/groups/preview.ts).
+  ...(process.env.VITE_MOUSSE_GROUPS_PREVIEW === '1' ? [{ name: 'groups', query: '?signedIn', tab: 'groups', ready: '.m-chat-row' }] : []),
   // Usage limits across several computers, with synthetic accounts (src/ui/dev/fakeUsageLimits.ts).
   { name: 'usage', query: '?signedIn&usageDemo&screen=usage', ready: '.usage-page[aria-busy="false"]' }
 ]

@@ -1,11 +1,11 @@
-// The home screen's dock, floating over the bottom of the list: one raised full-width bar holding three icon-only tabs,
-// Threads, Bots and Groups (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
-// end a round accent button that makes what the open tab lists (a thread, a project, a bot or a Group). It is on every
-// tab, dimmed when there is nothing it can make, so the tabs keep their places.
+// The home screen's dock, floating over the bottom of the list: one raised full-width bar holding the icon-only tabs
+// Threads, Bots and, in a build that shows them, Groups (no tab name is shown; the open one is a tinted pill behind an
+// accent icon), and at its right end a round accent button that makes what the open tab lists (a thread, a project, a
+// bot or a Group). It is on every tab, dimmed when there is nothing it can make, so the tabs keep their places.
 import { useRef, type ComponentType, useState, type KeyboardEvent } from 'react'
 import { Bot, BotActive, FolderKanban, MessageSquare, Users, type IconComponent, type MascotIconProps } from '../components/icons'
 import { useToastFloor } from '../toast/ToastHost'
-import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
+import { dockTabOf, dockTabs, type DockTab, type SidebarTab } from './model'
 import './homeDock.css'
 
 /** Each list's name (read by screen readers: the bar shows icons only) and the icon its tab shows. */
@@ -18,6 +18,7 @@ export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent; 
 
 /** The dock's tabs. Arrow keys, Home and End move between them, as in any tab list. */
 export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(tab: DockTab): void }) {
+  const tabs = dockTabs()
   const current = dockTabOf(value)
   const refs = useRef<Record<string, HTMLButtonElement | null>>({})
   // The tab the person last picked: its active icon plays its happy wiggle once. Nothing plays on first load.
@@ -27,12 +28,12 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
     onChange(tab)
   }
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
-    const index = DOCK_TABS.indexOf(current)
+    const index = tabs.indexOf(current)
     const next =
-      event.key === 'ArrowRight' ? DOCK_TABS[(index + 1) % DOCK_TABS.length]
-      : event.key === 'ArrowLeft' ? DOCK_TABS[(index + DOCK_TABS.length - 1) % DOCK_TABS.length]
-      : event.key === 'Home' ? DOCK_TABS[0]
-      : event.key === 'End' ? DOCK_TABS[DOCK_TABS.length - 1]
+      event.key === 'ArrowRight' ? tabs[(index + 1) % tabs.length]
+      : event.key === 'ArrowLeft' ? tabs[(index + tabs.length - 1) % tabs.length]
+      : event.key === 'Home' ? tabs[0]
+      : event.key === 'End' ? tabs[tabs.length - 1]
       : undefined
     if (!next) return
     event.preventDefault()
@@ -41,7 +42,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
   }
   return (
     <div className="m-sidebar-tabs" role="tablist" aria-label="Home" onKeyDown={move}>
-      {DOCK_TABS.map((tab) => {
+      {tabs.map((tab) => {
         const { label, icon: Icon, activeIcon } = TAB_META[tab]
         const active = tab === current
         const ActiveIcon = active ? activeIcon : undefined

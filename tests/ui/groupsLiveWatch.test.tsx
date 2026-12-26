@@ -13,6 +13,8 @@ vi.mock('@capacitor/core', async original => ({
   Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true, getPlatform: () => 'android' },
 }))
 
+vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
+
 afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks() })
 
 const channel = (channelId: string) => ({ channelId, name: channelId, isGeneral: false, unread: 0 })
