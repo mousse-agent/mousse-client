@@ -10,8 +10,9 @@ import { QUIET_RECONNECT_MS } from '../../connection/computerStore'
 import type { BrowserPicture, LiveBrowser } from '../../connection/threadPanels'
 import { ChevronLeft, ChevronRight, FileText, Folder, Globe } from '../components/icons'
 import { Button } from '../components/primitives'
+import { showFileHere } from '../lib/openedFile'
 import { fetchReplyFile, openReplyFile, replyFileFailureLine } from '../lib/replyFiles'
-import { openBotFile, storeBotFile } from './saveBotFile'
+import { storeBotFile, viewBotFile } from './saveBotFile'
 
 /** The preview card's watch: small and slow, as a thumbnail needs. */
 export const PANEL_PREVIEW_WATCH = { width: 480, fps: 2 } as const
@@ -167,7 +168,7 @@ async function openFolderFile(bots: ComputerBots, botId: string, computerName: s
     const loaded = await fetchReplyFile(key, { name: entry.name, size: entry.size ?? 0 }, (sink, signal) => bots.filePieces!(botId, place, sink, signal))
     if (!still()) return undefined
     if (loaded.step === 'ready') {
-      await openReplyFile(entry.name, loaded)
+      if (!showFileHere(entry.name, loaded)) await openReplyFile(entry.name, loaded)
       return undefined
     }
     if (loaded.step === 'failed') return `${replyFileFailureLine(loaded.reason, computerName)}.`
@@ -176,7 +177,7 @@ async function openFolderFile(bots: ComputerBots, botId: string, computerName: s
   if (!bots.file) return 'This file can’t be opened from the phone.'
   const file = await bots.file(botId, place)
   if (!still()) return undefined
-  await openBotFile(await storeBotFile(entry.name, file))
+  await viewBotFile(await storeBotFile(entry.name, file))
   return undefined
 }
 

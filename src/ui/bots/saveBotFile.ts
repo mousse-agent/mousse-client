@@ -1,7 +1,7 @@
 // Hands a file read from a bot's files folder to the phone. In the app (Android, iOS) it is written to the app's
-// cache with @capacitor/filesystem. A tap opens it with the app the phone picks for its type (a PDF in a reader, an
-// .apk in the package installer, through MousseFilesPlugin); where no app opens it, or on iOS, the share sheet offers
-// it instead. Sharing stays available on its own (`shareBotFile`). On the web the file is held behind an object URL and
+// cache with @capacitor/filesystem. A tap shows it in the app where it can be (lib/openedFile.ts), else opens it with
+// the app the phone picks for its type (an .apk in the package installer, through MousseFilesPlugin); where no app
+// opens it, or on iOS, the share sheet offers it instead. Sharing stays available on its own (`shareBotFile`). On the web the file is held behind an object URL and
 // opened in a new tab, so the chat stays put; shared, it goes to the browser's share sheet or downloads. A file read
 // once, or sent from this phone, is kept in the media cache (`mediaCache.ts`) by its computer, bot and message, so it
 // opens again without reading it from the computer, also after leaving the chat or a restart.
@@ -9,6 +9,7 @@ import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import type { BotFile } from '../../connection/bots'
 import { openReplyFile, openTypeOf, savedName as safeName, shareReplyFile } from '../lib/replyFiles'
+import { showFileHere } from '../lib/openedFile'
 import { cachedMedia, dropMedia, keepMedia, onMediaDropped, type CachedMedia } from '../lib/mediaCache'
 
 /** A bot file on the phone: in the app's cache (`uri`) or, on the web, in memory (`url`). */
@@ -84,6 +85,11 @@ export async function openBotFile(stored: StoredBotFile): Promise<void> {
     return
   }
   await openReplyFile(stored.name, ready(stored))
+}
+
+/** Shows a stored file in the app where it can be, else opens it as `openBotFile` does. */
+export async function viewBotFile(stored: StoredBotFile): Promise<void> {
+  if (!showFileHere(stored.name, ready(stored))) await openBotFile(stored)
 }
 
 /** Types a browser tab shows without running script: never HTML, SVG or XML. */

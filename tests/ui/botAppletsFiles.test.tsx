@@ -182,15 +182,12 @@ describe('bot applets and files in the chat', () => {
     expect(file).toHaveBeenCalledTimes(2)
   })
 
-  it('downloads a file from the bot’s files folder on a tap, opens it and says its size', async () => {
+  it('downloads a file from the bot’s files folder on a tap and opens it in the app', async () => {
     const createObjectURL = vi.fn(() => 'blob:file')
     Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
-    // A PDF is a card now: a tap opens it as the chip did (a new tab on the web).
     const open = await screen.findByRole('button', { name: /^Open statement\.pdf, PDF/ }, { timeout: 5000 })
     fireEvent.click(open)
-    await waitFor(() => expect(click).toHaveBeenCalled())
-    click.mockRestore()
+    expect(await screen.findByRole('dialog', { name: 'statement.pdf' })).toBeInTheDocument()
   })
 })

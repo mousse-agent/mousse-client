@@ -19,6 +19,7 @@ import {
   type ReplyFileFailure,
   type ReplyFileLoad,
 } from '../lib/replyFiles'
+import { showFileHere } from '../lib/openedFile'
 import { sentFileMediaKey, useSentAttachment, type SentAttachment } from '../lib/sentAttachments'
 import { useBackLayer } from '../state/backLayers'
 import { Spinner } from '../components/primitives'
@@ -131,6 +132,7 @@ function SentFileTile({ source, file, onView, onProblem }: { source: ThreadPictu
   async function open(ready: Extract<ReplyFileLoad, { step: 'ready' }>) {
     const picture = isImageFile(file.name) && ready.mimeType.startsWith('image/') ? shownAddress(ready) : undefined
     if (picture) return onView(picture)
+    if (showFileHere(file.name, ready)) return
     try {
       await openReplyFile(file.name, ready)
     } catch (error) {

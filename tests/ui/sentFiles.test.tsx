@@ -234,10 +234,10 @@ describe('a sent message with files', () => {
   it('gets another file on a tap and opens it as a file a reply hands over does', async () => {
     const attachedFile = vi.fn(source().attachedFile!)
     renderThread([sent()], source({ attachedFile }))
-    fireEvent.click(screen.getByRole('button', { name: 'Open Q4 report.pdf' }))
-    // On the web a fetched file downloads under its own name.
-    await waitFor(() => expect(clicked).toEqual(['Q4 report.pdf blob:file-0']))
-    expect(attachedFile).toHaveBeenCalledWith(`${FOLDER}/2b-Q4 report.pdf`, expect.any(Function), expect.any(AbortSignal))
+    fireEvent.click(screen.getByRole('button', { name: /^Open 2026-12-08 Mousse phone release checklist/ }))
+    // On the web a fetched file the app can't show downloads under its own name.
+    await waitFor(() => expect(clicked).toEqual(['2026-12-08 Mousse phone release checklist (final, v3).docx blob:file-0']))
+    expect(attachedFile).toHaveBeenCalledWith(`${FOLDER}/3c-checklist.docx`, expect.any(Function), expect.any(AbortSignal))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 

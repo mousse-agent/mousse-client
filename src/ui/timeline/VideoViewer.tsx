@@ -23,12 +23,14 @@ export interface VideoViewerProps {
   /** Stops a read under way. */
   stop?(): void
   failureLine(reason: ReplyFileFailure): string
+  /** Hands a video this phone can't play here to another app. */
+  onElsewhere?(): void
   onClose(): void
   /** The video is ready to play from `address`: a poster may be made from it. */
   onReady?(address: string): void
 }
 
-export function VideoViewer({ name, load = { step: 'idle' }, src: own, from, start, stop, failureLine, onClose, onReady }: VideoViewerProps) {
+export function VideoViewer({ name, load = { step: 'idle' }, src: own, from, start, stop, failureLine, onElsewhere, onClose, onReady }: VideoViewerProps) {
   const [unplayable, setUnplayable] = useState(false)
   const close = useRef<HTMLButtonElement>(null)
   const latest = useRef({ load, stop })
@@ -97,7 +99,12 @@ export function VideoViewer({ name, load = { step: 'idle' }, src: own, from, sta
   } else if (unplayable || (load.step === 'ready' && !src)) {
     body = (
       <div className="m-tl-video__state">
-        <p role="alert">This video can’t be played on this phone.</p>
+        <p role="alert">{onElsewhere ? 'Mousse can’t play this video.' : 'This video can’t be played on this phone.'}</p>
+        {onElsewhere && (
+          <button type="button" className="m-tl-video__retry" onClick={onElsewhere}>
+            Open in another app
+          </button>
+        )}
       </div>
     )
   } else {

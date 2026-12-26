@@ -6,6 +6,7 @@ import { ChevronRight, Copy, Download, Eye, FileCode, FileText, Folder, Image, L
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { fetchReplyFile, fileSizeText, replyFileFailureLine, shareReplyFile, stopReplyFile, useReplyFile, type ReplyFileFailure } from '../lib/replyFiles'
+import { fileKindOf, hasCodeName, hasPictureName, type FileKind } from '../lib/fileKinds'
 import { useFileViewPrefs, type FileViewPrefs } from '../lib/fileViewPrefs'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 import { Markdown, MarkdownImageRenderer, MarkdownLinkOpener } from '../timeline/Markdown'
@@ -13,32 +14,16 @@ import { copyText } from '../timeline/actions'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
 
-const PICTURE = /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico)$/i
-const CODE = /\.(c|cc|cpp|cs|css|go|h|hpp|html?|java|js|json|jsx|kt|kts|lua|mjs|cjs|php|py|rb|rs|scss|sh|sql|swift|toml|ts|tsx|vue|xml|ya?ml|zig)$/i
-const MARKDOWN = /\.(md|markdown|mdx)$/i
-const SVG = /\.svg$/i
-/** Pictures the computer reads as bytes (`ThreadFiles.preview`); an SVG comes as its text and is drawn from that. */
-const BITMAP = /\.(png|jpe?g|gif|webp|bmp|avif)$/i
-
 /** The icon for an entry, by its kind and extension. */
 function EntryIcon({ entry }: { entry: WorkspaceEntry }) {
   if (entry.directory) return <Folder size={22} />
-  if (PICTURE.test(entry.name)) return <Image size={22} />
-  if (CODE.test(entry.name)) return <FileCode size={22} />
+  if (hasPictureName(entry.name)) return <Image size={22} />
+  if (hasCodeName(entry.name)) return <FileCode size={22} />
   return <FileText size={22} />
 }
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
-
-/** How a file shows: rendered Markdown, a drawn SVG, a picture, or text. */
-export type FileKind = 'markdown' | 'svg' | 'image' | 'text'
-export function fileKindOf(path: string): FileKind {
-  if (MARKDOWN.test(path)) return 'markdown'
-  if (SVG.test(path)) return 'svg'
-  if (BITMAP.test(path)) return 'image'
-  return 'text'
-}
 
 /**
  * A link or image of a Markdown file, as a path in the thread's folder: relative to the file's own folder, or to the
@@ -129,7 +114,7 @@ function FolderView({ files, threadId, path, onOpen, onHold }: { files: ThreadFi
 // ------------------------------------------------------------------------------------------------ File
 
 /** An address the page can show bytes or an SVG's text at, released when it is no longer shown. */
-function useBlobUrl(content: Uint8Array | string | undefined, type: string): string | undefined {
+export function useBlobUrl(content: Uint8Array | string | undefined, type: string): string | undefined {
   const url = useMemo(() => {
     if (content === undefined || typeof URL.createObjectURL !== 'function') return undefined
     return URL.createObjectURL(new Blob([content as BlobPart], { type }))
@@ -142,7 +127,7 @@ function useBlobUrl(content: Uint8Array | string | undefined, type: string): str
  * A picture fitted to the width, on a checkerboard so a transparent one shows; a tap opens it full screen. An SVG
  * comes here only as an `<img>` of a `blob:` address: drawn that way it runs no script and loads nothing.
  */
-function Picture({ url, name, onError }: { url: string | undefined; name: string; onError(): void }) {
+export function Picture({ url, name, onError }: { url: string | undefined; name: string; onError(): void }) {
   const [viewing, setViewing] = useState(false)
   return (
     <div className="m-files__picture">
@@ -155,7 +140,7 @@ function Picture({ url, name, onError }: { url: string | undefined; name: string
 }
 
 /** A file's text: line numbers beside the lines if wanted, long lines wrapped or scrolling sideways. */
-function TextLines({ content, name, wrap, numbers }: { content: string; name: string; wrap: boolean; numbers: boolean }) {
+export function TextLines({ content, name, wrap, numbers }: { content: string; name: string; wrap: boolean; numbers: boolean }) {
   const lines = useMemo(() => content.split(/\r?\n/), [content])
   const region = { role: 'region', 'aria-label': name, tabIndex: 0 } as const
   // Wrapped with numbers: a row a line, so each number stays beside the start of its line.
@@ -192,7 +177,7 @@ function FolderImage({ files, threadId, path, alt }: { files: ThreadFiles; threa
       (preview) => {
         if (!live) return
         if (preview.kind === 'image') setRead({ bytes: preview.bytes, type: preview.mimeType })
-        else if (SVG.test(path)) setRead({ bytes: preview.content, type: 'image/svg+xml' })
+        else if (fileKindOf(path) === 'svg') setRead({ bytes: preview.content, type: 'image/svg+xml' })
         else setFailed(true)
       },
       () => { if (live) setFailed(true) },
@@ -206,7 +191,7 @@ function FolderImage({ files, threadId, path, alt }: { files: ThreadFiles; threa
   return (
     <span className="m-files__md-image">
       <button type="button" aria-label={`Open picture ${alt || nameOf(path)}`} onClick={() => setViewing(true)}>
-        <img src={url} alt={alt} data-svg={SVG.test(path) || undefined} />
+        <img src={url} alt={alt} data-svg={fileKindOf(path) === 'svg' || undefined} />
       </button>
       {viewing && <ImageLightbox src={url} name={alt || nameOf(path)} onClose={() => setViewing(false)} />}
     </span>
@@ -387,7 +372,7 @@ function Pill({ icon, label, pressed, onClick, word = true }: { icon: ReactNode;
 }
 
 /** The view's options for a file of `kind`: shown or source, Wrap, Line numbers. */
-function ViewPills({ kind, prefs, onChange }: { kind: FileKind; prefs: FileViewPrefs; onChange(change: Partial<FileViewPrefs>): void }) {
+export function ViewPills({ kind, prefs, onChange }: { kind: FileKind; prefs: FileViewPrefs; onChange(change: Partial<FileViewPrefs>): void }) {
   if (kind === 'image') return null
   const pair = kind === 'markdown' ? 'Rendered' : kind === 'svg' ? 'Preview' : undefined
   const source = !pair || prefs.mode === 'source'
