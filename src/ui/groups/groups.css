@@ -168,7 +168,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg.is-own:not(.is-group-start) .mg-msg__bubble { border-top-right-radius: 6px; }
 .mg-msg__name { display: block; margin-bottom: 1px; font-size: 12.5px; font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour, var(--accent)) 62%, var(--text-primary)); }
 .mg-msg__name.is-person { color: var(--text-secondary); }
-.mg-msg__text { white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.mg-msg__text { white-space: pre-wrap; }
 .mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
 .mg-tag {
   display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;
@@ -191,6 +191,9 @@ html[data-keyboard='open'] .mg-chat__composer { padding-bottom: 8px; }
 /* The bot chat's composer (Composer), as a thread's: 8 around it and the system bar's inset under it. */
 .mg-chat__dock { display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 8px 8px max(8px, var(--safe-bottom, 0px)); }
 html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
+.mg-chat__playing:empty { display: none; }
+/* The Select message button, hidden but for a keyboard: focused, its message shows it is the one it selects. */
+.mg-msg:has(> .m-sr-only:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
 .mg-chat__notices { display: flex; flex-direction: column; gap: 6px; padding: 0 8px; }
 .mg-not-sent { margin: 2px 4px 0 0; font-size: 12px; line-height: 16px; color: var(--text-secondary); text-align: right; }
 .mg-not-sent button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
