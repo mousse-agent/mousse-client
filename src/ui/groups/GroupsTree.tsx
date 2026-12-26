@@ -135,6 +135,11 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* In-memory only. */ }
   }
 
+  // The sign-in check whose list is ready. Each one (a return to the app, also in the same sign-in) opens Group info and its
+  // forms anew against that list: they hold the Group as it was read, and a save would put back what changed meanwhile.
+  // Only the chat stays.
+  const readyCheck = useRef(directory.signInCheck)
+  if (status === 'ready') readyCheck.current = directory.signInCheck
   const active = groups.find(g => g.groupId === target?.groupId)
   // The last list entry of each Group, so a chat holding what the person wrote outlives its Group's leaving the list.
   const seen = useRef(new Map<string, GroupSummary>())
@@ -375,7 +380,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           <ChannelScreen key={JSON.stringify([directory.sessionVersion, target])}
             summary={shown} directory={directory} target={{ ...target, channelId: target.channelId }} show={show} reload={reload} />
         ) : (
-          <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
+          <GroupSheet key={JSON.stringify([directory.sessionVersion, readyCheck.current, target])}
             retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
             create={create} summary={shown} directory={directory} target={target}
             // Channel info closes back to its chat, and stays the info page when it is read again.
