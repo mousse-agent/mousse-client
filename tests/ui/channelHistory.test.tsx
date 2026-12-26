@@ -701,3 +701,52 @@ it('shows a message that comes after the newest page showed, with it', () => wit
   await (await c.next('groups.open')).answer(page(range(30, 36)))
   await waitFor(() => expect(shownSequences()).toEqual(ids(30, 36)))
 }))
+
+/** Whether the timer that shows the newest page after a moment was set, and cleared since. */
+function displayTimer() {
+  const set = vi.spyOn(globalThis, 'setTimeout')
+  const clear = vi.spyOn(globalThis, 'clearTimeout')
+  return {
+    cleared() {
+      const index = set.mock.calls.findIndex(call => call[1] === GAP_SHOW_MS)
+      expect(index).toBeGreaterThanOrEqual(0)
+      const id = set.mock.results[index]!.value
+      return clear.mock.calls.some(call => call[0] === id)
+    },
+    restore() { set.mockRestore(); clear.mockRestore() },
+  }
+}
+
+it('clears the moment’s timer when the chat closes during it', async () => {
+  const timer = displayTimer()
+  try {
+    const c = computer()
+    const view = await gap(c, range(1, 10), range(30, 35))
+    await nextPage(c)
+    view.unmount()
+    expect(timer.cleared()).toBe(true)
+  } finally { timer.restore() }
+})
+
+it('clears the moment’s timer on a sign-out during it', async () => {
+  const timer = displayTimer()
+  try {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    await nextPage(c)
+    forgetUnconfirmedSends()
+    expect(timer.cleared()).toBe(true)
+  } finally { timer.restore() }
+})
+
+it('clears the moment’s timer when the pages connect before it ends', async () => {
+  const timer = displayTimer()
+  try {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    await (await nextPage(c)).answer(older(range(18, 29)))
+    await (await nextPage(c)).answer(older(range(6, 17)))
+    await waitFor(() => expect(shownSequences()).toEqual(range(1, 35).map(m => m.messageId)))
+    expect(timer.cleared()).toBe(true)
+  } finally { timer.restore() }
+})

@@ -36,6 +36,8 @@ function within<T>(answer: Promise<T>, ms: number): Promise<T> {
 // highest retention floor heard of. `owner`: the newest read, which saves the outcome.
 type Fill = {
   base: Message[]; newest: History; run: History; pages: number; deadline: number; showing: boolean; floor: bigint
+  /** Shows the newest messages after a moment (`GAP_SHOW_MS`); cleared whenever the fill ends. */
+  timer?: ReturnType<typeof setTimeout>
   owner: { order: number; save(list: Message[]): void }
 }
 
@@ -104,7 +106,10 @@ export function loseChannelAfter(groupId: string, channelId: string, read: numbe
   return true
 }
 /** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
+// Open chats end what they were doing for the person who signed out.
+const signOutListeners = new Set<() => void>()
 export function forgetUnconfirmedSends() {
+  for (const listener of [...signOutListeners]) listener()
   unconfirmed.clear()
   answering.clear()
   answersOnTheirWay.clear()
@@ -227,6 +232,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const [, lostTick] = useState(0)
   // A gap being filled with older pages. One at a time: a newer read moves its newest end instead of starting another.
   const fill = useRef<Fill>()
+  const endFill = () => {
+    clearTimeout(fill.current?.timer)
+    fill.current = undefined
+  }
+  useEffect(() => {
+    signOutListeners.add(endFill)
+    return () => { signOutListeners.delete(endFill) }
+  }, [])
   // Reads of the channel on their way. No older page is asked for meanwhile: native answers one call at a time.
   const openings = useRef(new Set<Promise<unknown>>())
   const load = useCallback(async () => {
@@ -252,7 +265,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (refused(codeOf(reason))) {
         // Nothing read before it stays or comes back; what the person wrote does, to copy or remove.
         shown.current = read
-        fill.current = undefined
+        endFill()
         setMessages(undefined)
         setRefusedNow(true)
       }
@@ -262,7 +275,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const settle = (f: Fill, last: boolean) => {
       const whole = joinHistory(f.base, f.run)
       if (!whole && !last) return false
-      fill.current = undefined
+      endFill()
       const list = whole?.messages ?? f.newest.messages
       setMessages(list)
       f.owner.save(list)
@@ -286,7 +299,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const recheck = (f: Fill) => {
       if (!live.current || f.owner.order <= readFloor) return
       if (fill.current === f) {
-        fill.current = undefined
+        endFill()
         setMessages(f.newest.messages)
       }
       readSoon()
@@ -343,7 +356,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
       if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) {
-        fill.current = undefined
+        endFill()
         setMessages(undefined)
         setRefusedNow(true)
         return
@@ -366,7 +379,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         save(pending.newest.messages)
         return
       }
-      fill.current = undefined
+      endFill()
       // Joined to what is shown when the two connect.
       const known = shownMessages.current ?? []
       const joined = joinHistory(known, page)
@@ -384,7 +397,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       retain(f, counter(page.floor))
       // What the person reads stays only a moment: older pages go over the network, so after that the newest page shows
       // alone, as when the pages do not connect, and the fill goes on. Pages that connect within it show joined at once.
-      if (!first) setTimeout(() => {
+      if (!first) f.timer = setTimeout(() => {
         if (fill.current !== f || f.showing || !live.current || f.owner.order <= readFloor) return
         f.showing = true
         setMessages(f.newest.messages)
@@ -392,14 +405,18 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // Whatever goes wrong ends the fill with the newest messages alone.
       void fillGap(f, page.groupId).catch(() => {
         if (fill.current !== f) return
-        fill.current = undefined
+        endFill()
         if (live.current) setMessages(f.newest.messages)
       })
     } catch (reason) {
       fail(reason)
     }
   }, [request, groupId, channelId, setMessages])
-  useEffect(() => { void load() }, [load])
+  // Closing the chat, or another channel or sign-in in its place, ends a fill on its way.
+  useEffect(() => {
+    void load()
+    return endFill
+  }, [load])
   // Lost from anywhere (a send refused in an earlier chat, another screen, the list): the history goes now, and no read
   // already on its way brings it back.
   useEffect(() => {
@@ -408,7 +425,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // Allowed again by a newer answer elsewhere: read the channel anew, as only a read of it shows its history.
       if (!lostNow) return void latest.current()
       cut.current = ownReads.current
-      fill.current = undefined
+      endFill()
       setMessages(undefined)
       setRefusedNow(true)
       lostTick(n => n + 1)
