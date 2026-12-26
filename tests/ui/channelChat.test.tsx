@@ -22,7 +22,7 @@ it('shows the history with member names', async () => {
   open(request)
   expect(await screen.findByText('Hi')).toBeInTheDocument()
   expect(screen.getByText('Jo')).toBeInTheDocument()
-  expect(request).toHaveBeenCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
+  expect(request).toHaveBeenCalledWith('groups.open', { groupId: 'atlas', channelId: 'd', includeMeta: true })
 })
 
 it('retries a failed send with the same client message ID and text', async () => {
@@ -41,8 +41,8 @@ it('retries a failed send with the same client message ID and text', async () =>
   expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Ship it', mentions: [] })
   fireEvent.click(retry)
   await waitFor(() => expect(request.mock.calls[2]).toEqual(first))
-  expect(await screen.findByText('Ship it', { selector: 'p' })).toBeInTheDocument()
-  expect(request).toHaveBeenLastCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
+  expect(await screen.findByText('Ship it', { selector: '.mg-msg__text' })).toBeInTheDocument()
+  expect(request).toHaveBeenLastCalledWith('groups.open', { groupId: 'atlas', channelId: 'd', includeMeta: true })
 })
 
 it('does not let members post in an admins-only channel or anyone post while offline', async () => {
