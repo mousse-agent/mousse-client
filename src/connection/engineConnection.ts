@@ -822,7 +822,8 @@ export class EngineMousseConnection implements MousseConnection {
 
   /**
    * Takes what a computer says this phone may do there. Another level than what is kept here was read under is a new
-   * grant: everything kept goes, and a session opens anew. Returns whether it was the same level.
+   * grant: everything kept goes, and a session opens anew. So is a phone the owner gave to somebody else, or took back
+   * (`isMe` changed): nothing of one person waits to go out as the other's. Returns whether the access was the same.
    */
   private sameAccess(identity: string, access: Access | undefined): boolean {
     if (!access) return true
@@ -831,7 +832,7 @@ export class EngineMousseConnection implements MousseConnection {
     if (was && (was.level !== access.level || was.isMe !== access.isMe)) this.accessGenerations.set(identity, (this.accessGenerations.get(identity) ?? 0) + 1)
     this.access.set(identity, access)
     updateBootCache((cache) => ({ ...cache, computers: cache.computers.map((c) => (c.nodeId === identity ? { ...c, access } : c)) }), this.storage)
-    if (before === access.level) return true
+    if (before === access.level && (!was || was.isMe === access.isMe)) return true
     this.endAccess(identity)
     this.accessAvailable(identity)
     return false

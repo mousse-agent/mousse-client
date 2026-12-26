@@ -1,6 +1,6 @@
 // What the phone shows and keeps on a computer whose owner lets this person only read. The computer's messages are its
 // own recording (tests/fixtures/readerView.json, from the desktop's reader view).
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import recording from '../fixtures/readerView.json'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, storageListsCache, THREAD_SEND } from '../../src/connection/computerStore'
@@ -200,6 +200,125 @@ describe('when the owner changes the level', () => {
     expect(heard).toEqual([])
     expect(await connection.openComputer('desk')).toBe(first)
     vi.unstubAllGlobals()
+  })
+})
+
+describe('when the owner gives the phone to somebody else, or takes it back', () => {
+  const OWNER: Access = FULL.access
+  const GUEST: Access = { level: 'full', isMe: false }
+  const started: EngineMousseConnection[] = []
+  afterEach(async () => {
+    await Promise.all(started.splice(0).map((connection) => connection.stop()))
+    vi.unstubAllGlobals()
+  })
+
+  /** The engine connection to Desk, whose hellos say `hello()` and whose `changed` tells a change mid-session. */
+  async function desk(hello: () => Access | undefined, kept?: Access) {
+    void fakeEngine([peer('desk')])
+    const data = new Map<string, string>()
+    const bootStorage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value), removeItem: (key: string) => void data.delete(key) }
+    if (kept) bootStorage.setItem('mousse.bootCache.v1', JSON.stringify({ version: 1, savedAt: 1, computers: [{ nodeId: 'desk', name: 'Desk', online: true, access: kept }], threads: {} }))
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    let changed!: (access: Access | undefined) => void
+    const openSessionLink = async () => ({
+      access: hello(), state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
+      rpc: async () => ({}), view: () => ({ close: () => undefined }), onAccessChange: (fn: typeof changed) => { changed = fn; return () => undefined },
+    }) as unknown as SessionLink
+    const plugin = {
+      start: async () => ({ bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } }), stop: async () => undefined, forgetComputer: async () => undefined,
+      listComputers: async () => ({ revision: 1, computers: [{ identity: 'desk', name: 'Desk', kind: 'connected' }] }), addListener: async () => ({ remove: async () => undefined }),
+    }
+    const connection = new EngineMousseConnection({ plugin: plugin as never, openSessionLink, threadCache: cache, bootStorage })
+    await connection.start()
+    started.push(connection)
+    const heard: string[] = []
+    connection.onComputerAccessChange((_, state) => heard.push(state))
+    const saved = () => cache.scope(ENGINE_CACHE_ACCOUNT, 'desk').write('fix', { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 })
+    const savedNow = async () => { await cache.settle(); return cache.scope(ENGINE_CACHE_ACCOUNT, 'desk').read('fix') }
+    return { connection, heard, saved, savedNow, change: (access: Access | undefined) => changed(access) }
+  }
+
+  it('ends what the owner left, and opens anew as the guest, at the same level', async () => {
+    let access = OWNER
+    const { connection, heard, saved, savedNow, change } = await desk(() => access)
+    const first = await connection.openComputer('desk')
+    saved()
+    access = GUEST
+    change(access)
+    expect(heard).toEqual(['ended', 'available'])
+    expect(await savedNow()).toBeUndefined()
+    const second = await connection.openComputer('desk')
+    expect(second).not.toBe(first)
+    expect(connection.accessTo('desk')).toEqual(GUEST)
+  })
+
+  it('ends what the guest left when the owner takes it back', async () => {
+    let access = GUEST
+    const { connection, heard, saved, savedNow, change } = await desk(() => access)
+    const first = await connection.openComputer('desk')
+    saved()
+    access = OWNER
+    change(access)
+    expect(heard).toEqual(['ended', 'available'])
+    expect(await savedNow()).toBeUndefined()
+    expect(await connection.openComputer('desk')).not.toBe(first)
+  })
+
+  it('ends it when the change came while the phone was away: the first hello back says so before anything goes', async () => {
+    const { connection, heard, savedNow } = await desk(() => GUEST, OWNER)
+    await expect(connection.openComputer('desk')).rejects.toMatchObject({ code: 'peer_offline' })
+    expect(heard).toEqual(['ended', 'available'])
+    expect(await savedNow()).toBeUndefined()
+    await connection.openComputer('desk')
+    expect(connection.accessTo('desk')).toEqual(GUEST)
+  })
+
+  it('keeps the session of the same person, and of a computer that says nothing of whose it is', async () => {
+    let access: Access | undefined = GUEST
+    const { connection, heard, saved, savedNow, change } = await desk(() => access)
+    const first = await connection.openComputer('desk')
+    saved()
+    // The same person reconnecting, or another tick of the same level: nothing ends.
+    change(GUEST)
+    // From one guest to another at the same level the computer says the same: the phone cannot tell (a gap only a
+    // holder mark from the computer closes).
+    change({ ...GUEST })
+    // A Mousse from before access says none.
+    access = undefined
+    change(undefined)
+    expect(heard).toEqual([])
+    expect(await savedNow()).toBeDefined()
+    expect(await connection.openComputer('desk')).toBe(first)
+  })
+
+  it('sends nothing the last person left waiting offline once the phone is back: messages, bot messages, answers, secrets', async () => {
+    const went: string[] = []
+    const session = {
+      nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined,
+      answerQuestions: async () => { went.push('answer'); return { ok: true } },
+      secretRequests: { send: async () => { went.push('secret'); return { ok: true } } },
+    } as unknown as ComputerSession
+    // Each open waits until the computer answers (`answer`): offline until then.
+    let answer: (() => void) | undefined
+    const store = new ComputerStore({ nodeId: 'desk', accountId: '', cache: storageListsCache(), open: () => new Promise((resolve) => { answer = () => resolve(session) }), drop: () => undefined })
+    store.subscribe(() => undefined)
+    await until(() => !!answer)
+    const settled = [
+      store.outbox.enqueue(THREAD_SEND, 'typed', { threadId: 't1', text: 'the owner’s words' }, async () => void went.push('message')),
+      store.outbox.enqueue('bot.send', 'to-bot', { botId: 'b1', text: 'the owner’s words to a bot' }, async () => void went.push('bot')),
+      store.answers.send({ threadId: 't1', requestId: 'approve', answers: {} as never }),
+      store.secrets.send({ threadId: 't1', requestId: 'secret', choice: {} as never }),
+    ].map((sending) => sending.then(() => 'settled', () => 'refused'))
+    // What the phone's connection does when the first hello back says whose the phone is now.
+    const offline = answer
+    store.endAccess()
+    store.paired()
+    await until(() => answer !== offline)
+    answer!()
+    await until(() => store.view().link === 'open')
+    await Promise.all(settled)
+    expect(went).toEqual([])
+    expect([store.outbox.items().length, store.answers.pending(), store.secrets.pending()]).toEqual([0, 0, 0])
   })
 })
 
