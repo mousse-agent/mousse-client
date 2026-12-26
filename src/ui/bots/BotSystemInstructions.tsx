@@ -1,14 +1,11 @@
 // Under the bot's prompt in About (desktop renderer/components/bots/BotSystemInstructions.tsx): Mousse's own text of the
 // bot's chat turns as one quiet line, with Edited while the owner's edit stands in for it. It opens a sheet that reads
 // the text from the bot's computer (`bots.systemInstructions.get`) and saves an edit or a reset there (`.set`), sent
-// with the text it was made on, so an edit made on another device meanwhile is never overwritten. A phone at Use is told
-// it needs Full control there.
+// with the text it was made on, so an edit made on another device meanwhile is never overwritten.
 import { useState } from 'react'
 import {
   botSystemTextSize,
   BotStaleError,
-  BOTS_FULL_NEEDED,
-  isBotsFullNeeded,
   isUncertainOutcome,
   type BotSystemInstructions as Loaded,
   type ComputerBots,
@@ -28,23 +25,19 @@ export const SYSTEM_TEXT_CHANGED = 'These changed on another device since you op
 /** A save or reset the computer didn't confirm. */
 export const SYSTEM_TEXT_UNCONFIRMED = 'The computer didn’t confirm this change. It may not be saved.'
 
-export function BotSystemInstructions({ bot, bots, needsFull = false }: {
+export function BotSystemInstructions({ bot, bots }: {
   bot: Pick<ListBot, 'id' | 'name' | 'systemEdited'>
   bots: ComputerBots
-  /** This phone is at Use on the bot's computer (read elsewhere on the page): the line is greyed with why. */
-  needsFull?: boolean
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [draft, setDraft] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [refused, setRefused] = useState(false)
   /** The last save or reset was refused as stale, or not confirmed: the draft stays, and the current text can be seen. */
   const [elsewhere, setElsewhere] = useState<'stale' | 'unconfirmed' | null>(null)
 
   if (!bots.systemInstructions) return null
-  const blocked = needsFull || refused ? BOTS_FULL_NEEDED : undefined
   const open = draft !== null && loaded !== null
 
   const show = async () => {
@@ -56,8 +49,7 @@ export function BotSystemInstructions({ bot, bots, needsFull = false }: {
       setDraft(value.text)
       setElsewhere(null)
     } catch (cause) {
-      if (isBotsFullNeeded(cause)) setRefused(true)
-      else setError(errorText(cause))
+      setError(errorText(cause))
     } finally {
       setOpening(false)
     }
@@ -89,13 +81,11 @@ export function BotSystemInstructions({ bot, bots, needsFull = false }: {
 
   return (
     <>
-      <button type="button" className="bot-sysinstr-entry" onClick={() => void show()} aria-haspopup="dialog" disabled={Boolean(blocked) || opening}
-        aria-label={blocked ? `System instructions: ${blocked}` : undefined}>
+      <button type="button" className="bot-sysinstr-entry" onClick={() => void show()} aria-haspopup="dialog" disabled={opening}>
         <span>System instructions</span>
         {bot.systemEdited && <span className="bot-sysinstr-mark" title={bot.systemEdited === 'behind' ? BEHIND_TIP : EDITED_TIP}>Edited</span>}
         {opening ? <Spinner size={12} /> : <Pencil size={12} aria-hidden />}
       </button>
-      {blocked && <p className="bot-sysinstr-note">{blocked}</p>}
       {error && !open && <p className="bot-file-ask__refused" role="alert">{error}</p>}
       <Sheet
         open={open}

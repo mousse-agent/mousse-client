@@ -7,7 +7,7 @@ import type {
 } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 import { EngineMousseConnection, TELL_AGAIN_MS } from '../../src/connection/engineConnection'
-import { BOOT_CACHE_KEY, BOOT_CACHE_MAX_BYTES, encodeBootCache, readBootCache, writeBootCache, type BootStorage } from '../../src/connection/bootCache'
+import { BOOT_CACHE_KEY, BOOT_CACHE_MAX_BYTES, FORGOTTEN_IS_ME_KEY, encodeBootCache, keepForgottenIsMe, readBootCache, readForgottenIsMe, writeBootCache, type BootStorage } from '../../src/connection/bootCache'
 import type { MousseConnection } from '../../src/connection/types'
 import { fakeEngine, peer } from './fakeEngine'
 
@@ -311,5 +311,37 @@ describe('boot cache', () => {
     expect(readBootCache(undefined).computers).toEqual([])
     const full: BootStorage = { getItem: () => null, setItem: () => { throw new Error('quota') }, removeItem: () => undefined }
     expect(() => writeBootCache({ computers: [], threads: {} }, full)).not.toThrow()
+  })
+})
+
+describe('whose the phone was on forgotten computers', () => {
+  it('drops none for a count: each goes only when told, so the last person’s words stay protected', () => {
+    const storage = memoryStorage()
+    for (let i = 0; i < 100; i++) keepForgottenIsMe(`n${i}`, i % 2 === 0, storage)
+    keepForgottenIsMe('n1', true, storage)
+    const kept = readForgottenIsMe(storage)
+    expect(kept.size).toBe(100)
+    expect([kept.get('n0'), kept.get('n1'), kept.get('n99')]).toEqual([true, true, false])
+  })
+
+  it('forgets one and leaves the others, and keeps no key once none is left', () => {
+    const storage = memoryStorage()
+    keepForgottenIsMe('a', true, storage)
+    keepForgottenIsMe('b', false, storage)
+    keepForgottenIsMe('a', undefined, storage)
+    expect([...readForgottenIsMe(storage)]).toEqual([['b', false]])
+    keepForgottenIsMe('b', undefined, storage)
+    expect(storage.data.has(FORGOTTEN_IS_ME_KEY)).toBe(false)
+  })
+
+  it('reads junk, rows of another shape or missing storage as nothing kept, and survives full storage', () => {
+    const storage = memoryStorage()
+    storage.data.set(FORGOTTEN_IS_ME_KEY, '{not json')
+    expect(readForgottenIsMe(storage).size).toBe(0)
+    storage.data.set(FORGOTTEN_IS_ME_KEY, JSON.stringify([['a', 'yes'], [1, true], 'b', ['c', true]]))
+    expect([...readForgottenIsMe(storage)]).toEqual([['c', true]])
+    expect(readForgottenIsMe(undefined).size).toBe(0)
+    const full: BootStorage = { getItem: () => null, setItem: () => { throw new Error('quota') }, removeItem: () => undefined }
+    expect(() => keepForgottenIsMe('a', true, full)).not.toThrow()
   })
 })

@@ -33,6 +33,7 @@ import {
   useReplyFile,
   type ReplyFileLoad,
 } from '../lib/replyFiles'
+import { AppletCard } from './AppletCard'
 import { ImageLightbox } from './ImageLightbox'
 import { ThreadPicturesContext, type ThreadPictureSource } from './replyImageSources'
 import './replyFiles.css'
@@ -101,11 +102,25 @@ export function ReplyFiles({ files, messageId }: { files: readonly HandedFileRef
   if (!files.length) return null
   return (
     <div className="m-tl-files" role="list" aria-label={files.length === 1 ? 'Attached file' : 'Attached files'}>
-      {files.map((file) => (
+      {files.map((file) => file.type === 'applet' ? (
+        <ReaderApplet key={file.id} file={file} source={source} messageId={messageId} />
+      ) : (
         <ReplyFileCard key={file.id} file={file} source={source} messageId={messageId} state={states.get(file.id)} onView={(src) => setViewing({ src, name: file.name })} />
       ))}
       {viewing && <ImageLightbox src={viewing.src} name={viewing.name} onClose={() => setViewing(undefined)} />}
     </div>
+  )
+}
+
+function ReaderApplet({ file, source, messageId }: { file: HandedFileRef; source: ThreadPictureSource | undefined; messageId: string }) {
+  const [, appletId = '', revisionId = ''] = file.id.split(':')
+  const read = source?.readerApplet
+  return (
+    <AppletCard
+      sourceKey={`${source?.prefix ?? ''}${file.id}`}
+      applet={{ appletId, revisionId, title: file.name, description: '' }}
+      loadSource={read && (() => read(messageId, file.id))}
+    />
   )
 }
 
@@ -147,7 +162,7 @@ function ReplyFileCard({ file, source, messageId, state, onView }: {
     if (end.step === 'ready' && live.current) await open(end)
   }
 
-  const size = fileSizeText(file.size)
+  const size = file.size ? fileSizeText(file.size) : 'File'
   const icon = <span className="m-tl-file__icon"><Glyph icon={fileIconOf(file)} size={24} /></span>
   // Can't be had from here: its name, its size and why, with no action.
   const blocked = !read ? `Get it on ${computer}` : state === 'gone' ? `No longer on ${computer}` : state === 'unavailable' ? `Get it on ${computer}` : undefined

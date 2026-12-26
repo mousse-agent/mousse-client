@@ -153,7 +153,7 @@ describe('reminder rows under a bot’s reply', () => {
     await show(bots, [AUTOMATION])
     refuse.next = Object.assign(new Error('forbidden'), { code: 'forbidden', reason: 'bots_full_needed' })
     await press('Pause')
-    expect(within(row()).getByRole('alert')).toHaveTextContent('Give this phone Full control on the computer to change this.')
+    expect(within(row()).getByRole('alert')).toHaveTextContent('This phone may not do this on the computer.')
     expect(row()).toHaveAttribute('data-state', 'on')
     await press('Pause')
     expect(within(row()).queryByRole('alert')).toBeNull()

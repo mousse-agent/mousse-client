@@ -24,7 +24,7 @@ const deferred = <T,>(): Deferred<T> => {
 }
 
 /** A computer's browser source the test drives: its watch's listener, what it was asked, and each answer by hand. */
-function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean; answers?: boolean; access?: 'use' | 'view' | 'unknown' } = {}) {
+function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean; answers?: boolean } = {}) {
   let watches = 0
   const needs: BrowserNeed[] = []
   const adopted: BrowserState[] = []
@@ -56,7 +56,6 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
     sendBrowser: async (_id, _view, _hold, inputs) => (sent.push(...inputs.map((input) => ('input' in input ? input.input.kind : 'skip'))), { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }),
     ...(options.withTabs === false ? {} : {
       ...(options.answers === false ? {} : { answersClosePrompts: true }),
-      ...(options.access ? { browserAccess: async () => options.access! } : {}),
       browserTabs: async () => options.row ?? true,
       tabBrowser: (id: string, viewId: string, request: BrowserTabRequest) => {
         tabCalls.push({ id, viewId, request })
@@ -687,82 +686,12 @@ describe('the Browser screen’s tab picker', () => {
     expect(screen.queryByText('The page shows a dialog. Take control to answer it.')).toBeNull()
   })
 
-  describe('this phone’s access to the computer’s threads', () => {
-    // As a view-only device is told the browser: the computer withholds its tab operations (`tabOperations: []`).
-    const VIEWED: BrowserState = { ...PILOT, tabOperations: [] }
-    const panelFor = (panels: BrowserSource) => <BrowserPanel panels={panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />
-
-    it('offers no control, tab change or typing while the computer confirms this phone views only', async () => {
-      const fake = source({ access: 'view' })
-      mount(fake.panels)
-      await waitFor(() => expect(fake.needs).toHaveLength(1))
-      fake.emit(answered(VIEWED))
-      expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /Take control|Take over|Hand back/ })).toBeNull()
-      // The address shows an eye instead of the status dot.
-      expect(document.querySelector('.m-browser__url-eye')).not.toBeNull()
-      expect(within(grid()).queryAllByRole('button')).toHaveLength(0)
-      expect(within(tabs()).queryByRole('button', { name: 'Open a new tab' })).toBeNull()
-      fireEvent.click(within(tabs()).getByRole('button', { name: 'Close' }))
-      expect(screen.queryByRole('button', { name: /Keyboard/ })).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: 'More' }))
-      expect(screen.queryByRole('menuitem', { name: /^(Back|Forward|Reload)$/ })).toBeNull()
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Restart view' }))
-      // A tap on the page asks nothing of the computer and never suggests taking control: it says "View only".
-      const frame = document.querySelector('.m-browser__frame')!
-      fireEvent.pointerDown(frame, { pointerId: 1, clientX: 20, clientY: 20 })
-      fireEvent.pointerUp(frame, { pointerId: 1, clientX: 20, clientY: 20 })
-      expect(screen.queryByText('Take control to use the page')).toBeNull()
-      // A tap on the address only says so.
-      fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
-      expect(screen.getByText('View only').closest('.m-browser__toast')).toHaveAttribute('role', 'status')
-      expect(screen.queryByRole('textbox', { name: 'Address' })).toBeNull()
-      expect([fake.holds, fake.sent, fake.tabCalls]).toEqual([[], [], []])
-    })
-
-    it('lets an older computer (access unknown) offer control as before, and says “update” only where the rows are missing', async () => {
-      const unknown = source({ access: 'unknown' })
-      mount(unknown.panels)
-      await waitFor(() => expect(unknown.needs).toHaveLength(1))
-      unknown.emit(answered(PILOT))
-      expect(await screen.findByRole('button', { name: 'Take control' })).toBeInTheDocument()
-      cleanup()
-      const old = source({ control: false })
-      mount(old.panels)
-      await waitFor(() => expect(old.needs).toHaveLength(1))
-      old.emit(answered(PILOT))
-      expect(await screen.findByText('Update Mousse on Studio to use the page from the phone.')).toBeInTheDocument()
-    })
-
-    it('follows full → view only → full through new sessions: viewing comes back by itself, control only when asked', async () => {
-      const full = source({ access: 'use' })
-      const view = render(panelFor(full.panels))
-      await waitFor(() => expect(full.needs).toHaveLength(1))
-      full.emit(answered(PILOT))
-      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back to the agent' })
-      // The computer lowers this phone to view only: it ends the old connection, and the old watch is refused.
-      full.emit({ ...full.current(), live: false, connected: undefined, lost: 1, unsupported: 'This computer lets this phone view threads only.' })
-      // The app's connection layer opens a new session under the new access: its panels watch anew, passively.
-      const viewOnly = source({ access: 'view' })
-      view.rerender(panelFor(viewOnly.panels))
-      await waitFor(() => expect(viewOnly.needs).toHaveLength(1))
-      viewOnly.emit(answered(VIEWED))
-      expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /Take control|Hand back/ })).toBeNull()
-      expect(document.querySelector('.m-browser__frame')).not.toBeNull()
-      expect(viewOnly.needs[0]!.page).toBeUndefined()
-      expect([viewOnly.holds, viewOnly.sent]).toEqual([[], []])
-      // Full again on a newer session: Take control is offered, never taken by itself.
-      const again = source({ access: 'use' })
-      view.rerender(panelFor(again.panels))
-      await waitFor(() => expect(again.needs).toHaveLength(1))
-      again.emit(answered(PILOT))
-      expect(await screen.findByRole('button', { name: 'Take control' })).toBeInTheDocument()
-      await act(async () => { await new Promise((done) => setTimeout(done, 30)) })
-      expect(again.holds).toEqual([])
-      expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
-    })
+  it('says “update” where the computer has no rows to use the page', async () => {
+    const old = source({ control: false })
+    mount(old.panels)
+    await waitFor(() => expect(old.needs).toHaveLength(1))
+    old.emit(answered(PILOT))
+    expect(await screen.findByText('Update Mousse on Studio to use the page from the phone.')).toBeInTheDocument()
   })
 
   describe('a new session (another source) after this phone held or watched the page', () => {
@@ -770,9 +699,9 @@ describe('the Browser screen’s tab picker', () => {
     const panelFor = (panels: BrowserSource) => <BrowserPanel panels={panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />
     const controls = () => screen.queryAllByRole('button', { name: /Take control|Take over|Reload|Back|Forward|Hand back|Resume agent/ }).map((e) => e.getAttribute('aria-label') || e.textContent)
     /** A source whose watches all name one view, and whose holds are answered when the test says. */
-    function sessionOf(access: Promise<'use' | 'view' | 'unknown'>, viewName: string) {
+    function sessionOf(use: Promise<boolean>, viewName: string) {
       const made = source()
-      made.panels.browserAccess = () => access
+      made.panels.browserControl = () => use
       const watch = made.panels.watchBrowser
       const viewIds: string[] = []
       made.panels.watchBrowser = (...args) => ({ ...watch(...args), viewId: viewName })
@@ -782,15 +711,15 @@ describe('the Browser screen’s tab picker', () => {
     }
 
     for (const mode of ['held', 'watching', 'held, then lost'] as const) {
-      it(`watches passively while the new session’s access is pending, and after it says view only (${mode})`, async () => {
-        const a = sessionOf(Promise.resolve('use'), 'old-view')
+      it(`watches passively while the new session hasn’t said whether the page can be used, and after it says no (${mode})`, async () => {
+        const a = sessionOf(Promise.resolve(true), 'old-view')
         const view = render(panelFor(a.panels))
         await waitFor(() => expect(a.needs).toHaveLength(1))
         a.emit(answered(PILOT))
         const take = await screen.findByRole('button', { name: 'Take control' })
         if (mode !== 'watching') { fireEvent.click(take); await screen.findByRole('button', { name: 'Hand back to the agent' }) }
         if (mode === 'held, then lost') a.emit({ ...a.current(), live: false, lost: 1, connected: undefined })
-        const access = deferred<'use' | 'view' | 'unknown'>()
+        const access = deferred<boolean>()
         const b = sessionOf(access.promise, 'new-view')
         view.rerender(panelFor(b.panels))
         await waitFor(() => expect(b.needs.length).toBeGreaterThan(0))
@@ -799,8 +728,8 @@ describe('the Browser screen’s tab picker', () => {
         expect(controls()).toEqual([])
         expect(b.holds).toEqual([])
         expect(b.needs.every((need) => need.page === undefined)).toBe(true)
-        await act(async () => access.resolve('view'))
-        await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
+        await act(async () => access.resolve(false))
+        await screen.findByText('Update Mousse on Studio to use the page from the phone.')
         expect(controls()).toEqual([])
         expect([b.holds, b.sent, b.tabCalls]).toEqual([[], [], []])
         // What the old session held goes back through the old session only.
@@ -809,14 +738,14 @@ describe('the Browser screen’s tab picker', () => {
     }
 
     it('starts passive on a new session with the same access (full to full, no lost), and gives a late old hold back through the old source', async () => {
-      const a = sessionOf(Promise.resolve('use'), 'old-view')
+      const a = sessionOf(Promise.resolve(true), 'old-view')
       const takeAnswer = deferred<{ hold?: BrowserHold }>()
       a.panels.holdBrowser = async (_id, _view, request) => { a.holds.push(request); return request.op === 'take' ? takeAnswer.promise : {} }
       const view = render(panelFor(a.panels))
       await waitFor(() => expect(a.needs).toHaveLength(1))
       a.emit(answered(PILOT))
       fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      const b = sessionOf(Promise.resolve('use'), 'new-view')
+      const b = sessionOf(Promise.resolve(true), 'new-view')
       view.rerender(panelFor(b.panels))
       await waitFor(() => expect(b.needs.length).toBeGreaterThan(0))
       b.emit(answered(PILOT))
@@ -831,23 +760,23 @@ describe('the Browser screen’s tab picker', () => {
     })
 
     it('never lets a late access answer of the old session give control on the new one', async () => {
-      const oldAccess = deferred<'use' | 'view' | 'unknown'>()
+      const oldAccess = deferred<boolean>()
       const a = sessionOf(oldAccess.promise, 'old-view')
-      const b = sessionOf(Promise.resolve('view'), 'new-view')
+      const b = sessionOf(Promise.resolve(false), 'new-view')
       const view = render(panelFor(a.panels))
       await waitFor(() => expect(a.needs).toHaveLength(1))
       a.emit(answered(PILOT))
       view.rerender(panelFor(b.panels))
       await waitFor(() => expect(b.needs).toHaveLength(1))
       b.emit(answered(VIEWED))
-      await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
-      await act(async () => oldAccess.resolve('use'))
+      await screen.findByText('Update Mousse on Studio to use the page from the phone.')
+      await act(async () => oldAccess.resolve(true))
       expect(controls()).toEqual([])
       expect(b.holds).toEqual([])
     })
 
     it('keeps taking control anew on a new watch of the same session (Refresh), as before', async () => {
-      const a = source({ access: 'use' })
+      const a = source()
       mount(a.panels)
       await waitFor(() => expect(a.needs).toHaveLength(1))
       a.emit(answered(PILOT))
@@ -859,7 +788,7 @@ describe('the Browser screen’s tab picker', () => {
     })
 
     it('says a refusal once and asks nothing more when the computer refuses a take it seemed to allow', async () => {
-      const a = source({ access: 'use' })
+      const a = source()
       a.panels.holdBrowser = async (_id, _view, request) => { a.holds.push(request); throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) }
       mount(a.panels)
       await waitFor(() => expect(a.needs).toHaveLength(1))
@@ -868,16 +797,6 @@ describe('the Browser screen’s tab picker', () => {
       expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
       await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
       expect(a.holds).toHaveLength(1)
-    })
-
-    it('never tells a view-only phone to take control to answer a page’s dialog', async () => {
-      const b = source({ access: 'view' })
-      mount(b.panels)
-      await waitFor(() => expect(b.needs).toHaveLength(1))
-      b.emit(answered({ ...VIEWED, dialog: { type: 'alert', message: 'Check' } }))
-      await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
-      expect(screen.queryByText(/Take control to answer/)).toBeNull()
-      expect(screen.getByText('The page shows a dialog. It’s answered in Mousse on the computer.')).toBeInTheDocument()
     })
   })
 
@@ -900,7 +819,6 @@ describe('the Browser screen’s tab picker', () => {
       holdBrowser: async (_id, _view, request) => { holds.push(request); return request.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {} },
       sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
       answersClosePrompts: true,
-      browserAccess: async () => 'use',
       browserTabs: async () => true,
       tabBrowser: () => new Promise<BrowserTabAnswer>(() => undefined),
     }
@@ -946,7 +864,6 @@ describe('the Browser screen’s tab picker', () => {
       holdBrowser: async (_id, _view, request) => { holds.push(request); return {} },
       sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
       answersClosePrompts: true,
-      browserAccess: async () => 'use',
       browserTabs: async () => true,
       tabBrowser: () => new Promise<BrowserTabAnswer>((resolve) => replies.push(resolve)),
     }
@@ -973,8 +890,8 @@ describe('the Browser screen’s tab picker', () => {
     const ASKS = [{ tabId: 't1', requestId: 'r1', reason: 'Sign in' }, { tabId: 't2', requestId: 'r2', reason: 'Sign in' }]
     const ASKING: BrowserState = { ...PILOT, asks: 'Sign in', hostAsks: ASKS, ask: { tabId: 't1', requestId: 'r1' } }
     /** A pilot source that takes Resume (`route`), recording each Resume and answering it by hand. */
-    function resumable(route = true, access: 'use' | 'view' = 'use') {
-      const fake = source({ access })
+    function resumable(route = true) {
+      const fake = source()
       const resumes: Array<{ viewId: string; holdId: string; requestId: string }> = []
       const results: Array<{ resolve(state: BrowserState): void; reject(error: unknown): void }> = []
       fake.panels.browserResume = async () => route
@@ -1011,7 +928,7 @@ describe('the Browser screen’s tab picker', () => {
       expect(within(tabs()).getByRole('button', { name: 'Show Beta, the agent needs you' })).toBeInTheDocument()
     })
 
-    it('hands back without resuming once the ask went, and offers no Resume without a live ask for this page, the route, control or use', async () => {
+    it('hands back without resuming once the ask went, and offers no Resume without a live ask for this page, the route or control', async () => {
       const fake = resumable()
       await holding(fake)
       // The ask went: the bot side hands back, and resumes nothing.
@@ -1030,13 +947,6 @@ describe('the Browser screen’s tab picker', () => {
       }
       const noRoute = resumable(false)
       await holding(noRoute)
-      expect(resumeButton()).toBeNull()
-      cleanup()
-      const viewOnly = resumable(true, 'view')
-      mount(viewOnly.panels)
-      await waitFor(() => expect(viewOnly.needs).toHaveLength(1))
-      viewOnly.emit(answered({ ...ASKING, tabOperations: [] }))
-      await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
       expect(resumeButton()).toBeNull()
       // Not held yet: none either.
       cleanup()
@@ -1064,7 +974,7 @@ describe('the Browser screen’s tab picker', () => {
     })
 
     it('keeps an older computer’s Resume agent on Hand back, which resumes there as before', async () => {
-      const fake = source({ access: 'use' })
+      const fake = source()
       mount(fake.panels)
       await waitFor(() => expect(fake.needs).toHaveLength(1))
       const { tabOperations: _ops, ...older } = PILOT
@@ -1098,7 +1008,6 @@ describe('the Browser screen’s tab picker', () => {
         holdBrowser: async (_id, _view, request) => (request.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {}),
         sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
         answersClosePrompts: true,
-        browserAccess: async () => 'use',
         browserTabs: async () => true,
         tabBrowser: () => new Promise<BrowserTabAnswer>((resolve) => replies.push(resolve)),
         browserResume: async () => true,

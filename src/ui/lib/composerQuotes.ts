@@ -11,6 +11,8 @@
  * sent them (its registry knows them).
  */
 
+import { ensureDraftOrigin } from './composerPrefs'
+
 const STORAGE_KEY = 'mousse.composerQuotes'
 const DRAFT_KEY = 'mousse.composer.quotes.'
 const MAX_KEPT = 200
@@ -207,7 +209,9 @@ export function loadDraftQuotes(key: string): ComposerQuote[] {
   }
 }
 
-export function saveDraftQuotes(key: string, quotes: readonly ComposerQuote[]): void {
+/** `origin`: the computer a bot's draft is written for, saved beside it before the quotes (`ensureDraftOrigin`). */
+export function saveDraftQuotes(key: string, quotes: readonly ComposerQuote[], origin?: string): void {
+  if (quotes.length && origin && !ensureDraftOrigin(key, origin)) return
   try {
     if (quotes.length) globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(quotes))
     else globalThis.localStorage?.removeItem(DRAFT_KEY + key)

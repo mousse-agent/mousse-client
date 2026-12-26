@@ -5,6 +5,8 @@ interface ImportMetaEnv {
   readonly VITE_FAKE_CONNECTION?: string
   /** Set to "1" to let a development build show "What's new" (src/ui/lib/changelog.ts). */
   readonly VITE_WHATS_NEW_IN_DEV?: string
+  /** Set to "1" to build with Groups, which are hidden otherwise (src/ui/groups/preview.ts). */
+  readonly VITE_MOUSSE_GROUPS_PREVIEW?: string
 }
 
 interface ImportMeta {

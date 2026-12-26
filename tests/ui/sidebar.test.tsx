@@ -7,11 +7,13 @@ import type { ComputerLists } from '../../src/connection/types'
 
 describe('sidebar', () => {
   beforeEach(() => installMatchMedia())
+  afterEach(() => vi.unstubAllEnvs())
 
   const computer = [{ name: 'home' as const }]
 
   describe('thread list', () => {
     it('has Threads (as a list or by project), Bots and Groups tabs that all work', async () => {
+      vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
       renderApp({ signedIn: true, routes: computer })
       const tabs = await screen.findByRole('tablist', { name: 'Home' })
       const threadsTab = within(tabs).getByRole('tab', { name: 'Threads' })

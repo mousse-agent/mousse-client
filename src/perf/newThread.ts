@@ -7,8 +7,6 @@
 export type NewThreadStep =
   /** The computer made the thread (`threads.create` answered). */
   | 'created'
-  /** The model and access picked on the screen are set on the thread. */
-  | 'settings'
   /** The thread's screen is open, showing the message on its way. */
   | 'opened'
   /** The computer took the first message (`orchestrator.send` answered). */

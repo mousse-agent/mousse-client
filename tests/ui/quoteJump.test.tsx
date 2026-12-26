@@ -134,7 +134,8 @@ describe('a quote tapped on an old reply', () => {
       if (this === scroller()) return box(0, VIEW)
       const target = rows().includes(this) ? this : this.querySelector('[data-item-id]')
       const index = target ? rows().indexOf(target) : -1
-      return index >= 0 ? box(index * ROW - top, ROW) : box(0, 0)
+      // What holds rows (a turn) is as tall as they are.
+      return index >= 0 ? box(index * ROW - top, target === this ? ROW : rows().filter((row) => this.contains(row)).length * ROW) : box(0, 0)
     })
     const original = HTMLElement.prototype.setAttribute
     vi.spyOn(HTMLElement.prototype, 'setAttribute').mockImplementation(function (this: HTMLElement, name: string, value: string) {

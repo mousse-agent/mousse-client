@@ -8,12 +8,15 @@ import { markThreadOpen } from '../perf/threadOpen'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 import type { ChatItem, ThreadDisplayState } from './types'
 import { ThreadProjection } from './threadProjection'
+import { GapReader } from './gapReader'
 import { mayKeepThread, type CachedThread, type ThreadCacheScope } from './threadCache'
 
 export type ItemsListener = (items: ChatItem[], state?: ThreadDisplayState) => void
 
 /** How long after the last change a followed thread is saved. */
 export const THREAD_SAVE_DELAY_MS = 1_000
+/** The pages read to reach what the phone held before the computer's whole state started after it: the most a computer sends. */
+export const REJOIN_PAGE_MESSAGES = 500
 const NO_ACCESS = 'It was deleted, or this computer no longer lets this phone open it.'
 const TOO_OLD = 'Update Mousse on this computer to open its threads here.'
 
@@ -30,12 +33,24 @@ export class FollowedThread implements LiveModel {
   private saveTimer?: ReturnType<typeof setTimeout>
   /** The read of an older page that runs. */
   private earlier?: Promise<void>
+  /** Reads what is missing when the whole state started after all the phone held, so both are one thread again. */
+  private readonly missing: GapReader
 
   constructor(
     readonly threadId: string,
     private readonly cache?: ThreadCacheScope,
+    /** Reads the page of messages before a cursor (`REJOIN_PAGE_MESSAGES`). */
+    older?: (before: string) => Promise<unknown>,
   ) {
     this.projection = new ThreadProjection(threadId)
+    this.missing = new GapReader({
+      before: () => (this.projection.broken ? (this.projection.earlierBefore ?? '') : undefined),
+      ...(older ? { page: () => this.loadEarlier(older) } : {}),
+      drop: () => {
+        this.projection.dropApart()
+        this.emit()
+      },
+    })
     // Memory first, without waiting, so a recent thread draws on the first frame.
     const held = cache?.peek(threadId)
     if (held) this.restore(held, 'memory')
@@ -67,6 +82,7 @@ export class FollowedThread implements LiveModel {
     }
     if (changed || told.length) this.saveSoon()
     if (changed || again) this.emit()
+    if (this.projection.broken) void this.missing.read()
   }
 
   changed(state: LiveState, error?: NetError): void {

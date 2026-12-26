@@ -128,7 +128,7 @@ it('drops the saved messages of a channel gone from the whole list', async () =>
   expect(scope.peek(detailsKey('g1', 'general'))).toBeDefined()
 })
 
-it('a channel shows its saved messages at once, then the answer in their place without repeats', async () => {
+it('a channel shows its saved messages at once, then joins the answer to them without repeats', async () => {
   const me = `p${profile}`
   let answer!: (page: unknown) => void
   phone(me, async () => ({ groups: [group('g1')] }))
@@ -150,7 +150,7 @@ it('a channel shows its saved messages at once, then the answer in their place w
   expect(screen.getByText('m2')).toBeTruthy()
   await act(async () => answer({ groupId: 'g1', channelId: 'general', head: '3', messages: [message(2), message(3)] }))
   await waitFor(() => expect(screen.getByText('m3')).toBeTruthy())
-  expect(screen.queryByText('m1')).toBeNull()
+  expect(screen.getByText('m1')).toBeTruthy()
   expect(screen.getAllByText('m2')).toHaveLength(1)
 })
 

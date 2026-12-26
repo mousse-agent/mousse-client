@@ -3,6 +3,8 @@
 // the engine names for it.
 import { ProvedCandidates } from './provedCandidates'
 import { forgetShareComputer } from '../ui/share/shareShortcuts'
+import { composersOfComputer, savedInComposers } from '../ui/lib/composerPrefs'
+import { keepsDraftAttachments } from '../ui/lib/draftAttachments'
 import type {
   AccountDevice,
   BytePathEndpoint,
@@ -22,11 +24,12 @@ import type {
 } from '../net/engine/contract'
 import { Capacitor } from '@capacitor/core'
 import { RoutedSessionLink } from '../net/engine/routedSession'
-import { ACCESS_CHANGES_FEATURE, EngineClient } from '../net/engine/client'
+import { EngineClient } from '../net/engine/client'
 import { LoopbackPipeClient } from '../net/engine/pipe'
 import { publishPeerStates } from '../net/engine/peerState'
 import { appComputerIdentity, phoneProofPort, withoutPairing } from './computerProofPort'
 import { LiveViews } from './liveViews'
+import type { Access } from '../net/accessByPerson'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import {
   accountComputerName,
@@ -42,7 +45,7 @@ import {
 } from './accountComputers'
 import type { SessionLink } from '../net/session'
 import { UntoldComputers, type UntoldComputersStorage } from './untoldComputers'
-import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
+import { clearForgottenIsMe, keepForgottenIsMe, readBootCache, readForgottenIsMe, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
 import { botChatCache, type CachedBotChat } from './botChatCache'
 import { indexedDbThreadCacheBackend, ThreadCache, type CachedThread } from './threadCache'
@@ -53,7 +56,7 @@ import type {
   ComputerSession,
   MousseConnection,
 } from './types'
-import { isComputerAccessLoss, isUnreachable, unreachable } from './types'
+import { isComputerAccessLoss, isUnreachable, unreachable, type AccessListener } from './types'
 import { NetError } from '../net/errors'
 
 /** An account computer's own name, or what it is (`Linux computer`) while the account has none. */
@@ -105,6 +108,15 @@ export interface JsPerfSpan {
 const MAX_JS_SPANS = 50
 
 
+/**
+ * Whether anything of a computer's message boxes is saved on the phone: a draft, its flags, held words or attachments.
+ * Undefined when the attachments can't be read now.
+ */
+async function keepsComposers(identity: string): Promise<boolean | undefined> {
+  const matches = composersOfComputer(identity)
+  return savedInComposers(matches) || keepsDraftAttachments(matches)
+}
+
 export class EngineMousseConnection implements MousseConnection {
   private readonly plugin: MousseNetPluginInterface
   private readonly openLink: (connection: EngineConnection) => Promise<SessionLink>
@@ -120,8 +132,11 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly computerListeners = new Set<() => void>()
   private readonly peerListeners = new Set<() => void>()
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
-  private readonly accessListeners = new Set<(nodeId: string, state: 'ended' | 'available') => void>()
+  private readonly accessListeners = new Set<AccessListener>()
+  private readonly sharedListeners = new Set<(nodeId: string, threadIds: ReadonlySet<string>) => void>()
   private readonly accessEnded = new Set<string>()
+  /** What each computer's owner gave this phone, as last heard. */
+  private readonly access = new Map<string, Access>()
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
@@ -166,6 +181,10 @@ export class EngineMousseConnection implements MousseConnection {
    * belongs to the old account and saves nothing.
    */
   private accountEpoch = 0
+  /** Times what was kept of forgotten computers went with the account (`forgetForgottenIsMe`). */
+  private forgottenResets = 0
+  /** Times a forget kept whose the phone was: a start's pruning leaves what was kept since it looked (`keepWhoseItWas`). */
+  private forgottenKept = 0
   /** Account calls still running, per identity (`inOrder`). */
   private readonly accountQueue = new Map<string, Promise<void>>()
 
@@ -192,7 +211,10 @@ export class EngineMousseConnection implements MousseConnection {
     // Paint from the boot cache until the engine answers.
     for (const c of readBootCache(this.storage).computers) {
       this.computers.set(c.nodeId, { identity: c.nodeId, name: c.name, kind: 'offline' })
+      if (c.access) this.access.set(c.nodeId, c.access)
     }
+    // In the background: it only tidies, and never holds up connecting.
+    void this.pruneForgottenIsMe()
   }
 
   /** Starts the engine and follows its computer list. Safe to call more than once. */
@@ -227,7 +249,10 @@ export class EngineMousseConnection implements MousseConnection {
       // Signed out: the engine stops reaching the account's computers, and they are forgotten here too.
       await Promise.resolve()
         .then(() => this.plugin.addListener('plusChanged', (event) => {
-          if (event.kind === 'link' && event.state === 'unlinked') this.forgetAccountComputers()
+          if (event.kind === 'link' && event.state === 'unlinked') {
+            this.forgetForgottenIsMe()
+            this.forgetAccountComputers()
+          }
           // Another Plus URL is another account: its computers are not these.
           else if (event.kind === 'status') void this.checkAccountUrl()
         }))
@@ -348,7 +373,7 @@ export class EngineMousseConnection implements MousseConnection {
     const proved = this.proved.take(generation)
     if (proved) {
       const { client, hello } = proved
-      return new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, hello)
     }
     return this.openLink(pipe.connectionAt(identity, generation))
   }
@@ -358,7 +383,7 @@ export class EngineMousseConnection implements MousseConnection {
     try {
       const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
       const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(connection.peer))
-      return new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, hello)
     } catch (error) {
       client.close()
       throw error
@@ -403,7 +428,7 @@ export class EngineMousseConnection implements MousseConnection {
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
       for (const id of this.computers.keys()) if (cache.threads[id]) threads[id] = cache.threads[id]
-      return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected' })), threads }
+      return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected', access: this.access.get(c.identity) })), threads }
     }, this.storage)
     for (const listener of this.computerListeners) listener()
     this.announceAccounts()
@@ -508,6 +533,9 @@ export class EngineMousseConnection implements MousseConnection {
       if (url !== undefined && url !== saved) {
         // The first computer of another Plus URL: the old URL's ones are not this account's.
         if (saved !== undefined) this.saveAccounts([])
+        // Nor is what was kept of computers forgotten under it. No URL is Plus not answering (`PlusStatus::off`), not
+        // another account.
+        if (saved && url) this.forgetForgottenIsMe()
         saveAccountUrl(url, this.accountStorage)
       }
       if (this.legacyStopped.delete(identity)) saveStoppedAccountComputers(this.legacyStopped, this.accountStorage)
@@ -684,6 +712,10 @@ export class EngineMousseConnection implements MousseConnection {
         throw changed()
       }
       entry.leaf = leaf
+      if (!this.sameAccess(nodeId, leaf.access)) {
+        leaf.close()
+        throw changed()
+      }
       const session = new RealComputerSession({
         nodeId,
         leaf,
@@ -698,6 +730,11 @@ export class EngineMousseConnection implements MousseConnection {
         },
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
         botChatCache: this.botChats?.scope(ENGINE_CACHE_ACCOUNT, nodeId),
+        onShared: (threadIds) => { for (const listener of this.sharedListeners) listener(nodeId, threadIds) },
+      })
+      leaf.onAccessChange?.((access) => {
+        // The same level may still cover other projects than before: what was refused is asked for again.
+        if (this.sessions.get(nodeId)?.opening === opening && this.sameAccess(nodeId, access)) this.views.get(nodeId)?.accessChanged()
       })
       return session
     })
@@ -777,12 +814,18 @@ export class EngineMousseConnection implements MousseConnection {
     return this.plugin.cancelPairing({ attemptId })
   }
 
-  onComputerAccessChange(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void {
+  onComputerAccessChange(listener: AccessListener): () => void {
     this.accessListeners.add(listener)
     return () => this.accessListeners.delete(listener)
   }
 
-  private endAccess(identity: string): void {
+  onSharedThreads(listener: (nodeId: string, threadIds: ReadonlySet<string>) => void): () => void {
+    this.sharedListeners.add(listener)
+    return () => this.sharedListeners.delete(listener)
+  }
+
+  /** `handedOver`: the owner gave the phone to somebody else, or took it back (`sameAccess`). */
+  private endAccess(identity: string, handedOver = false): void {
     if (this.accessEnded.has(identity)) return
     this.accessEnded.add(identity)
     this.dropSession(identity)
@@ -790,7 +833,41 @@ export class EngineMousseConnection implements MousseConnection {
     this.views.delete(identity)
     void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     void this.botChats?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
-    for (const listener of this.accessListeners) listener(identity, 'ended')
+    for (const listener of this.accessListeners) listener(identity, 'ended', handedOver ? { handedOver: true } : undefined)
+  }
+
+  accessTo(nodeId: string): Access | undefined {
+    const access = this.access.get(nodeId)
+    return access && { ...access, generation: this.accessGenerations.get(nodeId) ?? 0 }
+  }
+
+  /** How many times whose the phone is, or its level, changed on each computer as this phone saw it. */
+  private readonly accessGenerations = new Map<string, number>()
+
+  /**
+   * Takes what a computer says this phone may do there. Another level than what is kept here was read under is a new
+   * grant: everything kept goes, and a session opens anew. So is a phone the owner gave to somebody else, or took back
+   * (`isMe` changed, both said): nothing of one person waits to go out as the other's. Returns whether the access was the same.
+   */
+  private sameAccess(identity: string, access: Access | undefined): boolean {
+    if (!access) return true
+    const was = this.access.get(identity)
+    // Whose the phone was last known to be, also on a computer forgotten here before a restart (`keepWhoseItWas`).
+    const isMe = was && !was.isMeUnknown ? was.isMe : readForgottenIsMe(this.storage).get(identity)
+    const said = !access.isMeUnknown
+    // Not said keeps whose the phone was last known to be, so a change on either side of it is still seen.
+    if (!said && isMe !== undefined) access = { level: access.level, isMe }
+    const before = was?.level ?? 'full'
+    const handedOver = isMe !== undefined && !access.isMeUnknown && isMe !== access.isMe
+    if ((was && was.level !== access.level) || handedOver) this.accessGenerations.set(identity, (this.accessGenerations.get(identity) ?? 0) + 1)
+    this.access.set(identity, access)
+    updateBootCache((cache) => ({ ...cache, computers: cache.computers.map((c) => (c.nodeId === identity ? { ...c, access } : c)) }), this.storage)
+    // Compared once it is said: what was kept of a forgotten computer is used up.
+    if (said) keepForgottenIsMe(identity, undefined, this.storage)
+    if (before === access.level && !handedOver) return true
+    this.endAccess(identity, handedOver)
+    this.accessAvailable(identity)
+    return false
   }
 
   private accessAvailable(identity: string): void {
@@ -899,6 +976,7 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   async forgetComputer(identity: string): Promise<void> {
+    const resets = this.forgottenResets
     // Decided in order with the account calls for it: a join still on its way lands first, and once saved the
     // computer is an account computer, disconnected as one.
     await this.inOrder(identity, async () => {
@@ -918,9 +996,46 @@ export class EngineMousseConnection implements MousseConnection {
       }, this.storage)
       for (const listener of this.computerListeners) listener()
     }
+    await this.keepWhoseItWas(identity, resets)
     if (this.control && this.snapshot) this.applyPeerStates(this.control, this.snapshot)
     // Its chats leave Android's share sheet; with the last computer of either kind, every shortcut goes.
     await forgetShareComputer(identity, this.noComputerLeft())
+  }
+
+  /**
+   * A computer forgotten here loses its row in the boot cache, and with it whose the phone was there. While something of
+   * its message boxes stays saved, that alone is kept, so pairing it again after a restart still sees a phone handed to
+   * somebody else meanwhile (`sameAccess`), and the last person's words go. Kept only while there is something to
+   * protect: nothing once nothing is known to be saved, and nothing after the account went (`forgetForgottenIsMe`) or a
+   * hello meanwhile. What can't be read is taken as saved.
+   */
+  private async keepWhoseItWas(identity: string, resets: number): Promise<void> {
+    const access = this.access.get(identity)
+    // Read again after the wait: a send the forget cut off may have put its words back meanwhile.
+    const saved = (await keepsComposers(identity)) !== false || savedInComposers(composersOfComputer(identity))
+    if (resets !== this.forgottenResets || this.access.get(identity) !== access) return
+    const isMe = access && !access.isMeUnknown ? access.isMe : readForgottenIsMe(this.storage).get(identity)
+    if (saved && isMe !== undefined) this.forgottenKept++
+    keepForgottenIsMe(identity, saved ? isMe : undefined, this.storage)
+  }
+
+  /**
+   * What is kept of a forgotten computer whose message boxes are known to keep nothing any more goes, at each start. One
+   * kept a while longer only makes its next hello compare with it.
+   */
+  private async pruneForgottenIsMe(): Promise<void> {
+    for (const identity of readForgottenIsMe(this.storage).keys()) {
+      const kept = this.forgottenKept
+      if ((await keepsComposers(identity)) !== false) continue
+      // A forget meanwhile may have kept it again, for what it found saved since.
+      if (kept === this.forgottenKept) keepForgottenIsMe(identity, undefined, this.storage)
+    }
+  }
+
+  /** The account went, or another took its place: what was kept of forgotten computers goes, also from a forget on its way. */
+  private forgetForgottenIsMe(): void {
+    this.forgottenResets++
+    clearForgottenIsMe(this.storage)
   }
 
   /** Whether this phone is paired with `identity`, and not only reaches it through the account. */

@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import { GroupsTree, matchingGroups, NoGroupsHere } from '../groups/GroupsTree'
+import { groupsPreview } from '../groups/preview'
 import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
@@ -148,6 +149,8 @@ export interface RowComputer {
   name: string
   /** The computer cannot be reached; the row comes from the saved lists. */
   offline?: boolean
+  /** This phone only reads there: its rows open, and offer nothing that changes them. */
+  reads?: true
 }
 
 /**
@@ -787,8 +790,9 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
   const listsGroups = useRef(false)
   if (!directory || directory.status === 'ready' || directory.groups.length)
     listsGroups.current = !!directory?.groups.length || lists.chats.some((chat) => chat.kind === 'group')
-  // Recent: direct chats, the latest first.
-  const recent = model.direct
+  // Recent: direct chats, the latest first. While the Groups tab is hidden, also the group chats an older computer lists
+  // and this phone can open: they are that computer's, not Groups, and have no other place.
+  const recent = (groupsPreview() ? model.direct : [...model.direct, ...model.groups.filter((chat) => chat.threadId && !chat.network)])
     .map((chat) => ({ at: chat.updatedAt, key: chat.id, row: () => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} /> }))
     .sort((a, b) => b.at - a.at)
   const [recentShown, setRecentShown] = useState(RECENT_PAGE)
@@ -806,6 +810,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
         ? [{ key: 'show', label: 'Bot threads', clear: () => setScope((current) => without(current, 'show')) }]
         : []),
   ]
+  const changes = (id: string): boolean => !whereRuns?.(id)?.reads
   const card = (thread: ListThread, showHidden = false) => (
     <ThreadCard
       key={thread.id}
@@ -818,10 +823,12 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
       computer={whereRuns?.(thread.id)}
       showHidden={showHidden}
       {...(selection ? { selected: selection.has(thread.id) } : {})}
-      onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
-      {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})}
-      {...(onStartSelect ? { onHoldSelect: () => onStartSelect(thread) } : {})}
-      {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
+      onOpen={() => (!selection ? onOpenThread(thread) : changes(thread.id) && onToggleSelect?.(thread))}
+      {...(changes(thread.id) ? {
+        ...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {}),
+        ...(onStartSelect ? { onHoldSelect: () => onStartSelect(thread) } : {}),
+        ...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {}),
+      } : {})}
     />
   )
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
@@ -919,8 +926,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
                   expanded={searching || expanded.has(project.id)}
                   onToggle={() => toggle(project.id)}
                   onOpen={onOpenThread}
-                  {...(onThreadOptions ? { onOptions: onThreadOptions } : {})}
-                  onNewThread={onNewThread}
+                  {...(changes(project.id) ? { ...(onThreadOptions ? { onOptions: onThreadOptions } : {}), onNewThread } : {})}
                 />
               )
             })}
@@ -928,7 +934,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
               <Collapsible title="Recent chats" count={model.standalone.length} open={searching || standaloneOpen} onToggle={() => setStandaloneOpen((value) => !value)}>
                 <div className="m-sb-children m-sb-children--flat">
                   {model.standalone.map((thread) => (
-                    <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} onOpen={() => onOpenThread(thread)} {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})} />
+                    <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} onOpen={() => onOpenThread(thread)} {...(onThreadOptions && changes(thread.id) ? { onOptions: () => onThreadOptions(thread) } : {})} />
                   ))}
                 </div>
               </Collapsible>
@@ -1015,11 +1021,9 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
                     ) : (
                       <div className="bot-empty-page">
                         <Mascot size={88} />
-                        {/* A computer lists only the bots this phone reaches: its bot access on and each bot's Devices including it. */}
-                        <p className="bot-empty-page__title">No bots shared with this phone</p>
+                        <p className="bot-empty-page__title">No bots yet</p>
                         <p className="bot-empty-page__body">
-                          A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.
-                          {canMakeBots ? ' Or make a new bot from here.' : ''}
+                          {canMakeBots ? 'The bots on your computers show here.' : 'Bots show here from the computers where you have Full.'}
                         </p>
                         {canMakeBots && onNewBot && (
                           <Button variant="primary" onClick={onNewBot}>New bot</Button>

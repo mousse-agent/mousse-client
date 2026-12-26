@@ -71,3 +71,12 @@ describe('a sentence across bold and plain text', () => {
     expect(visibleBlock(row)?.toString()).toBe('Where it shows up.')
   })
 })
+
+describe('Select text in a Group message', () => {
+  it('starts in the message\'s words, never on the sender\'s name, a screen reader\'s prefix or a bot chip', () => {
+    const row = layout('<strong data-not-words>Jo Park</strong><span data-not-words>Jo Park: </span><div>Have a look.</div><span data-not-words><span>Notes</span></span>', 0, {
+      'Jo Park': 380, 'Jo Park: ': 380, 'Have a look.': 420, 'Notes': 400,
+    })
+    expect(visibleBlock(row)?.toString()).toBe('Have a look.')
+  })
+})

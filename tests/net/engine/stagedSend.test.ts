@@ -9,6 +9,7 @@ import { RoutedSessionLink, sendIdOf, stagedValueOf } from '../../../src/net/eng
 import { FakeConnection, type ServerStream } from './harness'
 import { fileRefusalOf, isUncertainSend, threadFilesSupportOf, type SendReceipt } from '../../../src/connection/threadFiles'
 import type { EngineMessage } from '../../../src/net/engine/frame'
+import { FULL } from '../../access'
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 
@@ -73,7 +74,7 @@ function owner(options: { routed?: Record<string, number>; held?: number[]; fail
 
 function open(handler: (stream: ServerStream, message: EngineMessage) => void) {
   const connection = new FakeConnection(handler)
-  const link = new RoutedSessionLink(new EngineClient(connection))
+  const link = new RoutedSessionLink(new EngineClient(connection), FULL)
   return { connection, link, session: new RealComputerSession({ nodeId: 'node-1', leaf: link }) }
 }
 

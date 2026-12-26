@@ -8,7 +8,6 @@
 // thread in the project with a first message, or a command typed into a new terminal of the thread.
 import { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
-import { panelRefusal, type PanelOffer } from './threadPanels'
 import { routedRead } from './workspaceFiles'
 
 type Link = Pick<SessionLink, 'rpc'>
@@ -35,11 +34,8 @@ export interface ThreadQuickActions {
 }
 
 export interface QuickActionsApi {
-  /**
-   * Whether this computer lets this phone read a thread's actions: `true`, the short reason it refuses, or undefined
-   * when it has no such read. One read tells whether this phone may make it.
-   */
-  offer(thread: { threadId: string; projectId?: string }): Promise<PanelOffer>
+  /** Whether this computer has a read of a thread's actions. */
+  offer(): Promise<boolean>
   /** The thread's actions, in the order its side card on the computer lists them. */
   list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions>
 }
@@ -90,7 +86,6 @@ type PhoneRead = (method: string, params: Record<string, unknown>) => Promise<un
 
 export class SessionQuickActions implements QuickActionsApi {
   private info?: Promise<Answers>
-  private readonly offers = new Map<string, Promise<PanelOffer>>()
   private readonly phoneRead: PhoneRead
 
   constructor(private readonly link: Link, phoneRead?: PhoneRead) {
@@ -112,34 +107,9 @@ export class SessionQuickActions implements QuickActionsApi {
     return this.info
   }
 
-  offer(thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
-    const key = JSON.stringify([thread.threadId, thread.projectId ?? null])
-    let offered = this.offers.get(key)
-    if (!offered) {
-      offered = this.ask(thread)
-      // A failure that is not a refusal (the computer didn't answer) is asked again next time.
-      offered.catch(() => this.offers.delete(key))
-      this.offers.set(key, offered)
-    }
-    return offered
-  }
-
-  private async ask(thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
+  async offer(): Promise<boolean> {
     const { routed, phone } = await this.answers()
-    const whole = phone.has(THREAD_ACTIONS_ROW) || THREAD_ACTIONS_ROW in routed
-    if (!whole && !(PROJECT_ACTIONS_ROW in routed)) return undefined
-    // An older computer has no actions for a thread with no project: its panel says so.
-    if (!whole && !thread.projectId) return true
-    // `net.info` lists the methods whether or not this phone may call them: one read tells, and a refusal says why.
-    try {
-      await this.list(thread)
-      return true
-    } catch (error) {
-      const refused = panelRefusal(error)
-      if (refused) return refused
-      if (error instanceof NetError && error.code === 'forbidden') return 'This computer does not share its actions with this phone'
-      throw error
-    }
+    return phone.has(THREAD_ACTIONS_ROW) || THREAD_ACTIONS_ROW in routed || PROJECT_ACTIONS_ROW in routed
   }
 
   async list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions> {

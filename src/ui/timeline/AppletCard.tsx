@@ -107,6 +107,10 @@ function markStarting(key: string): (safe: boolean) => void {
 
 /** Sources read from a computer when the applet first starts; a revision never changes. */
 const loadedSources = new Map<string, NonNullable<ChatApplet['source']>>()
+/** Lets go of the sources `which` names: the threads they were read from aren't shared any more. */
+export function dropAppletSources(which: (key: string) => boolean): void {
+  for (const key of [...loadedSources.keys()]) if (which(key)) loadedSources.delete(key)
+}
 const UNREADABLE = 'This applet could not be read on the phone. Open the thread on the computer to use it.'
 
 const keyOf = (applet: ChatApplet) => `${applet.appletId}/${applet.revisionId}`

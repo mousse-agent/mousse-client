@@ -237,7 +237,7 @@ h1, h2, h3, p { margin: 0; }
 .m-setting-row:disabled { opacity: 0.38; }
 .m-setting-row__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--text-secondary); }
 .m-setting-row__label { flex: none; display: flex; flex-direction: column; font-size: 15px; font-weight: 500; line-height: 21px; }
-.m-setting-row__detail { font-size: 12px; font-weight: 400; line-height: 16px; color: var(--text-secondary); }
+.m-setting-row__detail { max-width: 104px; font-size: 12px; font-weight: 400; line-height: 16px; color: var(--text-secondary); }
 .m-setting-row__value { flex: 1; min-width: 0; text-align: right; font-size: 15px; line-height: 21px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-setting-row__chevron { flex: none; color: var(--text-secondary); }
 .m-settings__warning { display: inline-flex; color: var(--warning); }
@@ -608,6 +608,10 @@ h1, h2, h3, p { margin: 0; }
 /* An error that can be put away (DismissibleNotice): its text, then a 48 close button at its end. */
 .m-notice--dismissible { align-items: center; padding-right: 0; cursor: pointer; }
 .m-notice__text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* What can be done about it, at the end of the notice: 48 tall without making the notice taller. */
+.m-notice__action { flex: none; align-self: center; min-height: 48px; margin: -14px -12px -14px 0; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; -webkit-tap-highlight-color: transparent; }
+.m-notice__action:active { background: color-mix(in srgb, currentColor 12%, transparent); }
+.m-notice__action:disabled { opacity: 0.5; }
 .m-notice__close { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin: -10px 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; -webkit-tap-highlight-color: transparent; }
 .m-notice__close:active { background: color-mix(in srgb, currentColor 12%, transparent); }
 
@@ -975,27 +979,9 @@ html[data-theme='light'] .m-composer--inline { --composer-raised-shadow: var(--u
 .m-composer--inline .m-composer__icon { flex: none; width: 44px; height: 48px; border-radius: 24px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
 .m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
-/* The microphone stays while the text is empty, keyboard up or down, so a reply can be dictated. Once the text has
-   words (data-away, Composer.tsx) it slides out and gives the text its room; it comes back when the text is emptied or
-   sent. Send stays beside the field. No padding, so it narrows all the way to nothing; the away rule outranks a
-   disabled icon's dimming (the away button is disabled too), so it fades out fully. */
-.m-composer__dictate {
-  padding: 0;
-  overflow: hidden;
-  transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;
-}
-.m-composer .m-composer__icon.m-composer__dictate[data-away] {
-  width: 0;
-  opacity: 0;
-  transform: translateX(16px);
-  visibility: hidden;
-  pointer-events: none;
-  transition: width 200ms ease, opacity 120ms ease, transform 200ms ease, visibility 0s linear 200ms;
-}
-@media (prefers-reduced-motion: reduce) {
-  .m-composer__dictate,
-  .m-composer .m-composer__icon.m-composer__dictate[data-away] { transition: none; }
-}
+/* The microphone stays whatever the text holds, keyboard up or down, as on the desktop: dictated words go at the
+   caret. Send stays beside the field. */
+.m-composer__dictate { padding: 0; }
 /* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
    accent gradient; Stop is the accent square on the raised circle. */
 .m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; transition: transform 120ms ease, box-shadow 160ms ease; }
@@ -1208,6 +1194,9 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 
 .m-command__head { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .m-command__head > svg { flex: none; color: var(--text-secondary); }
+/* A bot's presence in the `@` list (a Group channel's), after its name as on the desktop. */
+.m-command__presence { flex: none; width: 6px; height: 6px; margin-left: auto; border-radius: 50%; background: var(--ui-faint); }
+.m-command__presence.is-online { background: var(--success); }
 .m-command__path { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .m-command-suggestions__label { margin: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--ui-faint); }
 .m-command-suggestions__note { margin: 6px 10px; font-size: 12.5px; color: var(--text-secondary); }
@@ -1877,6 +1866,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
   .m-page-layer[data-enter], .m-page-layer[data-state='leaving'] { animation: none; }
 }
 
+.m-read-only { margin: 0; padding: 10px 16px; text-align: center; font-size: 13px; color: var(--text-secondary); }
 /* ---------- A thread's page (ThreadPanels.tsx): one panel at a time over the thread, as the desktop's panels ---------- */
 .thread-screen { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; overflow: hidden; }
 .thread-screen__chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
@@ -1898,13 +1888,9 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
   font-size: 15px;
   text-align: left;
 }
-.m-panels__row:active:not(:disabled) { background: var(--ui-pressed); }
-.m-panels__row:disabled { color: var(--text-secondary); }
-.m-panels__row:disabled .m-panels__icon { opacity: .5; }
+.m-panels__row:active { background: var(--ui-pressed); }
 .m-panels__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--text-secondary); }
-.m-panels__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.m-panels__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-panels__text small { font-size: 12.5px; color: var(--text-secondary); }
+.m-panels__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-panels__chevron { flex: none; color: var(--ui-faint); }
 .m-panels__empty { margin: 0; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
 /* Under the list, past a hairline: the app's Queue or Steer choice, its name as a row's and the control under it. */
@@ -2225,7 +2211,6 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-bg-row__meta { flex: 0 1 auto; min-width: 0; max-width: min(9em, 30vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .m-bg-row__actions { flex: none; display: flex; }
 .m-bg-row__stop { color: var(--danger); }
-.m-bg-note { margin: 0; font-size: 13px; color: var(--text-secondary); }
 @media (prefers-reduced-motion: reduce) {
   .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
 }

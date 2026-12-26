@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
 
@@ -59,13 +60,65 @@ public class MousseSharePlugin extends Plugin {
     private JSObject pending;
     private String pendingId;
     private Intent pendingIntent;
+    private long pendingGeneration;
+    private long pendingPage;
+    /** Whether a page started on this screen: until then a share is taken for the page about to load. */
+    private boolean pageLive;
     /** The last intent taken: the launch intent can come both to `load()` and through `onNewIntent`. */
     private Intent lastTaken;
+    /**
+     * Handovers the page told of in this process (`handedOver`), counted, not timed: a share stamped with fewer was taken
+     * before one, so it was the last person's. Kept for the process, so a screen made again still knows them.
+     */
+    private static final AtomicLong generation = new AtomicLong();
+    /**
+     * Pages started in this process (`pageStarted`): a share taken for an earlier page goes, as that page may have known
+     * of a handover the next one doesn't (its report lost, its flag not kept). A page loaded again loses its share.
+     */
+    private static final AtomicLong pageEpoch = new AtomicLong();
+    /**
+     * Where a share's intent keeps its stamp: given once, as it is first taken, so a screen made again reads the same.
+     * Named anew for each process, so no sending app can set it.
+     */
+    private static final String GENERATION = "com.ryspa.mousse.client.share.generation." + UUID.randomUUID();
+    /** The screen being made is one Android restored from saved state (`screenCreated`). */
+    private static boolean restoring;
+
+    /** Called by the screen as it is made, before its plugins load; `restored`: Android gave it saved state. */
+    static void screenCreated(boolean restored) {
+        restoring = restored;
+    }
 
     @Override
     public void load() {
         Intent intent = getActivity().getIntent();
-        if (intent != null && isShare(intent)) take(intent, false);
+        if (intent == null || !isShare(intent)) return;
+        if (takenInEarlierLife(intent)) {
+            // Capacitor hands the screen's intent to `handleOnNewIntent` as well, once the screen is made
+            // (BridgeActivity.load): known as taken, so that is no new share either.
+            synchronized (lock) {
+                lastTaken = intent;
+            }
+            return;
+        }
+        take(intent, false);
+    }
+
+    /**
+     * Whether the screen's own share was taken by an earlier screen, so it may be from before a handover this one can't
+     * know of: reopened from recents, or restored by Android from saved state with an intent that has no stamp of this
+     * process (the app was killed meanwhile, or the screen alone was). It is never taken again; the person shares
+     * again. A screen made again with its own intent (its renderer gone) reads it under its stamps, so it goes too: it
+     * was taken for the page before (`pageStarted`). A share sent to the open screen is always new.
+     */
+    private static boolean takenInEarlierLife(Intent intent) {
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return true;
+        if (!restoring) return false;
+        try {
+            return !intent.hasExtra(GENERATION);
+        } catch (RuntimeException unreadable) {
+            return true;
+        }
     }
 
     @Override
@@ -81,26 +134,57 @@ public class MousseSharePlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    /** Reads a share on the reader thread; it is published (and announced) only once read, and only if no newer one was. */
+    /**
+     * Reads a share on the reader thread; it is published (and announced) only once read, only if no newer one was, and
+     * only if no handover came since it was taken. It carries its stamp (`generation`), so the page can check it too.
+     */
     private void take(Intent intent, boolean announce) {
         final long number;
+        final long stamp;
+        final long page;
         synchronized (lock) {
             // The same intent object is one share, however it reached the plugin; a later share is its own.
             if (intent == lastTaken) return;
             lastTaken = intent;
             number = ++started;
+            long stamped;
+            long forPage = pageLive ? pageEpoch.get() : pageEpoch.get() + 1;
+            try {
+                if (!intent.hasExtra(GENERATION)) {
+                    intent.putExtra(GENERATION, generation.get());
+                    intent.putExtra(GENERATION + ".page", forPage);
+                }
+                stamped = intent.getLongExtra(GENERATION, generation.get());
+                forPage = intent.getLongExtra(GENERATION + ".page", forPage);
+            } catch (RuntimeException unreadable) {
+                // Extras another app made unreadable: stamped now, and not kept on the intent.
+                stamped = generation.get();
+            }
+            stamp = stamped;
+            page = forPage;
         }
         try {
             reader.execute(() -> {
-                JSObject share = read(intent);
+                JSObject share;
+                try {
+                    share = read(intent);
+                } catch (RuntimeException unreadable) {
+                    // Extras another app made unreadable: no share, and Mousse goes on.
+                    return;
+                }
                 if (share == null) return;
+                share.put("generation", stamp);
                 String id = share.getString("id");
                 synchronized (lock) {
                     if (number < published) return;
+                    // A handover came while it was read, or before a screen made again read it: the last person's.
+                    if (stamp < generation.get() || page < pageEpoch.get()) return;
                     published = number;
                     pending = share;
                     pendingId = id;
                     pendingIntent = intent;
+                    pendingGeneration = stamp;
+                    pendingPage = page;
                 }
                 if (announce) {
                     // The screen's intent becomes this share, so it is still there if the screen is made again.
@@ -150,6 +234,54 @@ public class MousseSharePlugin extends Plugin {
             }
         });
         call.resolve();
+    }
+
+    /** A page starts loading (MainActivity, onPageStarted): a share taken for an earlier page goes. */
+    void pageStarted() {
+        synchronized (lock) {
+            pageLive = true;
+            long now = pageEpoch.incrementAndGet();
+            if (pending != null && pendingPage < now) {
+                pending = null;
+                pendingId = null;
+                pendingIntent = null;
+            }
+        }
+    }
+
+    /**
+     * A share is told, also one Capacitor kept for a listener still to come, only while it is still the one kept here:
+     * checked and told under the lock a page starting takes (`pageStarted`), so a share checked for one page never
+     * reaches the next page's listener. Telling never waits on the main thread: Capacitor only posts it to the page.
+     */
+    @Override
+    protected void notifyListeners(String eventName, JSObject data, boolean retainUntilConsumed) {
+        if (!"shareReceived".equals(eventName)) {
+            super.notifyListeners(eventName, data, retainUntilConsumed);
+            return;
+        }
+        synchronized (lock) {
+            if (data == pending) super.notifyListeners(eventName, data, retainUntilConsumed);
+        }
+    }
+
+    /**
+     * A computer's phone changed hands: every share taken before goes, published or still being read, and later ones
+     * are stamped anew. Answers { generation }, the handovers told so far; a share stamped with fewer was the last person's.
+     */
+    @PluginMethod
+    public void handedOver(PluginCall call) {
+        final long before = generation.getAndIncrement();
+        synchronized (lock) {
+            if (pending != null && pendingGeneration <= before) {
+                pending = null;
+                pendingId = null;
+                pendingIntent = null;
+            }
+        }
+        JSObject result = new JSObject();
+        result.put("generation", before + 1);
+        call.resolve(result);
     }
 
     /**

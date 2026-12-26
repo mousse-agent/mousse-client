@@ -7,6 +7,7 @@ import { SessionBotBrowsers } from '../../src/connection/botBrowser'
 import { BrowserControl } from '../../src/connection/browserControl'
 import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
+import { FULL } from '../access'
 
 afterEach(() => vi.useRealTimers())
 
@@ -18,7 +19,7 @@ function computer(versions: Record<string, unknown> = { 'bots.browser.get': 1, '
   const connection = new FakeConnection((stream, message) => {
     if (message.header.t === 'watch') stream.send({ t: 'view', browser: BROWSER, acks: true })
   })
-  const link = new RoutedSessionLink(new EngineClient(connection))
+  const link = new RoutedSessionLink(new EngineClient(connection), FULL)
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
   const answers: Record<string, unknown> = {
     'bots.browser.get': { browser: BROWSER },
@@ -136,7 +137,7 @@ describe('a bot’s browser on the phone', () => {
   it('leaves the screen to read the state when the computer has no bot view streams', async () => {
     vi.useFakeTimers()
     const connection = new FakeConnection((stream) => stream.reset('not_supported'))
-    const link = new RoutedSessionLink(new EngineClient(connection))
+    const link = new RoutedSessionLink(new EngineClient(connection), FULL)
     const browsers = new SessionBotBrowsers(async () => ({ browser: BROWSER }), async () => ({ 'bots.browser.get': 1 }), (botId, watchId, handlers) => link.openBotView(botId, watchId, handlers))
     const seen: LiveBrowser[] = []
     const watch = browsers.watchBrowser('bot-chat', { width: 1080, fps: 15 }, (live) => seen.push(live))

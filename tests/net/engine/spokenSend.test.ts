@@ -7,6 +7,7 @@ import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
+import { FULL } from '../../access'
 
 /** Routed rows of a computer with #2958 (mousse/src/shared/bridge/routed.ts). */
 const CURRENT = { 'orchestrator.send': 13, 'queue.enqueue': 6, 'orchestrator.steer': 4 }
@@ -40,7 +41,7 @@ function owner(routed: Record<string, number>, options: { holdSend?: boolean } =
 
 function open(routed: Record<string, number>, options: { holdSend?: boolean } = {}) {
   const computer = owner(routed, options)
-  const link = new RoutedSessionLink(new EngineClient(new FakeConnection(computer.handler)))
+  const link = new RoutedSessionLink(new EngineClient(new FakeConnection(computer.handler)), FULL)
   return { calls: computer.calls, session: new RealComputerSession({ nodeId: 'node-1', leaf: link }) }
 }
 

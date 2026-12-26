@@ -5,7 +5,6 @@ import { useCallback, useSyncExternalStore } from 'react'
 import {
   BOT_CHANGE_UNCONFIRMED,
   BotStaleError,
-  isBotsFullNeeded,
   isBotsUnsupported,
   isUncertainOutcome,
   type BotKeptLaunch,
@@ -19,8 +18,6 @@ import { BOT_SANDBOX_CHANGED } from './botSandbox'
 export interface BotSandboxState {
   /** What the bot's computer last said; absent until it answers. */
   view?: BotSandboxView
-  /** This phone is at Use there: the sandbox can't be read or changed from it. */
-  needsFull?: true
   /** The computer offers no sandbox to phones (an older Mousse there). */
   unsupported?: true
   /** A change or a check on its way: the controls wait for it. */
@@ -92,11 +89,10 @@ export function loadSandbox(bots: ComputerBots, botId: string, recheck = false):
   const before = books.changes
   const read = bots.sandbox(botId, recheck).then(
     (view) => {
-      if (!books.saving && books.changes === before) put(bots, botId, { view, needsFull: undefined, unsupported: undefined })
+      if (!books.saving && books.changes === before) put(bots, botId, { view, unsupported: undefined })
     },
     (error) => {
-      if (isBotsFullNeeded(error)) put(bots, botId, { needsFull: true })
-      else if (isBotsUnsupported(error)) put(bots, botId, { unsupported: true })
+      if (isBotsUnsupported(error)) put(bots, botId, { unsupported: true })
     },
   ).finally(() => { if (books.reading?.read === read) books.reading = undefined })
   books.reading = { read, changes: before }

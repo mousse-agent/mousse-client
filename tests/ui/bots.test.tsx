@@ -184,7 +184,6 @@ describe('bots', () => {
       // Only a computer that still answers this ask itself says so; Allow on a full-access grant and a phone at Use keep their words.
       expect((plainBotError('bots.asks.answer', refusal('forbidden', 'answer_on_computer')) as Error).message).toBe('Answer this on the computer.')
       expect((plainBotError('bots.asks.answer', refusal('forbidden', 'full_access_needed')) as Error).message).toBe('Allow this on the computer.')
-      expect((plainBotError('bots.asks.answer', refusal('forbidden', 'bots_full_needed')) as Error).message).toBe('Give this phone Full control on the computer to change this.')
       expect(isBotsUnsupported(plainBotError('bots.asks.answer', refusal('forbidden')))).toBe(true)
       expect((plainBotError('bots.reminders.cancel', refusal('stream_unknown')) as Error).message).toBe('This reminder is gone.')
       expect((plainBotError('bots.get', refusal('stream_unknown')) as Error).message).toBe('This bot is gone.')
@@ -379,8 +378,8 @@ describe('bots', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }))
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb')
       fireEvent.change(input, { target: { value: 'Summarize this' } })
-      // Words: the microphone steps aside, as in a thread.
-      expect(within(field as HTMLElement).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+      // Words: the microphone stays, as in a thread.
+      expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       const session = await waitFor(() => {
         const value = (connection as unknown as { lastSession?: { bots: { sent: Array<{ text: string; files?: string[] }> } } }).lastSession

@@ -48,6 +48,30 @@ then only what changed. The desktop's `docs/plans/live-views.md` says how it wor
   so), never a first load or a catch-up. Today only voice chat follows one, and it reads aloud only the reply to what
   was just said.
 
+## What the computer lets this person do
+
+The computer's owner gives each person a level: Off, Read-only or Full (`net/accessByPerson.ts`). The computer says it in
+its answer to `mousse.hello` (`access: { level, isMe }`), and on the `access.watch` stream after each change, a project
+ticked or unticked included (`{ t: 'access.changed', level, isMe }`). A computer that doesn't say it may be read, and
+nothing that writes is sent to it.
+
+- `RoutedSessionLink.require` is the one check that every call, send and view passes. Below Full it lets through only
+  `READS`. The computer checks again.
+- A level lasts as long as a session. Another level ends the computer's access here (`EngineMousseConnection.sameAccess`):
+  its lists, threads, bot chats, waiting messages and files go, from the phone's storage too, and a new session opens.
+  A session below Full has no part that writes (`bots`, `terminals`, `panels`, …).
+- A computer forgotten here keeps only whose the phone was (`isMe`), and only while its message boxes keep something
+  (`keepWhoseItWas`), so a pairing after a restart still sees a phone handed to somebody else. No count bounds it. It
+  goes with the next hello that says whose the phone is, with a sign-out, when the first account computer of another
+  Plus URL connects, and at a start once nothing of that computer is known to be saved (`pruneForgottenIsMe`). That
+  runs in the background and never holds up connecting; one whose attachments can't be read stays, also while the
+  attachment store is missing. So it outlives the last draft until the next start that can read them, and one kept
+  longer only makes the next hello compare with it. In a webview that never has the store, only a hello that says
+  whose the phone is, a sign-out, or a change between two known account URLs takes it.
+- A reader's views have fewer fields: `ReaderLists` and `ReaderThreadState`. A message comes once it is finished, never
+  while it is written; until then the thread only says `working`. Attachments, applets too, are read with
+  `thread.handedFile` by the attachment's id.
+
 ## The shared layer
 
 Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instead of building it themselves:

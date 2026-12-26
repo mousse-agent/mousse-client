@@ -140,6 +140,16 @@ describe('the stretch on Android', () => {
     expect(settle.frames).toHaveLength(2)
   })
 
+  it('settles back when what is under the finger is redrawn during the pull', () => {
+    attach()
+    const { child, row } = list(0)
+    drag(row, [100, 100], [100, 300])
+    expect(scaleOf(child)).toBeGreaterThan(1)
+    row.remove()
+    touch('touchend', row, 100, 300, true)
+    expect(scaleOf(child)).toBe(1)
+  })
+
   it('pulses when a fling reaches the end', () => {
     attach()
     const { box, child, row, scrollTo } = list(800)

@@ -100,7 +100,7 @@ export const CONTROL_VIEW_ONLY_TEXT = 'This computer lets this phone view the pa
 
 const isHeldElsewhere = (error: unknown): boolean =>
   error instanceof NetError && (error.code === 'held_elsewhere' || error.reason === 'held_elsewhere')
-const isForbidden = (error: unknown): boolean => error instanceof NetError && (error.code === 'forbidden' || error.reason === 'work_off')
+const isForbidden = (error: unknown): boolean => error instanceof NetError && error.code === 'forbidden'
 const isOutdated = (error: unknown): boolean =>
   error instanceof NetError && ['not_supported', 'unknown_method', 'upgrade_required', 'unsupported_version', 'incompatible_peer'].includes(error.code)
 

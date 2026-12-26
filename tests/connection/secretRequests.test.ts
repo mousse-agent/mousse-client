@@ -1,4 +1,5 @@
 // The secret answer sender's timing and the list parser.
+import { FULL } from '../access'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { LiveViews, VIEW_LIVE } from '../../src/connection/liveViews'
 import type { LiveChange } from '../../src/net/live'
@@ -72,8 +73,8 @@ describe('the secret demo thread, answered', () => {
     const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
     const session = await connection.openComputer('node-studio') as unknown as { enqueue(t: string, x: string): Promise<string>; sent: Array<{ kind: string; text: string }>; secretRequests: { send(a: SecretAnswer, t: { key: string; sentBefore: boolean }): Promise<unknown> } }
     await session.enqueue('t-secret', 'Then deploy it.')
-    await session.secretRequests.send({ threadId: 't-secret', requestId: 'sr-demo-1', choice: { kind: 'decline' } }, { key: 'k1', sentBefore: false })
-    await session.secretRequests.send({ threadId: 't-secret', requestId: 'sr-demo-2', choice: { kind: 'decline' } }, { key: 'k2', sentBefore: false })
+    await session.secretRequests!.send({ threadId: 't-secret', requestId: 'sr-demo-1', choice: { kind: 'decline' } }, { key: 'k1', sentBefore: false })
+    await session.secretRequests!.send({ threadId: 't-secret', requestId: 'sr-demo-2', choice: { kind: 'decline' } }, { key: 'k2', sentBefore: false })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(session.sent.some((entry) => entry.kind === 'send' && entry.text === 'Then deploy it.')).toBe(true)
   })
@@ -112,26 +113,11 @@ describe('the answer key', () => {
 describe('sharing a pasted key with a thread', () => {
   const REMOTE = ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.decline', 'secrets.keepPasted']
   it.each([
-    ['offers it to a phone that works on threads', { 'secrets.share': 1 }, { work: true }, true],
-    ['tries where the computer does not say what the phone may do', { 'secrets.share': 1 }, undefined, true],
-    ['not to a phone that only views threads', { 'secrets.share': 1 }, { work: false }, false],
-    ['not from a computer without the call', {}, { work: true }, false],
-  ])('%s', async (_, routed, access, share) => {
-    const api = new SessionSecretRequests(async (method) => {
-      if (method === 'net.info') return { remote: REMOTE, routed }
-      if (access) return access
-      throw new NetError('forbidden')
-    })
+    ['offers it where the computer has the call', { 'secrets.share': 1 }, true],
+    ['not from a computer without the call', {}, false],
+  ])('%s', async (_, routed, share) => {
+    const api = new SessionSecretRequests(async () => ({ remote: REMOTE, routed }))
     expect(await api.support('t1')).toMatchObject({ offered: true, share })
-  })
-
-  it('asks again once what the phone may do there changed', async () => {
-    let work = false
-    const api = new SessionSecretRequests(async (method) => (method === 'net.info' ? { remote: REMOTE, routed: { 'secrets.share': 1 } } : { work }))
-    expect(await api.support('t1')).toMatchObject({ share: false })
-    work = true
-    api.invalidateAccess()
-    expect(await api.support('t1')).toMatchObject({ share: true })
   })
 })
 
@@ -176,9 +162,9 @@ describe('the secrets a bot asks for', () => {
     const views = new LiveViews()
     const stop = vi.fn()
     const hear = vi.spyOn(views, 'hear').mockReturnValue(stop)
-    const session = new RealComputerSession({ nodeId: 'n', leaf: { rpc: vi.fn(), onStateChange: () => () => undefined, onClose: () => () => undefined } as never, views })
-    session.secretRequests.watch(botSecretPlace('bot-1'), () => undefined)()
-    session.secretRequests.watch('t1', () => undefined)
+    const session = new RealComputerSession({ nodeId: 'n', leaf: { ...FULL, rpc: vi.fn(), onStateChange: () => () => undefined, onClose: () => () => undefined } as never, views })
+    session.secretRequests!.watch(botSecretPlace('bot-1'), () => undefined)()
+    session.secretRequests!.watch('t1', () => undefined)
     expect(hear.mock.calls.map(([subject]) => subject)).toEqual([{ kind: 'bot', botId: 'bot-1' }, { kind: 'thread', threadId: 't1' }])
     expect(stop).toHaveBeenCalledTimes(1)
   })

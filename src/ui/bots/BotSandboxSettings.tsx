@@ -4,7 +4,7 @@
 // then what commands reach and, where a launcher can't start, Repair and Turn off this limit. Changes save at once on
 // the bot's computer, under the revision shown; one made elsewhere meanwhile shows what holds there now.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BOTS_FULL_NEEDED, type BotKeptLaunch, type BotSandboxNetworkKind, type BotSandboxReason, type BotSandboxServers, type ComputerBots, type ListBot } from '../../connection/bots'
+import { type BotKeptLaunch, type BotSandboxNetworkKind, type BotSandboxReason, type BotSandboxServers, type ComputerBots, type ListBot } from '../../connection/bots'
 import { ChevronRight, Shield, X } from '../components/icons'
 import { Segmented } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -48,24 +48,13 @@ import {
 } from './botSandboxStore'
 
 /**
- * About → Can use: the Sandbox row, its state on the right, opening the Sandbox settings. A phone at Use is told it
- * needs Full control there; a computer that offers no sandbox to phones shows no row.
+ * About → Can use: the Sandbox row, its state on the right, opening the Sandbox settings. A computer
+ * that offers no sandbox to phones shows no row.
  */
 export function BotSandboxRow({ bot, bots, refresh }: { bot: ListBot; bots: ComputerBots; refresh?: unknown }) {
   const state = useBotSandbox(bots, bot.id)
   const [open, setOpen] = useState(false)
   useEffect(() => { void loadSandbox(bots, bot.id) }, [bots, bot.id, refresh])
-  if (state.needsFull) {
-    return (
-      <div className="bot-about__row bot-sandbox-entry is-locked" data-testid="bot-sandbox">
-        <Shield size={15} aria-hidden />
-        <span>
-          <span className="bot-about__title-line">{BOT_SANDBOX_LABEL}</span>
-          <small>{BOTS_FULL_NEEDED}</small>
-        </span>
-      </div>
-    )
-  }
   const view = state.view
   if (!view) return null
   const shown = botSandboxState(view)

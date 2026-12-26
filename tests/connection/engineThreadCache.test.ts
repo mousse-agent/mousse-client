@@ -7,6 +7,8 @@ import { memoryThreadCacheBackend, ThreadCache, type CachedThread } from '../../
 import { beginThreadOpen, markThreadOpen, resetThreadOpenTraces, threadOpenReport, threadOpenTraces } from '../../src/perf/threadOpen'
 import { fakeEngine, peer } from './fakeEngine'
 import { message } from './helpers'
+import { FULL, READ } from '../access'
+import type { Access } from '../../src/net/accessByPerson'
 
 function plugin(computers: EngineComputerStatus[]) {
   const changed = new Set<(e: EngineComputersChangedEvent) => void>()
@@ -24,6 +26,7 @@ function plugin(computers: EngineComputerStatus[]) {
 }
 
 const link = () => ({
+  ...FULL,
   path: 'direct', state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
   rpc: async () => ({}), view: () => ({ close: () => undefined }),
 }) as unknown as SessionLink
@@ -48,7 +51,7 @@ describe('engine connection saved threads', () => {
     }
     chats.scope(ENGINE_CACHE_ACCOUNT, 'gone').write('bot', page)
     const { plugin: p, emit } = plugin([studio, attic])
-    let onAccess!: (mine: unknown) => void
+    let onAccess!: (access: Access | undefined) => void
     const openSessionLink = async (): Promise<SessionLink> => {
       const closed = new Set<() => void>()
       return {
@@ -72,7 +75,7 @@ describe('engine connection saved threads', () => {
     expect(await other.read('bot')).toBeUndefined()
     const request = other.begin()
     other.write('bot', page)
-    onAccess({ bots: 'off' })
+    onAccess(READ.access)
     other.write('bot', page, undefined, request)
     expect(await other.read('bot')).toBeUndefined()
     expect(await chats.scope(ENGINE_CACHE_ACCOUNT, 'gone').read('bot')).toBeUndefined()

@@ -6,6 +6,7 @@ import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
+import { FULL } from '../../access'
 
 const PARTS = [{ heard: 'The first box is red.', cut: 'The next box is blue.', more: true as const }]
 
@@ -19,7 +20,7 @@ function open(info: Record<string, unknown>) {
     if (method === 'net.info') return stream.send({ t: 'result', result: info })
     return stream.send({ t: 'result', result: method.startsWith('routed.') ? { ok: true, result: { ok: true } } : {} })
   })
-  const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+  const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
   return { session, notes: () => calls.filter((call) => /heard/i.test(call.method)) }
 }
 

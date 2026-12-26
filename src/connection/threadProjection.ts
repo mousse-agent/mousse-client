@@ -51,6 +51,8 @@ export interface DesktopMessage {
   images?: unknown
   /** Files the reply hands the person (`files_attach`). */
   handedFiles?: unknown
+  /** What a reader is given in place of `images` and `handedFiles` (`ReaderAttachment`). */
+  attachments?: unknown
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
@@ -173,6 +175,11 @@ export class ThreadProjection {
   earlierBefore?: string
   /** The first message of the newest page the computer gave, and what was older than it: what is saved starts there. */
   private page: { first?: string; earlier: number; before?: string } = { earlier: 0 }
+  /**
+   * What the phone held when the computer's whole state started after all of it, and what was older than that: it shows
+   * in front of `messages` until the pages between are read and the two meet (`prependEarlier`).
+   */
+  private apart?: { messages: DesktopMessage[]; earlier: number; before?: string }
 
   constructor(readonly threadId: string) {}
 
@@ -203,15 +210,23 @@ export class ThreadProjection {
     // still carried) stay in front when the new one continues them, so the reader keeps their place.
     const first = value.earlier !== undefined && messages.length ? this.messages.findIndex((message) => message.id === messages[0]!.id) : -1
     const held = first > 0 ? { count: this.earlier, before: this.earlierBefore } : undefined
+    // It starts after all the phone has (a long time away from a busy thread): what the phone has stays in front, so
+    // what the reader reads is not taken away.
+    const known = new Set(messages.map((message) => message.id))
+    if (this.messages.length && value.earlier !== undefined && messages.length && !this.messages.some((message) => known.has(message.id)))
+      this.apart ??= { messages: this.messages, earlier: this.earlier, before: this.earlierBefore }
+    else if (value.earlier === undefined) this.apart = undefined
     this.setEarlier(value.earlier)
     this.page = { first: messages[0]?.id, earlier: this.earlier, before: this.earlierBefore }
     if (held) this.setEarlier(held)
     this.messages = first > 0 ? [...this.messages.slice(0, first), ...messages] : messages
+    this.meet()
     this.localItems = []
     this.questions = pendingQuestionsOf(value.pendingQuestions, this.threadId) ?? []
     this.queue = queueOf(value.queue) ?? []
     this.connectionFailed = undefined
     this.change({ type: 'turn.state', data: { phase: 'idle', ...(isObject(value.turnState) ? value.turnState : {}) } })
+    this.working(value)
     // Whether a turn runs, and the run a Stop then ends.
     const turn = isObject(value.activeTurn) ? value.activeTurn : {}
     if (typeof turn.active === 'boolean') this.active = turn.active
@@ -233,7 +248,31 @@ export class ThreadProjection {
     const known = new Set(this.messages.map((message) => message.id))
     this.messages = [...page.filter((message) => !known.has(message.id)), ...this.messages]
     this.setEarlier(value.earlier)
+    this.meet()
     return true
+  }
+
+  /** Whether messages are missing between what the phone held and what the computer gave since. */
+  get broken(): boolean {
+    return this.apart !== undefined
+  }
+
+  /** Lets go of what is before the missing messages. */
+  dropApart(): void {
+    this.apart = undefined
+  }
+
+  /** Joins what the phone held to the messages read since, once they reach it or nothing older is left to read. */
+  private meet(): void {
+    const { apart } = this
+    if (!apart) return
+    const known = new Set(this.messages.map((message) => message.id))
+    if (this.earlierBefore && !apart.messages.some((message) => known.has(message.id))) return
+    this.apart = undefined
+    const at = apart.messages.findIndex((message) => message.id === this.messages[0]?.id)
+    if (at < 0) return
+    this.messages = [...apart.messages.slice(0, at), ...this.messages]
+    this.setEarlier({ count: apart.earlier, before: apart.before })
   }
 
   /** Adds an item that exists only on this phone, such as a send that failed after it was dispatched. */
@@ -243,7 +282,7 @@ export class ThreadProjection {
 
   items(): ChatItem[] {
     const items: ChatItem[] = []
-    for (const message of this.messages) {
+    for (const message of this.apart ? [...this.apart.messages, ...this.messages] : this.messages) {
       let item = this.mapped.get(message)
       if (item === undefined) {
         item = toChatItem(message) ?? null
@@ -260,7 +299,7 @@ export class ThreadProjection {
       role: 'system',
       // The computer gives older pages when it knows `thread.messages`; the thread view loads them as the reader scrolls up.
       text: this.earlierBefore
-        ? `${count} earlier ${count === 1 ? 'message' : 'messages'}`
+        ? `${count === 1 ? 'Earlier' : `${count} earlier`} messages`
         : `${count} earlier ${count === 1 ? 'message is' : 'messages are'} on the computer.`,
       createdAt: (shown[0]?.createdAt ?? 1) - 1,
     }
@@ -284,6 +323,14 @@ export class ThreadProjection {
     }
   }
 
+  /** Of a turn, a reader is told only that the thread is working. */
+  private working({ thread }: Record<string, unknown>): boolean {
+    if (!isObject(thread) || typeof thread.working !== 'boolean' || thread.working === this.active) return false
+    this.active = thread.working
+    this.phase = thread.working ? 'thinking' : undefined
+    return true
+  }
+
   /** Applies one change of the view. Returns whether anything visible changed. */
   change({ type, data }: LiveChange): boolean {
     if (!isObject(data)) return false
@@ -291,6 +338,8 @@ export class ThreadProjection {
       case 'thread.message':
       case 'thread.message-updated':
         return isMessage(data.message) && this.upsert(data.message)
+      case 'thread.metadata':
+        return this.working(data)
       case 'questions.updated': {
         const questions = pendingQuestionsOf(data.pending, this.threadId)
         if (questions) this.questions = questions
@@ -358,8 +407,11 @@ export class ThreadProjection {
 
   /** What is older than the phone's first message, from a state's or a page's `earlier`. */
   private setEarlier(value: unknown): void {
-    this.earlier = earlierCount(isObject(value) ? value.count : undefined)
-    this.earlierBefore = this.earlier && isObject(value) && typeof value.before === 'string' && value.before ? value.before : undefined
+    const { count, before } = isObject(value) ? value : {}
+    this.earlierBefore = typeof before === 'string' && before ? before : undefined
+    // A reader isn't told how many there are.
+    this.earlier = count === undefined && this.earlierBefore ? 1 : earlierCount(count)
+    if (!this.earlier) this.earlierBefore = undefined
   }
 
   /**

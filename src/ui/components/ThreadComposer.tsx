@@ -15,23 +15,55 @@ import { addOutgoing, removeOutgoing, setThreadRows, setThreadSender, settleOutg
 import { isVideoName } from './AttachmentTile'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
-import type { ThreadSettings } from '../hooks/useThreadSettings'
+import type { ForkOnto, ThreadSettings } from '../hooks/useThreadSettings'
 import { useComputerStores, useSpeech } from '../hooks/connection'
+import { errorMessage } from '../hooks/useAsync'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer } from '../lib/steerRetry'
 import { showToast } from '../toast/toastStore'
 import { useRouter } from '../state/router'
-import { returnToComposer, sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
+import { handoverOf, returnToComposer, sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
 import { Composer, type ComposerKeyHint, type ComposerControls, type SendExtras, type SendResult } from './Composer'
+import { PERMISSION_META } from './ComposerSheets'
 import { Notice } from './primitives'
+import type { ForkInMode } from './ThreadTitleBar'
 import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
 import { isApprovalRequest } from '../timeline/approvalPrompt'
-import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
-import type { VoiceMessage } from '../speech/voiceMode'
-import { replyWaits, sendVoiceTurn } from '../speech/voiceTurn'
+import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
+import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../speech/voiceTurn'
+
+/** A model without the thread's access: why it was refused, and one tap to a fork that runs on it. */
+function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkOnto; onFork: ForkInMode }) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string>()
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => { shown.current = false }
+  }, [])
+  const fork = async () => {
+    setBusy(true)
+    setFailed(undefined)
+    try {
+      const openFork = await onFork(onto.permissionMode, onto.clientRequestId, onto.model)
+      // Left meanwhile: the fork is in the list.
+      if (shown.current) openFork()
+    } catch (cause) {
+      setFailed(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Notice>
+      <span className="m-notice__text">{failed ?? reason}</span>
+      <button type="button" className="m-notice__action" disabled={busy} onClick={() => void fork()}>Fork in {PERMISSION_META[onto.permissionMode].label}</button>
+    </Notice>
+  )
+}
 
 /**
  * The thread's composer with the computer's controls: skills, slash commands, pictures, videos, files and the queue. The thread's model,
@@ -39,7 +71,7 @@ import { replyWaits, sendVoiceTurn } from '../speech/voiceTurn'
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
+export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -135,6 +167,18 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const items = useRef(thread.items)
   items.current = thread.items
 
+  // A fork's first message carries the access shown. With a reply running, that message is already there.
+  const firstAccess = settings.accessOpen && !active && !queue.items.length ? settings.access : undefined
+  const latestFirstAccess = useRef(firstAccess)
+  latestFirstAccess.current = firstAccess
+  const { started: accessStays, refresh: readSettings } = settings
+  /** What a send adds for a fork's first message, as the thread is now; nothing for any other. */
+  const withAccess = (options: SendOptions): SendOptions => {
+    const access = latestFirstAccess.current
+    if (!access) return options
+    return { ...options, permissionMode: access, accepted: (receipt) => { accessStays(access); options.accepted?.(receipt) } }
+  }
+
   /** A message goes to the thread, sent, queued or steered: it moves on, so an answer there still being sent stops. */
   const movedOn = () => {
     thread.stopAnswers()
@@ -144,8 +188,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
     const { steer, fileDetails, ...sent } = extras
     const attached = Boolean(sent.images?.length || sent.files?.length)
-    // A saved attachment draft can finish preparing after its grant has ended. Discard that submission.
-    if (attached && signal?.aborted) return true
+    // Access ended while the attachments were made ready: nothing goes, and the message stays a draft.
+    if (attached && signal?.aborted) return false
     movedOn()
     // A send counts at once: one left queued or waiting to retry still goes to this thread.
     noteSent()
@@ -172,7 +216,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       uncertain = !refused && isUncertainSend(cause)
       return !!refused || uncertain
     }
-    const result = (done: boolean): SendResult => (refused ? { refused } : uncertain ? { uncertain: true } : done)
+    // One cut off as access ended may have arrived.
+    const result = (done: boolean): SendResult => (refused ? { refused } : uncertain || (!done && signal?.aborted) ? { uncertain: true } : done)
     // Like the desktop, a message written while a turn runs, or while messages already wait, goes to the
     // thread's queue (and shows there at once), so it never runs ahead of them. One written in Steer mode with
     // attachments is queued with them, then moved into the reply that was running when Steer was pressed.
@@ -186,7 +231,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             const current = queueView.current
             if (current.scope === scope && current.session !== session) current.queue.refresh()
           } catch (cause) {
-            if (isLinkDown(cause) || isUnreachable(cause)) return
+            if ((isLinkDown(cause) || isUnreachable(cause)) && store.outbox.items().some((item) => item.key === key)) return
             store.outbox.forget(THREAD_SEND, key)
             throw cause
           }
@@ -209,9 +254,15 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             else if (!replyGone(cause)) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
           })
       }, { handled, key, images: sent.images })
-      return attached && signal?.aborted ? true : result(queued)
+      return result(queued)
     }
-    if (!attached) return result(await thread.send(text, sendOptions, handled))
+    if (!attached) {
+      const first = !!firstAccess
+      const done = await thread.send(text, withAccess(sendOptions), handled)
+      // Refused, it may be that another device sent the first message: what the thread runs in shows.
+      if (first && !done) readSettings()
+      return result(done)
+    }
     // With pictures or files the message shows at the end of the thread at once, with their thumbnails and how far they
     // have gone up. Not sent, it stays there with Retry (the composer is free for the next one); a refused file or a
     // send that may have arrived comes back to the composer as before.
@@ -242,6 +293,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       // Every attempt carries the message's own key, so one tried again goes on from the bytes the computer already
       // holds and is never taken twice. A dropped link is tried again quietly, through the thread's send as it is
       // then (the link may have changed); the app keeps going meanwhile, also in the background.
+      const attemptOptions = withAccess({ ...sendOptions, accepted: takenAs })
       const release = holdUpload(id)
       const unkeep = link.keep()
       let done: boolean
@@ -249,7 +301,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         done = await sendQuietly<ComputerSession>(async (first, current) => {
           failure = undefined
           const target = current ?? session
-          const options: SendOptions = { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id, signal }
+          const options: SendOptions = { ...attemptOptions, onProgress, clientRequestId: id, signal }
           // A try after a drop waited for the computer's link (`gate`), and goes through the thread's screen as it is
           // now, or straight through the session open now when the person left the thread.
           const send = threadSender(scope, target) ?? (first && target === session ? thread.send : undefined)
@@ -274,7 +326,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         unkeep()
         release()
       }
-      if (signal?.aborted) return true
+      if (signal?.aborted) return done
+      if (!done && attemptOptions.permissionMode) readSettings()
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
         settleOutgoing(scope, items.current)
@@ -297,8 +350,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       return true
     }
     // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
-    const kept = await go(false)
-    return refused ? { refused } : uncertain ? { uncertain: true } : kept
+    return result(await go(false))
   }
 
   // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
@@ -315,37 +367,43 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   latestSendTyped.current = sendTyped
   useEffect(() => offerComposerSend(session.nodeId, threadId, (text) => latestSendTyped.current(text)), [session.nodeId, threadId])
 
-  // Voice chat speaks the replies to its message: the assistant's messages without their chat-only text, not thinking
-  // or tool rows.
-  const voiceMessages = useMemo<VoiceMessage[]>(() => thread.items.flatMap((item): VoiceMessage[] => {
-    if (item.role === 'user') return [{ id: item.id, text: item.text, mine: true }]
-    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text }] : []
-  }), [thread.items])
+  // Voice chat speaks the replies to its message (threadVoiceMessages).
+  const voiceMessages = useMemo(() => threadVoiceMessages(thread.items, !thread.display.live), [thread.items, thread.display.live])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
-  const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
-    // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
-    steering: active && !!options && sendMode === 'steer' && (connected || !store),
-    steer: (words, steerOptions) => {
-      movedOn()
-      return steerNow(words, steerOptions)
-    },
-    send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
-  }).then((sent) => {
-    // Not sent, or not known to be: they go back to the message box, as typed text does, and never again by themselves.
-    if (!sent) returnToComposer(scope, text)
-    return sent
-  })
+  // `since`: the handover count as voice chat took the words (`mark`); once it moved they were the last person's, and go
+  // nowhere, also when they waited for a note meanwhile.
+  const sendSpoken = (text: string, since = handoverOf(scope)): Promise<boolean> => {
+    if (handoverOf(scope) !== since) return Promise.resolve(false)
+    return sendVoiceTurn(text, {
+      // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
+      steering: active && !!options && sendMode === 'steer' && (connected || !store),
+      steer: (words, steerOptions) => {
+        movedOn()
+        return steerNow(words, steerOptions)
+      },
+      send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
+    }).then((sent) => {
+      // Not sent, or not known to be: they go back to the message box, as typed text does, and never again by themselves;
+      // unless the phone changed hands meanwhile, as they were the last person's.
+      if (!sent && handoverOf(scope) === since) returnToComposer(scope, text)
+      return sent
+    })
+  }
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => session.onVoiceAsk?.(threadId, listener) ?? (() => undefined), [session, threadId])
   const voice = useVoiceChat(speech, {
     working: active || thread.sending,
     waiting: replyWaits(thread.display),
     messages: voiceMessages,
     send: sendSpoken,
+    mark: () => handoverOf(scope),
     stop: () => void thread.stop(),
     noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
+    // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
+    prepare: (current) => (connected ? session.prepare?.(threadId, current) : undefined) ?? Promise.resolve(),
     onVoiceAsk,
     voiceAnswer: (askId, values) => session.voiceAnswer?.(threadId, askId, values) ?? Promise.resolve(),
   }, scope)
+  useVoiceLinkBack(voice, connected)
 
   const draftLength = useCallback((length: number) => {
     setDrafted(length > 0)
@@ -385,7 +443,9 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
 
   return (
     <div ref={place} className="m-thread__box">
-      {(error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>}
+      {error || !settings.forkOnto
+        ? (error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>
+        : <ForkOntoNotice key={settings.forkOnto.clientRequestId} reason={settings.error} onto={settings.forkOnto} onFork={onFork} />}
       {approval && (folded.bar
         ? <ApprovalBar pending={approval} count={approvals.length} onOpen={() => setFolded({ id: approval.requestId, bar: false })} />
         : <ApprovalDock key={approval.requestId} pending={approval} count={approvals.length} onAnswer={thread.answer} onDismiss={thread.dismiss}
@@ -464,8 +524,7 @@ async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadI
         throw cause
       }),
     })
-    if (signal?.aborted) return { itemId: undefined, through }
-    if (!sent) throw failure
+    if (!sent) throw failure ?? new LinkDownError()
     return { itemId, through }
   } finally {
     unkeep()

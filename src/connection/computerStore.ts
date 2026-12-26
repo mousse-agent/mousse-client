@@ -4,20 +4,22 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
 import type { LiveState } from '../net/liveReader'
+import type { Access } from '../net/accessByPerson'
 import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
-import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
+import { isComputerAccessLoss, isLinkDown, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
 import { newId } from '../net/canonical'
-import { Outbox } from './outbox'
+import { Outbox, type OutboxItem } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
 import { liveApi, NOT_CONNECTED } from './liveApi'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
+import { VOICE_LEARNING_READ } from './voiceLearning'
 import { accessEnded, viewFailed } from './liveViews'
 import { keptThreadChanges, ThreadChanges, type KeptThreadChanges } from './threadChanges'
 
@@ -32,6 +34,8 @@ export interface ComputerView {
   error?: string
   /** The computer is out of reach. Saved thread content can still be shown during and after retries. */
   unreachable?: true
+  /** What the computer's owner gave this phone, as last heard; unknown means this phone writes nothing there. */
+  access?: Access
   /** Changes when the previous grant ends, even if a new one is ready before the screen next draws. */
   grant?: number
   lists?: ComputerLists
@@ -295,6 +299,10 @@ const WAIT_FOR_LINK_EXTRA_MS = 15_000
 export const STABLE_OPEN_MS = 30_000
 /** How long one call of a recording waits for the link before the recording asks again. */
 const RECORDING_LINK_WAIT_MS = 5_000
+/** Speech reads that wait for the link, as other reads do; actions act only on a link open now. */
+const SPEECH_READS: ReadonlySet<string> = new Set(['speech.options', VOICE_LEARNING_READ])
+/** What a recording's calls get from a computer that removed this phone: no access there any more. */
+const removedFromComputer = (): NetError => new NetError('revoked', 'This computer removed this phone.')
 const SAVE_DELAY_MS = 500
 /** Routine saves are at least this far apart: a busy computer changes its lists every second. */
 export const SAVE_EVERY_MS = 5_000
@@ -305,8 +313,15 @@ export interface ComputerStoreOptions {
   cache: ListsCache
   /** Opens or reuses the session to the computer. */
   open(): Promise<ComputerSession>
+  /** What the computer last said this phone may do there. */
+  access?(): Access | undefined
   /** Closes and forgets the shared session, so the next open starts a new one. */
   drop(): void
+  /**
+   * Takes the words of a message that had failed in a thread this phone lost access to: no message box holds them.
+   * `maybeSent`: it was being sent again, and may have arrived.
+   */
+  unsent?(threadId: string, text: string, maybeSent: boolean): void
   reconnectDelaysMs?: number[]
   quietReconnectMs?: number
   stableOpenMs?: number
@@ -352,6 +367,8 @@ export class ComputerStore {
   private inFlight = false
   private disposed = false
   private grant = 0
+  /** Times the phone changed hands: a send on its way from before puts no words back after. */
+  private handovers = 0
   private sendGrant = new AbortController()
   private readonly threadSendGrants = new Map<string, AbortController>()
   /** While set, an open link dropped and reconnect attempts that cannot reach the computer stay quiet until then. */
@@ -435,7 +452,7 @@ export class ComputerStore {
       taken: (threadId, change) => void this.updateThread(threadId, change),
       changed: () => this.set({}),
     })
-    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
+    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', access: options.access?.(), ...(saved ? { lists: saved } : {}) }
     this.shown = saved ? { ...this.current, lists: this.threadChanges.over(saved) } : this.current
     this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
   }
@@ -521,7 +538,7 @@ export class ComputerStore {
     this.quietUntil = undefined
     this.quietRenewed = false
     this.notBefore = 0
-    this.set({ link: 'idle', error: undefined })
+    this.set({ link: 'idle', error: undefined, access: this.options.access?.() })
     if (this.listeners.size) this.connect()
   }
 
@@ -776,8 +793,14 @@ export class ComputerStore {
   withdrawThread(threadId: string): void {
     if (this.threadSendSignal(threadId).aborted) return
     this.threadSendGrants.get(threadId)?.abort()
-    this.outbox.clear(new LinkDownError('This phone lost access to the thread.'),
-      (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+    this.clearOutbox('This phone lost access to the thread.', (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+  }
+
+  /** `handedOver`: the words were the last person's, so none go back to a message box (`endAccess`). */
+  private clearOutbox(why: string, matches?: (item: OutboxItem) => boolean, handedOver = false): void {
+    const failed = handedOver ? [] : this.outbox.items().filter((item) => item.kind === THREAD_SEND && item.state === 'failed' && (!matches || matches(item)))
+    this.outbox.clear(new LinkDownError(why), matches)
+    for (const { meta } of failed) this.options.unsent?.((meta as ThreadSendMeta).threadId, (meta as ThreadSendMeta).text, false)
   }
 
   private abortThreadSends(): void {
@@ -788,8 +811,14 @@ export class ComputerStore {
 
   retryThreadText(key: string, sent: () => void): void {
     const keep = this.subscribe(() => undefined)
+    const held = () => this.outbox.items().find((item) => item.kind === THREAD_SEND && item.key === key)
+    const meta = held()?.meta as ThreadSendMeta | undefined
+    const handovers = this.handovers
     const sending = this.outbox.retry(THREAD_SEND, key)
-    if (sending) void sending.then(() => { keep(); sent() }, keep)
+    if (sending) void sending.then(() => { keep(); sent() }, () => {
+      keep()
+      if (meta && !held() && handovers === this.handovers) this.options.unsent?.(meta.threadId, meta.text, true)
+    })
     else keep()
   }
 
@@ -855,18 +884,38 @@ export class ComputerStore {
       const recording = method === 'speech.listen' || method === 'speech.upload'
       const keep = recording ? this.subscribe(() => undefined) : undefined
       const giveUp = new AbortController()
+      /** The call went out to the computer: what became of it is not known from a removal after that. */
+      let dispatched = false
       const timer = recording ? setTimeout(() => giveUp.abort(), RECORDING_LINK_WAIT_MS) : undefined
       try {
         const now = this.current.link === 'open' && !this.disposed ? this.current.session : undefined
-        const session = now ?? (recording || method === 'speech.options' ? await this.whenOpen(!recording, giveUp.signal) : undefined)
+        const session = now ?? (recording || SPEECH_READS.has(method) ? await this.whenOpen(!recording, giveUp.signal) : undefined)
         clearTimeout(timer)
-        if (!session?.speech?.rpc) throw new LinkDownError(NOT_CONNECTED)
-        return await session.speech.rpc(method, params, options)
+        if (!session?.speech?.rpc) throw this.current.link === 'removed' && recording ? removedFromComputer() : new LinkDownError(NOT_CONNECTED)
+        // Last, once the link is there: a recording asks whose the phone is now (it may have changed while it waited).
+        const { beforeSend, ...rest } = options ?? {}
+        beforeSend?.()
+        dispatched = true
+        return await session.speech.rpc(method, params, rest)
+      } catch (error) {
+        // A recording on a computer that removed this phone before the call went has no access there, not a link that
+        // dropped. A call that already went keeps its own failure: its sound may be there, and the sender counts it so.
+        if (recording && !dispatched && this.current.link === 'removed' && (isLinkDown(error) || (error instanceof NetError && error.code === 'cancelled'))) throw removedFromComputer()
+        throw error
       } finally {
         clearTimeout(timer)
         keep?.()
       }
-    }))
+    }, () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined), () => this.holder()))
+  }
+
+  /**
+   * Whose the phone is on this computer, and every change seen to it: also each time this computer removed the phone,
+   * so a removal and a new grant as the same person still counts as a change to a recording that began before.
+   */
+  holder(): Access | undefined {
+    const access = this.options.access?.() ?? this.current.access
+    return access && { ...access, generation: (access.generation ?? 0) + this.grant }
   }
 
   private botsView?: ComputerBots
@@ -958,7 +1007,7 @@ export class ComputerStore {
       this.quietRenewed = false
       this.notBefore = 0
     }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
-    this.set({ link: 'open', session, error: undefined, unreachable: undefined })
+    this.set({ link: 'open', session, access: session.access, error: undefined, unreachable: undefined })
     // Before the last session lets go of them: the lists' view goes on over this one.
     const before = this.stopLists
     this.stopLists = session.watchLists(this.listsHandlers)
@@ -978,9 +1027,7 @@ export class ComputerStore {
       if (gone) this.forgetLists()
       this.set({
         listsState: state,
-        listsError: gone
-          ? 'it doesn’t let this phone see them. Allow it in Mousse there (Settings, Devices).'
-          : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
+        listsError: gone ? error?.message : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
         ...(gone ? { lists: undefined } : {}),
       })
       // Only over lists the computer gave just now, which say what became of the threads meanwhile.
@@ -1058,9 +1105,11 @@ export class ComputerStore {
     this.scheduleRetry(hold)
   }
 
-  endAccess(): void {
+  /** `handedOver`: the owner gave the phone to somebody else, or took it back; nothing of the last person's comes back. */
+  endAccess({ handedOver = false }: { handedOver?: boolean } = {}): void {
     if (this.disposed || this.current.link === 'removed') return
     this.grant += 1
+    if (handedOver) this.handovers += 1
     this.abortThreadSends()
     this.opening += 1
     this.inFlight = false
@@ -1071,7 +1120,7 @@ export class ComputerStore {
     this.unfollowLists()
     this.forgetLists()
     this.lastSession = undefined
-    this.outbox.clear(new LinkDownError('This computer removed this phone.'))
+    this.clearOutbox('This computer removed this phone.', undefined, handedOver)
     this.answers.cancelAll()
     this.secrets.cancelAll()
     this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', listsError: undefined, unreachable: undefined, grant: this.grant })

@@ -68,17 +68,26 @@ export function upsertMessages(held: readonly BotChatMessage[], incoming: readon
 }
 
 /**
+ * `held` with a page of the same chat: what it held before the page, then the page. Undefined when the page has none of
+ * `held`: messages are missing between the two, or what was held was deleted (a clear). Told by the ids alone: a number
+ * may be given again.
+ */
+export function joinPage(held: readonly BotChatMessage[], page: readonly BotChatMessage[]): BotChatMessage[] | undefined {
+  const ids = new Set(page.map((message) => message.id))
+  const at = held.findIndex(({ id }) => ids.has(id))
+  if (at < 0) return undefined
+  return [...held.slice(0, at).filter((message) => message.seq < page[0]!.seq), ...page]
+}
+
+/**
  * The chat with the newest page added. When the page does not reach back to the held messages (a gap),
  * it replaces them, and older ones load from the computer again.
  */
 export function withLatestPage(held: { messages: readonly BotChatMessage[]; hasMore: boolean } | undefined, page: readonly BotChatMessage[]): { messages: BotChatMessage[]; hasMore: boolean } {
   // The computer holds no messages any more (the chat was cleared there): neither does the phone.
   if (!page.length) return { messages: [], hasMore: false }
-  const messages = held?.messages ?? []
-  const first = page[0]?.seq
-  const gap = first !== undefined && messages.length > 0 && messages.at(-1)!.seq < first && !messages.some((message) => message.seq === first)
-  if (!held || gap) return { messages: [...page], hasMore: page.length > 0 }
-  return { messages: upsertMessages(messages, page), hasMore: held.hasMore }
+  const joined = held && joinPage(held.messages, page)
+  return joined ? { messages: joined, hasMore: held.hasMore } : { messages: [...page], hasMore: true }
 }
 
 /** What is saved of a chat shown on the phone: its newest messages, with a note that older ones exist. */

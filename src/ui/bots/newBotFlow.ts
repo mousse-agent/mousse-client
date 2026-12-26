@@ -2,7 +2,7 @@
 // on, and the defaults each step starts from. Kept apart from the sheet so the rules can be tested alone.
 import type { BotModelPick, BotModelRows, NewBotChoices, NewBotHost } from '../../connection/bots'
 
-export type NewBotStep = 'look' | 'about' | 'computer' | 'models' | 'sandbox' | 'devices' | 'review'
+export type NewBotStep = 'look' | 'about' | 'computer' | 'models' | 'sandbox' | 'review'
 
 export const NEW_BOT_STEP_LABELS: Record<NewBotStep, string> = {
   look: 'Look',
@@ -10,13 +10,12 @@ export const NEW_BOT_STEP_LABELS: Record<NewBotStep, string> = {
   computer: 'Computer',
   models: 'Models',
   sandbox: 'Sandbox',
-  devices: 'Devices',
   review: 'Review',
 }
 
 /**
  * The steps for the computer picked: Look, What it does and Computer always; Models while its choices are read and
- * when it offers models; Sandbox and Devices only where its `bots.create` takes them; Review, which holds Create bot.
+ * when it offers models; Sandbox only where its `bots.create` takes it; Review, which holds Create bot.
  * `choices`: undefined while read or not readable, null from a computer without `bots.model.choices`.
  */
 export function newBotSteps(choices: NewBotChoices | null | undefined): NewBotStep[] {
@@ -26,7 +25,6 @@ export function newBotSteps(choices: NewBotChoices | null | undefined): NewBotSt
     'computer',
     ...(choices === undefined || (choices && choices.entries.length) ? ['models' as const] : []),
     ...(choices?.sandbox ? ['sandbox' as const] : []),
-    ...(choices?.devices.length ? ['devices' as const] : []),
     'review',
   ]
 }
@@ -57,12 +55,12 @@ export interface NewBotComputerRow {
 }
 
 /**
- * The computers the Computer step lists: online ones that make bots (one where this phone is at Use too, so it says
- * why it can't be picked, and one still being asked), and offline ones known to have made bots before. A computer
- * that makes no bots for this phone (bots off, an older Mousse) is left out.
+ * The computers the Computer step lists: online ones that make bots (one still being asked
+ * too), and offline ones known to have made bots before. A computer
+ * that makes no bots for this phone (an older Mousse) is left out.
  */
 export function newBotComputerRows(rows: readonly NewBotComputerRow[]): NewBotComputerRow[] {
-  return rows.filter((row) => (row.offline || row.host === undefined ? row.knownHost : row.host !== 'off' && row.host !== 'older'))
+  return rows.filter((row) => (row.offline || row.host === undefined ? row.knownHost : row.host !== 'older'))
 }
 
 /** Whether a new bot can be made on this computer now. */
@@ -81,7 +79,6 @@ export function defaultNewBotComputer(rows: readonly NewBotComputerRow[], prefer
 export function hostDetail(row: NewBotComputerRow): string {
   if (row.offline) return 'Offline'
   switch (row.host) {
-    case 'needsFull': return 'Online · Give this phone Full control there to make one'
     case 'checking': return 'Online · Checking…'
     case 'unknown': return 'Online · Didn’t answer. Tap to ask again'
     default: return 'Online'

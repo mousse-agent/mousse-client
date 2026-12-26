@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Capacitor } from '@capacitor/core'
 import { ClipPlayer, NO_COMPUTER_READ_MESSAGE, readAloud } from '../../src/ui/speech/readAloud'
 import type { ComputerSpeech, SpeechClip } from '../../src/connection/speech'
 
@@ -240,6 +241,60 @@ describe('read aloud during voice chat', () => {
     readAloud.setBlocked(false)
     readAloud.toggle(speech, 'b', 'Hi.')
     expect(readAloud.get().activeKey).toBe('b')
+  })
+})
+
+describe('a sound that fades out', () => {
+  const clip = (): SpeechClip => ({ bytes: new Uint8Array(4), mimeType: 'audio/wav', rate: 1 }) as SpeechClip
+
+  it('lowers the volume to nothing over the time asked, with nothing played after it', async () => {
+    vi.useFakeTimers()
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const audios: HTMLAudioElement[] = []
+    const Real = globalThis.Audio
+    vi.stubGlobal('Audio', class extends Real { constructor() { super(); audios.push(this) } })
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() }, 0.6)
+    player.push(clip())
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    const playing = audios.find((audio) => audio.volume === 0.6)!
+    expect(player.fadeOut(120)).toBe(true)
+    await vi.advanceTimersByTimeAsync(60)
+    expect(playing.volume).toBeGreaterThan(0)
+    expect(playing.volume).toBeLessThan(0.6 * 0.5)
+    await vi.advanceTimersByTimeAsync(80)
+    expect(playing.volume).toBe(0)
+    // The clip after it never plays, even once this one ends, and the audio loaded for it is let go at once.
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+    playing.dispatchEvent(new Event('ended'))
+    playing.onended?.(new Event('ended'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['the iOS app', () => vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('ios')],
+    ['Safari on an iPhone', () => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15')],
+    ['Safari on an iPad, which calls itself a Mac', () => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')
+      Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true })
+      onTestFinished(() => { Reflect.deleteProperty(navigator, 'maxTouchPoints') })
+    }],
+  ])('says it cannot fade in %s, where the volume set reads back but is not heard, and changes nothing', (_where, on) => {
+    on()
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() })
+    player.push(clip())
+    player.push(clip())
+    expect(player.fadeOut(120)).toBe(false)
+    // Nothing was dropped: the cue plays to its end.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
   })
 })
 

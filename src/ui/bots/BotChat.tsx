@@ -70,7 +70,7 @@ import { useHeldFor } from '../hooks/useHeldFor'
 import { useSecretRequests } from '../hooks/useSecretRequests'
 import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
-import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
+import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { leadingReply, quoteSource } from '../lib/composerQuotes'
@@ -101,7 +101,10 @@ import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
-import { replyTop } from '../lib/replyTop'
+import { handoverOf } from '../lib/composerPrefs'
+import { keepInPlace } from '../lib/keepInPlace'
+import { firstRow } from '../lib/readingPlace'
+import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -852,7 +855,10 @@ const ExchangeLine = memo(function ExchangeLine({ exchange, open, allBots, onTog
       if (!element || !lane) return
       const header = parseFloat(getComputedStyle(lane).scrollPaddingTop) || 0
       const above = lane.getBoundingClientRect().top + header - element.getBoundingClientRect().top
-      if (above > 0) lane.scrollTop -= above + EXCHANGE_LANDING_MARGIN
+      if (above <= 0) return
+      lane.scrollTop -= above + EXCHANGE_LANDING_MARGIN
+      // They read on from this line, not from the end.
+      if (!isAtEnd(lane)) lane.dispatchEvent(new Event(FOLD_OPEN_EVENT))
     })
   }
   return (
@@ -970,8 +976,7 @@ const NO_PLANS: ReadonlySet<string> = new Set()
 
 const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.length && a.every((file, index) => file === b[index])
 
-/** How close to the end (px) the chat counts as at it. */
-const NEAR_END = 60
+const rowIn = (scroller: Element, id: string) => scroller.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
 const NO_OPEN_RUNS: ReadonlySet<string> = new Set()
 
 /** The chat of one bot on its computer (one per mount: its key is the bot). `bot` follows the computer's lists. */
@@ -1102,6 +1107,10 @@ export function BotChat({
         // Once: its send may still wait for an answer, with its files.
         sentFiles.current.set(key!, [])
       }
+      const element = scroller.current
+      if (element && shown.messages?.[0]?.id !== chatRef.current?.messages[0]?.id) {
+        readingRow.current = firstRow(element, Array.from(element.querySelectorAll('[data-message-id]')))
+      }
       setFollowedChat(shown)
     }))
     return () => chat.release()
@@ -1172,8 +1181,25 @@ export function BotChat({
   // The owner's other bots, for the composer's `@` list; a pick goes as the desktop's bot tag.
   const otherBots = useMemo(() => allBots.filter((entry) => entry.id !== bot.id).map(({ id, name }) => ({ id, name })), [allBots, bot.id])
   const scroller = useRef<HTMLDivElement>(null)
+  const transcript = useRef<HTMLDivElement>(null)
   const chatRef = useRef(chat)
   chatRef.current = chat
+  /** The first of the replies that came last, together: one taller than the view is read from its top. */
+  const firstNew = useRef<string>()
+  const newest = useCallback(() => {
+    const id = firstNew.current ?? chatRef.current?.messages.at(-1)?.id
+    return id ? { id, reply: firstNew.current && scroller.current ? rowIn(scroller.current, id) : null } : undefined
+  }, [])
+  const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript, newest)
+  /** What the reader looked at just before older messages come in front, until they are drawn. */
+  const readingRow = useRef<ReturnType<typeof firstRow>>()
+  /** Lets go of the row held in place after older messages came in. */
+  const letGo = useRef<() => void>()
+  useEffect(() => () => letGo.current?.(), [])
+  const toEnd = useCallback(() => {
+    letGo.current?.()
+    followToEnd()
+  }, [followToEnd])
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true, copy?: string) => {
@@ -1274,11 +1300,13 @@ export function BotChat({
   const showMessage = useCallback(async (id: string): Promise<boolean> => {
     const element = await revealMessage(id)
     if (!element) return false
+    letGo.current?.()
     // At once, as in a thread: a long smooth scroll would sweep pages of messages past the reader first.
     element.scrollIntoView?.({ block: 'center' })
+    if (scroller.current) setFollowing(isAtEnd(scroller.current))
     lightUp(element)
     return true
-  }, [revealMessage])
+  }, [revealMessage, setFollowing])
 
   /**
    * A reply's quote goes to the message it came from: by its id when the reply carried one, else by its words, nearest
@@ -1430,34 +1458,9 @@ export function BotChat({
   // The checklist pill floats above the composer; the transcript leaves room for it at the end.
   const checklistHidden = useBotChecklistHidden(bot.id)
   const tasksPill = Boolean(onOpenTasks && openBotTaskCount(bot.tasks)) && !checklistHidden
-  const anchor = useRef<{ firstId?: string; lastSeq?: number; height: number; atEnd: boolean }>({ height: 0, atEnd: true })
+  // As in a thread: the view follows the end until the reader moves up, even a little (useFollowEnd).
   const [unseen, setUnseen] = useState(false)
-  const [away, setAway] = useState(false)
-  useLayoutEffect(() => {
-    const element = scroller.current
-    if (!element) return
-    const held = anchor.current
-    let atEnd = held.atEnd
-    const fresh = held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot'
-    // A new reply taller than the view is read from its top, just under the header (replyTop); one that fits shows
-    // whole at the end.
-    // The first new reply drawn: a message kept off the chat (background work) has no row.
-    const row = fresh && atEnd
-      ? messages.filter((message) => message.seq > held.lastSeq! && message.author === 'bot')
-        .map((message) => element.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`))
-        .find((found) => found) ?? null
-      : null
-    const top = row ? replyTop(element, row, NEAR_END) : undefined
-    if (top !== undefined) {
-      element.scrollTop = top
-      atEnd = false
-      setAway(true)
-    } else if (held.firstId && firstId !== held.firstId && !atEnd) element.scrollTop += element.scrollHeight - held.height
-    else if (atEnd) element.scrollTop = element.scrollHeight
-    if (!held.atEnd && fresh) setUnseen(true)
-    anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
-  }, [firstId, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length])
-  useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
+  useEffect(() => { if (!away) setUnseen(false) }, [away])
   // A run of other bots' messages opened or folded moves the end without a scroll: whether the reader is still at it is
   // read again, so the chat does not pull them to the end while they read what they opened there.
   const foldsSeen = useRef(openIds)
@@ -1465,33 +1468,40 @@ export function BotChat({
     const element = scroller.current
     if (!element || foldsSeen.current === openIds) return
     foldsSeen.current = openIds
-    const held = anchor.current
-    held.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END
-    held.height = element.scrollHeight
-    setAway(!held.atEnd)
-    if (held.atEnd) setUnseen(false)
-  }, [openIds])
-  // A long message opened with Show more grows from where the reader is: they read on from there, so the chat stops
-  // keeping them at the end, as a thread does (useFollowEnd).
-  useEffect(() => {
+    setFollowing(isAtEnd(element))
+  }, [openIds, setFollowing])
+  const seenSeq = useRef<number>()
+  /** The computer gave this chat since it opened: what came until then is not a reply to read from its top. */
+  const answered = useRef(false)
+  useLayoutEffect(() => {
     const element = scroller.current
-    if (!element) return undefined
-    const onFoldOpen = () => {
-      if (!anchor.current.atEnd) return
-      anchor.current.atEnd = false
-      setAway(true)
+    if (!element) return
+    const seen = seenSeq.current
+    seenSeq.current = lastSeq
+    if (seen !== undefined && lastSeq !== undefined && lastSeq > seen) {
+      const fresh = messages.at(-1)?.author === 'bot'
+      // A chat that opens, or was away for so long that messages are still missing, shows its end.
+      const reading = fresh && answered.current && !followedChat.missing
+      // The first new reply drawn: a message kept off the chat (background work) has no row.
+      firstNew.current = reading ? messages.find((message) => message.seq > seen && message.author === 'bot' && rowIn(element, message.id))?.id : undefined
+      if (fresh && !following.current) setUnseen(true)
     }
-    element.addEventListener(FOLD_OPEN_EVENT, onFoldOpen)
-    return () => element.removeEventListener(FOLD_OPEN_EVENT, onFoldOpen)
-  }, [])
-  const toEnd = () => {
+    if (followedChat.state === 'live') answered.current = true
+    land()
+  }, [followedChat, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
+  // Older messages came in front: what the reader looked at just before stays where it was (keepInPlace). The browser
+  // may have done that already, so the view moves only by what is still off.
+  useLayoutEffect(() => {
     const element = scroller.current
-    if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
-    else if (element) element.scrollTop = element.scrollHeight
-    anchor.current.atEnd = true
-    setUnseen(false)
-    setAway(false)
-  }
+    const held = readingRow.current
+    readingRow.current = undefined
+    if (!element || !held || following.current) return
+    letGo.current?.()
+    // What they read is gone (the chat was cleared on the computer): the end shows.
+    const read = held.row.getAttribute('data-message-id')
+    if (!chatRef.current?.messages.some(({ id }) => id === read)) return toEnd()
+    letGo.current = keepInPlace(element, held.row, held.at, transcript.current, held.from)
+  }, [firstId, following, toEnd])
 
   // Find in chat (opened from BotMenuSheet).
   const find = useBotChatFind({
@@ -1501,8 +1511,8 @@ export function BotChat({
     loadOlder,
     scroller,
     reveal: (id) => {
-      anchor.current.atEnd = false
-      return revealMessage(id)
+      setFollowing(false)
+      return revealMessage(id).finally(() => letGo.current?.())
     },
   })
   const openFindRef = useRef(find.openFind)
@@ -1529,7 +1539,7 @@ export function BotChat({
       const top = view.top + (parseFloat(getComputedStyle(element).scrollPaddingTop) || 0)
       visible = pinnedKey.split(' ').filter((entry) => {
         const id = entry.slice(entry.indexOf(':') + 1)
-        const box = id ? element.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.getBoundingClientRect() : undefined
+        const box = id ? rowIn(element, id)?.getBoundingClientRect() : undefined
         return box && box.bottom > top + 24 && box.top < view.bottom - 24
       }).map((entry) => entry.slice(0, entry.indexOf(':'))).join(' ')
     }
@@ -1544,6 +1554,7 @@ export function BotChat({
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = [], options?: BotSendOptions) => {
     const previous = failedSend.current
+    const handover = handoverOf(`bot:${bot.id}`)
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
     // The files are kept on this phone too, so a tap on them in the sent message opens this copy.
@@ -1564,7 +1575,7 @@ export function BotChat({
     if (files.length) setOwnFiles((current) => new Map(current).set(admission.clientRequestId, files))
     setReplying(undefined)
     setError(undefined)
-    anchor.current.atEnd = true
+    toEnd()
     const sending = options
       ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files, options)
       : files.length
@@ -1591,6 +1602,8 @@ export function BotChat({
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
           if (!kept) forgetFiles(admission.clientRequestId)
           if (kept) return isLinkDown(failure) || isUnreachable(failure)
+          // The phone changed hands meanwhile: the words were the last person's.
+          if (handoverOf(`bot:${bot.id}`) !== handover) return false
           unsent(failure)
           // Its words go back to the end of the draft, after anything written since.
           if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))
@@ -1611,15 +1624,15 @@ export function BotChat({
       unsent(failure)
       return false
     }
-  }, [bot.id, bots, put, outbox, nodeId, forgetFiles])
+  }, [bot.id, bots, put, outbox, nodeId, forgetFiles, toEnd])
 
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
-    anchor.current.atEnd = true
+    toEnd()
     // The sent message goes into the chat at once, as a first send's does; a failure marks it not sent again.
     const again = outbox?.retry('bot.send', key)
     if (again) again.then((sent) => put([sent as BotChatMessage]), () => undefined)
-  }, [outbox, put])
+  }, [outbox, put, toEnd])
 
   /**
    * Gives a failed message up: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
@@ -1636,7 +1649,7 @@ export function BotChat({
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)
     if (!command) return false
-    anchor.current.atEnd = true
+    toEnd()
     try {
       switch (command.kind) {
         case 'unknown':
@@ -1685,7 +1698,7 @@ export function BotChat({
       addNote(errorText(failure), true)
       return true
     }
-  }, [addNote, bot, bots, onOpenMemory])
+  }, [addNote, bot, bots, onOpenMemory, toEnd])
 
   const send = useCallback(async (text: string, extras: SendExtras & BotSendOptions = {}) => {
     const content = text.trim()
@@ -1898,15 +1911,19 @@ export function BotChat({
   }, [bot.id, bots])
 
   // Voice chat reads the bot's text replies to its message aloud without their chat-only text, not its notices, reports
-  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud.
+  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud. A posted reply is whole:
+  // the bot never writes on in it. What it is still writing could be replaced, and is never here.
   const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
-    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text }] : []
+    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text, final: true }] : []
   }), [messages, pending])
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
   const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
+  const prepare = useCallback((current: () => boolean) => (live ? bots.prepare?.(bot.id, current) : undefined) ?? Promise.resolve(), [bot.id, bots, live])
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  useVoiceLinkBack(voice, live)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)
@@ -1958,16 +1975,12 @@ export function BotChat({
             {...{ [QUOTE_SOURCE_ATTRIBUTE]: '' }}
             onScroll={(event) => {
               const element = event.currentTarget
-              anchor.current.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END
-              anchor.current.height = element.scrollHeight
-              if (anchor.current.atEnd) setUnseen(false)
-              setAway(!anchor.current.atEnd)
               measure()
               if (element.scrollTop < 80 && chatRef.current?.hasMore) void loadOlder()
             }}
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
-            <div className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
+            <div ref={transcript} className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
               {!chat && !shown.length && !followedChat.failed && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
               {!chat && followedChat.failed && (
                 <div className="bot-load-state is-failed" role="status">
@@ -2168,6 +2181,7 @@ export function BotChat({
               active={working}
               placeholder={`Message ${bot.name}`}
               draftKey={`bot:${bot.id}`}
+              draftOrigin={nodeId}
               prefill={composerPrefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}

@@ -93,7 +93,8 @@ it('replaces saved details with the live ones without reading the messages twice
   await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '3', messages: [message(2), message(3)] }))
   await waitFor(() => expect(screen.getByText('m3')).toBeTruthy())
   expect(screen.getAllByText('m2')).toHaveLength(1)
-  expect(screen.queryByText('m1')).toBeNull()
+  // The live page joins the saved messages before it.
+  expect(screen.getByText('m1')).toBeTruthy()
   expect(asked.get('groups.open')).toHaveLength(1)
   expect(cachedDetails(scope.peek(details))?.channel).toEqual(channel)
 })
