@@ -37,9 +37,10 @@ concurrency:
 jobs:
   # A pre-release made by hand from a "Run workflow" test build pushes its tag, which starts this workflow again.
   # That release already has its files, so the tag's run stops here instead of failing the package.json check.
-  # It stops only for a pushed -rc.N tag whose release GitHub shows as a published pre-release of this same
-  # commit, with exactly the four files a build makes. Anything else, a draft, a moved tag, missing or extra
-  # files, a lookup error or "Run workflow", builds and checks as before.
+  # It stops only for a pushed -rc.N tag (N from 1 to 38, as the version check allows) whose release GitHub shows as
+  # a published pre-release of this same commit, with exactly the four files a build makes, all fully uploaded.
+  # Anything else, a draft, a moved tag, missing, extra or unfinished files, a lookup error or "Run workflow",
+  # builds and checks as before.
   published:
     name: Look for this tag's release
     runs-on: ubuntu-latest
@@ -53,10 +54,10 @@ jobs:
           duplicate=false
           tag="$GITHUB_REF_NAME"
           v="${tag#v}"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ] && [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] &&
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ] && [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.([1-9]|[12][0-9]|3[0-8])$ ]] &&
             found=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets \
-              --jq '[.isDraft, .isPrerelease, .targetCommitish, ([.assets[] | select(.state == "uploaded") | .name] | sort | join(" "))] | @tsv'); then
-            want=$(printf '%s\n' "mousse-client-$v.aab" "mousse-client-$v.apk" "mousse-client-web-$v.zip" SHA256SUMS.txt | LC_ALL=C sort | paste -sd' ')
+              --jq '[.isDraft, .isPrerelease, .targetCommitish, ([.assets[] | "\(.name):\(.state)"] | sort | join(" "))] | @tsv'); then
+            want=$(printf '%s:uploaded\n' "mousse-client-$v.aab" "mousse-client-$v.apk" "mousse-client-web-$v.zip" SHA256SUMS.txt | LC_ALL=C sort | paste -sd' ')
             IFS=$'\t' read -r draft pre target files <<< "$found"
             if [ "$draft" = false ] && [ "$pre" = true ] && [ "$target" = "$GITHUB_SHA" ] && [ "$files" = "$want" ]; then
               duplicate=true
