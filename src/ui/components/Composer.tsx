@@ -504,6 +504,16 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // For the handover below, which outlives renders.
   const dictationNow = useRef(dictation)
   dictationNow.current = dictation
+  /**
+   * Drops the dictation in hand (`discard()`) with where its words were to go and the words heard of its failed
+   * recording, so no later Retry or dictation lands there: the phone changed hands, or the speech computer changed.
+   */
+  const discardDictation = () => {
+    dictationNow.current.discard()
+    unfinishedWords.current = null
+    landedCaret.current = null
+    setDictationRange(null)
+  }
   // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
   const askedModel = dictation.chooser.pending
   /** Where the words will land: the caret or selection now, else the end of the text. */
@@ -647,12 +657,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       const now = handoverOf(draftKey)
       if (now === seenHandover.current) return
       seenHandover.current = now
-      dictationNow.current.discard()
-      // Where the last person's words were to go, and the words heard of their failed recording: no Retry or
-      // dictation of the next person's lands there.
-      unfinishedWords.current = null
-      landedCaret.current = null
-      setDictationRange(null)
+      discardDictation()
       filesRef.current.forEach(releaseFile)
       setText('')
       setQuotes([])
@@ -674,7 +679,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     speechComputerWas.current = dictationComputer
     if (was === undefined || was === dictationComputer) return
     recordedOn.current = null
-    dictationNow.current.discard()
+    discardDictation()
   }, [dictationComputer])
   // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's.
   useEffect(() => {
@@ -682,7 +687,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       const on = recordedOn.current
       if (!on || !handedOverSince(on)) return
       recordedOn.current = null
-      dictationNow.current.discard()
+      discardDictation()
     }
     window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)

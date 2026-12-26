@@ -250,24 +250,14 @@ describe('when the voice computer\'s phone changes hands', () => {
   it('empties a mixed draft, typed and dictated, entirely on the speech computer\'s handover', async () => {
     const rec = recordings(linkDown)
     renderChat()
-    // The microphone shows on an empty box only: Retry microphone, after one refusal, records into the words.
-    const getUserMedia = navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
-    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
-    const mic = await screen.findByRole('button', { name: 'Voice input' })
-    await waitFor(() => expect(mic).toBeEnabled())
-    fireEvent.click(mic)
-    const refused = await screen.findByRole('alert')
-    fireEvent.change(box(), { target: { value: 'Fix this now' } })
+    // Typed, then dictated over "this": the heard words of the failed recording go after the selection, which stays.
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Fix this now' } })
     box().focus()
     box().setSelectionRange(4, 8)
-    fireEvent.click(within(refused).getByRole('button', { name: 'Retry microphone' }))
-    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
-    await waitFor(() => expect(rec.started).toHaveBeenCalled())
-    await rec.hear()
-    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await dictateHeard(rec)
     await waitFor(() => expect(retryOffered()).toBeInTheDocument())
-    expect(box()).toHaveValue('Fix the logging now')
-    fireEvent.change(box(), { target: { value: 'Fix the logging now, please' } })
+    expect(box()).toHaveValue('Fix this the logging now')
+    fireEvent.change(box(), { target: { value: 'Fix this the logging now, please' } })
     await linkBack('node-studio', true)
     expect(box()).toHaveValue('')
     expect(retryOffered()).not.toBeInTheDocument()
@@ -810,6 +800,74 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(box()).toHaveValue('The next person’s words')
     await linkBack('node-studio', false)
     expect(box()).toHaveValue('The next person’s words')
+  })
+
+  /** "Lunch at noon" typed, with "noon" selected for dictation. */
+  async function lunchWithNoonSelected() {
+    const typed = await screen.findByRole('textbox', { name: 'Message' })
+    fireEvent.change(typed, { target: { value: 'Lunch at noon' } })
+    box().focus()
+    box().setSelectionRange(9, 13)
+  }
+
+  it('empties a typed draft dictated into over a selection, failed with words heard, on the speech computer\'s handover', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await lunchWithNoonSelected()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    expect(box()).toHaveValue('Lunch at noon the logging')
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('keeps the words, the selection\'s place and Retry over a selection when the link comes back in the same hands', async () => {
+    const rec = recordings(linkDown, async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await lunchWithNoonSelected()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    await linkBack('node-studio', false)
+    expect(box()).toHaveValue('Lunch at noon the logging')
+    fireEvent.click(retryOffered()!)
+    // Retry's text takes the place of "noon" and the words heard, once.
+    await waitFor(() => expect(box()).toHaveValue(`Lunch at ${FAKE_TRANSCRIPT}`))
+    expect(rec.started).toHaveBeenCalledTimes(1)
+  })
+
+  it('empties a typed draft whose selection was dictated over, on the speech computer\'s handover', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await lunchWithNoonSelected()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue(`Lunch at ${FAKE_TRANSCRIPT}`))
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+  })
+
+  it('keeps a typed draft with the microphone beside it, and a selection in it, on the speech computer\'s handover', async () => {
+    renderChat()
+    await lunchWithNoonSelected()
+    expect(await screen.findByRole('button', { name: 'Voice input' })).toBeInTheDocument()
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('Lunch at noon')
+  })
+
+  it('puts a recording made after a voice computer switch where the caret is, never over the last one\'s selection', async () => {
+    const rec = recordings(linkDown, async () => FAKE_TRANSCRIPT)
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await lunchWithNoonSelected()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    await pickVoice('node-laptop')
+    // The switch closes Retry; the words in the box keep their mark.
+    expect(retryOffered()).not.toBeInTheDocument()
+    expect(box()).toHaveValue('Lunch at noon the logging')
+    box().focus()
+    box().setSelectionRange(box().value.length, box().value.length)
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue(`Lunch at noon the logging ${FAKE_TRANSCRIPT}`))
   })
 })
 
