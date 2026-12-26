@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
-import { ClipPlayer, readAloud } from './readAloud'
+import { readAloud, volumeLocked } from './readAloud'
+import { CueAudio, voicePlayers } from './cueAudio'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
@@ -42,15 +43,19 @@ export function useVoiceLinkBack(voice: VoiceChat, linked: boolean): void {
  * changing `conversationKey` (another thread or bot) ends voice chat, as on the desktop.
  */
 export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: VoiceConversation, conversationKey: string): VoiceChat {
+  // iOS cannot quieten an <audio> element: its fillers play through Web Audio instead (cueAudio.ts).
+  const cueAudio = useMemo(() => (volumeLocked() ? new CueAudio() : null), [])
+  useEffect(() => () => cueAudio?.close(), [cueAudio])
   const controller = useMemo(
     () => speech
       ? new VoiceModeController({
           speech,
           openMic: (onError, onWords) => openVoiceMic(speech, { onError, onWords }),
-          createPlayer: (events, options) => new ClipPlayer(events, options?.volume),
+          createPlayer: voicePlayers(cueAudio),
+          unlockAudio: () => cueAudio?.unlock(),
         })
       : null,
-    [speech],
+    [speech, cueAudio],
   )
   const state = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.get ?? offState)
 
@@ -91,6 +96,8 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     controller,
     start: () => {
       if (!controller) return
+      // In the tap itself: a start that waits below would be too late for iOS to let the fillers' sound play.
+      cueAudio?.unlock()
       readAloud.stop()
       const settled = beforeVoiceChat()
       if (!settled) {

@@ -15,7 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.
 - Voice chat now reads the last sentence of a finished message at once, instead of waiting up to a second.
-- Voice chat says a soft "Hmm" when a reply takes over 3 seconds. On Android it fades out as soon as the answer is ready.
+- Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and it fades out as soon as the answer is ready.
 - Voice chat starts getting your computer's speech models ready when you open it.
 - Voice chat keeps your computer's speech models ready for five minutes after each answer.
 - Voice chat also gets the agent ready on your computer when you open it and after each answer.

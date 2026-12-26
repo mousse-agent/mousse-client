@@ -5,8 +5,8 @@
 // nobody speaks, so a cue never holds the computer's voice while a reply waits for it. A phrase not kept yet is
 // skipped. Once the reply's sound is ready, a cue that has begun fades out over 120 ms and the reply starts after it
 // (`yieldToReply`, `whenQuiet`), so the reply is neither held for the cue nor spoken over it, and the cue is not cut
-// mid-word. Where the page cannot set the volume (iOS) the cue plays to its end instead. Only the person (or leaving
-// voice chat) cuts one short.
+// mid-word. A cue whose player cannot fade plays to its end instead; on iOS cues play through Web Audio, which can
+// (cueAudio.ts). Only the person (or leaving voice chat) cuts one short.
 import type { SpeechClip } from '../../connection/speech'
 import type { VoicePlayer } from './voiceMode'
 
@@ -55,7 +55,7 @@ export const CUE_FADE_MS = 120
 
 export interface VoiceCuesDeps {
   speak(text: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void>
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number; cue?: boolean }): VoicePlayer
   /** False while the wait is not for the agent (it waits for the person): no cue then. */
   genuine?: () => boolean
   timing?: CueTiming
@@ -181,13 +181,15 @@ export class VoiceCues {
 
   /**
    * The reply's sound is ready: no new cue, and one playing fades out over `CUE_FADE_MS`, then stops, so the reply
-   * starts right after without the cue under its first words. Where the cue cannot fade (iOS) it plays to its end
-   * instead of being cut.
+   * starts right after without the cue under its first words. A cue whose player cannot fade plays to its end
+   * instead of being cut, and one with nothing heard yet ends at once.
    */
   yieldToReply(): void {
     this.replyComing()
     const { playing } = this
     if (!playing || playing.fading || !playing.player.fadeOut?.(CUE_FADE_MS)) return
+    // Nothing of it was heard yet: it ended at once, and the reply goes now.
+    if (this.playing !== playing) return
     // The fade ends it: the cap for a cue that never ends must not cut the fade short.
     if (playing.hold) clearTimeout(playing.hold)
     playing.hold = null
@@ -288,7 +290,7 @@ export class VoiceCues {
       this.release(playing)
       if (this.waiting) then()
     }
-    const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended }, volume === 1 ? undefined : { volume })
+    const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended }, volume === 1 ? { cue: true } : { volume, cue: true })
     playing = { player, quiet: [], hold: null, fading: null }
     this.playing = playing
     for (const clip of clips) player.push(clip)
