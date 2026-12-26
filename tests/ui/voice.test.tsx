@@ -283,13 +283,12 @@ describe('dictation on the phone', () => {
     expect(microphone()).toBe(button)
     expect(order()).toEqual(['Voice input', 'Voice chat'])
 
-    // Sent, the box empties and voice chat comes back too.
+    // Sent, the box empties and the microphone is still there (the reply's Stop, then voice chat, in Send's place).
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', 'Fix the login bug']]))
     expect(box).toHaveValue('')
-    expect(await screen.findByRole('button', { name: 'Voice chat' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(document.activeElement).toBe(box)
   })
 

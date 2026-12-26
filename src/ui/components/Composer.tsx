@@ -712,8 +712,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const queryRange = midSkillQuery ?? atQuery
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
-  // Words in the text, as Send counts them: spaces alone are none. The microphone steps aside on the same test, so the
-  // two never disagree; a reply quote, a picture or a file alone leaves the text empty.
+  // Words in the text, as Send counts them: spaces alone are none; a reply quote, a picture or a file alone leaves the
+  // text empty.
   const hasText = text.trim().length > 0
   const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0 || readingPictures > 0
   // Shared files still getting ready and picked pictures still being read hold Send (the button and Enter) until each is
