@@ -67,13 +67,45 @@ const drafts = new Map<string, string>()
 // The computers words of a draft were dictated on. Once one changes hands the draft goes, as a thread's box of that
 // computer does: the words were the last person's. A draft only typed is the Groups account's, and stays.
 const dictatedOn = new Map<string, DictationMark[]>()
+// The marks of a draft Send took out of the box: back with the same words if the send was refused (one on its way, too
+// long), gone with any other.
+const sending = new Map<string, { text: string; marks: DictationMark[] }>()
+// How many times each channel's draft went with its dictation computer's handover, for every screen showing it.
+const handedOverDrafts = new Map<string, number>()
+/** Drops a channel's draft, and its marks, once it holds words dictated on a computer whose phone changed hands since. */
+function dropHandedOver(slot: string) {
+  const marks = [...(dictatedOn.get(slot) ?? []), ...(sending.get(slot)?.marks ?? [])]
+  if (!marks.some(handedOverSince)) return
+  drafts.delete(slot)
+  dictatedOn.delete(slot)
+  sending.delete(slot)
+  handedOverDrafts.set(slot, (handedOverDrafts.get(slot) ?? 0) + 1)
+}
 /** A channel's draft, dropped first when it holds words dictated on a computer whose phone changed hands since. */
 function draftOf(slot: string): string | undefined {
-  if (dictatedOn.get(slot)?.some(handedOverSince)) {
-    drafts.delete(slot)
-    dictatedOn.delete(slot)
-  }
+  dropHandedOver(slot)
   return drafts.get(slot)
+}
+/**
+ * Calls `dropped` when a handover drops the channel's draft, as it held words dictated on the computer that changed
+ * hands: every screen that shows it (the chat, the channel screen while refused) draws it again.
+ */
+export function useDraftHandover(groupId: string, channelId: string, dropped: () => void) {
+  const latest = useRef(dropped)
+  latest.current = dropped
+  useEffect(() => {
+    const slot = slotOf(groupId, channelId)
+    let seen = handedOverDrafts.get(slot) ?? 0
+    const take = () => {
+      dropHandedOver(slot)
+      const now = handedOverDrafts.get(slot) ?? 0
+      if (now === seen) return
+      seen = now
+      latest.current()
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [groupId, channelId])
 }
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
@@ -128,6 +160,7 @@ export function forgetUnconfirmedSends() {
   answerEpoch++
   drafts.clear()
   dictatedOn.clear()
+  sending.clear()
   lost.clear()
   answered.clear()
   readFloor = readCount
@@ -166,6 +199,7 @@ export function removeKept(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
   drafts.delete(slot)
   dictatedOn.delete(slot)
+  sending.delete(slot)
   unconfirmed.delete(slot)
 }
 
@@ -217,9 +251,21 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const slot = slotOf(groupId, channelId)
   const [refusedNow, setRefusedNow] = useState(() => lost.has(slot))
   const [text, setTextState] = useState(() => draftOf(slot) ?? '')
+  // Send is taking the words out of the box (`composerSend` runs before the box says it is empty).
+  const sendTakes = useRef(false)
   function setText(next: string) {
-    if (next) drafts.set(slot, next)
-    else {
+    const bySend = sendTakes.current
+    sendTakes.current = false
+    if (next) {
+      drafts.set(slot, next)
+      const away = sending.get(slot)
+      sending.delete(slot)
+      if (away?.text === next && !dictatedOn.has(slot)) dictatedOn.set(slot, away.marks)
+    } else {
+      // Emptied by Send, which puts the words back if the send is refused: their marks wait for them. Emptied by the
+      // person, nothing dictated is left.
+      const marks = dictatedOn.get(slot)
+      if (marks && bySend) sending.set(slot, { text: drafts.get(slot) ?? '', marks })
       drafts.delete(slot)
       dictatedOn.delete(slot)
     }
@@ -232,16 +278,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // The draft's dictation computer changed hands: the draft goes, and a new box takes its place, so nothing of the
   // last person's (words, quotes, a recording and its Retry) stays.
   const [handedOver, setHandedOver] = useState(0)
-  useEffect(() => {
-    const take = () => {
-      if (!dictatedOn.get(slot)?.some(handedOverSince)) return
-      draftOf(slot)
-      setTextState('')
-      setHandedOver(count => count + 1)
-    }
-    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
-    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
-  }, [slot])
+  useDraftHandover(groupId, channelId, () => {
+    setTextState('')
+    setHandedOver(count => count + 1)
+  })
   // A send not confirmed. Found again on opening the chat, it may have gone before the chat closed.
   const [pending, setPendingState] = useState<Pending | undefined>(() => {
     const input = unconfirmed.get(slot)
@@ -576,6 +616,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const outside = outsideBots(text, group, channel)
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   function composerSend(typed: string): SendResult {
+    sendTakes.current = true
     if (pending) {
       setSaidFor({ text: typed, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
       return false
