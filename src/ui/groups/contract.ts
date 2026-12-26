@@ -20,7 +20,7 @@ export type GroupSummary = {
 export type GroupInfo = GroupSummary & {
   retentionDays: number
   members: { memberId: string; name: string; role: GroupSummary['role'] }[]
-  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: boolean; active?: boolean }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: boolean; active?: boolean; look?: string }[]
 }
 export type DeviceEntry = { deviceId: string; current: boolean; revoked: boolean; addedAt?: number }
 export type ChannelInfo = ChannelSummary & {
@@ -41,7 +41,7 @@ type Revision = { revision: string }
 type Saved = Revision & { channelId: string }
 type Methods = {
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
-  'groups.info': [Group, GroupInfo]
+  'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.channels.create': [Access, Saved]
   'groups.channels.update': [Access & Channel, Saved]
@@ -77,7 +77,7 @@ type Methods = {
   'groups.leave': [Edit, Revision]
   'groups.delete': [Edit, Revision]
   'groups.commands.status': [Group & { opId: string }, { opId: string; state: string; result?: unknown }]
-  'groups.open': [Channel & { after?: string }, Page]
+  'groups.open': [Channel & { after?: string; includeMeta?: true }, Page]
   'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string }]
 }
 
@@ -89,7 +89,8 @@ export type JoinState = { operationId: string } & (
 )
 export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
 
-export type Message = { messageId: string; sequence: string; memberId: string; text: string }
+// `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
+export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[] }
 export type Page = Channel & { head: string; maxRead?: string; messages: Message[] }
 export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
 
