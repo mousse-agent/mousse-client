@@ -134,12 +134,8 @@ impl Drop for Root {
     }
 }
 
-#[test]
-fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
-    let root = Root::new();
-    let key = Key::new();
-    let config = root.config(&key);
-    // A cursor at the last enrolled Group returns an empty page locally.
+/// The profile-scoped ID the client gives the enrolled Group.
+fn handle(config: &SpacesProfileConfig, key: &Key) -> String {
     let hash = Sha256::new()
         .chain_update(b"spaces-profile-group-v1")
         .chain_update(PROFILE)
@@ -147,7 +143,16 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         .chain_update(GROUP)
         .chain_update(key.enrolled.as_bytes())
         .finalize();
-    let cursor = serde_json::json!({"cursor": hex(&hash[..16])}).to_string();
+    hex(&hash[..16])
+}
+
+#[test]
+fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
+    let root = Root::new();
+    let key = Key::new();
+    let config = root.config(&key);
+    // A cursor at the last enrolled Group returns an empty page locally.
+    let cursor = serde_json::json!({"cursor": handle(&config, &key)}).to_string();
     let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
     assert_eq!(
         profile.request("groups.list".into(), cursor).unwrap(),
@@ -187,6 +192,17 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         }),
         "invalid_request",
     );
+    // Older messages reach the client, which wants a canonical sequence
+    // above zero and no other fields, before any network call.
+    for input in [
+        serde_json::json!({"groupId":"unknown","channelId":channel,"before":"0"}),
+        serde_json::json!({"groupId":"unknown","channelId":channel,"before":"00"}),
+        serde_json::json!({
+            "groupId": "unknown", "channelId": channel, "before": "1", "unexpected": true
+        }),
+    ] {
+        check("groups.history".into(), input, "invalid_request");
+    }
     // Join, approvals, leave, delete and recovery reach the client and
     // reject malformed input before any network call.
     for operation in [
@@ -216,6 +232,44 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
             " ".repeat(mousse_spaces_client::LIMIT)
         ),
         Err(failure("limit"))
+    );
+}
+
+#[test]
+fn history_is_refused_busy_and_closed_exactly_like_open() {
+    let root = Root::new();
+    let key = Key::new();
+    let config = root.config(&key);
+    let group = handle(&config, &key);
+    let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
+    let channel = "01010101010101010101010101010101";
+    let ask = |group: &str| {
+        let open = profile.request(
+            "groups.open".into(),
+            serde_json::json!({"groupId":group,"channelId":channel}).to_string(),
+        );
+        let history = profile.request(
+            "groups.history".into(),
+            serde_json::json!({"groupId":group,"channelId":channel,"before":"1"}).to_string(),
+        );
+        (open, history)
+    };
+    // A Group this phone is not in, and the enrolled one, whose server
+    // fails the pin.
+    for (group, code) in [
+        ("unknown", "access_denied"),
+        (group.as_str(), "trust_failed"),
+    ] {
+        assert_eq!(ask(group), (Err(failure(code)), Err(failure(code))));
+    }
+    {
+        let _held = super::acquire(&profile.profile).unwrap();
+        assert_eq!(ask(&group), (Err(failure("busy")), Err(failure("busy"))));
+    }
+    profile.shutdown().unwrap();
+    assert_eq!(
+        ask(&group),
+        (Err(failure("closed")), Err(failure("closed")))
     );
 }
 
