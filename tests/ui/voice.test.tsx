@@ -3,14 +3,14 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
-import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
+import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { SpeechError } from '../../src/connection/speech'
-import { LinkDownError } from '../../src/connection/types'
+import { LinkDownError, type AccessListener } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
-import { loadDraft, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { handOverComposers, loadDraft, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
 import { resetVoicePrefs, setVoiceValues } from '../../src/ui/lib/voicePrefs'
 import { CUE_PHRASES, HUM } from '../../src/ui/speech/voiceCues'
@@ -1332,6 +1332,132 @@ describe('voice chat on the phone', () => {
     // Never again by themselves: the first try may have arrived.
     expect(steer).toHaveBeenCalledTimes(2)
     expect(session.sent.map((entry) => entry.text)).toEqual(['What is in the boxes?'])
+  }, 40_000)
+
+  it('puts no words back whose steer fails after the phone changed hands: they were the last person’s', async () => {
+    withoutCues()
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    setSendModeWhileReplying('steer')
+    const session = await open('t-voice-chat', { tickMs: 400 })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    const speak = async (words: string) => {
+      const { startRecording } = FakeComputerSpeech.prototype
+      vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech, 'audio/webm', () => undefined), { finish: async () => words }))
+      micLevel = 0.5
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+      micLevel = 0
+    }
+    await speak('What is in the boxes?')
+    await screen.findByRole('button', { name: 'Speaking. Tap to stop the voice' }, { timeout: 8000 })
+    let lose!: () => void
+    const steer = vi.spyOn(session, 'steer').mockImplementation(() => new Promise((_, reject) => { lose = () => reject(new LinkDownError()) }))
+    await speak('And who brings them?')
+    await waitFor(() => expect(steer).toHaveBeenCalledTimes(1), { timeout: 4000 })
+    act(() => handOverComposers('node-studio', []))
+    act(() => lose())
+    expect(await screen.findByText('The message could not be sent.')).toBeInTheDocument()
+    expect(loadDraft('node-studio.t-voice-chat')).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    expect(await screen.findByLabelText('Message')).toHaveValue('')
+  }, 40_000)
+
+  it.each([['none once the phone changed hands', true], ['they go for the same person', false]] as const)('words that wait for the note of what was heard: %s', async (_name, handedOver) => {
+    withoutCues()
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    setSendModeWhileReplying('steer')
+    // The owner's hand on whose the phone is: the access change the app hears when it is given to somebody else.
+    const phone = FakeMousseConnection.prototype as { onComputerAccessChange?: unknown }
+    let tell!: AccessListener
+    phone.onComputerAccessChange = (listener: AccessListener) => { tell = listener; return () => undefined }
+    onTestFinished(() => { delete phone.onComputerAccessChange })
+    const session = await open('t-voice-chat', { tickMs: 400 })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    const speak = async (words: string) => {
+      const { startRecording } = FakeComputerSpeech.prototype
+      vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech, 'audio/webm', () => undefined), { finish: async () => words }))
+      micLevel = 0.5
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+      micLevel = 0
+    }
+    await speak('What is in the boxes?')
+    await screen.findByRole('button', { name: 'Speaking. Tap to stop the voice' }, { timeout: 15_000 })
+    // The note of what was heard of the reply waits for the computer; the next words wait for it.
+    let noted!: () => void
+    session.noteHeard = vi.fn(() => new Promise<void>((resolve) => { noted = resolve }))
+    // Any session's steer, the next person's too.
+    const steer = vi.spyOn(FakeSession.prototype, 'steer').mockRejectedValue(new LinkDownError())
+    await speak('And who brings them?')
+    await waitFor(() => expect(session.noteHeard).toHaveBeenCalledOnce(), { timeout: 4000 })
+    expect(steer).not.toHaveBeenCalled()
+    if (handedOver) await act(async () => {
+      tell('node-studio', 'ended', { handedOver: true })
+      tell('node-studio', 'available')
+    })
+    act(() => noted())
+    if (!handedOver) {
+      await waitFor(() => expect(steer).toHaveBeenCalledTimes(1), { timeout: 4000 })
+      await waitFor(() => expect(loadDraft('node-studio.t-voice-chat')).toBe('And who brings them?'))
+      return
+    }
+    // Voice chat ended with the access, and the words waiting in it were let go: they went nowhere.
+    expect(await screen.findByRole('button', { name: 'Voice chat' }, { timeout: 4000 })).toBeInTheDocument()
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(steer).not.toHaveBeenCalled()
+    expect(session.sent.map((entry) => entry.text)).toEqual(['What is in the boxes?'])
+    expect(loadDraft('node-studio.t-voice-chat')).toBe('')
+  }, 40_000)
+
+  it('sends nothing of words still being turned into text when the phone changed hands', async () => {
+    withoutCues()
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    setSendModeWhileReplying('steer')
+    const phone = FakeMousseConnection.prototype as { onComputerAccessChange?: unknown }
+    let tell!: AccessListener
+    phone.onComputerAccessChange = (listener: AccessListener) => { tell = listener; return () => undefined }
+    onTestFinished(() => { delete phone.onComputerAccessChange })
+    const session = await open('t-voice-chat', { tickMs: 400 })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    // The words come back as text only once the test says so.
+    let words!: () => void
+    const { startRecording } = FakeComputerSpeech.prototype
+    const recording = vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech, 'audio/webm', () => undefined), {
+      finish: () => new Promise<string>((resolve) => { words = () => resolve('Read me the owner’s notes') }),
+    }))
+    const steer = vi.spyOn(FakeSession.prototype, 'steer')
+    const send = vi.spyOn(FakeSession.prototype, 'send')
+    micLevel = 0.5
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+    micLevel = 0
+    await waitFor(() => expect(words).toBeTypeOf('function'), { timeout: 4000 })
+    expect(recording).toHaveBeenCalledOnce()
+    await act(async () => {
+      tell('node-studio', 'ended', { handedOver: true })
+      tell('node-studio', 'available')
+    })
+    await act(async () => words())
+    expect(await screen.findByRole('button', { name: 'Voice chat' }, { timeout: 4000 })).toBeInTheDocument()
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(steer).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(loadDraft('node-studio.t-voice-chat')).toBe('')
   }, 40_000)
 
   it('says it when a bot’s computer refuses the words', async () => {
