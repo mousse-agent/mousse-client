@@ -4,7 +4,7 @@ import { RoutedSpeech, resetSpeechRouting, routeSpeech } from '../../src/connect
 import { setSpeechComputer } from '../../src/ui/lib/voicePrefs'
 import { LeafComputerSpeech, SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording, type RecordingOptions } from '../../src/connection/speech'
 import { speechComputerIn } from '../../src/ui/hooks/connection'
-import type { Computer } from '../../src/connection/types'
+import { LinkDownError, type Computer } from '../../src/connection/types'
 
 function fakeSpeech(name: string, fail?: () => unknown) {
   const uploads: Uint8Array[][] = []
@@ -210,6 +210,151 @@ describe('speech on the computer picked in Settings', () => {
     expect(await recording.finish()).toBe('Heard.')
     expect(newer.listens.map((params) => params.voice)).toEqual([true])
     expect(older.listens.map((params) => params.voice)).toEqual([undefined])
+  })
+
+  it('sends nothing to the thread’s computer after a final no from the picked one, also on Retry', async () => {
+    const a = fakeSpeech('A')
+    // Even with a code that would otherwise send it to the thread's computer.
+    const b = fakeSpeech('B', () => new SpeechError('unavailable', 'This recording was stopped, because whose device this is has changed. Say it again.', true))
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(2))
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(a.startRecording).not.toHaveBeenCalled()
+    expect(b.startRecording).toHaveBeenCalledTimes(1)
+  })
+
+  it('still falls back when the picked computer refused this phone from the first call', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B', () => new NetError('forbidden', undefined, { reason: 'read_only' }))
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(2))
+    expect(await recording.finish()).toBe('A:2')
+  })
+
+  it('sends nothing to the thread’s computer when the picked one took sound and then shut this phone out, also on Retry', async () => {
+    let denied = false
+    const sentTo: string[] = []
+    const picked = new LeafComputerSpeech(async (method, params) => {
+      sentTo.push(`picked:${method}`)
+      if (denied) throw new NetError('forbidden')
+      if (method === 'speech.upload') return { ok: true, bytes: (params as { at: number }).at + 1 }
+      return new Promise(() => undefined)
+    })
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: async () => picked, fallback: thread })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.waitFor(() => expect(sentTo).toContain('picked:speech.upload'))
+    denied = true
+    recording.add(new Uint8Array(1))
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(thread.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing to the thread’s computer when sound went to the picked one, its answer was lost, and then it shut the phone out', async () => {
+    let step = 0
+    const picked = new LeafComputerSpeech(async (method, params) => {
+      const data = (params as { data?: string }).data
+      if (method === 'speech.upload' && data) {
+        step++
+        if (step === 1) throw new LinkDownError()
+        throw new NetError('access_denied')
+      }
+      if (method === 'speech.upload') return { ok: true, bytes: 0 }
+      return new Promise(() => undefined)
+    })
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: async () => picked, fallback: thread })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(thread.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('goes by whose the phone was on the thread’s computer as the person began, when it falls back there', async () => {
+    const OWNER = { level: 'full' as const, isMe: true }
+    let access: { level: 'full'; isMe: boolean } = OWNER
+    const sent: string[] = []
+    const thread = new LeafComputerSpeech(async (method, params) => {
+      if (method === 'speech.upload' && (params as { data?: string }).data) sent.push(method)
+      return method === 'speech.upload' ? { ok: true, bytes: 1 } : { ok: true, text: 'never' }
+    }, undefined, () => access)
+    const picked = fakeSpeech('B', () => new SpeechError('unavailable', 'Speech is off.'))
+    const speech = new RoutedSpeech({ preferred: async () => picked, fallback: thread })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    // Given to somebody else on the thread's computer before the recording falls back there.
+    access = { level: 'full', isMe: false }
+    recording.add(new Uint8Array(1))
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(sent).toEqual([])
+  })
+
+  it('stops the recording that runs on the thread’s computer once the phone is somebody else’s there, and sends no more', async () => {
+    let access: { level: 'full'; isMe: boolean } = { level: 'full', isMe: true }
+    const sent: string[] = []
+    const thread = new LeafComputerSpeech(async (method, params) => {
+      if (method === 'speech.upload' && (params as { data?: string }).data) sent.push(method)
+      return method === 'speech.upload' ? { ok: true, bytes: ((params as { at: number }).at) + 1 } : new Promise(() => undefined)
+    }, undefined, () => access)
+    // The picked computer cannot be reached: the recording goes to the thread's computer from the start.
+    const speech = new RoutedSpeech({ preferred: async () => { throw new NetError('peer_offline') }, fallback: thread })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    access = { level: 'full', isMe: false }
+    recording.add(new Uint8Array(1))
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(sent).toHaveLength(1)
+  })
+
+  it('goes by whose the phone was on the picked computer as the person began, also when that computer answers only later', async () => {
+    let access: { level: 'full'; isMe: boolean } = { level: 'full', isMe: true }
+    const sent: string[] = []
+    let open!: (speech: ComputerSpeech) => void
+    const picked = new LeafComputerSpeech(async (method, params) => {
+      if (method === 'speech.upload' && (params as { data?: string }).data) sent.push(method)
+      return method === 'speech.upload' ? { ok: true, bytes: 1 } : { ok: true, text: 'never' }
+    }, undefined, () => access)
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: () => new Promise((resolve) => { open = resolve }), preferredHolder: () => access, fallback: thread, connectMs: 60_000 })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    // Given to somebody else there before its session opened.
+    access = { level: 'full', isMe: false }
+    open(picked)
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(sent).toEqual([])
+    expect(thread.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('tries a cancelled recording again on the same computer under its name, when the person taps Retry', async () => {
+    const uploads = new Set<string>()
+    const picked = new LeafComputerSpeech(async (method, params) => {
+      uploads.add((params as { upload: string }).upload)
+      return method === 'speech.upload' ? { ok: true, bytes: ((params as { at: number }).at) + 1 } : { ok: true, text: 'Heard.' }
+    })
+    const speech = new RoutedSpeech({ preferred: async () => picked, fallback: fakeSpeech('A') })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.waitFor(() => expect(uploads.size).toBe(1))
+    recording.cancel()
+    expect(await recording.finish()).toBe('Heard.')
+    expect(uploads.size).toBe(1)
+  })
+
+  it('tries again on Retry after a cancel while the picked computer was still being reached', async () => {
+    const picked = fakeSpeech('B')
+    let first = true
+    const speech = new RoutedSpeech({ preferred: () => (first ? (first = false, new Promise<ComputerSpeech>(() => undefined)) : Promise.resolve(picked)), fallback: fakeSpeech('A'), connectMs: 60_000 })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(2))
+    recording.cancel()
+    // Retry at once: the cancelled attempt's end must not spoil this one.
+    expect(await recording.finish()).toBe('B:2')
   })
 
   it('skips the failed computer for a while, then tries it again', async () => {

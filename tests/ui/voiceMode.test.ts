@@ -5,7 +5,7 @@ import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_FADE_MS, CUE_PHRASES, HUM, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
-import type { SentWords, SpeechClip } from '../../src/connection/speech'
+import { SpeechError, type SentWords, type SpeechClip } from '../../src/connection/speech'
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
 import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
 import type { HeardPart } from '../../src/connection/heardReply'
@@ -1457,6 +1457,23 @@ describe('voice chat', () => {
     ctx.mic.level = 0
     await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'what broke it']))
     expect(ctx.players[0].stopped).toBe(true)
+    ctx.voice.exit()
+  })
+
+  it('says in the computer’s own words why a recording was stopped, sends nothing of it, and listens for the next turn', async () => {
+    const stopped = 'This recording was stopped, because whose device this is has changed. Say it again.'
+    const ctx = setup()
+    await ctx.voice.start()
+    ctx.transcripts.push(new SpeechError('failed', stopped, true))
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.voice.get().notice).toBe(stopped))
+    expect(ctx.voice.get().phase).toBe('listening')
+    expect(ctx.sent).toEqual([])
+    // What is said next goes as before.
+    await speakTurn(ctx)
+    await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT]))
     ctx.voice.exit()
   })
 

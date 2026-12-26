@@ -7,7 +7,7 @@ import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
+import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, withoutEcho } from './bargeIn'
@@ -794,15 +794,18 @@ export class VoiceModeController {
     } catch (cause) {
       if (!mine()) return
       this.transcription = null
+      // A recording the computer will not take any more says why in its own words (whose device this is changed); voice
+      // chat listens for the next turn, and nothing of it is sent.
+      const said = finalRecordingError(cause) ? errorMessage(cause) : `Dictation failed: ${errorMessage(cause)}`
       if (verifying && this.resumeHeld()) {
-        this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
+        this.showNotice(said, 'Dictation failed')
         return
       }
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         this.set({ chooser: 'dictation', partial: '' })
         return
       }
-      this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
+      this.showNotice(said, 'Dictation failed')
       this.listen()
     }
   }

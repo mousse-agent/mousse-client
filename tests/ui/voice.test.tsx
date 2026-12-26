@@ -767,6 +767,33 @@ describe('dictation only ever uses a computer', () => {
     expect(getUserMedia).not.toHaveBeenCalled()
   })
 
+  it('keeps nothing of a dictation the computer stopped because whose device this is changed: no Retry, no words', async () => {
+    const stopped = 'This recording was stopped, because whose device this is has changed. Say it again.'
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      let bytes = 0
+      return {
+        add: (chunk: Uint8Array) => {
+          bytes += chunk.length
+          onWords({ settled: 'Words from before', open: '' })
+        },
+        get bytes() { return bytes },
+        finish: async () => { throw new SpeechError('failed', stopped, true) },
+        cancel: () => undefined,
+      }
+    })
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(stopped)
+    expect(alert).not.toHaveTextContent('The recording is kept.')
+    expect(within(alert).queryByRole('button', { name: 'Send the recording again' })).not.toBeInTheDocument()
+    expect(box).toHaveValue('')
+  })
+
   it('keeps the recording when the model chooser is closed and the computer then refuses a new start', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
