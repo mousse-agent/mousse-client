@@ -222,7 +222,7 @@ describe('the live views of one computer', () => {
 describe('a bot’s chat', () => {
   const at = '2026-12-20T10:00:00.000Z'
   const said = (seq: number, text = `m${seq}`) => ({ seq, id: `m${seq}`, at, author: 'bot', kind: 'text', text, chips: [] })
-  const row = (extra: object = {}) => ({ id: 'b1', name: 'Scout', state: 'idle', stateText: 'Idle', unread: 0, createdAt: at, ...extra })
+  const row = (extra: object = {}) => ({ id: 'b1', name: 'Scout', state: 'idle', stateText: 'Idle', unread: 0, createdAt: at, last: { text: 'm', at, author: 'bot' }, ...extra })
   const working = { state: 'working', chat: { activationId: 'a1' } }
   const page = (messages: object[], live?: object) => ({ bot: row(live ? working : {}), page: { messages, ...(live ? { live } : {}) }, replies: {} })
   const BOT: LiveSubject = { kind: 'bot', botId: 'b1' }

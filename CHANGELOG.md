@@ -35,6 +35,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - A bot chat stays on the message you are reading when older messages load. Before, it jumped far down.
 - Scroll up even a little in a bot chat and it stays there while the bot works and replies.
+- After a long time away, a bot chat stays where you were reading. Before, over 50 new messages replaced it all.
+- A bot chat opens at its newest message, also when much came since you last had it open.
+- When you clear a bot's chat on the computer, its messages leave the phone at once too.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
 - A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
