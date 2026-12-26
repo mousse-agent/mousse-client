@@ -7,6 +7,7 @@ import type { Computer, ComputerSession, MousseConnection } from '../../connecti
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
 import { handOverComposers, noteComputerBots, returnToComposer } from '../lib/composerPrefs'
+import { handOverShares } from '../share/shareHandover'
 import { dropDraftAttachments } from '../lib/draftAttachments'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
@@ -91,6 +92,8 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
     const store = stores.current.get(nodeId)
     // The phone changed hands: what the last person wrote here is not the next one's. Before the store ends, so a send it
     // cuts off finds its message box handed over; its bots are the ones this phone last read for it.
+    // A share not yet put into a chat goes too: it can't say for which computer it was meant.
+    if (change?.handedOver) handOverShares()
     if (change?.handedOver) void dropDraftAttachments(handOverComposers(nodeId, ((store?.view().lists ?? cache.read('', nodeId))?.bots ?? []).map((bot) => bot.id)))
     if (state === 'ended') {
       void dropMedia(mediaOf(nodeId))

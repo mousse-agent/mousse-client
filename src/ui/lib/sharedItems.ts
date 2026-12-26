@@ -20,6 +20,11 @@ export interface PendingShare {
   items: SharedItem[]
   /** The direct-share shortcut it came through: an opaque id, looked up in the phone's own list (shareShortcuts.ts). */
   shortcutId?: string
+  /**
+   * The handovers Android had been told of (`shareHandedOver`) as it took this share, before reading it: told of one
+   * more since, the share was the last person's.
+   */
+  generation?: number
 }
 
 /** A direct-share shortcut as the native side publishes it: an opaque id, a name and a PNG icon (base64). */
@@ -32,6 +37,7 @@ export interface NativeShortcut {
 interface SharePlugin {
   pending(): Promise<unknown>
   clear(options: { id: string }): Promise<void>
+  handedOver(): Promise<{ generation?: unknown }>
   setShortcuts(options: { shortcuts: NativeShortcut[] }): Promise<void>
   addListener(event: 'shareReceived', listener: (share: unknown) => void): Promise<PluginListenerHandle>
 }
@@ -46,7 +52,7 @@ function sharePlugin(): SharePlugin | undefined {
 /** The plugin's answer as a share, or undefined when nothing (usable) was shared. */
 export function parseShare(raw: unknown): PendingShare | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { id, items, shortcutId } = raw as { id?: unknown; items?: unknown; shortcutId?: unknown }
+  const { id, items, shortcutId, generation } = raw as { id?: unknown; items?: unknown; shortcutId?: unknown; generation?: unknown }
   if (typeof id !== 'string' || !id || !Array.isArray(items)) return undefined
   const kept = items.flatMap((item): SharedItem[] => {
     if (!item || typeof item !== 'object') return []
@@ -66,7 +72,12 @@ export function parseShare(raw: unknown): PendingShare | undefined {
     return []
   })
   if (!kept.length) return undefined
-  return typeof shortcutId === 'string' && /^s[0-9a-f]{16}$/.test(shortcutId) ? { id, items: kept, shortcutId } : { id, items: kept }
+  return {
+    id,
+    items: kept,
+    ...(typeof shortcutId === 'string' && /^s[0-9a-f]{16}$/.test(shortcutId) ? { shortcutId } : {}),
+    ...(typeof generation === 'number' && Number.isInteger(generation) && generation >= 0 ? { generation } : {})
+  }
 }
 
 /**
@@ -112,6 +123,22 @@ export async function clearShare(id: string): Promise<void> {
     await sharePlugin()?.clear({ id })
   } catch {
     // Nothing kept natively to forget.
+  }
+}
+
+/**
+ * Tells Android a computer's phone changed hands: it lets go of every share it took before, read or still being read,
+ * and stamps later ones anew. Its count of handovers now; `unsupported` off Android (nothing is shared there) or from
+ * an Android side without it; undefined when the call failed, so nothing is known.
+ */
+export async function shareHandedOver(): Promise<number | 'unsupported' | undefined> {
+  const native = sharePlugin()
+  if (!native) return 'unsupported'
+  try {
+    const { generation } = await native.handedOver()
+    return typeof generation === 'number' && Number.isInteger(generation) && generation >= 0 ? generation : undefined
+  } catch (error) {
+    return (error as { code?: unknown } | undefined)?.code === 'UNIMPLEMENTED' ? 'unsupported' : undefined
   }
 }
 
@@ -380,27 +407,35 @@ export const COMPOSER_SHARE_EVENT = 'mousse:composer-share'
 /** A hand-off nobody takes is dropped after this long. */
 export const HANDOFF_TTL_MS = 2 * 60_000
 
-const handoffs = new Map<string, ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> }>()
+type Handoff = ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout>; handover: () => number; since: number }
+const handoffs = new Map<string, Handoff>()
+
+/** Whether the chat's computer changed hands since the hand-off: its items were the last person's then. */
+const handedOver = (entry: Handoff) => entry.handover() !== entry.since
 
 /**
  * Hands a share's items to the composer with this draft key: taken on mount, or at once if it is open. It waits for
  * that composer (a saved thread may still be connecting) until `HANDOFF_TTL_MS`; then `onExpired` runs (one calm
- * toast) and it is dropped.
+ * toast) and it is dropped. `handover`: the handover count of that composer's computer (`handoverOf` its draft key),
+ * always given; once it moves, the items were the last person's and nobody takes them.
  */
-export function handToComposer(draftKey: string, items: readonly SharedItem[], onExpired?: () => void): void {
+export function handToComposer(draftKey: string, items: readonly SharedItem[], handover: () => number, onExpired?: () => void): void {
   dropExpired()
-  const earlier = handoffs.get(draftKey)
-  if (earlier?.timer) clearTimeout(earlier.timer)
+  const found = handoffs.get(draftKey)
+  if (found?.timer) clearTimeout(found.timer)
+  const earlier = found && !handedOver(found) ? found : undefined
   const text = sharedText(items)
-  const entry: ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> } = {
+  const entry: Handoff = {
     text: earlier ? appendSharedText(earlier.text, text) : text,
     files: [...(earlier?.files ?? []), ...items.filter((item): item is SharedFile => item.kind === 'file')],
-    at: Date.now()
+    at: Date.now(),
+    handover,
+    since: handover()
   }
   entry.timer = setTimeout(() => {
     if (handoffs.get(draftKey) !== entry) return
     handoffs.delete(draftKey)
-    onExpired?.()
+    if (!handedOver(entry)) onExpired?.()
   }, HANDOFF_TTL_MS)
   handoffs.set(draftKey, entry)
   globalThis.dispatchEvent?.(new CustomEvent(COMPOSER_SHARE_EVENT, { detail: draftKey }))
@@ -414,7 +449,7 @@ function dropExpired(now = Date.now()): void {
   }
 }
 
-/** The items handed to this composer, once; none once they are over two minutes old. */
+/** The items handed to this composer, once; none once they are over two minutes old, or its computer changed hands. */
 export function takeHandoff(draftKey: string | undefined): ComposerHandoff | undefined {
   if (!draftKey) return undefined
   dropExpired()
@@ -422,6 +457,7 @@ export function takeHandoff(draftKey: string | undefined): ComposerHandoff | und
   if (!handoff) return undefined
   handoffs.delete(draftKey)
   if (handoff.timer) clearTimeout(handoff.timer)
+  if (handedOver(handoff)) return undefined
   return { text: handoff.text, files: handoff.files }
 }
 

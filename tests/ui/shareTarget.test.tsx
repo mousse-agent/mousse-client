@@ -61,11 +61,14 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
   }
 })
 
-const { setSendModeWhileReplying } = await import('../../src/ui/lib/composerPrefs')
+const { handoverOf, setSendModeWhileReplying } = await import('../../src/ui/lib/composerPrefs')
 const { recentDestinations, resetRecentDestinations } = await import('../../src/ui/share/shareShortcuts')
-const { appendSharedText, handToComposer, loadSharedFile: _mocked, parseShare, sharedLoadNote, shareSubtitle } = await import('../../src/ui/lib/sharedItems')
+const { appendSharedText, handToComposer: handTo, loadSharedFile: _mocked, parseShare, sharedLoadNote, shareSubtitle } = await import('../../src/ui/lib/sharedItems')
 const realItems = await vi.importActual<typeof import('../../src/ui/lib/sharedItems')>('../../src/ui/lib/sharedItems')
 void _mocked
+/** The handover count of a chat's computer, as “Share to” and the composer give it with a hand-off. */
+const counted = (key: string) => () => handoverOf(key)
+const handToComposer = (key: string, items: Parameters<typeof handTo>[1]) => handTo(key, items, counted(key))
 
 const photo: SharedFile = { kind: 'file', uri: 'content://media/1', name: 'beach.jpg', mimeType: 'image/jpeg', size: 2048 }
 const video: SharedFile = { kind: 'file', uri: 'content://media/2', name: 'trip.mp4', mimeType: 'video/mp4', size: 4096 }
@@ -238,14 +241,14 @@ describe('the hand-off', () => {
   it('waits for the chat (a saved thread may still be connecting) and only on expiry says to share again', () => {
     vi.useFakeTimers()
     const expired = vi.fn()
-    realItems.handToComposer('nobody', [doc], expired)
+    realItems.handToComposer('nobody', [doc], counted('nobody'), expired)
     vi.advanceTimersByTime(60_000)
     expect(expired).not.toHaveBeenCalled()
     vi.advanceTimersByTime(realItems.HANDOFF_TTL_MS - 60_000)
     expect(expired).toHaveBeenCalledTimes(1)
     expect(realItems.takeHandoff('nobody')).toBeUndefined()
     const taken = vi.fn()
-    realItems.handToComposer('somebody', [doc], taken)
+    realItems.handToComposer('somebody', [doc], counted('somebody'), taken)
     expect(realItems.takeHandoff('somebody')?.files).toEqual([doc])
     vi.advanceTimersByTime(realItems.HANDOFF_TTL_MS)
     expect(taken).not.toHaveBeenCalled()
@@ -253,10 +256,10 @@ describe('the hand-off', () => {
 
   it('is dropped once it is two minutes old', () => {
     vi.useFakeTimers()
-    realItems.handToComposer('later', [doc])
+    realItems.handToComposer('later', [doc], counted('later'))
     vi.advanceTimersByTime(realItems.HANDOFF_TTL_MS)
     expect(realItems.takeHandoff('later')).toBeUndefined()
-    realItems.handToComposer('soon', [doc])
+    realItems.handToComposer('soon', [doc], counted('soon'))
     expect(realItems.takeHandoff('soon')?.files).toEqual([doc])
   })
 })
