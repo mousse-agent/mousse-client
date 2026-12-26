@@ -413,7 +413,11 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText, r
       <button type="button" className="m-selection-bar__button" aria-label="Cancel selection" onClick={selection.clear}>
         <X size={18} aria-hidden />
       </button>
-      <span className="m-selection-bar__title" aria-live="polite">{count === 1 ? '1 selected' : `${count} selected`}</span>
+      {/* On a narrow bar only the count shows, as in a messenger, so it is never cut; the words stay for screen readers. */}
+      <span className="m-selection-bar__title" aria-live="polite">
+        <span className="m-selection-bar__words">{count === 1 ? '1 selected' : `${count} selected`}</span>
+        <span className="m-selection-bar__count" aria-hidden="true">{count}</span>
+      </span>
       {one && onReply && (
         <button
           type="button"
