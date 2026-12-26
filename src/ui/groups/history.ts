@@ -24,8 +24,12 @@ export function joinHistory(older: readonly Message[], newer: History): History 
   if (start !== undefined && kept.length) {
     if (BigInt(kept.at(-1)!.sequence) + 1n < start) return null
     if (BigInt(added.at(-1)!.sequence) + 1n < BigInt(kept[0]!.sequence)) return null
+    // One message at one sequence: the same sequence with another ID, or the same ID at another sequence, is another
+    // history (the desktop's helper checks only the first).
     const ids = new Map(added.map(m => [m.sequence, m.messageId]))
-    if (kept.some(m => ids.has(m.sequence) && ids.get(m.sequence) !== m.messageId)) return null
+    const sequences = new Map(added.map(m => [m.messageId, m.sequence]))
+    if (kept.some(m => (ids.has(m.sequence) && ids.get(m.sequence) !== m.messageId)
+      || (sequences.has(m.messageId) && sequences.get(m.messageId) !== m.sequence))) return null
   }
   const end = added.length ? BigInt(added.at(-1)!.sequence) : undefined
   const messages = [

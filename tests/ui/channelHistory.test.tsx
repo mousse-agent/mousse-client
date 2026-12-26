@@ -4,8 +4,8 @@ import { bindGroupsScope, cachedMessages, chatKey, groupsCache, savedChat, type 
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
-import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
-import { joinHistory } from '../../src/ui/groups/history'
+import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/ui/groups/groupQuestions'
+import { joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
@@ -132,6 +132,85 @@ it('joins saved messages to the live ones after a restart, and saves only the ne
   await waitFor(() => expect(cachedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.sequence)).toEqual(range(11, 110).map(m => m.sequence)))
 })
 
+/** A phone's storage whose reads wait until `release`, so a live read can answer first. */
+async function savedOnDisk(messages: Message[]) {
+  const backend = memoryThreadCacheBackend()
+  groupsCache(backend).scope('acct', 'node').write(chatKey('atlas', 'd'), savedChat(messages, 1))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const slow = { ...backend, get: async (key: string) => { await gate; return backend.get(key) } }
+  const c = computer()
+  const scope = groupsCache(slow).scope('acct', 'node')
+  bindGroupsScope(c.request, scope)
+  return { c, scope, release: () => act(async () => release()) }
+}
+
+it('joins saved messages after a restart also when the live read answers before they come from disk', async () => {
+  const { c, scope, release } = await savedOnDisk(range(1, 100))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(100, 110)))
+  await release()
+  await waitFor(() => expect(text(110)).toBeInTheDocument())
+  expect(text(1)).toBeInTheDocument()
+  expect(shownSequences()).toEqual(range(1, 110).map(m => m.messageId))
+  await waitFor(() => expect(cachedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.sequence)).toEqual(range(11, 110).map(m => m.sequence)))
+})
+
+it('brings in nothing saved or live when a sign-out comes while the saved messages are still on their way from disk', async () => {
+  const { c, scope, release } = await savedOnDisk(range(1, 100))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(100, 110)))
+  // As a sign-out does: what was being written goes, and so does what was saved.
+  forgetUnconfirmedSends()
+  void scope.clear()
+  await release()
+  expect(text(1)).toBeNull()
+  expect(text(110)).toBeNull()
+  expect(scope.peek(chatKey('atlas', 'd'))).toBeUndefined()
+})
+
+it('keeps the newest 240 messages on screen, as the desktop', async () => {
+  const joined = joinHistory(range(1, 200), page(range(150, 300)))!.messages
+  expect(SHOWN_MESSAGES).toBe(240)
+  expect(joined).toHaveLength(240)
+  expect(joined[0]!.sequence).toBe('61')
+  expect(joined.at(-1)!.sequence).toBe('300')
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 200)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(150, 300)))
+  await waitFor(() => expect(text(300)).toBeInTheDocument())
+  expect(shownSequences()).toEqual(range(61, 300).map(m => m.messageId))
+})
+
+it('shows one message once when a page has it at another sequence than what is shown, and only the newest page', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page([{ ...message(1), messageId: 'A' }, { ...message(2), messageId: 'B' }]))
+  c.hear()
+  await (await c.next('groups.open')).answer(page([{ ...message(3), messageId: 'B' }, { ...message(4), messageId: 'C' }]))
+  await waitFor(() => expect(shownSequences()).toEqual(['B', 'C']))
+})
+
+it('settles a bot’s question on a joined list when what became of it comes on the next page', async () => {
+  const c = computer()
+  const ask: Message = { messageId: 'q1', sequence: '1', memberId: 'mina', botId: 'notes', text: groupQuestionText({ question: 'Which colour?', choices: [{ label: 'Blue' }, { label: 'Red' }], other: false }, 'Sure.') }
+  c.view()
+  await (await c.next('groups.open')).answer(page([ask, message(2)]))
+  const card = await screen.findByRole('region', { name: 'Question from Notes' })
+  expect(within(card).getByRole('button', { name: /Red/ })).toBeInTheDocument()
+  c.hear()
+  await (await c.next('groups.open')).answer(page([
+    { messageId: 'a1', sequence: '3', memberId: 'jo', mentions: ['notes'], text: groupAnswerText({ question: 'Which colour?', answer: 'Red' }) },
+    { messageId: 's1', sequence: '4', memberId: 'mina', botId: 'notes', text: groupSettlementText({ question: 'Which colour?', by: { name: 'Jo', answer: 'Red' } }) },
+  ]))
+  expect(await within(screen.getByRole('region', { name: 'Question from Notes' })).findByText('Answered by Jo: Red')).toBeInTheDocument()
+  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).queryByRole('button', { name: /Red/ })).toBeNull()
+  expect(document.querySelector('[data-message-id="s1"]')).toBeNull()
+})
+
 it('leaves out what retention removed', async () => {
   const c = computer()
   c.view()
@@ -171,4 +250,7 @@ it('joins only runs with no gap that agree on every message', () => {
   // Past the newer head: a server restored from a backup.
   expect(joinHistory(range(1, 5), page(range(2, 3)))?.messages).toEqual(range(1, 3))
   expect(joinHistory([{ ...message(1), sequence: 'x' }], page(range(2, 3)))).toBeNull()
+  // The same message at another sequence is another history too.
+  expect(joinHistory([{ ...message(1), messageId: 'A' }, { ...message(2), messageId: 'B' }],
+    page([{ ...message(3), messageId: 'B' }, { ...message(4), messageId: 'C' }]))).toBeNull()
 })
