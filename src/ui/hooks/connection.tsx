@@ -6,7 +6,8 @@ import type { ComputerSpeech } from '../../connection/speech'
 import type { Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
-import { returnToComposer } from '../lib/composerPrefs'
+import { handOverComposers, noteComputerBots, returnToComposer } from '../lib/composerPrefs'
+import { dropDraftAttachments } from '../lib/draftAttachments'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
 import { dropAppletSources } from '../timeline/AppletCard'
@@ -86,7 +87,11 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
   }, [])
 
   useEffect(() => closeAll, [closeAll])
-  useEffect(() => connection.onComputerAccessChange?.((nodeId, state) => {
+  useEffect(() => connection.onComputerAccessChange?.((nodeId, state, change) => {
+    const store = stores.current.get(nodeId)
+    // The phone changed hands: what the last person wrote here is not the next one's. Before the store ends, so a send it
+    // cuts off finds its message box handed over; its bots are the ones this phone last read for it.
+    if (change?.handedOver) void dropDraftAttachments(handOverComposers(nodeId, ((store?.view().lists ?? cache.read('', nodeId))?.bots ?? []).map((bot) => bot.id)))
     if (state === 'ended') {
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
@@ -95,15 +100,14 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
       // A bot's files don't say whose they are; one still coming ends with its session.
       dropReplyFiles((key) => /^(bot|panels)\n/.test(key), false)
     }
-    const store = stores.current.get(nodeId)
     if (state === 'available') store?.paired()
-    else if (store) store.endAccess()
+    else if (store) store.endAccess(change)
     else {
       const pending = sessions.current.get(nodeId)
       sessions.current.delete(nodeId)
       void pending?.then((session) => session.close(), () => undefined)
     }
-  }), [connection])
+  }), [connection, cache])
   // A project the owner no longer shares takes what was read from its threads with it.
   useEffect(() => connection.onSharedThreads?.((nodeId, shared) => {
     const media = mediaNotIn(nodeId, shared)
@@ -151,7 +155,13 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
         let store = stores.current.get(nodeId)
         if (!store) {
           // Coming back to the app or to a network reconnects a dropped computer at once instead of waiting for a retry.
-          store = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId), unsent: (threadId, text, maybeSent) => returnToComposer(`${nodeId}.${threadId}`, text, maybeSent) })
+          const made = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId), unsent: (threadId, text, maybeSent) => returnToComposer(`${nodeId}.${threadId}`, text, maybeSent) })
+          // The bots it lists, saved from before or read since, stay known as its own after a removal or a forget takes
+          // its lists, for a handover later.
+          const noteBots = () => noteComputerBots(nodeId, (made.view().lists?.bots ?? []).map((bot) => bot.id))
+          noteBots()
+          made.watch(noteBots)
+          store = made
           stores.current.set(nodeId, store)
         }
         return store
