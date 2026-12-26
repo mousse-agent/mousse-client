@@ -576,7 +576,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
     // A sheet on its way out is inert and no longer holds the focus.
     if (elsewhere || [...dialogs].some((dialog) => !dialog.closest('[inert]'))) return
-    const spot = landed ?? dictationSpot(dictationRange, element.value)
+    // A Retry that ended with no words of its own (failed again, stopped): the selection it was made over, or the caret
+    // after the words heard. The whole range is only where a finished text goes.
+    const shown = dictationRange?.value === element.value ? dictationRange : null
+    const retried = shown?.kept && (shown.kept.end > shown.kept.start ? shown.kept : { start: shown.end, end: shown.end })
+    const spot = landed ?? retried ?? dictationSpot(dictationRange, element.value)
     if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
     element.focus({ preventScroll: true })
     element.setSelectionRange(spot.start, spot.end)

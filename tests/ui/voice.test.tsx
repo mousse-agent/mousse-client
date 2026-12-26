@@ -1174,10 +1174,10 @@ describe('dictation only ever uses a computer', () => {
   })
 
   /**
-   * "Lunch at noon" with `selection` picked, and a recording that hears "the logging" again on each try: the first two
-   * fail, the third gives the text.
+   * "Lunch at noon" with `selection` picked, and a recording that hears "the logging": the first two tries fail, the
+   * third gives the text. `heardAgain` false: the second try hears nothing new and fails a moment later.
    */
-  async function failTwice(selection: [number, number]) {
+  async function failTwice(selection: [number, number], heardAgain = true) {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     const original = session.speech.startRecording.bind(session.speech)
@@ -1187,7 +1187,9 @@ describe('dictation only ever uses a computer', () => {
       return {
         add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel,
         finish: () => {
-          if (tries++ >= 2) return upload.finish()
+          const attempt = tries++
+          if (attempt >= 2) return upload.finish()
+          if (attempt === 1 && !heardAgain) return new Promise<string>((_resolve, reject) => setTimeout(() => reject(new NetError('peer_offline')), 20))
           onWords({ settled: 'the', open: ' logging' })
           return Promise.reject(new NetError('peer_offline'))
         },
@@ -1205,14 +1207,17 @@ describe('dictation only ever uses a computer', () => {
   }
 
   it.each([
-    ['over a selection', [9, 13] as [number, number], [9, 13], `Lunch at ${FAKE_TRANSCRIPT}`],
-    ['at the caret', [13, 13] as [number, number], [25, 25], `Lunch at noon ${FAKE_TRANSCRIPT}`],
-  ])('shows the words heard once when Retry fails again %s, and the text then takes their place once', async (_name, selection, after, result) => {
-    const { box, alert } = await failTwice(selection)
-    // The second try's words take the first one's place; "noon" and its selection stay.
+    ['over a selection', [9, 13] as [number, number], true, [9, 13], `Lunch at ${FAKE_TRANSCRIPT}`],
+    ['at the caret', [13, 13] as [number, number], true, [25, 25], `Lunch at noon ${FAKE_TRANSCRIPT}`],
+    ['over a selection, hearing nothing new', [9, 13] as [number, number], false, [9, 13], `Lunch at ${FAKE_TRANSCRIPT}`],
+    ['at the caret, hearing nothing new', [13, 13] as [number, number], false, [25, 25], `Lunch at noon ${FAKE_TRANSCRIPT}`],
+  ])('shows the words heard once when Retry fails again %s, and the text then takes their place once', async (_name, selection, heardAgain, after, result) => {
+    const { box, alert } = await failTwice(selection, heardAgain)
+    // The words heard show once; "noon" and its selection stay (or the caret after the words), so typing never takes
+    // the words heard along with it.
     expect(box).toHaveValue('Lunch at noon the logging')
     await waitFor(() => expect(document.activeElement).toBe(box))
-    expect([box.selectionStart, box.selectionEnd]).toEqual(after)
+    await waitFor(() => expect([box.selectionStart, box.selectionEnd]).toEqual(after))
     fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
     await waitFor(() => expect(box).toHaveValue(result))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
