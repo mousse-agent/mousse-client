@@ -109,10 +109,15 @@ function load(clip: SpeechClip, volume = 1): LoadedClip {
  * the platform does.
  */
 function canSetVolume(): boolean {
-  if (Capacitor.getPlatform() === 'ios') return false
+  return !volumeLocked()
+}
+
+/** iOS (the app, or Safari on an iPhone or iPad), where an <audio> element plays at the volume of the phone's buttons. */
+export function volumeLocked(): boolean {
+  if (Capacitor.getPlatform() === 'ios') return true
   const { userAgent, maxTouchPoints } = navigator
   // Safari on an iPhone or iPad, which calls itself a Mac.
-  return !(/iP(hone|ad|od)/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1))
+  return /iP(hone|ad|od)/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1)
 }
 
 /** Notes how far a clip has played, from the sound itself. */

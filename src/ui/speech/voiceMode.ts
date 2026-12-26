@@ -99,7 +99,10 @@ export interface VoiceModeDeps {
   /** Opens the microphone; `onError` hears of a recorder that fails later, `onWords` gets the words of the turn so far. */
   openMic(onError: (error: unknown) => void, onWords: (words: SentWords) => void): Promise<VoiceMic>
   /** `volume`: of the full volume, for a softer sound (phones that let the page set it). */
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
+  /** Called as voice chat starts, in the person's tap where there is one: lets the fillers' sound play (iOS). */
+  unlockAudio?(): void
+  /** `cue`: for a filler while a reply is awaited, not for the reply. */
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number; cue?: boolean }): VoicePlayer
   now?(): number
   /** How often the microphone is checked. */
   tickMs?: number
@@ -430,6 +433,7 @@ export class VoiceModeController {
   start = async (): Promise<void> => {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
+    this.deps.unlockAudio?.()
     this.set({ ...OFF, phase: 'starting' })
     // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
     this.prepareRefused = false

@@ -202,7 +202,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; fades?: boolean; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; fades?: boolean; unlockAudio?: () => void; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -258,6 +258,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     cues: options.cues ?? false,
+    unlockAudio: options.unlockAudio,
     heldTakeMs: options.heldTakeMs,
     now: () => Date.now() + clock.ahead,
   })
@@ -1197,6 +1198,19 @@ describe('voice chat', () => {
       expect(ctx.players[0].stopped).toBe(true)
       expect(ctx.players[1]).toMatchObject({ stopped: true, paused: true })
       expect(ctx.voice.get().phase).toBe('off')
+    })
+
+    it('lets the fillers\' sound play as each voice chat starts, before it waits for anything', async () => {
+      const unlockAudio = vi.fn()
+      const ctx = setup({ cues: CUES, unlockAudio })
+      const started = ctx.voice.start()
+      // Synchronously, so it is still in the person's tap.
+      expect(unlockAudio).toHaveBeenCalledTimes(1)
+      await started
+      ctx.voice.exit()
+      void ctx.voice.start()
+      expect(unlockAudio).toHaveBeenCalledTimes(2)
+      ctx.voice.exit()
     })
 
     it('starts a reply ready during the hum or a long phrase within the fade, against no cues at all', async () => {

@@ -332,6 +332,24 @@ describe('a cue gives way to a reply whose sound is ready', () => {
     expect(go).toHaveBeenCalledTimes(1)
   })
 
+  it('lets the reply go at once when the cue had nothing heard yet and ended as it was asked to fade', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    const hum = players[0]
+    // Its sound was still being read: asked to fade, it ends there and then.
+    hum.fadeOut = (ms: number) => { hum.fades?.push(ms); hum.finish(); return true }
+    cues.whenQuiet(go)
+    cues.yieldToReply()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(go).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(CUE_FADE_MS)
+    expect(go).toHaveBeenCalledTimes(1)
+    expect(players).toHaveLength(1)
+  })
+
   it('does nothing when no cue plays', () => {
     const { cues, players } = setup()
     cues.yieldToReply()
