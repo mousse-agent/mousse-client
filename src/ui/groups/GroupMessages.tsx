@@ -1,11 +1,19 @@
 import type { CSSProperties } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
+import { SendingClock } from '../components/SendingClock'
 import { BOT_COLOUR_HEX, type KnownBotLook } from '../bots/look'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo, Message } from './contract'
 import { parseWireBotLook } from './groupLooks'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
+
+/**
+ * A message written here that the channel's page does not show yet: on its way (`sending`), taken but not read back
+ * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
+ * message ID, so it never posts twice.
+ */
+export type Outgoing = { id: string; messageId?: string; text: string; mentions: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
 
 /** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
@@ -71,7 +79,20 @@ function MentionChips({ ids, people }: { ids: readonly string[]; people: People 
   )
 }
 
-function MessageRow({ message, people, starts, ends }: { message: Message; people: People; starts: boolean; ends: boolean }) {
+/** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
+function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; writable: boolean; onRetry(): void; onRemove(): void }) {
+  return (
+    <p className="mg-not-sent" role="alert">
+      {maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
+      <button type="button" disabled={!writable} onClick={onRetry}>Retry</button> ·{' '}
+      <button type="button" onClick={onRemove}>Remove</button>
+    </p>
+  )
+}
+
+type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void }
+
+function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry, onRemove }: RowProps) {
   const botId = botOf(message)
   const mentions = mentionsOf(message)
   if (!botId && message.memberId === people.myMemberId) {
@@ -82,7 +103,9 @@ function MessageRow({ message, people, starts, ends }: { message: Message; peopl
           <span className="m-sr-only">You: </span>
           <div className="mg-msg__text" dir="auto">{message.text}</div>
           <MentionChips ids={mentions} people={people} />
+          {outgoing?.state === 'sending' && <SendingClock />}
         </div>
+        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
       </li>
     )
   }
@@ -110,18 +133,38 @@ function MessageRow({ message, people, starts, ends }: { message: Message; peopl
  * else's on the left with the sender's face (a bot) or initial (a person) at the foot of each run and their name at its
  * top, and the bots a message names under its words.
  */
-export function GroupMessages({ messages, people }: { messages: readonly Message[]; people: People }) {
-  const shown = messages.filter(message => !isTransferControl(message.text))
+export function GroupMessages({ messages, people, outgoing = [], writable = true, onRetry, onRemove }: {
+  messages: readonly Message[]
+  people: People
+  /** Messages written here, after the page's, until the page shows them. */
+  outgoing?: readonly Outgoing[]
+  writable?: boolean
+  onRetry?(id: string): void
+  onRemove?(id: string): void
+}) {
+  const onPage = new Set(messages.map(message => message.messageId))
+  const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
+  const shown: { message: Message; outgoing?: Outgoing }[] = [
+    ...messages.filter(message => !isTransferControl(message.text)).map(message => ({ message })),
+    ...local.map(entry => ({
+      outgoing: entry,
+      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
+    })),
+  ]
   return (
     <ol className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
-      {shown.map((message, index) => (
+      {shown.map(({ message, outgoing: own }, index) => (
         <MessageRow
-          key={message.messageId}
+          key={own ? 'local:' + own.id : message.messageId}
           message={message}
           people={people}
-          starts={index === 0 || senderKey(shown[index - 1]!) !== senderKey(message)}
-          ends={index === shown.length - 1 || senderKey(shown[index + 1]!) !== senderKey(message)}
+          starts={index === 0 || senderKey(shown[index - 1]!.message) !== senderKey(message)}
+          ends={index === shown.length - 1 || senderKey(shown[index + 1]!.message) !== senderKey(message)}
+          outgoing={own}
+          writable={writable}
+          onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
+          onRemove={own && onRemove ? () => onRemove(own.id) : undefined}
         />
       ))}
     </ol>

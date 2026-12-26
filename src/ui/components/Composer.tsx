@@ -159,6 +159,8 @@ export interface ComposerProps {
   /** A turn is running: an empty composer's button stops it; a message is queued instead of sent. */
   active: boolean
   disabled?: boolean
+  /** False while nothing can go (a Group channel read-only for now): the box still takes words, and Send waits. */
+  sendable?: boolean
   placeholder?: string
   /** Keeps the unsent text across visits (per thread). */
   draftKey?: string
@@ -194,6 +196,12 @@ export interface ComposerProps {
   threadFiles?: ComposerThreadFiles
   /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
   taggableBots?: readonly TaggableBot[]
+  /** A pick from the `@` list stays the plain words `@Name ` (a Group channel, which names its bots from the text). */
+  plainTags?: boolean
+  /** Without `draftKey`: the text the box opens with, for a draft its screen keeps itself. */
+  initialText?: string
+  /** The text as it changes, for a draft its screen keeps itself. */
+  onTextChange?(text: string): void
   /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
   onDraftLength?(length: number): void
   /**
@@ -267,7 +275,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -278,7 +286,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   pausedSaves.current = keepSaved
   // Opened while the draft's message is on its way, the box starts empty: the message comes back if it is not taken.
   const startEmpty = !!sending
-  const [text, setText] = useState(() => (draftKey && !startEmpty ? recoverUnsent(draftKey) : ''))
+  const [text, setText] = useState(() => (draftKey ? (startEmpty ? '' : recoverUnsent(draftKey)) : (initialText ?? '')))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
@@ -525,6 +533,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   useEffect(() => { if (draftKey && !keepSaved) saveDraft(draftKey, text) }, [draftKey, text, keepSaved])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
+  useEffect(() => { onTextChange?.(text) }, [text])
   // Every edit moves the picked bots with their words, and drops one whose word was changed.
   useEffect(() => {
     if (botTokens.text !== text) setBotTokens({ text, tokens: remapBotTokens(botTokens.text, text, botTokens.tokens) })
@@ -605,7 +614,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0 || readingPictures > 0
   // Shared files still getting ready and picked pictures still being read hold Send (the button and Enter) until each is
   // added, refused or removed: the message never goes without them.
-  const canSend = !disabled && hasContent && readying.length === 0 && readingPictures === 0
+  const canSend = !disabled && sendable && hasContent && readying.length === 0 && readingPictures === 0
   // Steer applies while a reply runs, to a message with pictures and files too. One with a skill still queues.
   const steers = active && sendMode === 'steer' && !!onSteer
   /** Whether Send puts this message into the running reply. `invert`: the key that does the other one was pressed. */
@@ -899,6 +908,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       // The skill goes with the message, as one picked from /skills; the typed word goes.
       setSkill(item.skill)
       const edit = replaceRange(text, queryRange.start, end, '')
+      applyEdit(edit.text, edit.caret)
+      return
+    }
+    if (plainTags) {
+      // As the desktop's Group composer: the name as the Group has it stays words, and a space follows it.
+      const edit = replaceRange(text, queryRange.start, end, `@${item.bot.name}`)
       applyEdit(edit.text, edit.caret)
       return
     }
@@ -1692,7 +1707,13 @@ function SuggestionBody({ item }: { item: Suggestion }) {
         </>
       )
     case 'bot':
-      return <span className="m-command__head"><Bot size={14} aria-hidden="true" /><span className="m-command__name">@{item.bot.name}</span></span>
+      return (
+        <span className="m-command__head">
+          {item.bot.face ?? <Bot size={14} aria-hidden="true" />}
+          <span className="m-command__name">@{item.bot.name}</span>
+          {item.bot.online !== undefined && <span className={'m-command__presence' + (item.bot.online ? ' is-online' : '')} role="img" aria-label={item.bot.online ? 'Online' : 'Offline'} />}
+        </span>
+      )
   }
 }
 

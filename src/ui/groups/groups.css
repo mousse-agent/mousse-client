@@ -188,6 +188,15 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   background: var(--floating-surface);
 }
 html[data-keyboard='open'] .mg-chat__composer { padding-bottom: 8px; }
+/* The bot chat's composer (Composer), as a thread's: 8 around it and the system bar's inset under it. */
+.mg-chat__dock { display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 8px 8px max(8px, var(--safe-bottom, 0px)); }
+html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
+.mg-chat__notices { display: flex; flex-direction: column; gap: 6px; padding: 0 8px; }
+.mg-not-sent { margin: 2px 4px 0 0; font-size: 12px; line-height: 16px; color: var(--text-secondary); text-align: right; }
+.mg-not-sent button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
+.mg-not-sent button:disabled { color: var(--text-secondary); }
+.mg-msg.is-own { flex-direction: column; align-items: flex-end; }
+.mg-msg__bubble > .m-sending-clock { position: absolute; right: 3px; bottom: 4px; color: var(--text-secondary); }
 .mg-chat__composer textarea {
   flex: 1;
   min-width: 0;

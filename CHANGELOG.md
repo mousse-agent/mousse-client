@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group chats use the bot chat's message box: type @ to pick a bot of the channel, and dictate with the microphone.
+- A Group message you send shows in the chat at once. One that wasn't sent offers Retry and Remove.
 - Group chats show messages as bubbles, with who wrote each one, a bot's face and colour, and the bots a message names.
 - With messages selected, a narrow phone shows how many in full, instead of cutting it to "1 sel…".
 - Voice chat on your phone uses the words Voice Learning learned on your computer. Dictation stays as it was.

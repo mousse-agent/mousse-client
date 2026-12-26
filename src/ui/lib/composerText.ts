@@ -1,6 +1,7 @@
 // Text rules the composer shares with the desktop's: the empty thread's welcome line, the `@` and mid-message `/`
 // queries read up to the caret, the edit a pick makes, and tagging another bot in a bot chat.
 // Ported from mousse-mobile core/src/composer_text.rs and suggestions.rs, which follow the desktop's renderer.
+import type { ReactNode } from 'react'
 
 /** The desktop's welcome lines for an empty thread, by local time of day (emptyThreadHeadline.ts). */
 const MORNING = ['Morning. What are we building?', 'Fresh start. What’s first?', 'What are we starting on today?']
@@ -97,6 +98,10 @@ export function replaceRange(text: string, start: number, end: number, replaceme
 export interface TaggableBot {
   id: string
   name: string
+  /** Its face in the `@` list, in place of the bot icon. */
+  face?: ReactNode
+  /** Whether it is online, as a dot in the `@` list; absent when not known. */
+  online?: boolean
 }
 
 /** The bots for `@query`: names that start with it first, then names that hold it, at most eight. */

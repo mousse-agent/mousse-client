@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Request } from '../../src/ui/groups/contract'
@@ -35,7 +35,7 @@ it('retries a failed send with the same client message ID and text', async () =>
   const box = await screen.findByRole('textbox', { name: 'Message' })
   fireEvent.change(box, { target: { value: 'Ship it' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  const retry = await screen.findByRole('button', { name: 'Try again' })
+  const retry = await screen.findByRole('button', { name: 'Retry' })
   const first = request.mock.calls[1]
   expect(first[0]).toBe('groups.send')
   expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Ship it', mentions: [] })
@@ -61,22 +61,23 @@ it('keeps the draft for a retry when the receipt names another message', async (
   open(request)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Hi' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
 })
 
-it('keeps the client message ID across a remount and clears the text on Discard', async () => {
+it('keeps the client message ID across a remount, and Remove lets the message go', async () => {
   const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
   open(request)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Once' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await screen.findByRole('button', { name: 'Try again' })
+  await screen.findByRole('button', { name: 'Retry' })
   const first = request.mock.calls[1][1]
   cleanup()
   request.mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
   open(request)
-  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(request.mock.calls[3][1]).toEqual(first))
-  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  expect(screen.queryByText('Once')).toBeNull()
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
 })
 
@@ -86,8 +87,8 @@ it('treats a receipt without messageId or sequence as unconfirmed', async () => 
   open(request)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Hi' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
 })
 
 // `design` holds only Notes; Build is in the Group but not in this channel.
@@ -106,7 +107,7 @@ it.each([
   render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'two', 'old'] }} request={request as unknown as Request} writable />)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: text } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await screen.findByRole('button', { name: 'Try again' })
+  await screen.findByRole('button', { name: 'Retry' })
   expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text, mentions })])
 })
 
@@ -277,7 +278,7 @@ it('keeps a send refused by the server with its text and a warning, and takes th
   expect(await screen.findByText(/This message may not have been sent/)).toBeInTheDocument()
   expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('refused send')
   expect(screen.queryByText('Old')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
 })
 
 it('keeps a send whose receipt is not right after the chat closed, as not sent yet', async () => {
@@ -289,8 +290,10 @@ it('keeps a send whose receipt is not right after the chat closed, as not sent y
   cleanup()
   await act(async () => answer({ groupId: 'atlas', channelId: 'd', clientMessageId: 'someone-else', messageId: 'x', sequence: '1' }))
   open(vi.fn().mockResolvedValue(page([])))
-  expect(await screen.findByText('Not sent yet.')).toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('maybe sent')
+  // In the timeline, as the desktop's: it may have gone before the chat closed, and Retry never sends it twice.
+  expect(await screen.findByText(/May not have been sent/)).toBeInTheDocument()
+  expect(screen.getByText('maybe sent', { selector: '.mg-msg__text' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
 })
 
 it('orders refusals across screens: one older than a read that answered keeps posting', async () => {
@@ -377,4 +380,204 @@ it('holds a refusal over a newer read that has only begun or failed, until a new
   expect(loseChannelAfter('atlas', 'w', older)).toBe(true)
   // Only a newer answer allows the channel again.
   expect(channelAnswered('atlas', 'w', newer)).toBe(true)
+})
+
+const receipt = (messageId: string, sequence: string) =>
+  async (_: string, input: { clientMessageId: string }) => ({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId, sequence })
+
+it('empties the box on send, shows the message with a clock, and once only when the channel has it', async () => {
+  let taken!: () => void
+  const request = vi.fn()
+    .mockResolvedValueOnce(page([]))
+    .mockImplementationOnce((method: string, input: { clientMessageId: string }) => new Promise(resolve => { taken = () => resolve(receipt('m3', '3')(method, input)) }))
+    .mockResolvedValueOnce(page([{ messageId: 'm3', sequence: '3', memberId: 'mina', text: 'On its way' }], '3'))
+  open(request)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'On its way' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(box).toHaveValue('')
+  const own = await screen.findByText('On its way', { selector: '.mg-msg__text' })
+  expect(own.closest('li')).toHaveClass('is-own')
+  expect(within(own.closest('li')!).getByRole('img', { name: 'Sending' })).toBeInTheDocument()
+  await act(async () => taken())
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(screen.getAllByText('On its way', { selector: '.mg-msg__text' })).toHaveLength(1))
+  expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull()
+})
+
+it('says a refused send was not sent, and one with no answer may have been, each with Retry and Remove', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'rate_limited' })
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Busy' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText(/^Not sent/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()
+  // Another message waits until that one is retried or removed; its words stay in the box.
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Next' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText('Retry or remove the message that wasn’t sent first.')).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Next'))
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('holds Retry while the channel is read-only for now', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
+  const group = atlas()
+  const view = render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Later' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText(/May not have been sent/)).toBeInTheDocument()
+  view.rerender(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable={false} />)
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('offers this channel\'s bots for @, puts the pick in as plain words, and names it to the server', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  open(request)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'Hi @', selectionStart: 4 } })
+  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
+  // Notes is in this channel; Build is in the Group only.
+  expect(within(list).getByRole('option', { name: 'Tag Notes' })).toBeInTheDocument()
+  expect(within(list).queryByRole('option', { name: 'Tag Build' })).toBeNull()
+  expect(within(list).getByRole('img', { name: 'Offline' })).toBeInTheDocument()
+  fireEvent.click(within(list).getByRole('option', { name: 'Tag Notes' }))
+  expect(box).toHaveValue('Hi @Notes ')
+  fireEvent.change(box, { target: { value: 'Hi @Notes sum up' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text: 'Hi @Notes sum up', mentions: ['notes'] })]))
+})
+
+it('says when a named bot is not in the channel, and when the message is too long', async () => {
+  open(vi.fn().mockResolvedValue(page([])))
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: '@Build look' } })
+  expect(await screen.findByText('@Build isn’t in #Design.')).toBeInTheDocument()
+  fireEvent.change(box, { target: { value: 'x'.repeat(16 * 1024 + 1) } })
+  expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
+  expect(screen.queryByText('@Build isn’t in #Design.')).toBeNull()
+})
+
+it('offers dictation and no voice chat', async () => {
+  open(vi.fn().mockResolvedValue(page([])))
+  await screen.findByRole('textbox', { name: 'Message' })
+  expect(screen.getByRole('button', { name: 'Voice input' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Voice chat' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Attach/ })).toBeNull()
+})
+
+it('keeps both a send that may not have gone and the words written after it when the channel is lost, and Remove shows what it removes', async () => {
+  let refuse!: (reason: unknown) => void
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+    .mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+  open(request)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'First' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  fireEvent.change(box, { target: { value: 'Second' } })
+  await act(async () => refuse({ code: 'access_denied' }))
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('First')
+  expect(screen.getByText('This message may not have been sent.')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'What you were writing' })).toHaveValue('Second')
+  // Copy takes both, and Remove lets go of both: what it removes is all on screen.
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+  expect(writeText).toHaveBeenCalledWith('First\n\nSecond')
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'What you were writing' })).toBeNull()
+})
+
+it('shows a late failure\'s Retry at the end, but leaves someone reading older messages where they are', async () => {
+  const geometry = { scrollHeight: 900, clientHeight: 300 }
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+  const client = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => geometry.scrollHeight })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => geometry.clientHeight })
+  try {
+    let fail!: () => void
+    const request = vi.fn().mockResolvedValueOnce(page([{ messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Older' }]))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject({ code: 'timeout' }) }))
+    open(request)
+    const box = (await screen.findByRole('list', { name: 'Messages' })).parentElement!
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Late' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText('Late', { selector: '.mg-msg__text' })
+    expect(box.scrollTop).toBe(900)
+    // The person scrolls up to read; the failure comes meanwhile.
+    box.scrollTop = 100
+    fireEvent.scroll(box)
+    geometry.scrollHeight = 940
+    await act(async () => fail())
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(box.scrollTop).toBe(100)
+  } finally {
+    if (height) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', height)
+    else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+    if (client) Object.defineProperty(HTMLElement.prototype, 'clientHeight', client)
+    else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+  }
+})
+
+it('shows a send and its Retry while the history could not be read', async () => {
+  const request = vi.fn().mockRejectedValueOnce({ code: 'offline' }).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Anyway' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText(/May not have been sent/)).toBeInTheDocument()
+  expect(screen.getByText('Anyway', { selector: '.mg-msg__text' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()
+})
+
+it('holds Retry once posting becomes admins only, and gives it back when it is open again', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
+  const group = { ...atlas(), role: 'member' as const }
+  const channel = design(group)
+  const view = render(<ChannelChat group={group} channel={channel} request={request as unknown as Request} writable />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Member says' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled()
+  view.rerender(<ChannelChat group={group} channel={{ ...channel, adminsOnly: true }} request={request as unknown as Request} writable />)
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(request).toHaveBeenCalledTimes(2)
+  view.rerender(<ChannelChat group={group} channel={channel} request={request as unknown as Request} writable />)
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+})
+
+it('keeps a new draft with the same words when the earlier send is confirmed after the chat closed', async () => {
+  let confirm!: () => void
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+    .mockImplementationOnce((method: string, input: { clientMessageId: string }) => new Promise(resolve => { confirm = () => resolve(receipt('m3', '3')(method, input)) }))
+  open(request)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'OK' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  fireEvent.change(box, { target: { value: 'OK' } })
+  cleanup()
+  await act(async () => confirm())
+  open(vi.fn().mockResolvedValue(page([{ messageId: 'm3', sequence: '3', memberId: 'mina', text: 'OK' }], '3')))
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('OK')
+})
+
+it('puts a picked bot in under its name as the Group has it, so the server is told of it', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  const group = atlas()
+  group.bots.push({ botId: 'qa', name: 'Build [QA]', ownerMemberId: 'jo', online: true }, { botId: 'idle', name: 'Idle', ownerMemberId: 'jo', online: true, active: false })
+  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'qa', 'idle'] }} request={request as unknown as Request} writable />)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: '@', selectionStart: 1 } })
+  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
+  // A bot reported not active is not offered.
+  expect(within(list).queryByRole('option', { name: 'Tag Idle' })).toBeNull()
+  fireEvent.click(within(list).getByRole('option', { name: 'Tag Build [QA]' }))
+  expect(box).toHaveValue('@Build [QA] ')
+  fireEvent.change(box, { target: { value: '@Build [QA] check @Idle' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ mentions: ['qa'] })]))
 })
