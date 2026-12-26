@@ -259,6 +259,8 @@ export function wholeLine(text: string): boolean {
 
 /** The reply of one spoken turn, read aloud as it grows. */
 interface ReplyTurn {
+  /** The computer's models were warmed once this turn's voice ended: once is enough. */
+  warmed?: boolean
   /** Messages there before sending: none of them is this turn's. */
   seen: Set<string>
   said: string
@@ -428,11 +430,7 @@ export class VoiceModeController {
       if (id !== this.session) return
       // The computer loads its models while the phone gets ready, so the first turn does not wait for them. After the
       // options, which say whether the computer can warm a model without cutting off a recording on another one.
-      try {
-        this.deps.speech.warm?.()
-      } catch {
-        // Best effort only.
-      }
+      this.warm()
       if (!dictation.selection) {
         const controller = new AbortController()
         this.preparation = controller
@@ -473,6 +471,49 @@ export class VoiceModeController {
     this.activeAt = this.now()
     this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
+  }
+
+  /**
+   * Asks the computer to keep its dictation and read aloud models loaded. A warm restarts the computer's unload timer,
+   * so one when voice chat opens and one when each reply is over keep them ready until five minutes after the last.
+   */
+  private warm(): void {
+    const session = this.session
+    try {
+      this.deps.speech.warm?.({ current: () => session === this.session })
+    } catch {
+      // Best effort only.
+    }
+  }
+
+  /** Warms the models once `turn`'s voice ended, however often the end is noticed (a cue can hold it open). */
+  private warmAfter(turn: ReplyTurn): void {
+    if (turn.warmed) return
+    turn.warmed = true
+    this.warm()
+  }
+
+  /** Counts link-backs, so only the latest one's options lead to a warm. */
+  private linkBacks = 0
+
+  /**
+   * The link to the computer came back while voice chat is open. The computer may have let its models go, and may run
+   * another version of Mousse now, so what the old link said about warming dictation counts no more: the dictation
+   * options are read again first, then the models are warmed. An answer that comes after voice chat ended, or after the
+   * link came back once more, warms nothing; a failed read warms nothing.
+   */
+  linkBack = (): void => {
+    if (!this.mic) return
+    const session = this.session
+    const asked = ++this.linkBacks
+    // Only what the computer says now, not a choice: the chooser keeps its computer.
+    const { speech } = this.deps
+    void (async () => (speech.recheck ? speech.recheck() : speech.options('dictation')))().then(
+      () => {
+        if (session === this.session && asked === this.linkBacks && this.mic) this.warm()
+      },
+      () => undefined,
+    )
   }
 
   /** Takes over how the person asked voice chat to speak and listen, also in the turn going on. */
@@ -629,6 +670,7 @@ export class VoiceModeController {
   /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
   private replyVoiceEnded(turn: ReplyTurn): void {
     if (this.turn !== turn) return
+    this.warmAfter(turn)
     if (this.held !== turn) return this.listenAfterCue(turn)
     this.held = null
     this.stopReplyVoice()
@@ -975,6 +1017,7 @@ export class VoiceModeController {
       if (turn.player) turn.player.end()
       else {
         if (!turn.resumed) this.showNotice('The reply had nothing to read aloud.')
+        this.warmAfter(turn)
         this.listenAfterCue(turn)
       }
       return

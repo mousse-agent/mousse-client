@@ -106,6 +106,12 @@ export interface SpeakOptions {
   speed?: number
 }
 
+/** How a warm-up goes: `dictation` false leaves dictation out; `current` false by the time it is sent sends nothing. */
+export interface WarmOptions {
+  dictation?: boolean
+  current?: () => boolean
+}
+
 export interface ComputerSpeech {
   options(kind: SpeechKind): Promise<SpeechOptions>
   choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection>
@@ -118,10 +124,15 @@ export interface ComputerSpeech {
   /**
    * Asks the computer to load its dictation and read aloud models now, so the first turn of voice chat does not wait
    * for them. Dictation only when its latest `options` said `warmKeepsListening`, and not at all with `dictation`
-   * false; a read aloud warm never stops a reading. Best effort, never awaited: any failure, or a computer too old to
-   * know it, is ignored.
+   * false; a read aloud warm never stops a reading. Nothing when `current` says the one who asked is gone by the time
+   * it would be sent. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
    */
-  warm?(dictation?: boolean): void
+  warm?(options?: WarmOptions): void
+  /**
+   * Reads the dictation options again on the computer that serves speech now, only so that a warm knows whether it may
+   * warm dictation there (after a reconnect). Changes no choice: the chooser and a waiting recording keep their computer.
+   */
+  recheck?(): Promise<void>
   /** How its calls reach the computer, for `ComputerStore.speech`; absent without a link (the fake one). */
   readonly rpc?: SpeechRpc
 }
@@ -305,7 +316,8 @@ export class LeafComputerSpeech implements ComputerSpeech {
     if (asked && asked === this.dictationAsked) {
       // An answer that came over a link that opened while it was asked is not known to be this link's: not trusted.
       const linkAfter = this.link?.()
-      this.dictationWarmable = warmKeepsListening && linkAfter === linkBefore
+      // With links to tell apart, one must be open: an answer handled with none open belongs to no link.
+      this.dictationWarmable = warmKeepsListening && linkAfter === linkBefore && (!this.link || linkAfter !== undefined)
       this.dictationLink = linkAfter
     }
     return {
@@ -370,16 +382,22 @@ export class LeafComputerSpeech implements ComputerSpeech {
     }, { mimeType }, onWords)
   }
 
-  warm(dictation = true): void {
+  warm({ dictation = true, current }: WarmOptions = {}): void {
+    if (current && !current()) return
     // The computer counts a warm as a change, which it refuses without a key; a fresh one each time so it loads again
     // instead of replaying the first answer. `{ ok: false }` and an older computer's `forbidden` mean the same here:
     // nothing to warm.
     // The link is checked right before the calls, which go out on the link open now.
-    const sameLink = this.link?.() === this.dictationLink
+    const now = this.link?.()
+    const sameLink = !this.link || (now !== undefined && now === this.dictationLink)
     const kinds: SpeechKind[] = dictation && this.dictationWarmable && sameLink ? ['dictation', 'readAloud'] : ['readAloud']
     for (const kind of kinds)
       void this.rpc('speech.warm', { kind }, { idem: crypto.randomUUID() }).catch(() => undefined)
   }
+  async recheck(): Promise<void> {
+    await this.options('dictation')
+  }
+
 
   async speak(markdown: string, options: SpeakOptions): Promise<void> {
     const parts = new Map<number, Uint8Array[]>()

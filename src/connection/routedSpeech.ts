@@ -15,6 +15,7 @@ import {
   type SentWords,
   type SpeechRecording,
   type SpeechSelection,
+  type WarmOptions,
 } from './speech'
 import { isLinkDown } from './types'
 
@@ -214,8 +215,19 @@ export class RoutedSpeech implements ComputerSpeech {
    * Its dictation only when it is the computer whose dictation options were read last: what another one said about
    * warming safely says nothing of this one.
    */
-  warm(): void {
-    void this.run(async (target) => target.warm?.(target === this.chooser.dictation)).catch(() => undefined)
+  warm({ dictation = true, current }: WarmOptions = {}): void {
+    // Finding the computer can take a while: the one who asked may be gone by then.
+    void this.run(async (target) => {
+      if (current && !current()) return
+      target.warm?.({ dictation: dictation && target === this.chooser.dictation, ...(current ? { current } : {}) })
+    }).catch(() => undefined)
+  }
+
+  /** On the computer that serves speech now, leaving the chooser's computer as it is. */
+  async recheck(): Promise<void> {
+    await this.run(async (target) => {
+      if (target.recheck) await target.recheck()
+    })
   }
 
   startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {

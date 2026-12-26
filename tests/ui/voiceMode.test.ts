@@ -647,6 +647,123 @@ describe('voice chat', () => {
     failing.voice.exit()
   })
 
+  describe('keeping the computer\'s models ready', () => {
+    it('warms them again once a reply has been read to its end, before listening', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Sure.\n\nFirst I will check the file.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      // Nothing more while the reply is made and read.
+      expect(ctx.speech.warmed).toBe(1)
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.speech.warmed).toBe(2)
+
+      await speakTurn(ctx)
+      ctx.reply('r2', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+      ctx.voice.exit()
+    })
+
+    it('warms them again when a reply has nothing to read, or its voice fails', async () => {
+      const empty = setup()
+      await empty.voice.start()
+      await speakTurn(empty)
+      empty.reply('r1', '   ', false)
+      await waitFor(() => expect(empty.voice.get().notice).toBe('The reply had nothing to read aloud.'))
+      expect(empty.voice.get().phase).toBe('listening')
+      expect(empty.speech.warmed).toBe(2)
+      empty.voice.exit()
+
+      const failing = setup()
+      await failing.voice.start()
+      await speakTurn(failing)
+      failing.reply('r1', 'One.\n\nTwo', true)
+      await waitFor(() => expect(failing.voice.get().phase).toBe('speaking'))
+      failing.players[0]!.fail(new Error('No sound.'))
+      expect(failing.voice.get().phase).toBe('listening')
+      expect(failing.speech.warmed).toBe(2)
+      failing.voice.exit()
+    })
+
+    it('sends nothing more once voice chat has ended, even when the old reply\'s voice ends late', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'One.\n\nTwo.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      const player = ctx.players[0]! as unknown as { events: { done(): void; failed(error: Error): void } }
+      ctx.voice.exit()
+      player.events.done()
+      player.events.failed(new Error('late'))
+      await pause(20)
+      expect(ctx.speech.warmed).toBe(1)
+    })
+
+    it('reads the dictation options again when the link comes back, then warms; nothing while voice chat is off', async () => {
+      const ctx = setup()
+      ctx.voice.linkBack()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(0)
+      await ctx.voice.start()
+      const asked: string[] = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = async (kind) => { asked.push(`options:${kind}`); return options(kind) }
+      const warm = ctx.speech.warm.bind(ctx.speech)
+      ctx.speech.warm = () => { asked.push('warm'); warm() }
+      ctx.voice.linkBack()
+      await waitFor(() => expect(asked).toEqual(['options:dictation', 'warm']))
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('warms nothing for a link-back whose options come after voice chat ended, after another link-back, or fail', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      const answers: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = (kind) => new Promise((resolve, reject) => {
+        answers.push({ resolve: () => resolve(options(kind)), reject })
+      })
+      // Two link-backs: the first one's late answer warms nothing, the latest one's does.
+      ctx.voice.linkBack()
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(2))
+      answers[0]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(1)
+      answers[1]!.resolve()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      // A read that fails warms nothing, and voice chat goes on.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(3))
+      answers[2]!.reject(new Error('link down'))
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+      expect(ctx.voice.get().phase).toBe('listening')
+      // Voice chat ends before the answer: nothing.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(4))
+      ctx.voice.exit()
+      answers[3]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+    })
+
+    it('goes on listening when the computer cannot be asked to warm them mid-chat', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      ctx.speech.warm = () => { throw new Error('link down') }
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      await speakTurn(ctx)
+      expect(ctx.sent).toHaveLength(2)
+      ctx.voice.exit()
+    })
+  })
+
   it('reads a long reply in pieces the computer can read, with a code block always whole', async () => {
     const ctx = setup()
     await ctx.voice.start()
@@ -908,6 +1025,8 @@ describe('voice chat', () => {
       hum.lasting = false
       hum.end()
       await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      // The cue held the turn open while the empty reply was noticed again: the models were warmed once for it.
+      expect(ctx.speech.warmed).toBe(2)
       ctx.voice.exit()
     })
 

@@ -139,6 +139,10 @@ export class FakeComputerSpeech implements ComputerSpeech {
     }
   }
 
+  async recheck(): Promise<void> {
+    await this.options('dictation')
+  }
+
   warm(): void {
     this.warmed++
   }
