@@ -17,7 +17,9 @@ import {
   type SpeechOptions,
   type SentWords,
   type SpeechRecording,
+  type RecordingOptions,
   type SpeechSelection,
+  type WarmOptions,
 } from './speech'
 import { isLinkDown } from './types'
 
@@ -219,8 +221,19 @@ export class RoutedSpeech implements ComputerSpeech {
    * Its dictation only when it is the computer whose dictation options were read last: what another one said about
    * warming safely says nothing of this one.
    */
-  warm(): void {
-    void this.run(async (target) => target.warm?.(target === this.chooser.dictation)).catch(() => undefined)
+  warm({ dictation = true, current }: WarmOptions = {}): void {
+    // Finding the computer can take a while: the one who asked may be gone by then.
+    void this.run(async (target) => {
+      if (current && !current()) return
+      target.warm?.({ dictation: dictation && target === this.chooser.dictation, ...(current ? { current } : {}) })
+    }).catch(() => undefined)
+  }
+
+  /** On the computer that serves speech now, leaving the chooser's computer as it is. */
+  async recheck(): Promise<void> {
+    await this.run(async (target) => {
+      if (target.recheck) await target.recheck()
+    })
   }
 
   handoverKey(): string | undefined {
@@ -229,10 +242,10 @@ export class RoutedSpeech implements ComputerSpeech {
     return picked === undefined && thread === undefined ? undefined : `${picked ?? ''}|${thread ?? ''}`
   }
 
-  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+  startRecording(mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
     this.pinned = undefined
     // Whose the phone is on each computer as the person begins: wherever the recording goes later goes by that.
-    return new RoutedRecording(this, mimeType, onWords, this.opts.preferredHolder?.(), this.opts.fallback?.whose?.())
+    return new RoutedRecording(this, mimeType, onWords, options, this.opts.preferredHolder?.(), this.opts.fallback?.whose?.())
   }
 
   /** @internal for RoutedRecording */
@@ -273,7 +286,8 @@ class RoutedRecording implements SpeechRecording {
   private ready: Promise<void>
   private readonly started = generation
 
-  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void, private readonly preferredBegan?: Access, private readonly fallbackBegan?: Access) {
+  /** Each computer it goes to decides from its own dictation options whether `voice` reaches it. */
+  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void, private readonly options: RecordingOptions, private readonly preferredBegan?: Access, private readonly fallbackBegan?: Access) {
     this.ready = this.open()
   }
 
@@ -294,7 +308,7 @@ class RoutedRecording implements SpeechRecording {
     checkAbort(signal)
     this.speech = speech
     const began = speech === this.routed.fallbackSpeech ? this.fallbackBegan : this.preferredBegan
-    this.recording = speech.startRecording(this.mimeType, this.onWords, began ? { began } : undefined)
+    this.recording = speech.startRecording(this.mimeType, this.onWords, { ...this.options, ...(began ? { began } : {}) })
     for (const part of this.parts) this.recording.add(part)
   }
 

@@ -32,7 +32,7 @@ import { Notice } from './primitives'
 import type { ForkInMode } from './ThreadTitleBar'
 import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
 import { isApprovalRequest } from '../timeline/approvalPrompt'
-import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
+import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
 import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../speech/voiceTurn'
 
 /** A model without the thread's access: why it was refused, and one tap to a fork that runs on it. */
@@ -391,9 +391,12 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     send: sendSpoken,
     stop: () => void thread.stop(),
     noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
+    // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
+    prepare: (current) => (connected ? session.prepare?.(threadId, current) : undefined) ?? Promise.resolve(),
     onVoiceAsk,
     voiceAnswer: (askId, values) => session.voiceAnswer?.(threadId, askId, values) ?? Promise.resolve(),
   }, scope)
+  useVoiceLinkBack(voice, connected)
 
   const draftLength = useCallback((length: number) => {
     setDrafted(length > 0)

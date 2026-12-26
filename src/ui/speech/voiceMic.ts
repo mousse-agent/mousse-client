@@ -113,9 +113,10 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
       current.held = []
       return
     }
+    // Voice chat's own recording: a computer that takes it is told so (dictation's never is).
     const sent = speech.startRecording(current.recorder.mimeType || mimeType || 'audio/webm', (words) => {
       if (!current.discard) options.onWords?.(words)
-    })
+    }, { voice: true })
     current.sent = sent
     for (const bytes of current.held) sent.add(bytes)
     current.held = []

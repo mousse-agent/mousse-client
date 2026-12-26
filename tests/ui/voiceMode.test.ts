@@ -15,6 +15,7 @@ import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { FakeConnection } from '../net/engine/harness'
 import { FULL } from '../access'
+import { NetError } from '../../src/net/errors'
 
 describe('end of speech', () => {
   it('starts after sustained speech, ends after the pause, and reports each event once', () => {
@@ -647,6 +648,362 @@ describe('voice chat', () => {
     failing.voice.exit()
   })
 
+  describe('keeping the computer\'s models ready', () => {
+    it('warms them again once a reply has been read to its end, before listening', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Sure.\n\nFirst I will check the file.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      // Nothing more while the reply is made and read.
+      expect(ctx.speech.warmed).toBe(1)
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.speech.warmed).toBe(2)
+
+      await speakTurn(ctx)
+      ctx.reply('r2', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+      ctx.voice.exit()
+    })
+
+    it('warms them again when a reply has nothing to read, or its voice fails', async () => {
+      const empty = setup()
+      await empty.voice.start()
+      await speakTurn(empty)
+      empty.reply('r1', '   ', false)
+      await waitFor(() => expect(empty.voice.get().notice).toBe('The reply had nothing to read aloud.'))
+      expect(empty.voice.get().phase).toBe('listening')
+      expect(empty.speech.warmed).toBe(2)
+      empty.voice.exit()
+
+      const failing = setup()
+      await failing.voice.start()
+      await speakTurn(failing)
+      failing.reply('r1', 'One.\n\nTwo', true)
+      await waitFor(() => expect(failing.voice.get().phase).toBe('speaking'))
+      failing.players[0]!.fail(new Error('No sound.'))
+      expect(failing.voice.get().phase).toBe('listening')
+      expect(failing.speech.warmed).toBe(2)
+      failing.voice.exit()
+    })
+
+    it('sends nothing more once voice chat has ended, even when the old reply\'s voice ends late', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'One.\n\nTwo.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      const player = ctx.players[0]! as unknown as { events: { done(): void; failed(error: Error): void } }
+      ctx.voice.exit()
+      player.events.done()
+      player.events.failed(new Error('late'))
+      await pause(20)
+      expect(ctx.speech.warmed).toBe(1)
+    })
+
+    it('reads the dictation options again when the link comes back, then warms; nothing while voice chat is off', async () => {
+      const ctx = setup()
+      ctx.voice.linkBack()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(0)
+      await ctx.voice.start()
+      const asked: string[] = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = async (kind) => { asked.push(`options:${kind}`); return options(kind) }
+      const warm = ctx.speech.warm.bind(ctx.speech)
+      ctx.speech.warm = () => { asked.push('warm'); warm() }
+      ctx.voice.linkBack()
+      await waitFor(() => expect(asked).toEqual(['options:dictation', 'warm']))
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('warms nothing for a link-back whose options come after voice chat ended, after another link-back, or fail', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      const answers: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = (kind) => new Promise((resolve, reject) => {
+        answers.push({ resolve: () => resolve(options(kind)), reject })
+      })
+      // Two link-backs: the first one's late answer warms nothing, the latest one's does.
+      ctx.voice.linkBack()
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(2))
+      answers[0]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(1)
+      answers[1]!.resolve()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      // A read that fails warms nothing, and voice chat goes on.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(3))
+      answers[2]!.reject(new Error('link down'))
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+      expect(ctx.voice.get().phase).toBe('listening')
+      // Voice chat ends before the answer: nothing.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(4))
+      ctx.voice.exit()
+      answers[3]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+    })
+
+    it('goes on listening when the computer cannot be asked to warm them mid-chat', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      ctx.speech.warm = () => { throw new Error('link down') }
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      await speakTurn(ctx)
+      expect(ctx.sent).toHaveLength(2)
+      ctx.voice.exit()
+    })
+  })
+
+  describe('getting the agent ready', () => {
+    /** Gives the conversation a `prepare` that answers as `answer` does, and counts its calls. */
+    function preparing(ctx: ReturnType<typeof setup>, answer: () => Promise<void> = async () => undefined) {
+      const prepare = vi.fn(answer)
+      ctx.change({ prepare })
+      return prepare
+    }
+
+    it('asks when voice chat opens and once each reply\'s voice ends, never during a turn nor on leaving', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx)
+      await ctx.voice.start()
+      expect(prepare).toHaveBeenCalledTimes(1)
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Sure.\n\nFirst I will check the file.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      expect(prepare).toHaveBeenCalledTimes(1)
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(prepare).toHaveBeenCalledTimes(2)
+
+      // A reply with nothing to read is over at once.
+      await speakTurn(ctx)
+      expect(prepare).toHaveBeenCalledTimes(2)
+      ctx.reply('r2', '   ', false)
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(3))
+      ctx.voice.exit()
+      await pause(20)
+      expect(prepare).toHaveBeenCalledTimes(3)
+    })
+
+    it.each([
+      ['forbidden', () => Promise.reject(new NetError('forbidden'))],
+      ['stream_unknown', () => Promise.reject(new NetError('stream_unknown'))],
+      ['bad_request', () => Promise.reject(new NetError('bad_request'))],
+      ['a dropped link', () => Promise.reject(new LinkDownError())],
+      ['a throw', () => { throw new Error('No session.') }],
+    ] as Array<[string, () => Promise<void>]>)('goes on as before, and shows nothing, when asking fails with %s', async (_, answer) => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        const ctx = setup()
+        const prepare = preparing(ctx, answer)
+        await ctx.voice.start()
+        expect(ctx.voice.get().phase).toBe('listening')
+        await speakTurn(ctx)
+        ctx.reply('r1', 'Done.', false)
+        await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+        expect(ctx.voice.get().phase).toBe('listening')
+        await speakTurn(ctx)
+        expect(ctx.sent).toHaveLength(2)
+        expect(ctx.voice.get().notice).toBeFalsy()
+        expect(ctx.voice.get().error).toBeFalsy()
+        ctx.reply('r2', 'Done again.', false)
+        await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+        ctx.voice.linkBack()
+        await waitFor(() => expect(ctx.speech.warmed).toBe(4))
+        // Only `forbidden` says the phone may not: anything else is asked again when a reply is over or the link is back.
+        expect(prepare).toHaveBeenCalledTimes(_ === 'forbidden' ? 1 : 4)
+        expect(ctx.voice.get().phase).toBe('listening')
+        ctx.voice.exit()
+        await pause(20)
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+      expect(unhandled).not.toHaveBeenCalled()
+    })
+
+    it('asks no more once refused, also after the link comes back, while the models are still warmed', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx, () => Promise.reject(new NetError('forbidden')))
+      await ctx.voice.start()
+      await pause(10)
+      // The computer may allow it now, but the refusal holds for the rest of this voice chat.
+      prepare.mockImplementation(async () => undefined)
+      ctx.voice.linkBack()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      ctx.voice.linkBack()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(4))
+      expect(prepare).toHaveBeenCalledTimes(1)
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('asks again in the next voice chat after a refusal, from when it opens', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx, () => Promise.reject(new NetError('forbidden')))
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      expect(prepare).toHaveBeenCalledTimes(1)
+      ctx.voice.exit()
+
+      prepare.mockImplementation(async () => undefined)
+      await ctx.voice.start()
+      expect(prepare).toHaveBeenCalledTimes(2)
+      await speakTurn(ctx)
+      ctx.reply('r2', 'Done again.', false)
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(3))
+      ctx.voice.exit()
+    })
+
+    it('lets a refusal that comes back after voice chat ended stop nothing in the next one', async () => {
+      const ctx = setup()
+      let refuse!: () => void
+      const prepare = preparing(ctx, () => new Promise<void>((_, reject) => { refuse = () => reject(new NetError('forbidden')) }))
+      await ctx.voice.start()
+      ctx.voice.exit()
+      prepare.mockImplementation(async () => undefined)
+      await ctx.voice.start()
+      refuse()
+      await pause(10)
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(3))
+      ctx.voice.exit()
+    })
+
+    it('asks nothing once voice chat has ended, even when the old reply\'s voice ends late', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx)
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'One.\n\nTwo.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      const player = ctx.players[0]! as unknown as { events: { done(): void; failed(error: Error): void } }
+      ctx.voice.exit()
+      player.events.done()
+      player.events.failed(new Error('late'))
+      ctx.voice.linkBack()
+      await pause(20)
+      expect(prepare).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks again with the models when the link comes back, once the dictation options are read again, and not when that read fails', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx)
+      await ctx.voice.start()
+      ctx.voice.linkBack()
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
+      expect(ctx.speech.warmed).toBe(2)
+
+      ctx.speech.options = async () => { throw new LinkDownError() }
+      ctx.voice.linkBack()
+      await pause(20)
+      expect(prepare).toHaveBeenCalledTimes(2)
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    /**
+     * A link whose computer lists both prepare calls. `held` keeps its net.info answer until `giveInfo`; `refuse` answers a
+     * prepare `forbidden` once `answer` is called (it waits until then).
+     */
+    function computerLink({ held = false, refuse = false } = {}) {
+      const calls: string[] = []
+      let giveInfo!: () => void
+      const infoGiven = held ? new Promise<void>((resolve) => { giveInfo = resolve }) : Promise.resolve()
+      const answers: Array<() => void> = []
+      const connection = new FakeConnection((stream, { header }) => {
+        if (header.t !== 'call') return
+        const method = String(header.method)
+        calls.push(method)
+        const routed = method.startsWith('routed.')
+        if (method === 'net.info') {
+          void infoGiven.then(() => stream.send({ t: 'result', result: { remote: ['thread.prepare'], routed: {}, bots: { 'bots.chat.prepare': 1 } } }))
+          return
+        }
+        answers.push(() => stream.send(refuse
+          ? (routed ? { t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'No.' } } } : { t: 'error', error: { code: 'forbidden' } })
+          : { t: 'result', result: routed ? { ok: true, result: { ok: true } } : { ok: true } }))
+      })
+      const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
+      return {
+        session,
+        prepares: () => calls.filter((method) => /prepare/.test(method)),
+        asked: () => calls.includes('net.info'),
+        giveInfo: () => giveInfo(),
+        answer: () => answers.shift()?.(),
+      }
+    }
+
+    const PREPARES = [['a thread', false], ['a bot chat', true]] as const
+    const prepareOn = (link: ReturnType<typeof computerLink>, bot: boolean): VoiceConversation['prepare'] =>
+      (current) => (bot ? link.session.bots!.prepare!('b1', current) : link.session.prepare('t1', current))
+
+    it.each(PREPARES)('sends nothing for %s once voice chat ended while net.info was on its way', async (_, bot) => {
+      const ctx = setup()
+      const link = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(link, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(link.asked()).toBe(true))
+      ctx.voice.exit()
+      link.giveInfo()
+      await pause(20)
+      expect(link.prepares()).toEqual([])
+      link.session.close()
+    })
+
+    it.each(PREPARES)('sends a prepare for %s whose net.info comes late while voice chat is still open', async (_, bot) => {
+      const ctx = setup()
+      const link = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(link, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(link.asked()).toBe(true))
+      await pause(10)
+      link.giveInfo()
+      await waitFor(() => expect(link.prepares()).toEqual([bot ? 'bots.chat.prepare' : 'routed.thread.prepare']))
+      ctx.voice.exit()
+      link.session.close()
+    })
+
+    it.each(PREPARES)('sends nothing for %s that waits on net.info when a refusal lands meanwhile', async (_, bot) => {
+      const ctx = setup()
+      // The first link takes the prepare and refuses it late; the link after a reconnect is still reading net.info.
+      const first = computerLink({ refuse: true })
+      ctx.change({ prepare: prepareOn(first, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(first.prepares()).toHaveLength(1))
+      const second = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(second, bot) })
+      ctx.voice.linkBack()
+      await waitFor(() => expect(second.asked()).toBe(true))
+      first.answer()
+      await pause(20)
+      second.giveInfo()
+      await pause(20)
+      expect(second.prepares()).toEqual([])
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+      first.session.close()
+      second.session.close()
+    })
+  })
+
   it('reads a long reply in pieces the computer can read, with a code block always whole', async () => {
     const ctx = setup()
     await ctx.voice.start()
@@ -908,6 +1265,8 @@ describe('voice chat', () => {
       hum.lasting = false
       hum.end()
       await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      // The cue held the turn open while the empty reply was noticed again: the models were warmed once for it.
+      expect(ctx.speech.warmed).toBe(2)
       ctx.voice.exit()
     })
 

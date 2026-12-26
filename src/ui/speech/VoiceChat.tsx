@@ -25,6 +25,19 @@ export interface VoiceChat {
 }
 
 /**
+ * Tells voice chat when the link to the computer comes back (`linked` turns true again), so it gets the computer's
+ * speech ready again (`VoiceModeController.linkBack`).
+ */
+export function useVoiceLinkBack(voice: VoiceChat, linked: boolean): void {
+  const { controller } = voice
+  const was = useRef(linked)
+  useEffect(() => {
+    if (linked && !was.current) controller?.linkBack()
+    was.current = linked
+  }, [controller, linked])
+}
+
+/**
  * Voice chat for one conversation (a thread or a bot chat). `conversation` is read on every render;
  * changing `conversationKey` (another thread or bot) ends voice chat, as on the desktop.
  */

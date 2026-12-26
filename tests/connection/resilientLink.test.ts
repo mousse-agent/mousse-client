@@ -9,7 +9,7 @@ import { NOT_CONNECTED } from '../../src/connection/liveApi'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isLinkDown, unreachable } from '../../src/connection/types'
-import type { BotChatMessage, ComputerBots } from '../../src/connection/bots'
+import { SessionBots, type BotChatMessage, type ComputerBots } from '../../src/connection/bots'
 import { NetError } from '../../src/net/errors'
 
 class Session {
@@ -362,6 +362,32 @@ describe('what screens hold across a reconnect', () => {
     store.dispose()
   })
 
+  it('keeps the same bots object, whose prepare reads the new session\'s net.info after a reconnect', async () => {
+    // Each session's computer says for itself whether it takes bots.chat.prepare: the first does, the next does not.
+    const offers = [true, false]
+    const calls: Array<{ session: number; method: string }> = []
+    let opened = 0
+    const { store, sessions } = setup(() => true, (session) => {
+      const index = opened++
+      const real = new SessionBots(async (method) => {
+        calls.push({ session: index, method })
+        return method === 'net.info' ? { bots: offers[index] ? { 'bots.chat.prepare': 1 } : {} } : { ok: true }
+      })
+      Object.assign(session.bots, { prepare: real.prepare.bind(real) })
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()!
+    await bots.prepare!('bot-1')
+    expect(calls).toEqual([{ session: 0, method: 'net.info' }, { session: 0, method: 'bots.chat.prepare' }])
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    expect(store.bots()).toBe(bots)
+    await bots.prepare!('bot-1')
+    expect(calls.slice(2)).toEqual([{ session: 1, method: 'net.info' }])
+    store.dispose()
+  })
+
   it('hears what a bot asks of voice chat at once, and answers a stop a screen can call when it closes', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)
@@ -522,6 +548,51 @@ describe('what screens hold across a reconnect', () => {
     speech.warm!()
     await vi.advanceTimersByTimeAsync(0)
     expect(warms(1)).toEqual(['readAloud', 'readAloud'])
+    store.dispose()
+  })
+
+  it('marks voice chat recordings only on the link whose options said so: not after a reconnect to an older Mousse, nor after losing access', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    const voiceOf = (index: number) => sessions[index]!.speech.rpc.mock.calls.filter(([method]) => method === 'speech.listen').map(([, params]) => (params as { voice?: boolean }).voice)
+    const record = async () => {
+      const recording = speech.startRecording('audio/webm', () => undefined, { voice: true })
+      recording.add(new Uint8Array(1))
+      await vi.advanceTimersByTimeAsync(0)
+      await recording.finish()
+    }
+    const takes = (index: number) => sessions[index]!.speech.rpc.mockImplementation(async (method: string) =>
+      method === 'speech.options' ? { ok: true, selection: null, providers: [], local: [], takesVoice: true } : method === 'speech.listen' ? { ok: true, text: 'Heard.' } : { ok: true, bytes: 1 })
+    takes(0)
+    await speech.options('dictation')
+    await record()
+    expect(voiceOf(0)).toEqual([true])
+    // Back on an older Mousse, which does not say: nothing is marked, before or after its options are read.
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    await record()
+    await speech.options('dictation')
+    await record()
+    expect(voiceOf(1)).toEqual([undefined, undefined])
+    // That computer is updated and says so: marked again, until the computer removes this phone.
+    takes(1)
+    await speech.options('dictation')
+    await record()
+    expect(voiceOf(1)).toEqual([undefined, undefined, true])
+    store.endAccess()
+    store.paired()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    const after = sessions.length - 1
+    takes(after)
+    await record()
+    // A new grant, a new link: not marked until its options are read there.
+    expect(voiceOf(after)).toEqual([undefined])
+    await speech.options('dictation')
+    await record()
+    expect(voiceOf(after)).toEqual([undefined, true])
     store.dispose()
   })
 

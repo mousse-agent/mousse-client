@@ -12,6 +12,7 @@ import {
   type SpeechProviderModel,
   type SentWords,
   type SpeechRecording,
+  type RecordingOptions,
   type SpeechSelection,
 } from '../../connection/speech'
 
@@ -66,6 +67,8 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly spoken: string[] = []
   /** The speed each of `spoken` was asked at; none for the computer's own. */
   readonly speeds: Array<number | undefined> = []
+  /** How each recording was started, for tests: voice chat's say `voice`. */
+  readonly recordingOptions: RecordingOptions[] = []
   /** Bytes of each recording transcribed, for tests. */
   readonly recordings: number[] = []
   /** How many times voice chat asked to warm the models, for tests. */
@@ -120,7 +123,8 @@ export class FakeComputerSpeech implements ComputerSpeech {
     return (this.states[modelId] = { status: 'downloaded' })
   }
 
-  startRecording(_mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+  startRecording(_mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
+    this.recordingOptions.push(options)
     let bytes = 0
     let stop = new AbortController()
     return {
@@ -137,6 +141,10 @@ export class FakeComputerSpeech implements ComputerSpeech {
       },
       cancel: () => stop.abort(),
     }
+  }
+
+  async recheck(): Promise<void> {
+    await this.options('dictation')
   }
 
   warm(): void {

@@ -365,6 +365,10 @@ describe('dictation on the phone', () => {
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', '> The relay retries now.\n\nThanks, that fixed it']]))
     // Dictated words go as typed text: only voice chat's messages carry the voice tag.
     expect(session.sent[0]).not.toHaveProperty('options.spoken')
+    // And the recording never asks to be marked as voice chat's.
+    const started = vi.mocked(session.speech.startRecording).mock.calls
+    expect(started.length).toBeGreaterThan(0)
+    expect(started.every((call) => !call[2]?.voice)).toBe(true)
     expect(screen.queryByRole('list', { name: 'Replying to' })).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
   })
@@ -1141,6 +1145,9 @@ describe('voice chat on the phone', () => {
     // What voice chat sends carries the voice tag, in a bot chat as in a thread.
     if (where === 'a bot chat') expect(session.bots.sent.at(-1)).toMatchObject({ spoken: true })
     else expect(session.sent.at(-1)).toMatchObject({ options: { spoken: true } })
+    // Its recordings ask to be marked as voice chat's; the computer's own options decide whether they are.
+    expect(session.speech.recordingOptions.length).toBeGreaterThan(0)
+    expect(session.speech.recordingOptions.every((options) => options.voice === true)).toBe(true)
 
     // Read aloud is asked for that message, so it reads all of it.
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
@@ -1149,6 +1156,41 @@ describe('voice chat on the phone', () => {
     const row = closing.closest<HTMLElement>('[data-testid="chat-item"], [data-message-id]')!
     fireEvent.click(within(row).getByRole('button', { name: 'Read aloud' }))
     await waitFor(() => expect(session.speech.spoken.join(' ')).toMatch(/^I’ve put the email in chat\.[^`]*Hi Sam,[^`]*see you then\.$/))
+  }, 20_000)
+
+  it.each([
+    ['a thread', thread('t-voice-chat'), (session: FakeSession) => session.prepared, 't-voice-chat'],
+    ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }], (session: FakeSession) => session.bots.prepared, 'bot-inbox'],
+  ])('gets the agent of %s ready when voice chat opens, and not again until a reply is over', async (_, routes, preparedOf, id) => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      queueMicrotask(() => this.dispatchEvent(new Event('ended')))
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    const { connection } = renderApp({ signedIn: true, routes })
+    await screen.findByLabelText('Message', undefined, { timeout: 8000 })
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
+    const session = (connection as FakeMousseConnection).lastSession as FakeSession
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    expect(preparedOf(session)).toEqual([])
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(preparedOf(session)).toEqual([id])
+    micLevel = 0.5
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+    micLevel = 0
+    // Sent, and the reply on its way: nothing more yet.
+    await waitFor(() => expect(session.speech.spoken.length).toBeGreaterThan(0), { timeout: 8000 })
+    expect(preparedOf(session)).toEqual([id])
+    // Read to its end: voice chat listens again, with the agent got ready for the next words.
+    await waitFor(() => expect(preparedOf(session)).toEqual([id, id]), { timeout: 8000 })
+    expect(screen.getByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    await screen.findByLabelText('Message')
+    expect(preparedOf(session)).toEqual([id, id])
   }, 20_000)
 
   it.each([

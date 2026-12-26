@@ -134,7 +134,7 @@ describe('computer speech client', () => {
     const speech = new LeafComputerSpeech(rpc)
     const warmed = async (dictation?: boolean) => {
       const before = calls.length
-      speech.warm(dictation)
+      speech.warm(dictation === undefined ? undefined : { dictation })
       await new Promise((resolve) => setImmediate(resolve))
       return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
     }
@@ -191,6 +191,39 @@ describe('computer speech client', () => {
     link = {}
     await asked
     expect(await warmed()).toEqual(['readAloud'])
+  })
+
+  it('sends no warm-up once the one who asked is gone, and rechecks dictation without a choice', async () => {
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? optionsAnswer(true) : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc)
+    speech.warm({ current: () => false })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(calls).toEqual([])
+    await speech.recheck()
+    expect(calls.map((call) => [call.method, call.params])).toEqual([['speech.options', { kind: 'dictation' }]])
+    speech.warm({ current: () => true })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(calls.filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)).toEqual(['dictation', 'readAloud'])
+  })
+
+  it('trusts no dictation options answered while no link was open, even with none open when it warms', async () => {
+    // Asked offline; a link opened and dropped before the answer was handled: it belongs to no link known now.
+    let link: object | undefined
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? optionsAnswer(true) : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc, () => link)
+    const warmed = async () => {
+      const before = calls.length
+      speech.warm()
+      await new Promise((resolve) => setImmediate(resolve))
+      return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
+    }
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['readAloud'])
+    // The next link, maybe to an older Mousse: still nothing of dictation until it is asked there.
+    link = {}
+    expect(await warmed()).toEqual(['readAloud'])
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
   })
 
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
@@ -266,6 +299,144 @@ describe('computer speech client', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('the voice chat mark on a recording', () => {
+    const takes = (takesVoice?: boolean) => ({ ok: true, selection: { source: 'local', modelId: 'm', label: 'M' }, providers: [], local: [], ...(takesVoice === undefined ? {} : { takesVoice }) })
+    /** Records one recording and gives the params of each `speech.listen` it sent. */
+    async function listens(speech: LeafComputerSpeech, calls: Call[], voice: boolean | undefined) {
+      const before = calls.length
+      const recording = speech.startRecording('audio/webm', () => undefined, voice === undefined ? undefined : { voice })
+      recording.add(new Uint8Array(4))
+      await vi.waitFor(() => expect(calls.slice(before).some((call) => call.method === 'speech.listen')).toBe(true))
+      recording.cancel()
+      return calls.slice(before).filter((call) => call.method === 'speech.listen').map((call) => call.params)
+    }
+    const answers = (takesVoice: () => boolean | undefined) => fakeRpc((call) => {
+      if (call.method === 'speech.options') return takes(takesVoice())
+      if (call.method === 'speech.upload') return { ok: true, bytes: 4 }
+      return new Promise(() => undefined)
+    })
+
+    it('marks voice chat’s recordings for a computer whose dictation options take it, and never dictation’s', async () => {
+      const { rpc, calls } = answers(() => true)
+      const speech = new LeafComputerSpeech(rpc, () => 'link')
+      expect((await speech.options('dictation')).takesVoice).toBe(true)
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm', voice: true }])
+      expect(await listens(speech, calls, undefined)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      expect(await listens(speech, calls, false)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+    })
+
+    it('sends what it always sent to a computer that does not say, or whose options were never read', async () => {
+      const { rpc, calls } = answers(() => undefined)
+      const speech = new LeafComputerSpeech(rpc, () => 'link')
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      expect((await speech.options('dictation')).takesVoice).toBeUndefined()
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      // Read aloud's options say nothing of it.
+      const other = answers(() => true)
+      const reading = new LeafComputerSpeech(other.rpc, () => 'link')
+      await reading.options('readAloud')
+      expect(await listens(reading, other.calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+    })
+
+    it('goes by the answer to the latest dictation options only, and not while they are asked again or after they fail', async () => {
+      let next: Array<(value: unknown) => void> = []
+      const { rpc, calls } = fakeRpc((call) => {
+        if (call.method === 'speech.options') return new Promise((resolve) => next.push(resolve))
+        if (call.method === 'speech.upload') return { ok: true, bytes: 4 }
+        return new Promise(() => undefined)
+      })
+      const speech = new LeafComputerSpeech(rpc, () => 'link')
+      const first = speech.options('dictation')
+      const second = speech.options('dictation')
+      const [answerFirst, answerSecond] = next
+      next = []
+      // The newer answer says no; the older one, coming last, says yes: it changes nothing.
+      answerSecond!(takes(false))
+      await second
+      answerFirst!(takes(true))
+      await first
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      // Asked again: until it answers, nothing is marked.
+      const third = speech.options('dictation')
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      next.shift()!(takes(true))
+      await third
+      expect(await listens(speech, calls, true)).toEqual([expect.objectContaining({ voice: true })])
+      // Refused (this phone lost access, or the computer went back to an older Mousse): nothing is marked any more.
+      const failed = speech.options('dictation')
+      next.shift()!({ ok: false, code: 'unavailable', error: 'No window is open.' })
+      await expect(failed).rejects.toThrow()
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      // Read again and allowed: marked again.
+      const again = speech.options('dictation')
+      next.shift()!(takes(true))
+      await again
+      expect(await listens(speech, calls, true)).toEqual([expect.objectContaining({ voice: true })])
+    })
+
+    it('marks only on the link the options were read on, also for a call a recording makes again after a reconnect', async () => {
+      vi.useFakeTimers()
+      try {
+        let link: object | undefined = {}
+        let takesVoice = true
+        let broken = 0
+        const { rpc, calls } = fakeRpc((call) => {
+          if (call.method === 'speech.options') return takes(takesVoice)
+          if (call.method === 'speech.upload') return { ok: true, bytes: 4 }
+          if (broken > 0) {
+            broken--
+            // The link breaks under the first listen; the recording asks again on the next one.
+            link = {}
+            throw new LinkDownError()
+          }
+          return new Promise(() => undefined)
+        })
+        const speech = new LeafComputerSpeech(rpc, () => link)
+        await speech.options('dictation')
+        broken = 1
+        const recording = speech.startRecording('audio/webm', () => undefined, { voice: true })
+        recording.add(new Uint8Array(4))
+        await vi.advanceTimersByTimeAsync(5_000)
+        const sent = calls.filter((call) => call.method === 'speech.listen').map((call) => call.params.voice)
+        // Marked on the link the options came over; not on the new one, which may reach an older Mousse.
+        expect(sent).toEqual([true, undefined])
+        recording.cancel()
+        // An older Mousse on the new link: read again, it does not say, and nothing is marked.
+        takesVoice = false
+        await speech.options('dictation')
+        expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+        // No link at all: nothing either.
+        takesVoice = true
+        await speech.options('dictation')
+        link = undefined
+        expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('trusts no answer that came while there was no link, nor sends on the link a recording waits for', async () => {
+      let link: object | undefined
+      const { rpc, calls } = answers(() => true)
+      const speech = new LeafComputerSpeech(rpc, () => link)
+      // Offline while asked and answered (a link came and went in between): not known to be any link's.
+      await speech.options('dictation')
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      // A link opens (maybe to an older Mousse): still nothing until the options are read on it.
+      link = {}
+      expect(await listens(speech, calls, true)).toEqual([{ upload: expect.any(String), mimeType: 'audio/webm' }])
+      await speech.options('dictation')
+      expect(await listens(speech, calls, true)).toEqual([expect.objectContaining({ voice: true })])
+    })
+
+    it('needs no link for a computer whose speech has a fixed session', async () => {
+      const { rpc, calls } = answers(() => true)
+      const speech = new LeafComputerSpeech(rpc)
+      await speech.options('dictation')
+      expect(await listens(speech, calls, true)).toEqual([expect.objectContaining({ voice: true })])
+    })
   })
 
   describe('a recording the computer will not take any more', () => {

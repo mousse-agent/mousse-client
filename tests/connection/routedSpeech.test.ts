@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { RoutedSpeech, resetSpeechRouting, routeSpeech } from '../../src/connection/routedSpeech'
 import { setSpeechComputer } from '../../src/ui/lib/voicePrefs'
-import { LeafComputerSpeech, SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording } from '../../src/connection/speech'
+import { LeafComputerSpeech, SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording, type RecordingOptions } from '../../src/connection/speech'
 import { speechComputerIn } from '../../src/ui/hooks/connection'
 import { LinkDownError, type Computer } from '../../src/connection/types'
 
@@ -19,7 +19,7 @@ function fakeSpeech(name: string, fail?: () => unknown) {
       if (fail) throw fail()
       options.onClip({ index: 0, bytes: new Uint8Array([1]), mimeType: name, rate: 1 })
     }),
-    startRecording: vi.fn((_mimeType: string, _onWords: (words: SentWords) => void): SpeechRecording => {
+    startRecording: vi.fn((_mimeType: string, _onWords: (words: SentWords) => void, _options?: RecordingOptions): SpeechRecording => {
       const parts: Uint8Array[] = []
       uploads.push(parts)
       return {
@@ -33,6 +33,7 @@ function fakeSpeech(name: string, fail?: () => unknown) {
       }
     }),
     warm: vi.fn(),
+    recheck: vi.fn(async () => undefined),
   } satisfies ComputerSpeech
   return Object.assign(speech, { uploads })
 }
@@ -88,16 +89,45 @@ describe('speech on the computer picked in Settings', () => {
     // Before any options, no computer has said anything.
     speech.warm()
     await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(1))
-    expect(a.warm).toHaveBeenLastCalledWith(false)
+    expect(a.warm).toHaveBeenLastCalledWith({ dictation: false })
     await speech.options('dictation')
     speech.warm()
     await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(2))
-    expect(a.warm).toHaveBeenLastCalledWith(true)
+    expect(a.warm).toHaveBeenLastCalledWith({ dictation: true })
     // A cannot be reached by the time it warms: B serves, and B said nothing about warming safely.
     picked = Promise.reject(new NetError('peer_offline'))
     speech.warm()
     await vi.waitFor(() => expect(b.warm).toHaveBeenCalledTimes(1))
-    expect(b.warm).toHaveBeenLastCalledWith(false)
+    expect(b.warm).toHaveBeenLastCalledWith({ dictation: false })
+  })
+
+  it('sends no warm-up when the one who asked is gone by the time the computer is found', async () => {
+    const a = fakeSpeech('A')
+    let found!: (speech: ComputerSpeech) => void
+    const speech = new RoutedSpeech({ preferred: () => new Promise((resolve) => { found = resolve }), fallback: a })
+    let open = true
+    speech.warm({ current: () => open })
+    open = false
+    found(a)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(a.warm).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the computer that serves speech now without moving the chooser to it', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    let picked: Promise<ComputerSpeech> = Promise.resolve(a)
+    const speech = new RoutedSpeech({ preferred: () => picked, fallback: b })
+    // The chooser shows A's models.
+    await speech.options('dictation')
+    // A goes away, and voice chat rechecks after a reconnect: B serves, yet a choice made now still goes to A.
+    picked = Promise.reject(new NetError('peer_offline'))
+    await speech.recheck()
+    expect(b.recheck).toHaveBeenCalledTimes(1)
+    expect(b.options).not.toHaveBeenCalled()
+    await speech.choose('dictation', { source: 'local', modelId: 'm' })
+    expect(a.choose).toHaveBeenCalledTimes(1)
+    expect(b.choose).not.toHaveBeenCalled()
   })
 
   it('falls back to the thread\'s computer when the picked one is offline', async () => {
@@ -140,6 +170,46 @@ describe('speech on the computer picked in Settings', () => {
     const clips: string[] = []
     await speech.speak('hi', { onClip: (clip) => clips.push(clip.mimeType) })
     expect(clips).toEqual(['A'])
+  })
+
+  it('asks each computer a voice chat recording goes to to mark it, leaving each to decide by its own options', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B', () => new SpeechError('unavailable', 'Speech is off.'))
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    const voice = speech.startRecording('audio/webm', () => undefined, { voice: true })
+    voice.add(new Uint8Array(2))
+    expect(await voice.finish()).toBe('A:2')
+    expect(b.startRecording.mock.calls[0]![2]).toEqual({ voice: true })
+    expect(a.startRecording.mock.calls[0]![2]).toEqual({ voice: true })
+    // A dictation recording asks for nothing, on either.
+    const dictation = speech.startRecording('audio/webm', () => undefined)
+    dictation.add(new Uint8Array(2))
+    await dictation.finish()
+    expect(a.startRecording.mock.calls.at(-1)![2]).toEqual({})
+  })
+
+  it('marks a recording on the computer that takes it, and not when it falls back to an older one', async () => {
+    const leaf = (takesVoice: boolean, listen: () => unknown) => {
+      const listens: Array<Record<string, unknown>> = []
+      const speech = new LeafComputerSpeech(async (method, params) => {
+        if (method === 'speech.options') return { ok: true, selection: null, providers: [], local: [], ...(takesVoice ? { takesVoice } : {}) }
+        if (method === 'speech.upload') return { ok: true, bytes: 2 }
+        listens.push(params as Record<string, unknown>)
+        return listen()
+      }, () => 'link')
+      return Object.assign(speech, { listens })
+    }
+    const newer = leaf(true, () => ({ ok: false, code: 'unavailable', error: 'Speech is off.' }))
+    const older = leaf(false, () => ({ ok: true, text: 'Heard.' }))
+    // Both computers' dictation options were read: the newer says it takes the mark, the older does not.
+    await newer.options('dictation')
+    await older.options('dictation')
+    const speech = new RoutedSpeech({ preferred: async () => newer, fallback: older })
+    const recording = speech.startRecording('audio/webm', () => undefined, { voice: true })
+    recording.add(new Uint8Array(2))
+    expect(await recording.finish()).toBe('Heard.')
+    expect(newer.listens.map((params) => params.voice)).toEqual([true])
+    expect(older.listens.map((params) => params.voice)).toEqual([undefined])
   })
 
   it('sends nothing to the thread’s computer after a final no from the picked one, also on Retry', async () => {

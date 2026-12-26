@@ -886,6 +886,11 @@ export interface ComputerBots {
    * with their next words. Does nothing on a computer from before the call.
    */
   noteHeard?(botId: string, parts: readonly HeardPart[]): Promise<void>
+  /**
+   * Asks the computer to get the bot ready for voice chat, without running anything. Does nothing on a computer from
+   * before the call; its refusals are for the caller to ignore. `current` false by the time it would be sent sends nothing.
+   */
+  prepare?(botId: string, current?: () => boolean): Promise<void>
   /** Hears what the bot asks of the voice chat here, while something follows its chat. */
   onVoiceAsk?(botId: string, listener: (ask: VoiceAsk) => void): () => void
   /** Answers such an ask with how voice chat is set on this phone now. */
@@ -2710,6 +2715,19 @@ export class SessionBots implements ComputerBots {
   async noteHeard(botId: string, parts: readonly HeardPart[]): Promise<void> {
     const version = (await this.botVersions())['bots.chat.heard']
     if (typeof version === 'number' && version >= 1) await this.call('bots.chat.heard', { botId, parts }, false)
+  }
+
+  /**
+   * `bots.chat.prepare`, only where `net.info.bots` names it. It changes nothing, so it goes without a key, and its
+   * refusal comes back as the computer's own (`forbidden`, `stream_unknown`), not in words for the chat. With `current`
+   * false by the time `net.info` is in, nothing is sent.
+   */
+  async prepare(botId: string, current?: () => boolean): Promise<void> {
+    const versions = await this.botVersions().catch(() => ({}) as Record<string, unknown>)
+    if (versions['bots.chat.prepare'] === undefined) return
+    // Checked right before the call, with nothing awaited in between.
+    if (current && !current()) return
+    await this.rpc('bots.chat.prepare', { botId })
   }
 
   onVoiceAsk(botId: string, listener: (ask: VoiceAsk) => void): () => void {
