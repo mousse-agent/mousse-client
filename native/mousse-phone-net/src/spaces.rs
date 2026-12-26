@@ -2,10 +2,11 @@
 //! come from trusted platform storage, never a WebView request.
 use crate::PhoneNetEngine;
 use mousse_spaces_client::{
-    Endpoint, Enrollment, Id, Operation, Profile, PublicKey, Purpose, RawSignature, SignerError,
-    SpaceRecord, SpaceSigner,
+    Endpoint, Enrollment, Id, Operation, PrivateServer, Profile, PublicKey, Purpose, RawSignature,
+    SignerError, SpaceRecord, SpaceSigner,
 };
 use std::{
+    collections::HashMap,
     future::Future,
     path::Path,
     pin::Pin,
@@ -22,6 +23,18 @@ pub struct SpacesEnrollment {
 pub struct SpacesProfileConfig {
     pub private_root: String,
     pub profile_id: Vec<u8>,
+    pub address: String,
+    pub ca_der: Vec<u8>,
+    pub spki_sha256: Vec<u8>,
+    pub server_public_key_sec1: Vec<u8>,
+    pub enrollments: Vec<SpacesEnrollment>,
+    /// Further private servers, each trusted on its own.
+    pub servers: Vec<SpacesServer>,
+}
+
+/// One more private server, with the Groups this phone is enrolled in there.
+#[derive(uniffi::Record)]
+pub struct SpacesServer {
     pub address: String,
     pub ca_der: Vec<u8>,
     pub spki_sha256: Vec<u8>,
@@ -110,6 +123,40 @@ impl From<mousse_spaces_client::Failure> for SpacesError {
     }
 }
 
+fn private_server(
+    server: SpacesServer,
+    platform: &Arc<dyn PlatformSpacesSigner>,
+) -> Result<PrivateServer, SpacesError> {
+    let invalid = || failure("invalid_request");
+    let endpoint = Endpoint::pinned(
+        server
+            .address
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| invalid())?,
+        server.ca_der,
+        server.spki_sha256.try_into().map_err(|_| invalid())?,
+        PublicKey::from_sec1(&server.server_public_key_sec1).map_err(|_| invalid())?,
+    );
+    // A fresh phone has no Group yet and joins its first one.
+    let mut enrollments = Vec::with_capacity(server.enrollments.len());
+    for entry in server.enrollments {
+        let group = entry.group_id.try_into().map_err(|_| invalid())?;
+        let public = PublicKey::from_sec1(&entry.device_public_key_sec1).map_err(|_| invalid())?;
+        enrollments.push(Enrollment {
+            group,
+            signer: Box::new(Device {
+                group,
+                public,
+                platform: platform.clone(),
+            }),
+        });
+    }
+    Ok(PrivateServer {
+        endpoint,
+        enrollments,
+    })
+}
+
 #[derive(uniffi::Object)]
 pub struct PhoneSpacesProfile {
     profile: Mutex<Option<Profile>>,
@@ -129,40 +176,35 @@ impl PhoneSpacesProfile {
         config: SpacesProfileConfig,
         signer: Box<dyn PlatformSpacesSigner>,
     ) -> Result<Arc<Self>, SpacesError> {
-        let invalid = || failure("invalid_request");
-        // A fresh phone has no Group yet and joins its first one.
-        if config.enrollments.len() > 16 {
-            return Err(invalid());
-        }
-        let endpoint = Endpoint::pinned(
-            config
-                .address
-                .parse::<std::net::SocketAddr>()
-                .map_err(|_| invalid())?,
-            config.ca_der,
-            config.spki_sha256.try_into().map_err(|_| invalid())?,
-            PublicKey::from_sec1(&config.server_public_key_sec1).map_err(|_| invalid())?,
-        );
+        let first = SpacesServer {
+            address: config.address,
+            ca_der: config.ca_der,
+            spki_sha256: config.spki_sha256,
+            server_public_key_sec1: config.server_public_key_sec1,
+            enrollments: config.enrollments,
+        };
         let platform: Arc<dyn PlatformSpacesSigner> = Arc::from(signer);
-        let mut bindings = Vec::with_capacity(config.enrollments.len());
-        for entry in config.enrollments {
-            let group = entry.group_id.try_into().map_err(|_| invalid())?;
-            let public =
-                PublicKey::from_sec1(&entry.device_public_key_sec1).map_err(|_| invalid())?;
-            bindings.push(Enrollment {
-                group,
-                signer: Box::new(Device {
-                    group,
-                    public,
-                    platform: platform.clone(),
-                }),
-            });
+        let servers = std::iter::once(first)
+            .chain(config.servers)
+            .map(|server| private_server(server, &platform))
+            .collect::<Result<Vec<_>, _>>()?;
+        // A signing key belongs to one server, as on the desktop.
+        let mut homes = HashMap::new();
+        for (home, server) in servers.iter().enumerate() {
+            for entry in &server.enrollments {
+                let key = entry.signer.public_key().as_bytes().to_vec();
+                if *homes.entry(key).or_insert(home) != home {
+                    return Err(failure("invalid_request"));
+                }
+            }
         }
-        let profile = Profile::open(
+        let profile = Profile::open_servers(
             Path::new(&config.private_root),
-            config.profile_id.try_into().map_err(|_| invalid())?,
-            endpoint,
-            bindings,
+            config
+                .profile_id
+                .try_into()
+                .map_err(|_| failure("invalid_request"))?,
+            servers,
         )?;
         Ok(Arc::new(Self {
             profile: Mutex::new(Some(profile)),
@@ -220,6 +262,8 @@ mod follow;
 mod live;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod servers_tests;
 #[cfg(test)]
 mod tests;
 

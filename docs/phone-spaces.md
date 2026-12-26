@@ -83,8 +83,12 @@ Keep these inputs outside the WebView.
 - Use an existing absolute private directory dedicated to this profile and
   excluded from backup. On Unix, give it mode `0700`. The client holds an
   exclusive SQLite database for read positions and pending sends.
-- Supply a stable 16-byte profile ID and zero to sixteen unique enrollments.
+- Supply a stable 16-byte profile ID and any number of unique enrollments.
   Each has a 16-byte Group ID and its enrolled device public key.
+- For Groups on more private servers fill `servers`. Each has its own address,
+  trust and enrollments and is named once. A device key belongs to one server.
+  Each Group is reached at its own server only. When a server is removed its
+  Groups leave the list but stay saved, and they come back with it.
 - The pinned client accepts a numeric loopback socket address with a nonzero
   port. Supply a DER trust anchor, the 32-byte SHA-256 digest of the server
   certificate's SPKI and the server signing public key. Both server and
@@ -95,6 +99,26 @@ Keep these inputs outside the WebView.
   `Open` or `Message` record once with ECDSA P-256 and SHA-256, returning
   a DER signature. Fail on a missing or changed key. Keep private keys in
   platform storage. Never log signing inputs or expose the callback to JS.
+
+Android and iOS read this from `profile.json` in the app's private
+`mousse-groups` folder. The app never writes that file. Its first server is at
+the top level. `servers` is optional, so a file from before still opens.
+
+```json
+{
+  "profileId": "HEX", "address": "192.0.2.5:8443", "caDer": "BASE64",
+  "spkiSha256": "BASE64", "serverPublicKey": "BASE64",
+  "enrollments": [{ "groupId": "HEX", "devicePublicKey": "BASE64", "keyAlias": "NAME" }],
+  "servers": [{
+    "address": "192.0.2.7:8443", "caDer": "BASE64",
+    "spkiSha256": "BASE64", "serverPublicKey": "BASE64",
+    "enrollments": []
+  }]
+}
+```
+
+If any part of the file is wrong the profile does not open and Groups are
+unavailable. A server that is down or fails its pin only marks its own Groups.
 
 ## Requests
 

@@ -19,11 +19,14 @@ def public_key():
     der = subprocess.check_output(["openssl", "ec", "-pubout", "-outform", "DER"], input=key)
     return base64.b64encode(der[-65:]).decode()
 
-# No network or signing needed to open the database.
+def server(group):
+    return dict(address="127.0.0.1:443", caDer="AA==", spkiSha256=base64.b64encode(bytes([1])*32).decode(),
+                serverPublicKey=public_key(),
+                enrollments=[dict(groupId=group*16, devicePublicKey=public_key(), keyAlias="test-" + group)])
+
+# Two private servers. No network or signing needed to open the database.
 with open(sys.argv[1], "x") as file:
-    json.dump(dict(profileId="02"*16, address="127.0.0.1:443", caDer="AA==",
-                   spkiSha256=base64.b64encode(bytes([1])*32).decode(), serverPublicKey=public_key(),
-                   enrollments=[dict(groupId="01"*16, devicePublicKey=public_key(), keyAlias="test")]), file)
+    json.dump(dict(profileId="02"*16, **server("01"), servers=[server("03")]), file)
 PY
 log="$RUNNER_TEMP/groups.log"
 xcrun simctl launch --console-pty "$udid" "$app" > "$log" 2>&1 &

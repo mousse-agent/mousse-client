@@ -133,7 +133,8 @@ import Security
 
 /// The opened `PhoneSpacesProfile`. The record:
 /// `{ profileId: hex, address, caDer: b64, spkiSha256: b64, serverPublicKey: b64,
-///    enrollments: [{ groupId: hex, devicePublicKey: b64, keyAlias }] }`.
+///    enrollments: [{ groupId: hex, devicePublicKey: b64, keyAlias }], servers }`.
+/// The optional `servers` lists further private servers, each with its own `address` to `enrollments` as above.
 final class MousseGroupsBackend {
     private let profile: PhoneSpacesProfile
 
@@ -142,25 +143,23 @@ final class MousseGroupsBackend {
     }
 
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? {
-        func b64(_ key: String, _ from: [String: Any] = record) -> Data? {
-            (from[key] as? String).flatMap { Data(base64Encoded: $0) }
-        }
-        guard let id = record["profileId"] as? String, let profileId = hex(id),
-              let address = record["address"] as? String,
-              let ca = b64("caDer"), let spki = b64("spkiSha256"), let server = b64("serverPublicKey"),
-              let rows = record["enrollments"] as? [[String: Any]] else { return nil }
-        var entries: [MousseGroupsKeys.Entry] = []
-        for row in rows {
-            guard let group = (row["groupId"] as? String).flatMap(hex), let key = b64("devicePublicKey", row),
-                  let alias = row["keyAlias"] as? String else { return nil }
-            entries.append(.init(group: group, publicKey: key, alias: alias))
+        guard let id = record["profileId"] as? String, let profileId = hex(id), let first = server(record) else { return nil }
+        var servers: [SpacesServer] = []
+        var entries = first.entries
+        if let value = record["servers"] {
+            guard let rows = value as? [[String: Any]] else { return nil }
+            for row in rows {
+                guard let next = server(row) else { return nil }
+                servers.append(next.trust)
+                entries += next.entries
+            }
         }
         do {
             let directory = try MousseGroupsStore.privateDirectory(root: root, profileId: id)
             let config = SpacesProfileConfig(
-                privateRoot: directory.path, profileId: profileId, address: address, caDer: ca,
-                spkiSha256: spki, serverPublicKeySec1: server,
-                enrollments: entries.map { SpacesEnrollment(groupId: $0.group, devicePublicKeySec1: $0.publicKey) }
+                privateRoot: directory.path, profileId: profileId, address: first.trust.address, caDer: first.trust.caDer,
+                spkiSha256: first.trust.spkiSha256, serverPublicKeySec1: first.trust.serverPublicKeySec1,
+                enrollments: first.trust.enrollments, servers: servers
             )
             let keys = MousseGroupsKeys(keys: root.appendingPathComponent("keys", isDirectory: true), entries: entries)
             return MousseGroupsBackend(profile: try PhoneSpacesProfile(config: config, signer: keys))
@@ -179,6 +178,26 @@ final class MousseGroupsBackend {
 
     func shutdown() {
         try? profile.shutdown()
+    }
+
+    private static func server(_ record: [String: Any]) -> (trust: SpacesServer, entries: [MousseGroupsKeys.Entry])? {
+        func b64(_ key: String, _ from: [String: Any]) -> Data? {
+            (from[key] as? String).flatMap { Data(base64Encoded: $0) }
+        }
+        guard let address = record["address"] as? String, let ca = b64("caDer", record),
+              let spki = b64("spkiSha256", record), let key = b64("serverPublicKey", record),
+              let rows = record["enrollments"] as? [[String: Any]] else { return nil }
+        var entries: [MousseGroupsKeys.Entry] = []
+        for row in rows {
+            guard let group = (row["groupId"] as? String).flatMap(hex), let device = b64("devicePublicKey", row),
+                  let alias = row["keyAlias"] as? String else { return nil }
+            entries.append(.init(group: group, publicKey: device, alias: alias))
+        }
+        let trust = SpacesServer(
+            address: address, caDer: ca, spkiSha256: spki, serverPublicKeySec1: key,
+            enrollments: entries.map { SpacesEnrollment(groupId: $0.group, devicePublicKeySec1: $0.publicKey) }
+        )
+        return (trust, entries)
     }
 
     private static func hex(_ text: String) -> Data? {

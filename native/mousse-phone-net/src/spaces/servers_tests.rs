@@ -1,0 +1,331 @@
+//! One phone profile with Groups on several private servers, each a real one on loopback.
+use super::{
+    failure, PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError,
+    SpacesProfileConfig, SpacesPurpose, SpacesServer,
+};
+use mousse_net_core::identity::SoftwareKey;
+use mousse_net_io::{rng::random_bytes, store::hex};
+use mousse_spaces::Server;
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use serde_json::{json, Value};
+use spaces_store::Service;
+use std::{path::PathBuf, sync::Arc};
+use tokio::{runtime::Runtime, sync::oneshot};
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(hex(&random_bytes::<16>()));
+        std::fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The phone's keys by the number they are made from. Like the platform signers it signs only for the enrolled pair of
+/// Group and public key.
+struct Keys(Vec<(Vec<u8>, u8)>);
+
+impl PlatformSpacesSigner for Keys {
+    fn sign_der(
+        &self,
+        group_id: Vec<u8>,
+        device_public_key_sec1: Vec<u8>,
+        _: SpacesPurpose,
+        record: Vec<u8>,
+    ) -> Result<Vec<u8>, SpacesError> {
+        self.0
+            .iter()
+            .find(|(group, n)| *group == group_id && public(*n) == device_public_key_sec1)
+            .map(|(_, n)| secret(*n).sign_raw(&record).to_der())
+            .ok_or_else(|| failure("signer_unavailable"))
+    }
+}
+
+fn secret(n: u8) -> SoftwareKey {
+    SoftwareKey::from_secret_bytes(&[n; 32]).unwrap()
+}
+
+fn public(n: u8) -> Vec<u8> {
+    secret(n).public_key().as_bytes().to_vec()
+}
+
+/// A running private server with one Group, whose owner is this phone's key `device`.
+struct Private {
+    address: String,
+    ca: Vec<u8>,
+    spki: Vec<u8>,
+    identity: u8,
+    device: u8,
+    group: Vec<u8>,
+    general: String,
+    stop: Option<oneshot::Sender<()>>,
+    _data: Folder,
+}
+
+impl Private {
+    fn start(runtime: &Runtime, identity: u8, device: u8, name: &str) -> Self {
+        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca.key_usages.push(KeyUsagePurpose::KeyCertSign);
+        let issuer = KeyPair::generate().unwrap();
+        let root = ca.self_signed(&issuer).unwrap();
+        let tls = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .unwrap()
+            .signed_by(&tls, &Issuer::new(ca, issuer))
+            .unwrap();
+        let key = |n: u8| spaces_store::SoftwareKey::from_secret_bytes(&[n; 32]).unwrap();
+        let data = Folder::new();
+        let mut store = Service::open(&data.0).unwrap();
+        let made = store.create(&key(device), [1; 16], name, "Mina").unwrap();
+        let server = runtime
+            .block_on(Server::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                store,
+                cert.der().to_vec(),
+                tls.serialize_der(),
+                key(identity),
+                Some(key(99).public_key()),
+            ))
+            .unwrap();
+        let address = server.address().unwrap().to_string();
+        let (stop, stopped) = oneshot::channel::<()>();
+        runtime.spawn(server.run(async move {
+            let _ = stopped.await;
+        }));
+        Self {
+            address,
+            ca: root.der().to_vec(),
+            spki: spaces_client::pin(cert.der()).unwrap().to_vec(),
+            identity,
+            device,
+            group: made.group.to_vec(),
+            general: hex(&made.general),
+            stop: Some(stop),
+            _data: data,
+        }
+    }
+
+    fn server(&self) -> SpacesServer {
+        SpacesServer {
+            address: self.address.clone(),
+            ca_der: self.ca.clone(),
+            spki_sha256: self.spki.clone(),
+            server_public_key_sec1: public(self.identity),
+            enrollments: vec![SpacesEnrollment {
+                group_id: self.group.clone(),
+                device_public_key_sec1: public(self.device),
+            }],
+        }
+    }
+}
+
+fn open(
+    root: &Folder,
+    first: SpacesServer,
+    servers: Vec<SpacesServer>,
+    keys: &[&Private],
+) -> Result<Arc<PhoneSpacesProfile>, SpacesError> {
+    let config = SpacesProfileConfig {
+        private_root: root.0.to_str().unwrap().into(),
+        profile_id: vec![2; 16],
+        address: first.address,
+        ca_der: first.ca_der,
+        spki_sha256: first.spki_sha256,
+        server_public_key_sec1: first.server_public_key_sec1,
+        enrollments: first.enrollments,
+        servers,
+    };
+    let keys = keys.iter().map(|p| (p.group.clone(), p.device)).collect();
+    PhoneSpacesProfile::new(config, Box::new(Keys(keys)))
+}
+
+fn ask(profile: &PhoneSpacesProfile, operation: &str, input: Value) -> Result<Value, SpacesError> {
+    profile
+        .request(operation.into(), input.to_string())
+        .map(|answer| serde_json::from_str(&answer).unwrap())
+}
+
+/// Every Group of the list, whatever its page.
+fn listed(profile: &PhoneSpacesProfile) -> Vec<Value> {
+    let (mut rows, mut input) = (Vec::new(), json!({}));
+    loop {
+        let page = ask(profile, "groups.list", input).unwrap();
+        rows.extend(page["groups"].as_array().unwrap().iter().cloned());
+        let Some(next) = page.get("next") else {
+            return rows;
+        };
+        input = json!({ "cursor": next });
+    }
+}
+
+fn named(rows: &[Value], name: &str) -> String {
+    let row = rows.iter().find(|r| r["name"] == name).unwrap();
+    row["groupId"].as_str().unwrap().to_owned()
+}
+
+fn send(
+    profile: &PhoneSpacesProfile,
+    to: (&str, &Private),
+    token: &str,
+    text: &str,
+) -> Result<Value, SpacesError> {
+    ask(
+        profile,
+        "groups.send",
+        json!({"groupId": to.0, "channelId": to.1.general, "clientMessageId": token, "text": text, "mentions": []}),
+    )
+}
+
+fn texts(profile: &PhoneSpacesProfile, of: (&str, &Private)) -> Vec<String> {
+    let page = ask(
+        profile,
+        "groups.open",
+        json!({"groupId": of.0, "channelId": of.1.general}),
+    )
+    .unwrap();
+    let rows = page["messages"].as_array().unwrap().iter();
+    rows.map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_profile_with_one_server_takes_a_second_and_keeps_each_group_on_its_own() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let mut b = Private::start(&runtime, 12, 22, "Borealis");
+    let root = Folder::new();
+
+    // A profile from before, with only the one server.
+    let one = open(&root, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&one), "Atlas");
+    let receipt = send(&one, (&atlas, &a), "t-1", "for Atlas").unwrap();
+    one.shutdown().unwrap();
+
+    let two = || open(&root, a.server(), vec![b.server()], &[&a, &b]).unwrap();
+    let both = two();
+    let rows = listed(&both);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(named(&rows, "Atlas"), atlas);
+    let borealis = named(&rows, "Borealis");
+    // The send of the older profile keeps its receipt, and each server gets only its own Group's messages.
+    assert_eq!(
+        send(&both, (&atlas, &a), "t-1", "for Atlas").unwrap(),
+        receipt
+    );
+    send(&both, (&borealis, &b), "t-1", "for Borealis").unwrap();
+    assert_eq!(texts(&both, (&atlas, &a)), ["for Atlas"]);
+    assert_eq!(texts(&both, (&borealis, &b)), ["for Borealis"]);
+    both.shutdown().unwrap();
+
+    let again = two();
+    let rows = listed(&again);
+    assert_eq!(named(&rows, "Atlas"), atlas);
+    assert_eq!(named(&rows, "Borealis"), borealis);
+    again.shutdown().unwrap();
+
+    // Without the second server its Group is out of the list, not lost.
+    let one = open(&root, a.server(), vec![], &[&a]).unwrap();
+    let rows = listed(&one);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(named(&rows, "Atlas"), atlas);
+    one.shutdown().unwrap();
+
+    // A server that is down takes only its own Group with it.
+    let again = two();
+    drop(b.stop.take());
+    runtime.block_on(async {
+        while tokio::net::TcpStream::connect(&b.address).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let rows = listed(&again);
+    let down = rows.iter().find(|r| r["groupId"] == borealis).unwrap();
+    assert!(down["unreachable"].is_string());
+    assert_eq!(named(&rows, "Atlas"), atlas);
+    send(&again, (&atlas, &a), "t-2", "still here").unwrap();
+    assert_eq!(texts(&again, (&atlas, &a)), ["for Atlas", "still here"]);
+    again.shutdown().unwrap();
+}
+
+#[test]
+fn a_wrong_further_server_opens_nothing_or_fails_only_its_own_group() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let b = Private::start(&runtime, 12, 22, "Borealis");
+    let root = Folder::new();
+    type Change = fn(&mut SpacesServer, &Private);
+    let invalid: [(Change, &str); 7] = [
+        (
+            |s, _| s.address = "example.com:443".into(),
+            "invalid_request",
+        ),
+        (
+            |s, _| s.address = "127.0.0.1:0".into(),
+            "storage_unavailable",
+        ),
+        (|s, _| s.ca_der.clear(), "storage_unavailable"),
+        (|s, _| s.spki_sha256.truncate(31), "invalid_request"),
+        (|s, _| s.server_public_key_sec1.clear(), "invalid_request"),
+        // The first server named twice.
+        (
+            |s, a| s.server_public_key_sec1 = public(a.identity),
+            "storage_unavailable",
+        ),
+        // The key of the first server's Group.
+        (
+            |s, a| s.enrollments[0].device_public_key_sec1 = public(a.device),
+            "invalid_request",
+        ),
+    ];
+    for (n, (change, code)) in invalid.into_iter().enumerate() {
+        let mut second = b.server();
+        change(&mut second, &a);
+        let opened = open(&root, a.server(), vec![second], &[&a, &b]);
+        assert_eq!(opened.err(), Some(failure(code)), "case {n}");
+        assert!(!root.0.join("client.sqlite").exists(), "case {n}");
+    }
+
+    // Trust is per server: the pin of one does nothing for the other.
+    let mut second = b.server();
+    second.spki_sha256 = a.spki.clone();
+    let profile = open(&root, a.server(), vec![second], &[&a, &b]).unwrap();
+    let rows = listed(&profile);
+    assert_eq!(rows.len(), 2);
+    named(&rows, "Atlas");
+    assert!(rows.iter().any(|r| r["unreachable"] == "trust_failed"));
+    profile.shutdown().unwrap();
+}
+
+#[test]
+fn a_profile_holds_more_than_16_groups() {
+    let root = Folder::new();
+    let server = |identity: u8, devices: std::ops::Range<u8>| SpacesServer {
+        address: "127.0.0.1:443".into(),
+        // Fails before any connection.
+        ca_der: vec![0],
+        spki_sha256: vec![1; 32],
+        server_public_key_sec1: public(identity),
+        enrollments: devices
+            .map(|n| SpacesEnrollment {
+                group_id: vec![n; 16],
+                device_public_key_sec1: public(n),
+            })
+            .collect(),
+    };
+    let profile = open(&root, server(1, 10..30), vec![server(2, 30..50)], &[]).unwrap();
+    assert_eq!(listed(&profile).len(), 40);
+    profile.shutdown().unwrap();
+}

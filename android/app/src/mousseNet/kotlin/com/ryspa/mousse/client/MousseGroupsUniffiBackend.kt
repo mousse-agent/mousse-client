@@ -9,6 +9,7 @@ import java.security.KeyStore
 import java.security.ProviderException
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.mousse_phone_net.PhoneSpacesProfile
 import uniffi.mousse_phone_net.PlatformSpacesSigner
@@ -16,12 +17,14 @@ import uniffi.mousse_phone_net.SpacesEnrollment
 import uniffi.mousse_phone_net.SpacesException
 import uniffi.mousse_phone_net.SpacesProfileConfig
 import uniffi.mousse_phone_net.SpacesPurpose
+import uniffi.mousse_phone_net.SpacesServer
 
 /**
  * Opens `PhoneSpacesProfile` from the enrolled profile record. Loaded by reflection from [MousseGroupsPlugin], so
  * keep the `(Context, String)` constructor. The record:
  * `{ profileId: hex, address, caDer: b64, spkiSha256: b64, serverPublicKey: b64,
- *    enrollments: [{ groupId: hex, devicePublicKey: b64, keyAlias }] }`.
+ *    enrollments: [{ groupId: hex, devicePublicKey: b64, keyAlias }], servers }`.
+ * The optional `servers` lists further private servers, each with its own `address` to `enrollments` as above.
  */
 internal class MousseGroupsUniffiBackend(context: Context, json: String) : MousseGroupsBackend {
     private val profile: PhoneSpacesProfile
@@ -32,22 +35,21 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
         val directory = File(MousseGroupsStore.root(context), profileId)
         check(directory.mkdirs() || directory.isDirectory)
         Os.chmod(directory.absolutePath, "700".toInt(8))
-        val rows = record.getJSONArray("enrollments")
-        val keys = (0 until rows.length()).map { index ->
-            val row = rows.getJSONObject(index)
-            MousseGroupsKeys.Entry(hex(row.getString("groupId")), b64(row.getString("devicePublicKey")), row.getString("keyAlias"))
-        }
+        val first = server(record)
+        val more = if (record.has("servers")) record.getJSONArray("servers") else JSONArray()
+        val servers = (0 until more.length()).map { server(more.getJSONObject(it)) }
         profile = PhoneSpacesProfile(
             SpacesProfileConfig(
                 privateRoot = directory.absolutePath,
                 profileId = hex(profileId),
-                address = record.getString("address"),
-                caDer = b64(record.getString("caDer")),
-                spkiSha256 = b64(record.getString("spkiSha256")),
-                serverPublicKeySec1 = b64(record.getString("serverPublicKey")),
-                enrollments = keys.map { SpacesEnrollment(it.group, it.publicKey) },
+                address = first.trust.address,
+                caDer = first.trust.caDer,
+                spkiSha256 = first.trust.spkiSha256,
+                serverPublicKeySec1 = first.trust.serverPublicKeySec1,
+                enrollments = first.trust.enrollments,
+                servers = servers.map { it.trust },
             ),
-            MousseGroupsKeys(keys),
+            MousseGroupsKeys(first.keys + servers.flatMap { it.keys }),
         )
     }
 
@@ -62,7 +64,25 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
         profile.destroy()
     }
 
+    private class Server(val trust: SpacesServer, val keys: List<MousseGroupsKeys.Entry>)
+
     private companion object {
+        fun server(row: JSONObject): Server {
+            val rows = row.getJSONArray("enrollments")
+            val keys = (0 until rows.length()).map { index ->
+                val entry = rows.getJSONObject(index)
+                MousseGroupsKeys.Entry(hex(entry.getString("groupId")), b64(entry.getString("devicePublicKey")), entry.getString("keyAlias"))
+            }
+            val trust = SpacesServer(
+                address = row.getString("address"),
+                caDer = b64(row.getString("caDer")),
+                spkiSha256 = b64(row.getString("spkiSha256")),
+                serverPublicKeySec1 = b64(row.getString("serverPublicKey")),
+                enrollments = keys.map { SpacesEnrollment(it.group, it.publicKey) },
+            )
+            return Server(trust, keys)
+        }
+
         fun b64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
         fun hex(text: String): ByteArray = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
