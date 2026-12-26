@@ -132,42 +132,25 @@ it('joins saved messages to the live ones after a restart, and saves only the ne
   await waitFor(() => expect(cachedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.sequence)).toEqual(range(11, 110).map(m => m.sequence)))
 })
 
-/** A phone's storage whose reads wait until `release`, so a live read can answer first. */
-async function savedOnDisk(messages: Message[]) {
-  const backend = memoryThreadCacheBackend()
-  groupsCache(backend).scope('acct', 'node').write(chatKey('atlas', 'd'), savedChat(messages, 1))
-  await new Promise(resolve => setTimeout(resolve, 0))
-  let release!: () => void
-  const gate = new Promise<void>(resolve => { release = resolve })
-  const slow = { ...backend, get: async (key: string) => { await gate; return backend.get(key) } }
+it('keeps a newer read shown and the channel open when an older read is refused after it', async () => {
   const c = computer()
-  const scope = groupsCache(slow).scope('acct', 'node')
-  bindGroupsScope(c.request, scope)
-  return { c, scope, release: () => act(async () => release()) }
-}
-
-it('joins saved messages after a restart also when the live read answers before they come from disk', async () => {
-  const { c, scope, release } = await savedOnDisk(range(1, 100))
   c.view()
-  await (await c.next('groups.open')).answer(page(range(100, 110)))
-  await release()
-  await waitFor(() => expect(text(110)).toBeInTheDocument())
-  expect(text(1)).toBeInTheDocument()
-  expect(shownSequences()).toEqual(range(1, 110).map(m => m.messageId))
-  await waitFor(() => expect(cachedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.sequence)).toEqual(range(11, 110).map(m => m.sequence)))
-})
-
-it('brings in nothing saved or live when a sign-out comes while the saved messages are still on their way from disk', async () => {
-  const { c, scope, release } = await savedOnDisk(range(1, 100))
-  c.view()
-  await (await c.next('groups.open')).answer(page(range(100, 110)))
-  // As a sign-out does: what was being written goes, and so does what was saved.
-  forgetUnconfirmedSends()
-  void scope.clear()
-  await release()
-  expect(text(1)).toBeNull()
-  expect(text(110)).toBeNull()
-  expect(scope.peek(chatKey('atlas', 'd'))).toBeUndefined()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  // An older read is on its way...
+  c.hear()
+  const older = await c.next('groups.open')
+  // ...while a send's newer read answers first.
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'hi' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const send = await c.next('groups.send')
+  await send.answer({ groupId: 'atlas', channelId: 'd', clientMessageId: send.input.clientMessageId, messageId: 'id3', sequence: '3' })
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  await waitFor(() => expect(shownSequences()).toEqual(['id1', 'id2', 'id3']))
+  await older.refuse('access_denied')
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+  expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
+  await waitFor(() => expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(['id1', 'id2', 'id3']))
 })
 
 it('keeps the newest 240 messages on screen, as the desktop', async () => {

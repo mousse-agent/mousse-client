@@ -219,14 +219,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       const page = await request('groups.open', { groupId, channelId, includeMeta: true })
       if (stale()) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
-      // Nothing shown yet (a restart, the saved copy still on disk) in a channel not refused: the saved messages join, as
-      // this read saves over them. The cache gives nothing once a removal or clear came; a refusal, loss or sign-out
-      // meanwhile makes this read stale.
-      const saved = !shownMessages.current && shown.current === 0 && !lost.has(slot) && cache
-        ? cachedMessages(await cache.read(key).catch(() => undefined)) : undefined
-      if (stale()) return
       // Joined to what is shown when the two connect; else the newest page alone, as a gap is never hidden.
-      const list = joinHistory(shownMessages.current ?? saved ?? [], page)?.messages ?? page.messages
+      const list = joinHistory(shownMessages.current ?? [], page)?.messages ?? page.messages
       shown.current = read
       // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
