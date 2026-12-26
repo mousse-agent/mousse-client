@@ -91,7 +91,8 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
 
 // `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
 export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[] }
-export type Page = Channel & { head: string; maxRead?: string; messages: Message[] }
+// `floor`: retention removed every message up to it.
+export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: Message[] }
 export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
 
 const maxMessageBytes = 16 * 1024
