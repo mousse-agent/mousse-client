@@ -7,11 +7,23 @@ import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { handOverComposers, loadDraft, loadDraftSending, saveDraft, saveDraftSending } from '../../src/ui/lib/composerPrefs'
+import { handOverComposers, loadDraft, loadDraftSending, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
-import { loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
+import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { installMatchMedia, renderApp } from './helpers'
+
+/** Pictures picked are read as they are, unless a test holds them back until `read`. */
+const pictureReads = vi.hoisted(() => ({ waiting: undefined as Promise<void> | undefined }))
+vi.mock('../../src/ui/lib/images', async (original) => {
+  const real = await original<typeof import('../../src/ui/lib/images')>()
+  return { ...real, readImage: async (file: File) => { await pictureReads.waiting; return real.readImage(file) } }
+})
+function holdPictureReads() {
+  let read!: () => void
+  pictureReads.waiting = new Promise((resolve) => { read = resolve })
+  return () => act(async () => { pictureReads.waiting = undefined; read(); await new Promise((resolve) => setTimeout(resolve, 50)) })
+}
 
 const THREAD = { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-voices' }
 const phone = FakeMousseConnection.prototype as { onComputerAccessChange?: unknown }
@@ -31,6 +43,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   resetSendingDrafts()
   files.releaseWrites()
+  files.releaseReads()
+  pictureReads.waiting = undefined
 })
 
 /** The app, and the owner's hand on whose the phone is on Studio Mac. */
@@ -294,4 +308,145 @@ it('leaves the next person’s draft alone when the computer takes the last pers
   await act(async () => { take(); await new Promise((resolve) => setTimeout(resolve, 50)) })
   expect(screen.getByLabelText('Message')).toHaveValue('The guest’s own draft')
   expect(loadDraft('node-studio.t-voices')).toBe('The guest’s own draft')
+})
+
+const NEW_THREAD = [{ name: 'home' as const }, { name: 'new' as const, nodeId: 'node-studio', projectId: 'p-mousse' }]
+
+it('empties the new thread’s box on screen, and saves the next person’s words, not the last one’s', async () => {
+  const { handOver } = open(NEW_THREAD)
+  await write('The owner’s idea')
+  await waitFor(() => expect(loadDraft('node-studio.new')).toBe('The owner’s idea'))
+  await handOver()
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+  expect(loadDraft('node-studio.new')).toBe('')
+  await write('The guest’s idea')
+  await waitFor(() => expect(loadDraft('node-studio.new')).toBe('The guest’s idea'))
+})
+
+it('keeps the new thread’s words on screen for a change of level of the same person', async () => {
+  const { sameHolder } = open(NEW_THREAD)
+  await write('Still my idea')
+  await sameHolder()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(await screen.findByLabelText('Message')).toHaveValue('Still my idea')
+  expect(loadDraft('node-studio.new')).toBe('Still my idea')
+})
+
+it('empties a thread’s box that stays on screen: its words, quote and file, and a message offered back with Restore', async () => {
+  open()
+  // A message with a file the computer refused while new words were written: offered back with Restore.
+  await write('The owner’s report')
+  await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+  const pick = (name: string) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], name, { type: 'application/pdf' })] } })
+  pick('report.pdf')
+  await screen.findByRole('group', { name: 'report.pdf' })
+  let refuse!: () => void
+  vi.spyOn(FakeSession.prototype, 'send').mockReturnValueOnce(new Promise((_, reject) => {
+    refuse = () => reject(new NetError('file_unsupported', 'Studio Mac doesn’t take .pdf files.', { details: { file: 'report.pdf' } }))
+  }))
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+  await write('More from the owner')
+  await act(async () => refuse())
+  expect(await screen.findByRole('button', { name: 'Restore' })).toBeInTheDocument()
+  pick('notes.pdf')
+  await screen.findByRole('group', { name: 'notes.pdf' })
+  act(() => { window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail: { target: screen.getByLabelText('Message'), quote: { text: 'what the owner quoted' } } })) })
+  await screen.findByRole('list', { name: 'Replying to' })
+  // Another computer's phone changed hands: this box stays as it is.
+  act(() => { handOverComposers('node-laptop', []) })
+  expect(screen.getByLabelText('Message')).toHaveValue('More from the owner')
+  expect(screen.getByRole('button', { name: 'Restore' })).toBeInTheDocument()
+  act(() => { handOverComposers('node-studio', []) })
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+  expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'notes.pdf' })).toBeNull()
+  expect(screen.queryByRole('list', { name: 'Replying to' })).toBeNull()
+  await write('The guest’s words')
+  await waitFor(() => expect(loadDraft('node-studio.t-voices')).toBe('The guest’s words'))
+  expect(loadDraftQuotes('node-studio.t-voices')).toEqual([])
+})
+
+it('empties a box that stays on screen of the last person’s skill, picture and “may have been sent” warning', async () => {
+  const key = 'node-studio.t-voices'
+  saveDraft(key, 'Maybe sent before')
+  saveDraftSending(key, true)
+  saveDraftSkill(key, { id: 'skill-review', name: 'Code review', description: 'Reviews code' })
+  await saveDraftAttachments(key, { images: [{ id: 'img-1', name: 'photo.jpg', mimeType: 'image/jpeg', data: 'AAAA', preview: '' }], files: [] })
+  open()
+  expect(await screen.findByRole('button', { name: 'Remove skill Code review' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Remove photo.jpg' })).toBeInTheDocument()
+  expect(screen.getByText('This message may have been sent.')).toBeInTheDocument()
+  act(() => { handOverComposers('node-studio', []) })
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+  expect(screen.queryByRole('button', { name: 'Remove skill Code review' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Remove photo.jpg' })).toBeNull()
+  expect(screen.queryByText('This message may have been sent.')).toBeNull()
+})
+
+it('takes the last person’s note about a file not sent off a box that stays on screen', async () => {
+  open()
+  await write('The owner’s report')
+  await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+  fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })] } })
+  await screen.findByRole('group', { name: 'report.pdf' })
+  vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new NetError('file_unsupported', 'Studio Mac doesn’t take .pdf files.', { details: { file: 'report.pdf' } }))
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('report.pdf wasn’t sent.')
+  act(() => { handOverComposers('node-studio', []) })
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+  expect(screen.queryByText(/report\.pdf wasn’t sent/)).toBeNull()
+})
+
+const png = (name: string) => new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], name, { type: 'image/png' })
+const pickPicture = async (name: string) => {
+  await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+  fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [png(name)] } })
+}
+const savedPicture = { id: 'img-owner', name: 'owner.jpg', mimeType: 'image/jpeg', data: 'AAAA', preview: '' }
+
+it('puts back no saved picture whose read comes after the phone changed hands, nor saves it again', async () => {
+  await saveDraftAttachments('node-studio.new', { images: [savedPicture], files: [] })
+  files.holdReads()
+  const { handOver } = open(NEW_THREAD)
+  await screen.findByLabelText('Message')
+  await handOver()
+  await act(async () => { files.releaseReads(); await new Promise((resolve) => setTimeout(resolve, 50)) })
+  expect(screen.queryByRole('button', { name: 'Remove owner.jpg' })).toBeNull()
+  expect(files.rows.has('node-studio.new')).toBe(false)
+  // The next person's own picture is kept, and saved.
+  await pickPicture('guest.png')
+  expect(await screen.findByRole('button', { name: 'Remove guest.png' })).toBeInTheDocument()
+  await waitFor(() => expect((files.rows.get('node-studio.new') as { images: { name: string }[] } | undefined)?.images.map((image) => image.name)).toEqual(['guest.png']))
+})
+
+it('puts a saved picture read late back for the same person', async () => {
+  await saveDraftAttachments('node-studio.new', { images: [savedPicture], files: [] })
+  files.holdReads()
+  open(NEW_THREAD)
+  await screen.findByLabelText('Message')
+  await act(async () => { files.releaseReads(); await new Promise((resolve) => setTimeout(resolve, 50)) })
+  expect(await screen.findByRole('button', { name: 'Remove owner.jpg' })).toBeInTheDocument()
+})
+
+it('adds no picture picked before the phone changed hands and read after; the next person’s own picture stays', async () => {
+  const { handOver } = open(NEW_THREAD)
+  await screen.findByLabelText('Message')
+  const read = holdPictureReads()
+  await pickPicture('owner.png')
+  await handOver()
+  await read()
+  expect(screen.queryByRole('button', { name: 'Remove owner.png' })).toBeNull()
+  await pickPicture('guest.png')
+  expect(await screen.findByRole('button', { name: 'Remove guest.png' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Remove owner.png' })).toBeNull()
+})
+
+it('adds a picture read late for the same person', async () => {
+  open(NEW_THREAD)
+  await screen.findByLabelText('Message')
+  const read = holdPictureReads()
+  await pickPicture('mine.png')
+  await read()
+  expect(await screen.findByRole('button', { name: 'Remove mine.png' })).toBeInTheDocument()
 })

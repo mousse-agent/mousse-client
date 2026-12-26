@@ -52,6 +52,9 @@ function composersOf(nodeId: string, botIds: Iterable<string>): (draftKey: strin
   return (draftKey) => draftKey.startsWith(`${nodeId}.`) || bots.has(draftKey)
 }
 
+/** Some computer's phone changed hands: a message box on screen whose `handoverOf` moved empties (Composer). */
+export const COMPOSER_HANDOVER_EVENT = 'mousse:composer-handover'
+
 /** What a message box saves with its draft key, beside the attachments (`draftAttachments.ts`). */
 const SAVED_WITH_DRAFT = ['draft', 'unsent', 'sending', 'skill', 'botTags', 'quotes'].map((kind) => `mousse.composer.${kind}.`)
 /** The last handover of each computer, counted across all, and the bots its message boxes were known to include. */
@@ -75,6 +78,7 @@ export function handOverComposers(nodeId: string, botIds: Iterable<string>): (dr
   } catch {
     // Storage can be unavailable; there is nothing saved then.
   }
+  globalThis.dispatchEvent?.(new Event(COMPOSER_HANDOVER_EVENT))
   return matches
 }
 

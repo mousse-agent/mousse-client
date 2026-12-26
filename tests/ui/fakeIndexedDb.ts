@@ -1,7 +1,8 @@
 /**
  * Just enough of IndexedDB for one object store: open with an upgrade, then get, put and delete by key, list the keys, or clear it all; a
  * transaction completes after its request. `holdWrites`
- * keeps puts and deletes waiting, in order, until `releaseWrites`: a slow store.
+ * keeps puts and deletes waiting, in order, until `releaseWrites`: a slow store. `holdReads` answers reads with what
+ * the store held when they were made, once `releaseReads` is called: a slow read, made before what changes the store after.
  *
  * `ordered`: transactions run one at a time, in the order they were made, each with all its requests (also those made
  * from a request's `onsuccess`), as IndexedDB runs transactions on one store when one of them writes. Not with `holdWrites`.
@@ -10,6 +11,7 @@ export function fakeIndexedDb({ ordered = false }: { ordered?: boolean } = {}) {
   const rows = new Map<string, unknown>()
   let created = false
   let held: Array<() => void> | undefined
+  let heldReads: Array<() => void> | undefined
   type Transaction = { oncomplete?: () => void; onabort?: () => void; waiting: Array<() => void>; running?: boolean; closing?: boolean }
   /** Ordered: the transactions not done yet, the first one running. */
   const line: Transaction[] = []
@@ -45,7 +47,14 @@ export function fakeIndexedDb({ ordered = false }: { ordered?: boolean } = {}) {
       transaction.waiting.push(settle)
       step(transaction)
     } else if (write && held) held.push(settle)
-    else queueMicrotask(settle)
+    else if (!write && heldReads) {
+      const value = result()
+      heldReads.push(() => {
+        pending.result = value
+        pending.onsuccess?.()
+        queueMicrotask(() => transaction.oncomplete?.())
+      })
+    } else queueMicrotask(settle)
     return pending
   }
   const storeOf = (transaction: Transaction) => ({
@@ -67,6 +76,12 @@ export function fakeIndexedDb({ ordered = false }: { ordered?: boolean } = {}) {
   return {
     rows,
     holdWrites: () => { held ??= [] },
+    holdReads: () => { heldReads ??= [] },
+    releaseReads: () => {
+      const waiting = heldReads ?? []
+      heldReads = undefined
+      for (const settle of waiting) settle()
+    },
     releaseWrites: () => {
       const waiting = held ?? []
       held = undefined
