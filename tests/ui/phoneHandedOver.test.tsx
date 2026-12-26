@@ -7,7 +7,7 @@ import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { handOverComposers, loadDraft, loadDraftSending, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
+import { handOverComposers, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { fakeIndexedDb } from './fakeIndexedDb'
@@ -34,6 +34,7 @@ beforeEach(() => {
   localStorage.clear()
   files.rows.clear()
   vi.stubGlobal('indexedDB', files.factory)
+  resetHandovers()
   installMatchMedia()
   resetOutgoing()
 })
@@ -565,4 +566,29 @@ it('puts none back in the new thread’s box when making it fails after the phon
   expect(loadDraft('node-studio.new')).toBe('')
   // Nor does the last person's failure show.
   expect(screen.queryByText('The computer refused it.')).toBeNull()
+})
+
+it('drops the draft of a bot chat opened here once its computer’s lists are gone, as after a removal and a new pairing', async () => {
+  const { tell } = open([{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }])
+  const field = await screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5000 })
+  fireEvent.change(field, { target: { value: 'The owner’s note to Pip' } })
+  await waitFor(() => expect(loadDraft('bot:bot-inbox')).toBe('The owner’s note to Pip'))
+  saveDraft('bot:elsewhere', 'Another computer’s bot')
+  // Removed: the lists go with the access. Paired again, the first hello says it is somebody else's phone.
+  await act(async () => tell('node-studio', 'ended'))
+  await act(async () => tell('node-studio', 'ended', { handedOver: true }))
+  expect(loadDraft('bot:bot-inbox')).toBe('')
+  expect(loadDraft('bot:elsewhere')).toBe('Another computer’s bot')
+})
+
+it('keeps the draft of a bot whose computer this app never saw it on, since it can’t tell whose it is', async () => {
+  // A limit: a bot draft key names no computer (`bot:<botId>`). A draft saved before the app started, for a bot whose
+  // computer's lists are gone since and whose chat has not opened again, stays: dropping it could drop another
+  // computer's draft, or the same person's.
+  const { tell } = open([{ name: 'home' }])
+  await screen.findAllByText('Studio Mac')
+  await act(async () => tell('node-studio', 'ended'))
+  saveDraft('bot:bot-from-before', 'Saved before this start')
+  await act(async () => tell('node-studio', 'ended', { handedOver: true }))
+  expect(loadDraft('bot:bot-from-before')).toBe('Saved before this start')
 })

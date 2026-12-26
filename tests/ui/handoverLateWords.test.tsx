@@ -3,11 +3,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Composer } from '../../src/ui/components/Composer'
-import { handOverComposers, loadDraft } from '../../src/ui/lib/composerPrefs'
+import { handOverComposers, loadDraft, noteComputerBots, resetHandovers } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia } from './helpers'
 
 beforeEach(() => {
   localStorage.clear()
+  resetHandovers()
   installMatchMedia()
 })
 afterEach(cleanup)
@@ -53,6 +54,16 @@ it('puts them back for the same person, and for another computer whose phone cha
   handOverComposers('node-studio', [])
   await fail()
   expect(screen.getByLabelText('Message')).toHaveValue('Use the cached icons')
+})
+
+it('puts back the words of the next person, sent after the handover, also once a bot chat of that computer opened', async () => {
+  handOverComposers('node-studio', [])
+  const { steer, fail } = steering('node-studio.t3')
+  steer('Mine, after the handover')
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+  noteComputerBots('node-studio', ['bot-inbox'])
+  await fail()
+  expect(screen.getByLabelText('Message')).toHaveValue('Mine, after the handover')
 })
 
 it('neither steers again nor puts back the words of a /steer that fails after the phone changed hands', async () => {
