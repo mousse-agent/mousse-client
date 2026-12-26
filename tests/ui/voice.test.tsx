@@ -10,7 +10,7 @@ import { SpeechError } from '../../src/connection/speech'
 import { LinkDownError, type AccessListener } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
-import { handOverComposers, loadDraft, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { handOverComposers, loadDraft, resetHandovers, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
 import { resetVoicePrefs, setVoiceValues } from '../../src/ui/lib/voicePrefs'
 import { CUE_PHRASES, HUM } from '../../src/ui/speech/voiceCues'
@@ -63,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setSendModeWhileReplying('queue')
+  resetHandovers()
   readAloud.stop()
   resetBackgroundVoice()
   vi.unstubAllGlobals()
@@ -970,6 +971,100 @@ describe('dictation only ever uses a computer', () => {
     if (typed) fireEvent.change(box, { target: { value: `${box.value}${typed}` } })
     fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
     await waitFor(() => expect(box).toHaveValue(result))
+  })
+
+  describe('when the phone changes hands', () => {
+    /** A recording whose link fails once the words were heard; `finish` says how its text comes, first try. */
+    async function heardThenFailed(session: FakeSession, finish: () => Promise<string> = () => Promise.reject(new NetError('peer_offline'))) {
+      session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+      const original = session.speech.startRecording.bind(session.speech)
+      let hear!: () => void
+      vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+        const upload = original('audio/webm', onWords)
+        hear = () => onWords({ settled: 'the', open: ' logging' })
+        return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish }
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      const done = await screen.findByRole('button', { name: 'Done, insert the text' })
+      act(() => hear())
+      fireEvent.click(done)
+    }
+    const box = () => screen.getByLabelText<HTMLTextAreaElement>('Message')
+
+    it('takes the words heard of a failed recording, and its Retry, out of the box', async () => {
+      const session = await open()
+      await heardThenFailed(session)
+      const alert = await screen.findByRole('alert')
+      expect(within(alert).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+      expect(box()).toHaveValue('the logging')
+      act(() => handOverComposers('node-studio', []))
+      expect(box()).toHaveValue('')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Send the recording again' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retry microphone' })).not.toBeInTheDocument()
+    })
+
+    it('keeps the words heard, and their Retry, when another computer\'s phone changed hands', async () => {
+      const session = await open()
+      await heardThenFailed(session)
+      await screen.findByRole('alert')
+      act(() => handOverComposers('node-attic', []))
+      expect(box()).toHaveValue('the logging')
+      expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+    })
+
+    it('brings no Retry back through a model chooser that was open for the recording', async () => {
+      const session = await open()
+      session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+      const original = session.speech.startRecording.bind(session.speech)
+      vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+        const upload = original('audio/webm', () => undefined)
+        return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, finish: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') }, cancel: () => undefined }
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+      await screen.findByRole('dialog', { name: 'Choose a dictation model' })
+      act(() => handOverComposers('node-studio', []))
+      const left = screen.queryByRole('dialog', { name: 'Choose a dictation model' })
+      if (left) fireEvent.click(within(left).getAllByRole('button', { name: /close|cancel/i })[0]!)
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Send the recording again' })).not.toBeInTheDocument()
+    })
+
+    it('stops a first-use model download, so nothing records for the next person', async () => {
+      const session = await open()
+      session.speech.providers.dictation.length = 0
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)
+      act(() => handOverComposers('node-studio', []))
+      await waitFor(() => expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument())
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(getUserMedia).not.toHaveBeenCalled()
+    })
+
+    it('takes them out once the owner edited them too', async () => {
+      const session = await open()
+      await heardThenFailed(session)
+      await screen.findByRole('alert')
+      fireEvent.change(box(), { target: { value: 'the logging, and the tests' } })
+      act(() => handOverComposers('node-studio', []))
+      expect(box()).toHaveValue('')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('puts in nothing of a recording whose text comes after, and keeps what the next person typed', async () => {
+      const session = await open()
+      let land!: () => void
+      await heardThenFailed(session, () => new Promise((resolve) => { land = () => resolve(FAKE_TRANSCRIPT) }))
+      await waitFor(() => expect(land).toBeTypeOf('function'))
+      act(() => handOverComposers('node-studio', []))
+      fireEvent.change(box(), { target: { value: 'The guest’s own words' } })
+      await act(async () => land())
+      expect(box()).toHaveValue('The guest’s own words')
+    })
   })
 })
 
