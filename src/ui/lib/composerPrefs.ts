@@ -103,6 +103,25 @@ export function handoverOf(draftKey: string): number {
   return at
 }
 
+/** The message boxes of a computer as this app knows them: its threads' and its bots' as noted (`noteComputerBots`). */
+export function composersOfComputer(nodeId: string): (draftKey: string) => boolean {
+  return composersOf(nodeId, handovers.get(nodeId)?.bots ?? [])
+}
+
+/** Whether a draft, its flags or words held while sending are saved for a message box `matches` names. */
+export function savedInComposers(matches: (draftKey: string) => boolean): boolean {
+  try {
+    const storage = globalThis.localStorage
+    for (let index = 0; storage && index < storage.length; index++) {
+      const key = storage.key(index)
+      if (key && SAVED_WITH_DRAFT.some((prefix) => key.startsWith(prefix) && matches(key.slice(prefix.length)))) return true
+    }
+  } catch {
+    // Storage can be unavailable; there is nothing saved then.
+  }
+  return false
+}
+
 const UNSENT = 'mousse.composer.unsent.'
 /** This app process: words held by an earlier one were cut off by a force-kill or a cold restart. */
 const PROCESS = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`
