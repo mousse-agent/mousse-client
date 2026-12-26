@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
+import { GroupMessages } from './GroupMessages'
 import { mentionedBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
@@ -168,7 +169,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
     const since = cache?.mark(key), under = cache?.begin()
     try {
-      const page = await request('groups.open', { groupId, channelId })
+      const page = await request('groups.open', { groupId, channelId, includeMeta: true })
       if (!live.current || read < shown.current || read <= cut.current) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
@@ -295,7 +296,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     }
   }
 
-  const names = new Map(group.members.map(m => [m.memberId, m.name]))
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const draft = pending?.input.text ?? text
   const newest = messages?.at(-1)?.messageId
@@ -324,14 +324,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       <div className="mg-chat__timeline" ref={timeline}>
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
-        {messages && (
-          <ol className="mg-messages" aria-label="Messages">
-            {messages.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
-            {messages.map(m => (
-              <li key={m.messageId}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
-            ))}
-          </ol>
-        )}
+        {messages && <GroupMessages messages={messages} people={group} />}
       </div>
       {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => {
         setTextState('')

@@ -142,9 +142,40 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-chat > * { flex-shrink: 0; }
 .mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
 .mg-chat__timeline > :first-child { margin-top: auto; }
-.mg-messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
-.mg-messages strong { font-size: 15px; }
-.mg-sheet .mg-messages p { margin: 2px 0 0; color: var(--text-primary); font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A channel's messages, as the desktop's Group chat (groups.css there): one's own on the right in the accent, everyone
+   else's on the left in a bubble with the sender's face or initial at the foot of their run, a bot's tinted with its colour. */
+.mg-messages { list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
+.mg-msg { display: flex; align-items: flex-end; gap: 8px; min-width: 0; max-width: 86%; margin-top: 3px; --mg-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
+.mg-msg.is-group-start { margin-top: 14px; }
+.mg-messages > .mg-msg:first-child { margin-top: 0; }
+.mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
+.mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
+.mg-msg__face, .mg-avatar { flex: none; margin-bottom: 2px; }
+.mg-msg__gutter { flex: none; width: 28px; }
+.mg-avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: 8px;
+  font-size: 13px; font-weight: 600; color: #151319; background: var(--chat-hue, var(--hue-1));
+}
+.mg-msg__bubble {
+  position: relative; min-width: 0; max-width: 100%;
+  padding: 7px 12px; border-radius: 16px 16px 16px 5px;
+  background: var(--mg-fill); color: var(--text-primary);
+  font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere;
+}
+.mg-msg:not(.is-group-start) .mg-msg__bubble { border-top-left-radius: 6px; }
+.mg-msg.is-own .mg-msg__bubble { padding: 7px 13px; border-radius: 16px 16px 5px 16px; background: rgba(var(--accent-rgb), .2); }
+.mg-msg.is-own:not(.is-group-start) .mg-msg__bubble { border-top-right-radius: 6px; }
+.mg-msg__name { display: block; margin-bottom: 1px; font-size: 12.5px; font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour, var(--accent)) 62%, var(--text-primary)); }
+.mg-msg__name.is-person { color: var(--text-secondary); }
+.mg-msg__text { white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
+.mg-tag {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;
+  font-weight: 500; color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary)); background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+}
+.mg-tag__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-tag.is-gone { padding: 0; font-weight: inherit; color: var(--text-secondary); background: none; }
 .mg-messages__empty { color: var(--text-secondary); text-align: center; padding: 24px 0; }
 .mg-chat__composer {
   display: flex;
