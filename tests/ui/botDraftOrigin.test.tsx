@@ -6,8 +6,8 @@ import { installMatchMedia } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { ensureDraftOrigin, holdUnsent, loadDraft, resetHandovers, saveDraft, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
-import { saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
+import { ensureDraftOrigin, handOverComposers, holdUnsent, loadDraft, resetHandovers, saveDraft, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
+import { COMPOSER_QUOTE_EVENT, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { DRAFT_FILE_MAX_BYTES, forgetDraftOrigin, saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { fakeIndexedDb } from './fakeIndexedDb'
 
@@ -69,6 +69,20 @@ it('saves the computer with the draft as words are written, and forgets it as th
   // Once the attachments are read back too: none are kept.
   await waitFor(() => expect(origin()).toBeNull())
   expect(loadDraft('bot:bot-1')).toBe('')
+})
+
+it('keeps it while the draft holds a quote without words, and drops the quote with the draft when the phone changed hands', async () => {
+  setup()
+  await write('Book the table')
+  const field = await box()
+  act(() => { window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail: { target: field, quote: { text: 'what the owner quoted' } } })) })
+  await screen.findByRole('list', { name: 'Replying to' })
+  await write('')
+  expect(origin()).toBe('["node-studio"]')
+  act(() => { handOverComposers('node-studio', []) })
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Replying to' })).toBeNull())
+  expect(localStorage.getItem('mousse.composer.quotes.bot:bot-1')).toBeNull()
+  expect(origin()).toBeNull()
 })
 
 it('keeps it for a draft of pictures alone while they are read back, also when the box closes before they are', async () => {
@@ -300,5 +314,57 @@ it('keeps it with the words that come back when the computer did not take them, 
   await refuse()
   await waitFor(async () => expect(await box()).toHaveValue('Book the table'))
   expect(loadDraft('bot:bot-1')).toBe('Book the table')
+  expect(origin()).toBe('["node-studio"]')
+})
+
+it('puts no words back of a send that ends after the phone changed hands, nor saves the computer for them; the next person’s words get it', async () => {
+  const { refuse } = setup()
+  await write('The owner’s note')
+  await send()
+  // The computer's lists no longer name the bot: only the origin saved with the draft does.
+  act(() => { handOverComposers('node-studio', []) })
+  expect(origin()).toBeNull()
+  await refuse()
+  expect(await box()).toHaveValue('')
+  expect(loadDraft('bot:bot-1')).toBe('')
+  expect(origin()).toBeNull()
+  await write('The guest’s note')
+  expect(loadDraft('bot:bot-1')).toBe('The guest’s note')
+  expect(origin()).toBe('["node-studio"]')
+})
+
+it.each([['takes', 'answer'], ['refuses', 'refuse']] as const)('leaves the next person’s draft and its computer alone when the computer %s the last person’s message after they wrote', async (_, how) => {
+  const sending = setup()
+  await write('The owner’s note')
+  await send()
+  act(() => { handOverComposers('node-studio', []) })
+  await write('The guest’s note')
+  expect(origin()).toBe('["node-studio"]')
+  const set = vi.spyOn(storagePrototype(), 'setItem')
+  const removed = vi.spyOn(storagePrototype(), 'removeItem')
+  await sending[how]()
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+  const touched = [...set.mock.calls, ...removed.mock.calls].map(([key]) => key).filter((key) => /\.(draft|origin)\.bot:bot-1$/.test(key))
+  expect(touched).toEqual([])
+  expect(await box()).toHaveValue('The guest’s note')
+  expect(loadDraft('bot:bot-1')).toBe('The guest’s note')
+  expect(origin()).toBe('["node-studio"]')
+})
+
+it('empties the box on screen of a bot its computer no longer lists when the phone changed hands, and saves none of it again', async () => {
+  setup()
+  await write('The owner’s note')
+  act(() => { handOverComposers('node-studio', []) })
+  await waitFor(async () => expect(await box()).toHaveValue(''))
+  expect(loadDraft('bot:bot-1')).toBe('')
+  expect(origin()).toBeNull()
+})
+
+it('keeps the box and its draft when another computer’s phone changed hands', async () => {
+  setup()
+  await write('The owner’s note')
+  act(() => { handOverComposers('node-laptop', []) })
+  expect(await box()).toHaveValue('The owner’s note')
+  expect(loadDraft('bot:bot-1')).toBe('The owner’s note')
   expect(origin()).toBe('["node-studio"]')
 })

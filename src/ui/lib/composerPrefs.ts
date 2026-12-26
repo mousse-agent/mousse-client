@@ -75,7 +75,7 @@ let handoverCount = 0
  * back checks `handoverOf` first.
  */
 export function handOverComposers(nodeId: string, botIds: Iterable<string>): (draftKey: string) => boolean {
-  const bots = new Set([...(handovers.get(nodeId)?.bots ?? []), ...botIds])
+  const bots = new Set([...(handovers.get(nodeId)?.bots ?? []), ...botIds, ...botsWrittenOn(nodeId)])
   handovers.set(nodeId, { at: ++handoverCount, bots })
   const matches = composersOf(nodeId, bots)
   try {
@@ -130,6 +130,17 @@ export function draftKeepsWords(draftKey: string): boolean {
 /** Removes the computer saved beside a draft; only `forgetDraftOrigin` calls it, once nothing is kept. */
 export function dropDraftOrigin(draftKey: string): void {
   write(ORIGIN + draftKey, null)
+}
+
+/** The bots whose saved drafts were written in this computer's chats (`ensureDraftOrigin`). */
+function botsWrittenOn(nodeId: string): string[] {
+  try {
+    const storage = globalThis.localStorage
+    const keys = storage ? Array.from({ length: storage.length }, (_, index) => storage.key(index)) : []
+    return keys.flatMap((key) => key?.startsWith(`${ORIGIN}bot:`) && readOrigins(key.slice(ORIGIN.length)).includes(nodeId) ? [key.slice(`${ORIGIN}bot:`.length)] : [])
+  } catch {
+    return []
+  }
 }
 
 /** Forgets the handovers and the bots noted, as an app restart does; tests start clean. */
