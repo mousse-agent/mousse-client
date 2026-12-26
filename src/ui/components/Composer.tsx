@@ -912,8 +912,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       return
     }
     if (plainTags) {
-      // As the desktop's Group composer: the name stays words, and a space follows it.
-      const edit = replaceRange(text, queryRange.start, end, botMention(item.bot.name))
+      // As the desktop's Group composer: the name as the Group has it stays words, and a space follows it.
+      const edit = replaceRange(text, queryRange.start, end, `@${item.bot.name}`)
       applyEdit(edit.text, edit.caret)
       return
     }

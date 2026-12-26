@@ -7,7 +7,7 @@ import type { TaggableBot } from '../lib/composerText'
 import { parseWireBotLook } from './groupLooks'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
 import { GroupMessages, type Outgoing } from './GroupMessages'
-import { mentionedBots, mentionList, outsideBots } from './mentions'
+import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
@@ -81,13 +81,17 @@ export function loseChannel(groupId: string, channelId?: string) {
   if (channelId) return markLost(slotOf(groupId, channelId))
   for (const key of new Set([...drafts.keys(), ...unconfirmed.keys()])) if (key.startsWith(groupId + '/')) markLost(key)
 }
-/** What the person wrote in a channel they may no longer read: their draft, or a send that may not have gone. */
-export function keptText(groupId: string, channelId: string): { text: string; uncertain: boolean } | undefined {
+/**
+ * What the person wrote in a channel they may no longer read: a send that may not have gone, or their draft. `draft`: words
+ * written after that send, as the box empties when a message goes.
+ */
+export function keptText(groupId: string, channelId: string): { text: string; uncertain: boolean; draft?: string } | undefined {
   const slot = slotOf(groupId, channelId)
   if (!lost.has(slot)) return undefined
-  const send = unconfirmed.get(slot)
-  const text = send?.text ?? drafts.get(slot)
-  return text ? { text, uncertain: !!send } : undefined
+  const send = unconfirmed.get(slot)?.text
+  const draft = drafts.get(slot)
+  if (send) return draft ? { text: send, uncertain: true, draft } : { text: send, uncertain: true }
+  return draft ? { text: draft, uncertain: false } : undefined
 }
 /** Whether the channel is refused for this sign-in, until a newer read allows it again. */
 export function isLost(groupId: string, channelId: string) {
@@ -112,13 +116,16 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
   const kept = gone ? undefined : keptText(groupId, channelId)
   const [copied, setCopied] = useState(false)
   if (!kept) return <p className="mg-chat__composer">You can’t post here any more.</p>
+  // Both, when words were written after a send: Remove lets go of what is shown, never of something hidden.
+  const all = kept.draft ? `${kept.text}\n\n${kept.draft}` : kept.text
   return (
     <div className="mg-chat__composer mg-kept">
       <Notice>You can’t post here any more.</Notice>
       <textarea aria-label="What you wrote" value={kept.text} readOnly rows={2} />
       {kept.uncertain && <p>This message may not have been sent.</p>}
+      {kept.draft && <textarea aria-label="What you were writing" value={kept.draft} readOnly rows={2} />}
       <Button type="button" onClick={() => {
-        void navigator.clipboard?.writeText(kept.text).then(() => setCopied(true), () => setCopied(false))
+        void navigator.clipboard?.writeText(all).then(() => setCopied(true), () => setCopied(false))
       }}>{copied ? 'Copied' : 'Copy'}</Button>
       <Button type="button" variant="ghost" onClick={() => {
         removeKept(groupId, channelId)
@@ -278,9 +285,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         || typeof receipt.messageId !== 'string' || !receipt.messageId
         || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
       // Sent, it is sent, also after a refusal or once the chat closed.
+      // The box emptied when it went: a draft there now was written after it, also one with the same words.
       if (!live.current) {
         unconfirmed.delete(slot)
-        if (drafts.get(slot) === input.text) drafts.delete(slot)
         return
       }
       setPending(undefined)
@@ -324,7 +331,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const speech = useSpeechOffComputer()
   // The bots of this channel the `@` list offers, as the desktop's: each with its face and whether it is online.
   const taggable = useMemo((): TaggableBot[] => group.bots
-    .filter(bot => !bot.inactive && channel.botIds.includes(bot.botId))
+    .filter(bot => isActiveBot(bot) && channel.botIds.includes(bot.botId))
     .map(bot => {
       const look = parseWireBotLook(bot.look)
       return { id: bot.botId, name: bot.name, online: bot.online, ...(look ? { face: <LazyBotFace look={look} state="idle" size={18} view="head" still /> } : {}) }
@@ -349,6 +356,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const canPost = !channel.adminsOnly || group.role !== 'member'
   // One's own message just written is followed to the end too, as on the desktop.
   const newest = outgoing.at(-1)?.id ?? messages?.at(-1)?.messageId
+  // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile.
+  const newestState = outgoing.at(-1)?.state
   // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
   const pinned = useRef(true)
   useEffect(() => {
@@ -369,13 +378,19 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     if (box) box.scrollTop = box.scrollHeight
     pinned.current = true
   }, [newest])
+  useEffect(() => {
+    const box = timeline.current
+    if (box && pinned.current) box.scrollTop = box.scrollHeight
+  }, [newestState])
   return (
     <>
       <div className="mg-chat__timeline" ref={timeline}>
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
-        {messages && <GroupMessages messages={messages} people={group} outgoing={outgoing} writable={writable}
-          onRetry={() => { if (pending && !pending.busy && writable) void send(pending.input) }}
+        {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
+        {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing}
+          writable={writable && canPost}
+          onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
           onRemove={() => setPending(undefined)} />}
       </div>
       {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => {
