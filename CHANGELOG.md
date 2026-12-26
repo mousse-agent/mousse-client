@@ -246,6 +246,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group channel stays open when you come back to the app, for example after allowing the microphone.
 - A Group chat that missed many messages reads a few older pages to fill the gap, so earlier messages stay in view.
 - After the phone changes hands, a Group channel drops a draft with the last person's dictated words, and its Retry.
+- You can dictate into a message that already has text, as on the desktop. The words go where the cursor is.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

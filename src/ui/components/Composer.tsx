@@ -1508,9 +1508,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
 
   const actionLabel = hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
-  // The microphone sits left of send while the text is empty, keyboard up or down, with a reply quote or files waiting,
-  // and while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Once the
-  // text has words it slides away and gives the text its room, and comes back when the text is emptied or sent.
+  // The microphone sits left of send whatever the box holds, as on the desktop (ComposerFooter.tsx): keyboard up or
+  // down, with words, a reply quote or files waiting, and while a reply runs too (the words then go as typed text does,
+  // queued or steered by the send setting). Words already typed stay: dictated ones go at the caret or over the
+  // selection. Only voice chat gives way to Send once there are words (ActionButton).
   // Dictating puts Done in send's place (in place of Stop during a reply) and keeps its own controls until it ends.
   const dictateShown = !!voice && !dictating
   // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, attach and the
@@ -1677,7 +1678,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
                     <Paperclip size={20} />
                   </button>
                 )}
-                {dictateShown && <DictateButton voice={voice} away={hasText} />}
+                {dictateShown && <DictateButton voice={voice} />}
                 {dictating && <span className="m-composer__gap" aria-hidden="true" />}
               </div>
               {recorder}
@@ -1696,7 +1697,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
                   <Paperclip size={18} />
                 </button>
               )}
-              {dictateShown && <DictateButton voice={voice} away={hasText} />}
+              {dictateShown && <DictateButton voice={voice} />}
               <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
@@ -1906,21 +1907,15 @@ interface VoiceAction {
   onStop(): void
 }
 
-/**
- * The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. `away`
- * (the text has words): it stays in place but slides out of sight (app.css), out of reach of taps, focus and screen
- * readers, so the text and the keyboard are never disturbed.
- */
-function DictateButton({ voice, away }: { voice: VoiceAction; away: boolean }) {
+/** The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. */
+function DictateButton({ voice }: { voice: VoiceAction }) {
   return (
     <button
       type="button"
       className="m-composer__icon m-composer__dictate"
       aria-label="Voice input"
       aria-busy={voice.busy || undefined}
-      aria-hidden={away || undefined}
-      data-away={away || undefined}
-      disabled={voice.disabled || away}
+      disabled={voice.disabled}
       // The box keeps focus, so the caret and selection it had are where the words go.
       onPointerDown={(event) => event.preventDefault()}
       onClick={voice.onStart}
