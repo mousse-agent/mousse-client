@@ -32,11 +32,11 @@ function within<T>(answer: Promise<T>, ms: number): Promise<T> {
   return Promise.race([answer, late]).finally(() => clearTimeout(timer))
 }
 // A gap being filled with older pages: what was shown before it (`base`), what reads gave since (`newest`), and that
-// with the older pages read so far (`run`). `showing`: the newest messages are on screen instead of `base`. `owner`: the
-// newest read, which saves the outcome and answers for a refusal.
+// with the older pages read so far (`run`). `showing`: the newest messages are on screen instead of `base`. `floor`: the
+// highest retention floor heard of. `owner`: the newest read, which saves the outcome.
 type Fill = {
-  base: Message[]; newest: History; run: History; pages: number; deadline: number; showing: boolean
-  owner: { order: number; save(list: Message[]): void; fail(reason: unknown): void }
+  base: Message[]; newest: History; run: History; pages: number; deadline: number; showing: boolean; floor: bigint
+  owner: { order: number; save(list: Message[]): void }
 }
 
 type Pending = { input: Send; busy: boolean; maybe?: boolean }
@@ -227,6 +227,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const [, lostTick] = useState(0)
   // A gap being filled with older pages. One at a time: a newer read moves its newest end instead of starting another.
   const fill = useRef<Fill>()
+  // Reads of the channel on their way. No older page is asked for meanwhile: native answers one call at a time.
+  const openings = useRef(new Set<Promise<unknown>>())
   const load = useCallback(async () => {
     const read = ++ownReads.current
     const order = channelRead(groupId, channelId)
@@ -266,30 +268,55 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       f.owner.save(list)
       return true
     }
+    /** Retention that moved up: what it removed goes at once from what is shown, what was shown before and the saved copy. */
+    const retain = (f: Fill, floor: bigint) => {
+      if (floor <= f.floor) return
+      f.floor = floor
+      f.base = f.base.filter(m => counter(m?.sequence) > floor)
+      f.newest = above(f.newest, floor)
+      f.run = above(f.run, floor)
+      setMessages(f.showing ? f.newest.messages : f.base)
+      f.owner.save(f.newest.messages)
+    }
+    /**
+     * An older page was refused. That decides nothing by itself, as a read of the channel already answered after it may
+     * have allowed it: the fill ends with the newest messages alone, and the channel is read anew, as when told of a
+     * message. That read loses the channel with every other refusal, or shows it is still there.
+     */
+    const recheck = (f: Fill) => {
+      if (!live.current || f.owner.order <= readFloor) return
+      if (fill.current === f) {
+        fill.current = undefined
+        setMessages(f.newest.messages)
+      }
+      void latest.current()
+    }
     // The desktop's gap fill: older pages of the Group the read opened and the same channel, one at a time, in the
     // background so that newer reads go on meanwhile, and for a bounded time.
     const fillGap = async (f: Fill, opened: string) => {
       const current = () => live.current && fill.current === f && f.owner.order > readFloor
       while (f.pages < GAP_PAGES) {
+        while (openings.current.size) await Promise.allSettled([...openings.current])
+        if (!current()) return
         const lowest = f.run.messages[0]?.sequence
         const left = f.deadline - Date.now()
         if (!lowest || !/^\d+$/.test(lowest) || BigInt(lowest) <= counter(f.run.floor) + 1n || left <= 0) break
         f.pages++
         let older: Reply<'groups.history'>
+        const asked = request('groups.history', { groupId: opened, channelId, before: String(BigInt(lowest)), includeMeta: true })
+        // A refusal has the channel read anew, also one that comes once the fill ended (out of time or otherwise).
+        asked.catch(reason => { if (refusedOlder(codeOf(reason))) recheck(f) })
         try {
-          older = await within(request('groups.history', { groupId: opened, channelId, before: String(BigInt(lowest)), includeMeta: true }), left)
+          older = await within(asked, left)
         } catch (reason) {
-          if (!current()) return
-          // Only a refusal of access says anything about the channel. Anything else ends the fill as it is.
-          if (!refusedOlder(codeOf(reason))) break
-          fill.current = undefined
-          return f.owner.fail(reason)
+          // Anything but a refusal ends the fill as it is.
+          if (!current() || refusedOlder(codeOf(reason))) return
+          break
         }
         if (!current()) return
         if (older?.groupId !== opened || older.channelId !== channelId || !Array.isArray(older.messages)) break
         // Retention that moved up removes what it covers everywhere, also when the page has no messages.
-        f.newest = above(f.newest, counter(older.floor))
-        f.run = above(f.run, counter(older.floor))
+        retain(f, counter(older.floor))
         // A newer read replaced the newest end meanwhile: go on below it.
         if (f.run.messages[0]?.sequence !== lowest) continue
         const page = older.messages
@@ -302,7 +329,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (current()) settle(f, true)
     }
     try {
-      const page = await request('groups.open', { groupId, channelId, includeMeta: true })
+      const opening = request('groups.open', { groupId, channelId, includeMeta: true })
+      openings.current.add(opening)
+      void opening.finally(() => openings.current.delete(opening)).catch(noop)
+      const page = await opening
       if (stale()) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       // The chat's first answer: nothing of the conversation is being read yet, only what was saved.
@@ -318,7 +348,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       }
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
-      const owner = { order, save, fail }
+      const owner = { order, save }
       const pending = fill.current && fill.current.owner.order > readFloor ? fill.current : undefined
       if (pending) {
         // A gap is being filled: this page moves its newest end. A message newer than what that end had shows at once,
@@ -328,6 +358,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         pending.run = joinHistory(pending.run.messages, page) ?? page
         pending.owner = owner
         pending.showing ||= newer
+        retain(pending, counter(page.floor))
         if (settle(pending, false)) return
         if (pending.showing) setMessages(pending.newest.messages)
         save(pending.newest.messages)
@@ -344,11 +375,17 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       }
       // Else older pages are read to close the gap, and a gap is never hidden: what the person reads stays until they
       // reach it, or the newest page shows alone. A chat that just opened shows the newest page at once, as the desktop.
-      const f: Fill = { base: known, newest: page, run: page, pages: 0, deadline: Date.now() + GAP_MS, showing: first, owner }
+      const f: Fill = { base: known, newest: page, run: page, pages: 0, deadline: Date.now() + GAP_MS, showing: first, floor: 0n, owner }
       fill.current = f
       if (first) setMessages(page.messages)
       save(page.messages)
-      void fillGap(f, page.groupId)
+      retain(f, counter(page.floor))
+      // Whatever goes wrong ends the fill with the newest messages alone.
+      void fillGap(f, page.groupId).catch(() => {
+        if (fill.current !== f) return
+        fill.current = undefined
+        if (live.current) setMessages(f.newest.messages)
+      })
     } catch (reason) {
       fail(reason)
     }
