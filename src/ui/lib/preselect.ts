@@ -6,8 +6,8 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 /** Bars that cover the conversation from above or below. */
 const TOP_BARS = '.m-topbar, .m-select-bar'
 const BOTTOM_BARS = '.m-thread__composer, .bot-chat__composer, .m-composer'
-/** Text in these is not the message's words. */
-const SKIP = 'button, time, [aria-hidden="true"], .m-tl-toolbar, .m-tl-actions, input, textarea'
+/** Text in these is not the message's words (`data-not-words`: a sender's name, a chip, a screen reader's prefix). */
+const SKIP = 'button, time, [aria-hidden="true"], [data-not-words], .m-tl-toolbar, .m-tl-actions, input, textarea'
 
 export interface VisibleBand {
   top: number

@@ -70,7 +70,7 @@ function PersonAvatar({ name }: { name: string }) {
 function MentionChips({ ids, people }: { ids: readonly string[]; people: People }) {
   if (!ids.length) return null
   return (
-    <span className="mg-mentions">
+    <span className="mg-mentions" data-not-words>
       {ids.map(id => {
         const bot = people.bots.find(b => b.botId === id)
         const look = parseWireBotLook(bot?.look)
@@ -117,7 +117,7 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
         <SelectMessageButton id={message.messageId} className="m-sr-only" />
         <div className="mg-msg__bubble">
           {/* Only its place on the right says it is one's own: a screen reader hears it. */}
-          <span className="m-sr-only">You: </span>
+          <span className="m-sr-only" data-not-words>You: </span>
           <div className="mg-msg__text" dir="auto">{message.text}</div>
           <MentionChips ids={mentions} people={people} />
           {outgoing?.state === 'sending' && <SendingClock />}
@@ -139,7 +139,7 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
         ? look ? <LazyBotFace look={look} state="idle" size={28} view="head" still className="mg-msg__face" /> : <PersonAvatar name={sender} />
         : <span className="mg-msg__gutter" aria-hidden="true" />}
       <div className="mg-msg__bubble">
-        {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')}>{sender}</strong> : <span className="m-sr-only">{sender}: </span>}
+        {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')} data-not-words>{sender}</strong> : <span className="m-sr-only" data-not-words>{sender}: </span>}
         <div className="mg-msg__text" dir="auto">{message.text}</div>
         <MentionChips ids={mentions} people={people} />
       </div>

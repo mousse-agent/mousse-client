@@ -6,7 +6,10 @@ import { useSpeechOffComputer } from '../hooks/connection'
 import type { TaggableBot } from '../lib/composerText'
 import { parseWireBotLook } from './groupLooks'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
-import { GroupMessages, type Outgoing } from './GroupMessages'
+import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
+import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
+import { SelectionActions } from '../components/SelectionReplyButton'
 import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
@@ -16,6 +19,11 @@ import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChan
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
 
 type Pending = { input: Send; busy: boolean; maybe?: boolean }
+/** The desktop's reply quote: `> Sender: ` on the first line, `> ` on the rest, then a blank line. */
+export function replyQuote(sender: string, text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
+}
 const noop = () => {}
 
 // Unconfirmed sends by Group and channel. Module scope keeps the client
@@ -354,6 +362,47 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }
 
   const canPost = !channel.adminsOnly || group.role !== 'member'
+  // A long press selects messages, as in a bot's chat: Reply (where one may post), Copy, Share, Read aloud (someone
+  // else's) and Select text. Only messages the channel's page has; not one on its way.
+  const eligible = useMemo(() => new Set((messages ?? []).filter(m => !isTransferControl(m.text)).map(m => m.messageId)), [messages])
+  const selection = useMessageSelection(slot, eligible)
+  const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
+  const replyable = canPost && !refusedNow
+  // As the desktop's Reply: the message, quoted with who wrote it, goes into the box before what is written there. It is
+  // words of the draft, so it is kept, checked and sent with them.
+  // `words`: part of the message, picked with Select text; else all of it.
+  // The message just replied to stays in sight while the keyboard comes up and the box grows with its quote.
+  const repliedTo = useRef<{ id: string; until: number }>()
+  const replyWith = useCallback((message: Message, words = message.text) => {
+    repliedTo.current = { id: message.messageId, until: Date.now() + 2000 }
+    const current = drafts.get(slot) ?? ''
+    const next = replyQuote(senderName(message, group), words) + current
+    setPrefill(before => ({ text: next, key: (before?.key ?? 0) + 1, asWords: true }))
+  }, [group, slot])
+  const replyTo = useCallback((id: string) => {
+    const message = messages?.find(m => m.messageId === id)
+    if (message) replyWith(message)
+  }, [messages, replyWith])
+  // The box takes a reply once: one that opens again later (posting allowed again) starts from the draft, never from it.
+  useEffect(() => { if (prefill) setPrefill(undefined) }, [prefill])
+  // Words picked with Select text follow the same rules as their message: Reply where one may post, Read aloud for
+  // someone else's. Android hides its own menu over the page, so Copy and Select all are here too.
+  const selectionRules = (row: HTMLElement | null) => {
+    const message = row?.dataset.messageId ? messages?.find(m => m.messageId === row.dataset.messageId) : undefined
+    if (!message) return { read: false }
+    // A reply with picked words ends Select text, as a quote taken from them does in a bot chat.
+    return { read: !isOwn(message, group.myMemberId), ...(replyable ? { reply: (words: string) => { selection.endText(); replyWith(message, words) } } : {}) }
+  }
+  const selectionContext = useMemo(() => ({ selection, eligible, ...(replyable ? { reply: replyTo } : {}) }), [selection, eligible, replyable, replyTo])
+  const picked = useMemo<SelectedMessage[]>(
+    () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => ({ id: m.messageId, text: m.text })) : []),
+    [messages, selection],
+  )
+  const readAloud = useCallback((one: SelectedMessage) => {
+    const message = messages?.find(m => m.messageId === one.id)
+    if (!message || isOwn(message, group.myMemberId) || !message.text.trim()) return undefined
+    return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
+  }, [messages, group.myMemberId, groupId, channelId])
   // One's own message just written is followed to the end too, as on the desktop.
   const newest = outgoing.at(-1)?.id ?? messages?.at(-1)?.messageId
   // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile.
@@ -366,7 +415,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const follow = () => { pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }
     box.addEventListener('scroll', follow, { passive: true })
     const resized = typeof ResizeObserver === 'undefined' ? undefined
-      : new ResizeObserver(() => { if (pinned.current) box.scrollTop = box.scrollHeight })
+      : new ResizeObserver(() => {
+        if (pinned.current) box.scrollTop = box.scrollHeight
+        else if (repliedTo.current && Date.now() < repliedTo.current.until) {
+          const id = repliedTo.current.id
+          ;[...box.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset.messageId === id)?.scrollIntoView({ block: 'nearest' })
+        }
+      })
     resized?.observe(box)
     return () => {
       box.removeEventListener('scroll', follow)
@@ -382,8 +437,11 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const box = timeline.current
     if (box && pinned.current) box.scrollTop = box.scrollHeight
   }, [newestState])
+  // A channel no longer readable stops what is read aloud of it.
+  useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
   return (
-    <>
+    <SpeechProvider speech={refusedNow ? undefined : speech} scope={`group:${slot}`}>
+    <MessageSelectionContext.Provider value={selectionContext}>
       <div className="mg-chat__timeline" ref={timeline}>
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
@@ -393,6 +451,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
           onRemove={() => setPending(undefined)} />}
       </div>
+      {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
+      {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
+      {/* Also where only admins post: the words of a message can be copied anywhere. */}
+      {!refusedNow && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
       {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => {
         setTextState('')
         setPendingState(undefined)
@@ -413,6 +475,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
             sendable={writable}
             placeholder={`Message #${channel.name}`}
             initialText={text}
+            {...(prefill ? { prefill } : {})}
             onTextChange={setText}
             speech={speech}
             taggableBots={taggable}
@@ -423,6 +486,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           />
         </div>
       )}
-    </>
+      <MessageSelectionBar selection={selection} picked={picked} readAloud={readAloud}
+        {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})} />
+    </MessageSelectionContext.Provider>
+    </SpeechProvider>
   )
 }
