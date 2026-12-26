@@ -3,6 +3,7 @@ import { AnswerSender, type AnswerStatus } from '../../connection/answerSender'
 import type { ChatItem, ComputerSession, QuestionAnswers, SendOptions, ThreadDisplayState } from '../../connection/types'
 import { isLinkDown, isUnreachable, LinkDownError } from '../../connection/types'
 import { isOrdinaryThreadSend, THREAD_SEND, type ComputerStore } from '../../connection/computerStore'
+import { isTakenBack } from '../../connection/outbox'
 import { newId } from '../../net/canonical'
 import { answerStillWaits, describeAnswerOutcome, NO_LONGER_WAITING } from '../lib/answerOutcome'
 import { showToast } from '../toast/toastStore'
@@ -23,6 +24,8 @@ export interface ThreadState {
   clearError(): void
   /** True while the computer is working on a turn in this thread. */
   active: boolean
+  /** The computer itself says a reply runs: `active` also counts a message just sent, which may still wait on this phone. */
+  replying: boolean
   sending: boolean
   /**
    * Messages sent from here that the thread does not show yet (`sendsOnTheWay.ts`): drawn as the person's at once, so
@@ -215,7 +218,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   }, [items, onTheWay, sendsOnTheWay, threadId])
   const streaming = items.some((item) => item.status === 'streaming')
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
-  const active = pending || streaming || remoteActive || working
+  const replying = streaming || remoteActive || working
+  const active = pending || replying
 
   const send = useCallback(async (text: string, options?: SendOptions, handled?: (cause: unknown) => boolean) => {
     const trimmed = text.trim()
@@ -256,7 +260,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       baseline.current = null
       if (safe) {
         // The outbox keeps a send that ran out of retries, where it can be tried again with its original key.
-        if ((isLinkDown(cause) || isUnreachable(cause)) && safe.outbox.items().some((item) => item.key === key)) return true
+        // One the person took back is gone, and its words with it.
+        if (isTakenBack(cause) || (isLinkDown(cause) || isUnreachable(cause)) && safe.outbox.items().some((item) => item.key === key)) return true
         safe.outbox.forget(THREAD_SEND, key)
       }
       // A failure the caller shows itself (a file the computer refused, on its tile) is not the thread's error.
@@ -360,6 +365,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     errorNeedsAction: !!error && error === actionError,
     clearError,
     active,
+    replying,
     sending,
     sendsOnTheWay,
     display,

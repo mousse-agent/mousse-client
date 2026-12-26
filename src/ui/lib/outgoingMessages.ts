@@ -42,6 +42,8 @@ export interface OutgoingMessage {
   failed?: boolean
   /** Sends it again, the same way. */
   retry?: () => void
+  /** Takes it back while it waits for the link: it is not sent any more. */
+  takeBack?: () => void
 }
 
 /** Sends a thread's message: the thread's own send of the screen open now. */

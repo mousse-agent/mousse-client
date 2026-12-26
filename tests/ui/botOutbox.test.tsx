@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
-import { Outbox } from '../../src/connection/outbox'
+import { isTakenBack, Outbox } from '../../src/connection/outbox'
 import { LinkDownError } from '../../src/connection/types'
 import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
@@ -110,6 +110,18 @@ describe('a send that fails through the outbox', () => {
     expect(outbox.items()).toEqual([])
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
     expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the words on the phone while the message waits, for an app that is closed meanwhile', async () => {
+    const { outbox, bots, open } = setup()
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} nodeId="node-studio" />)
+    await send('Book the table')
+    const kept = () => localStorage.getItem('mousse.composer.unsent.bot:bot-1') ?? ''
+    expect(kept()).toContain('Book the table')
+    // With their computer: they go when the phone changes hands (`handOverComposers`).
+    expect(localStorage.getItem('mousse.composer.origin.bot:bot-1')).toBe('["node-studio"]')
+    await open()
+    await waitFor(() => expect(kept()).not.toContain('Book the table'))
   })
 
   it('a send that went while its chat was closed shows in the reopened chat, even if the read after it fails', async () => {
@@ -231,6 +243,18 @@ describe('what a message on its way shows', () => {
     render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} live={false} />)
     expect(await screen.findByRole('img', { name: 'Waiting to send' })).toBeInTheDocument()
     expect(screen.queryByText('Waiting to send…')).toBeNull()
+  })
+
+  it('takes a waiting message back with Delete once the link has been down for a moment', async () => {
+    const outbox = new Outbox({ whenOpen: () => new Promise(() => undefined) })
+    const settled = outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'first' }, async () => undefined).catch((error: unknown) => error)
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} live={false} />)
+    await screen.findByText('first')
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }, { timeout: 5_000 }))
+    expect(isTakenBack(await settled)).toBe(true)
+    await waitFor(() => expect(screen.queryByText('first')).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('keeps the bubble at full strength while it is on its way', () => {

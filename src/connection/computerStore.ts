@@ -13,7 +13,7 @@ import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
 import { newId } from '../net/canonical'
-import { Outbox, type OutboxItem } from './outbox'
+import { isTakenBack, Outbox, type OutboxItem } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
@@ -380,12 +380,12 @@ export class ComputerStore {
   private lastSession?: ComputerSession
   private hintTimer?: ReturnType<typeof setTimeout>
   /** Calls waiting for the link: settled when it opens, or when its failure is real. */
-  private waiters: Array<{ resolve(session: ComputerSession): void; reject(error: Error): void }> = []
+  private waiters: Array<{ patient: boolean; resolve(session: ComputerSession): void; reject(error: Error): void }> = []
   private botsApi?: ComputerBots
   /** Messages and actions sent while the link is down, sent in order once it is back. */
   readonly outbox: Outbox = new Outbox({
     openNow: () => this.current.link === 'open' && !this.disposed,
-    whenOpen: (retry) => this.whenOpen(retry),
+    whenOpen: (retry) => this.whenOpen(retry, undefined, true),
   })
   /**
    * Answers to the computer's approvals and questions, sent again quietly with one key while it is busy, offline or
@@ -723,8 +723,10 @@ export class ComputerStore {
    * once the failure is real (shown as `closed`, `error` or `removed`), or after the quiet window and a little more.
    * With `retry`, a link already shown as failed gets one fresh attempt first: a send or an action is the person asking
    * for it. Work that was already waiting (the outbox's own retries) passes false and sees the failure as it is.
+   * `patient`: a message the person sent waits as long as the computer is only out of reach, and rejects when the link
+   * will not come back by itself (it refuses this phone, or needs an update).
    */
-  whenOpen(retry = true, signal?: AbortSignal): Promise<ComputerSession> {
+  whenOpen(retry = true, signal?: AbortSignal, patient = false): Promise<ComputerSession> {
     // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
     if (this.disposed || signal?.aborted) return Promise.reject(this.downError())
     if (this.current.link === 'idle') this.connect()
@@ -734,7 +736,7 @@ export class ComputerStore {
     }
     const now = this.current
     if (now.link === 'open' && now.session) return Promise.resolve(now.session)
-    if (now.link !== 'connecting') return Promise.reject(this.downError())
+    if (now.link !== 'connecting' && !(patient && this.outOfReach())) return Promise.reject(this.downError())
     return new Promise<ComputerSession>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
       const clean = () => {
@@ -742,6 +744,7 @@ export class ComputerStore {
         signal?.removeEventListener('abort', cancel)
       }
       const waiter = {
+        patient,
         resolve: (session: ComputerSession) => { clean(); resolve(session) },
         reject: (error: Error) => { clean(); reject(error) },
       }
@@ -749,7 +752,7 @@ export class ComputerStore {
         this.waiters = this.waiters.filter((entry) => entry !== waiter)
         waiter.reject(this.downError())
       }
-      timer = setTimeout(cancel, (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS) + WAIT_FOR_LINK_EXTRA_MS)
+      if (!patient) timer = setTimeout(cancel, (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS) + WAIT_FOR_LINK_EXTRA_MS)
       this.waiters.push(waiter)
       if (signal?.aborted) cancel()
       else signal?.addEventListener('abort', cancel, { once: true })
@@ -815,9 +818,9 @@ export class ComputerStore {
     const meta = held()?.meta as ThreadSendMeta | undefined
     const handovers = this.handovers
     const sending = this.outbox.retry(THREAD_SEND, key)
-    if (sending) void sending.then(() => { keep(); sent() }, () => {
+    if (sending) void sending.then(() => { keep(); sent() }, (cause: unknown) => {
       keep()
-      if (meta && !held() && handovers === this.handovers) this.options.unsent?.(meta.threadId, meta.text, true)
+      if (meta && !isTakenBack(cause) && !held() && handovers === this.handovers) this.options.unsent?.(meta.threadId, meta.text, true)
     })
     else keep()
   }
@@ -970,6 +973,16 @@ export class ComputerStore {
     return new LinkDownError(view.error ?? 'The computer is not connected.')
   }
 
+  /** The link is down only because the computer can't be reached now: it comes back by itself. */
+  private outOfReach(): boolean {
+    return this.current.unreachable === true && this.current.link !== 'removed'
+  }
+
+  /** Something the person sent still waits for the link, so it goes on reconnecting with no screen that follows it. */
+  private sendsWait(): boolean {
+    return !!this.answers.pending() || !!this.secrets.pending() || this.outbox.items().some((item) => item.state !== 'failed')
+  }
+
   /** Settles calls waiting for the link with how it is now. */
   private settleWaiters(): void {
     if (!this.waiters.length) return
@@ -977,8 +990,9 @@ export class ComputerStore {
     const open = view.link === 'open' && view.session && !this.disposed
     if (!open && !this.disposed && !['closed', 'error', 'removed'].includes(view.link)) return
     const waiting = this.waiters
-    this.waiters = []
+    this.waiters = !open && !this.disposed && this.outOfReach() ? waiting.filter((waiter) => waiter.patient) : []
     for (const waiter of waiting) {
+      if (this.waiters.includes(waiter)) continue
       if (open) waiter.resolve(view.session!)
       else waiter.reject(this.downError())
     }
@@ -1152,8 +1166,8 @@ export class ComputerStore {
 
   private nextDelay(): number | undefined {
     const delays = this.options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS
-    // A screen that follows the link, or an answer still being sent (its background tries wait for these reconnects).
-    if (this.disposed || (!this.listeners.size && !this.answers.pending() && !this.secrets.pending()) || !delays.length) return undefined
+    // A screen that follows the link, or something still being sent (its background tries wait for these reconnects).
+    if (this.disposed || (!this.listeners.size && !this.sendsWait()) || !delays.length) return undefined
     return delays[Math.min(this.attempts, delays.length - 1)]
   }
 
@@ -1163,11 +1177,11 @@ export class ComputerStore {
     const delay = Math.max(Math.min(next, atMostMs), atLeastMs)
     this.attempts++
     clearTimeout(this.retryTimer)
-    // Kept only for an answer still being sent (no screen follows the link): gone by then, the dial is not made.
-    const forAnswers = !this.listeners.size
+    // Kept only for something still being sent (no screen follows the link): gone by then, the dial is not made.
+    const forSends = !this.listeners.size
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined
-      if (forAnswers && !this.listeners.size && !this.answers.pending() && !this.secrets.pending()) return
+      if (forSends && !this.listeners.size && !this.sendsWait()) return
       this.connect()
     }, delay)
   }

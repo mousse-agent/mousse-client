@@ -5,9 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { LinkDownError, type AccessListener } from '../../src/connection/types'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
+import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { ensureDraftOrigin, handOverComposers, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
+import { ensureDraftOrigin, handOverComposers, holdUnsent, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { fakeIndexedDb } from './fakeIndexedDb'
@@ -628,3 +629,117 @@ it('keeps a legacy bot draft, saved without its computer, whose computer this ap
   await act(async () => tell('node-studio', 'ended', { handedOver: true }))
   expect(loadDraft('bot:bot-from-before')).toBe('Saved before this start')
 })
+
+/**
+ * A message waits while Studio is out of reach. The owner gives the phone away meanwhile, or not; then the link is back
+ * (the computer says whose the phone is before anything can go, `sameAccess`). `sent` lists every word that reached it.
+ */
+async function waitingMessage(routes: Parameters<typeof open>[0], words: string, prepare: () => Promise<void> = async () => undefined) {
+  const app = open(routes)
+  const sent: string[] = []
+  for (const way of ['send', 'enqueue', 'steer'] as const) {
+    const real = FakeSession.prototype[way] as (...args: unknown[]) => unknown
+    vi.spyOn(FakeSession.prototype, way).mockImplementation(function (this: FakeSession, ...args: unknown[]) {
+      // The computer starting a queued message itself carries no key of the phone's.
+      if ((args[2] as { clientRequestId?: string } | undefined)?.clientRequestId) sent.push(args[1] as string)
+      return real.apply(this, args)
+    } as never)
+  }
+  const realBots = FakeBots.prototype.send
+  vi.spyOn(FakeBots.prototype, 'send').mockImplementation(function (this: FakeBots, ...args) {
+    sent.push(args[1])
+    return realBots.apply(this, args)
+  })
+  const bot = routes?.at(-1)?.name === 'bot'
+  const box = () => (bot ? screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5_000 }) : screen.findByLabelText('Message'))
+  const field = await box()
+  await waitFor(() => expect(field).not.toBeDisabled())
+  await prepare()
+  act(() => app.connection.goOffline('node-studio'))
+  fireEvent.change(field, { target: { value: words } })
+  fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+  // It waits, and the person can take it back.
+  await screen.findByRole('button', { name: 'Delete' }, { timeout: 6_000 })
+  expect(screen.getByText(words)).toBeInTheDocument()
+  expect(sent).toEqual([])
+  const linkBack = async () => {
+    app.connection.comeBack('node-studio')
+    await waitFor(() => expect(app.connection.lastSession?.state()).toBe('open'), { timeout: 15_000 })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 2_500)))
+  }
+  return { ...app, sent, box, linkBack }
+}
+const withFile = async () => {
+  await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+  fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })] } })
+  await screen.findByRole('group', { name: 'report.pdf' })
+}
+const WAITING = [
+  ['in a thread', THREAD, undefined],
+  ['in a thread whose reply runs, for its queue', { ...THREAD, threadId: 't-redesign' }, undefined],
+  ['with a file in a thread', THREAD, withFile],
+  ['in a bot chat', { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }, undefined],
+] as const
+
+it.each(WAITING)('never sends the last person’s message that waited %s, and keeps none of its words', async (_where, route, prepare) => {
+  const words = 'The owner’s waiting words'
+  const { sent, box, handOver, linkBack } = await waitingMessage([{ name: 'home' }, route], words, prepare)
+  await handOver()
+  await linkBack()
+  expect(sent).toEqual([])
+  expect(await box()).toHaveValue('')
+  expect(document.body).not.toHaveTextContent(words)
+  expect(JSON.stringify({ ...localStorage })).not.toContain(words)
+  expect([...files.rows.keys()]).toEqual([])
+}, 40_000)
+
+it.each(WAITING)('sends it once when the phone stays in the same hands: %s', async (_where, route, prepare) => {
+  const words = 'My waiting words'
+  const { sent, linkBack } = await waitingMessage([{ name: 'home' }, route], words, prepare)
+  await linkBack()
+  await waitFor(() => expect(sent).toEqual([words]), { timeout: 8_000 })
+}, 40_000)
+
+it('drops a bot message that waited when the app was closed, also once nothing lists its bot', async () => {
+  // What an app closed while the message waited leaves: the words, held with their computer.
+  holdUnsent('bot:bot-deleted', 'k1', 'The owner’s waiting words', 'node-studio')
+  resetHandovers()
+  const { handOver } = open([{ name: 'home' }])
+  await screen.findAllByText('Studio Mac')
+  await handOver()
+  expect(JSON.stringify({ ...localStorage })).not.toContain('waiting words')
+})
+
+it.each([['drops', true], ['sends once', false]] as const)('%s a new thread’s first message that waited, as the phone changed hands or not', async (_what, changedHands) => {
+  const { connection, handOver } = open(NEW)
+  const words = 'Fix the upload test'
+  await write(words)
+  const { create, made } = makingThread()
+  const real = FakeSession.prototype.send
+  const taken: string[] = []
+  let tries = 0
+  vi.spyOn(FakeSession.prototype, 'send').mockImplementation(async function (this: FakeSession, ...args) {
+    // The computer goes out of reach as the message is on its way to it.
+    if (tries++ === 0) {
+      connection.goOffline('node-studio')
+      throw new LinkDownError()
+    }
+    taken.push(args[1])
+    return real.apply(this, args)
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  await made()
+  const { id } = await create.mock.results[0]!.value as { id: string }
+  await screen.findByText('Waiting to send', undefined, { timeout: 6_000 })
+  if (changedHands) await handOver()
+  connection.comeBack('node-studio')
+  await waitFor(() => expect(connection.lastSession?.state()).toBe('open'), { timeout: 15_000 })
+  await act(() => new Promise((resolve) => setTimeout(resolve, 2_500)))
+  expect(taken).toEqual(changedHands ? [] : [words])
+  expect(screen.queryByText('Waiting to send')).toBeNull()
+  if (!changedHands) return
+  expect(outgoingMessages(`node-studio.${id}`)).toEqual([])
+  expect(document.body).not.toHaveTextContent(words)
+  expect(JSON.stringify({ ...localStorage })).not.toContain(words)
+}, 40_000)
