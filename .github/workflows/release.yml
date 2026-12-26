@@ -23,6 +23,10 @@ on:
         description: Publish a GitHub release. Off builds a test APK and AAB, signed with the release key, as a workflow artifact only; its version may differ from package.json.
         type: boolean
         default: true
+      groups:
+        description: Show Groups, which are hidden until their first release. For the team's test builds; only with publish off.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -177,6 +181,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           MOUSSE_VERSION_NAME: ${{ steps.version.outputs.version }}
           MOUSSE_CHANGELOG_STRICT: '1'
+          # A published build never shows Groups, whatever was picked (src/ui/groups/preview.ts).
+          VITE_MOUSSE_GROUPS_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.groups && '1' || '' }}
         run: |
           npm run build
           mkdir -p out
