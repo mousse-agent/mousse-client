@@ -724,6 +724,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       setQuotes([])
       setError(undefined)
       if (await onSteer(draft.trim())) return
+      // The phone changed hands since the send began: the words were the last person's.
+      if (handoverNow() !== since) return
       if (!here.current && draftKey) returnToComposer(draftKey, typed)
       setText((current) => current || typed)
       restoreQuotes()
