@@ -813,8 +813,12 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   accessTo(nodeId: string): Access | undefined {
-    return this.access.get(nodeId)
+    const access = this.access.get(nodeId)
+    return access && { ...access, generation: this.accessGenerations.get(nodeId) ?? 0 }
   }
+
+  /** How many times whose the phone is, or its level, changed on each computer as this phone saw it. */
+  private readonly accessGenerations = new Map<string, number>()
 
   /**
    * Takes what a computer says this phone may do there. Another level than what is kept here was read under is a new
@@ -822,7 +826,9 @@ export class EngineMousseConnection implements MousseConnection {
    */
   private sameAccess(identity: string, access: Access | undefined): boolean {
     if (!access) return true
-    const before = this.access.get(identity)?.level ?? 'full'
+    const was = this.access.get(identity)
+    const before = was?.level ?? 'full'
+    if (was && (was.level !== access.level || was.isMe !== access.isMe)) this.accessGenerations.set(identity, (this.accessGenerations.get(identity) ?? 0) + 1)
     this.access.set(identity, access)
     updateBootCache((cache) => ({ ...cache, computers: cache.computers.map((c) => (c.nodeId === identity ? { ...c, access } : c)) }), this.storage)
     if (before === access.level) return true

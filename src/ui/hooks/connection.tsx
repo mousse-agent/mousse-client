@@ -244,7 +244,7 @@ export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | u
   const computer = context?.computer
   const own = (nodeId && computer?.(nodeId).speech()) || speech
   return useMemo(
-    () => (computer ? routeSpeech(own, nodeId, preferred, (id) => computer(id).whenOpen().then(() => computer(id).speech())) : own),
+    () => (computer ? routeSpeech(own, nodeId, preferred, (id) => computer(id).whenOpen().then(() => computer(id).speech()), (id) => computer(id).holder()) : own),
     [own, nodeId, preferred, computer],
   )
 }

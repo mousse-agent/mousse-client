@@ -4,6 +4,7 @@ import {
   LeafComputerSpeech,
   SpeechError,
   finalRecordingError,
+  handedOver,
   bytesToBase64,
   fitSpeakText,
   type SpeechRpcOptions,
@@ -514,6 +515,74 @@ describe('computer speech client', () => {
       expect(calls).toHaveLength(sent)
     })
 
+    it('says a stopped recording in the phone’s own words, never a refusal’s, which could name somebody', async () => {
+      const { rpc } = computer(() => ({ ok: false, code: 'failed', error: 'Alice no longer owns this phone.', stopped: true }), trackEnd)
+      const recording = new LeafComputerSpeech(rpc).startRecording('audio/webm', () => undefined)
+      recording.add(new Uint8Array(4))
+      await expect(recording.finish()).rejects.toMatchObject({ message: STOPPED, stopped: true })
+    })
+
+    it('ends a recording given away and back between two of its calls', async () => {
+      let access: { level: 'full'; isMe: boolean; generation: number } = { level: 'full', isMe: true, generation: 0 }
+      const { rpc, calls } = computer(() => ({ ok: true, text: 'never' }), trackEnd)
+      const recording = new LeafComputerSpeech(rpc, undefined, () => access).startRecording('audio/webm', () => undefined)
+      recording.add(new Uint8Array(4))
+      await vi.waitFor(() => expect(calls.some((call) => call.method === 'speech.upload' && call.params.data)).toBe(true))
+      // To a guest and back: the same owner again, two changes later.
+      access = { level: 'full', isMe: true, generation: 2 }
+      const sent = calls.filter((call) => call.method === 'speech.upload' && call.params.data).length
+      recording.add(new Uint8Array(4))
+      await expect(recording.finish()).rejects.toMatchObject({ message: STOPPED, stopped: true })
+      expect(calls.filter((call) => call.method === 'speech.upload' && call.params.data)).toHaveLength(sent)
+    })
+
+    it('keeps the no for the old recording when access comes back, and takes a new one on the same speech', async () => {
+      let access: { level: 'full'; isMe: boolean; generation: number } = { level: 'full', isMe: true, generation: 0 }
+      let stopping = true
+      const { rpc, calls } = computer(() => (stopping ? { ok: false, code: 'failed', error: STOPPED, stopped: true } : { ok: true, text: 'Mine again.' }), trackEnd)
+      const speech = new LeafComputerSpeech(rpc, undefined, () => access)
+      const old = speech.startRecording('audio/webm', () => undefined)
+      old.add(new Uint8Array(4))
+      await expect(old.finish()).rejects.toMatchObject({ stopped: true })
+      // Given back to the owner: the old recording still never goes, a new one does.
+      access = { level: 'full', isMe: true, generation: 2 }
+      stopping = false
+      const sent = calls.length
+      await expect(old.finish()).rejects.toMatchObject({ stopped: true })
+      expect(calls).toHaveLength(sent)
+      const next = speech.startRecording('audio/webm', () => undefined)
+      next.add(new Uint8Array(4))
+      expect(await next.finish()).toBe('Mine again.')
+    })
+
+    it('shows nothing of a good answer that comes after the final no', async () => {
+      let late!: (value: unknown) => void
+      const { rpc } = fakeRpc((call) => {
+        if (call.method === 'speech.listen') return new Promise((resolve) => { late = resolve })
+        if (call.params.data) throw new NetError('access_denied')
+        return { ok: true, bytes: 0 }
+      })
+      const words: string[] = []
+      const recording = new LeafComputerSpeech(rpc, undefined, () => ({ level: 'full', isMe: true })).startRecording('audio/webm', ({ settled }) => words.push(settled))
+      recording.add(new Uint8Array(4))
+      const first = recording.finish()
+      await expect(first).rejects.toBeInstanceOf(NetError)
+      late({ ok: true, text: 'Late text.' })
+      await expect(recording.finish()).rejects.toBeInstanceOf(NetError)
+      expect(words).toEqual([])
+    })
+
+    it('sends a recording again under the same name after "no model", when the person taps Retry', async () => {
+      let noModel = true
+      const { rpc, calls } = computer(() => (noModel ? { ok: false, code: 'no_model', error: 'No model.' } : { ok: true, text: 'Heard.' }), trackEnd)
+      const recording = new LeafComputerSpeech(rpc).startRecording('audio/webm', () => undefined)
+      recording.add(new Uint8Array(4))
+      await expect(recording.finish()).rejects.toMatchObject({ code: 'no_model' })
+      noModel = false
+      expect(await recording.finish()).toBe('Heard.')
+      expect(uploadsOf(calls)).toHaveLength(1)
+    })
+
     it('shows no words that come after the final no', async () => {
       let progress!: (data: unknown) => void
       const { rpc } = fakeRpc((call) => {
@@ -528,6 +597,17 @@ describe('computer speech client', () => {
       progress({ type: 'words', settled: 'Late', open: '' })
       expect(words).toEqual([])
     })
+  })
+
+  it('says a handover only for a part known as it began that is known and different now', () => {
+    expect(handedOver('0:me:full', '1:me:full')).toBe(true)
+    expect(handedOver('0:me:full', '0:me:full')).toBe(false)
+    expect(handedOver(undefined, '0:me:full')).toBe(false)
+    expect(handedOver('0:me:full', undefined)).toBe(false)
+    // The picked computer not known as the take began, known later: no handover seen.
+    expect(handedOver('|0:me:full', '0:me:full|0:me:full')).toBe(false)
+    expect(handedOver('0:me:full|0:me:full', '0:other:full|0:me:full')).toBe(true)
+    expect(handedOver('0:me:full|0:me:full', '|0:me:full')).toBe(false)
   })
 
   it('joins streamed audio pieces into clips in order', async () => {

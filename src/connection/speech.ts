@@ -126,6 +126,11 @@ export interface ComputerSpeech {
   startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
   /** What the computer lets whoever holds this phone do now (the last known while offline); absent when it is not known. */
   whose?(): Access | undefined
+  /**
+   * Whose the phone is, and every change seen to it, on each computer a recording may go to, as one value: a recording
+   * held on the phone since another value goes nowhere. Absent or undefined when not known.
+   */
+  handoverKey?(): string | undefined
   /** Reads `markdown` aloud with the computer's voice, at `speed` or the computer's own; clips arrive as they are made. */
   speak(markdown: string, options: SpeakOptions): Promise<void>
   /**
@@ -162,7 +167,9 @@ function answer(value: unknown, method: string): Record<string, unknown> {
   if (!isObject(value)) throw new SpeechError('failed', `The computer sent an unexpected answer to ${method}.`)
   if (value.ok === false) {
     const code = CODES.has(value.code as SpeechErrorCode) ? (value.code as SpeechErrorCode) : 'failed'
-    throw new SpeechError(code, typeof value.error === 'string' && value.error ? value.error : 'The computer could not do that.', value.stopped === true)
+    // A stopped recording says so in the phone's own words: a refusal passed on from another computer could name it.
+    if (value.stopped === true) throw new SpeechError(code, CHANGED_HANDS, true)
+    throw new SpeechError(code, typeof value.error === 'string' && value.error ? value.error : 'The computer could not do that.')
   }
   return value
 }
@@ -194,7 +201,23 @@ function recordingNoAccess(error: unknown): boolean {
 }
 
 /** The computer's own words for a recording it stopped because the device changed hands (mousse SpeechRelay). */
-const CHANGED_HANDS = 'This recording was stopped, because whose device this is has changed. Say it again.'
+export const CHANGED_HANDS = 'This recording was stopped, because whose device this is has changed. Say it again.'
+
+/**
+ * Whether a `handoverKey` moved since `began`: a part (one per computer, `|` between) known then and different now. A
+ * part not known then, or not known now, says nothing.
+ */
+export function handedOver(began: string | undefined, now: string | undefined): boolean {
+  if (began === undefined || now === undefined) return false
+  const then = began.split('|')
+  const later = now.split('|')
+  return then.some((part, index) => part !== '' && (later[index] ?? '') !== '' && later[index] !== part)
+}
+
+/** Whose a phone is on a computer and every change it saw, as one value to compare; undefined when not known. */
+export function holderKey(access: Access | undefined): string | undefined {
+  return access && `${access.generation ?? 0}:${access.isMe ? 'me' : 'other'}:${access.level}`
+}
 
 function state(value: unknown): LocalModelState {
   if (!isObject(value)) return { status: 'not-downloaded' }
@@ -413,13 +436,17 @@ export class LeafComputerSpeech implements ComputerSpeech {
     return this.access?.()
   }
 
+  handoverKey(): string | undefined {
+    return holderKey(this.access?.())
+  }
+
   startRecording(mimeType: string, onWords: (words: SentWords) => void, recording: RecordingOptions = {}): SpeechRecording {
     // Whose this phone is, and how far it may act, as the person began (the last known, when offline then).
     const began = recording.began ?? this.access?.()
     /** The phone is somebody else's by now, or may no longer act: nothing more of this recording may go. */
     const sameHands = () => {
       const now = began && this.access?.()
-      if (now && (now.isMe !== began.isMe || now.level !== 'full')) throw new SpeechError('failed', CHANGED_HANDS, true)
+      if (now && (now.isMe !== began.isMe || now.level !== 'full' || (now.generation ?? 0) !== (began.generation ?? 0))) throw new SpeechError('failed', CHANGED_HANDS, true)
     }
     return new RecordingSender({
       call: async (method, params, options) => {
