@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ComputerStore, storageListsCache, type ComputerView, type ListsCache } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
-import { routeSpeech } from '../../connection/routedSpeech'
+import { RoutedSpeech, routeSpeech } from '../../connection/routedSpeech'
 import type { ComputerSpeech } from '../../connection/speech'
 import type { Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
@@ -247,4 +247,37 @@ export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | u
     () => (computer ? routeSpeech(own, nodeId, preferred, (id) => computer(id).whenOpen().then(() => computer(id).speech()), (id) => computer(id).holder()) : own),
     [own, nodeId, preferred, computer],
   )
+}
+
+/**
+ * Speech for chats on no computer, by provider (its `computer`, new with each connection) and computer: shared by every
+ * Group chat of one sign-in, and never reused by the next, whose stores and sessions are another person's.
+ */
+const offComputerSpeech = new WeakMap<(nodeId: string) => ComputerStore, Map<string, RoutedSpeech>>()
+
+/**
+ * Speech for a chat that is on no computer (a Group channel): the computer picked in Settings › Voice, else the first of
+ * the account's computers this phone can open. Undefined outside a ConnectionProvider, or with no computer.
+ */
+export function useSpeechOffComputer(): ComputerSpeech | undefined {
+  const context = useContext(ConnectionContext)
+  const picked = useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer)
+  const list = useSyncExternalStore(context?.computers.subscribe ?? noSubscribe, () => context?.computers.get().data)
+  const nodeId = context
+    ? speechComputerIn(picked, list) ?? list?.find((device) => device.kind === 'computer' && device.enrolled)?.nodeId ?? null
+    : null
+  const computer = context?.computer
+  return useMemo(() => {
+    if (!computer || !nodeId) return undefined
+    let byNode = offComputerSpeech.get(computer)
+    if (!byNode) offComputerSpeech.set(computer, (byNode = new Map()))
+    let routed = byNode.get(nodeId)
+    // Whose the phone is there as a recording begins (the store's holder, a removal and regrant counted too): one the
+    // computer stops because the phone changed hands since is never sent again, as in a thread (useSpeech).
+    if (!routed) {
+      routed = new RoutedSpeech({ preferred: () => computer(nodeId).whenOpen().then(() => computer(nodeId).speech()), preferredHolder: () => computer(nodeId).holder() })
+      byNode.set(nodeId, routed)
+    }
+    return routed
+  }, [computer, nodeId])
 }
