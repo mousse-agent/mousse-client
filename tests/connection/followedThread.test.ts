@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { FollowedThread, REJOIN_MAX_PAGES } from '../../src/connection/followedThread'
+import { FollowedThread } from '../../src/connection/followedThread'
+import { REJOIN_MAX_PAGES } from '../../src/connection/gapReader'
 import { NetError } from '../../src/net/errors'
 
 const all = Array.from({ length: 40 }, (_, n) => ({ id: `m${n}`, threadId: 't1', role: 'assistant', content: `reply ${n}`, timestamp: 1_000 + n }))
