@@ -486,7 +486,7 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(box()).toHaveValue('')
   })
 
-  it('keeps the kept recording\'s computer when the microphone for a new one fails to open', async () => {
+  it('drops the kept recording and its Retry as soon as a fresh one is asked for, also when its microphone then fails', async () => {
     const rec = recordings(linkDown)
     renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
     await dictateHeard(rec)
@@ -496,13 +496,101 @@ describe('when the voice computer\'s phone changes hands', () => {
     const getUserMedia = navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
     getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
-    // The computer picked now changes hands: the kept recording was made on the first one, and its Retry stays.
-    await linkBack('node-laptop', true)
-    expect(retryOffered()).toBeInTheDocument()
-    await linkBack('node-studio', true)
+    const alert = await screen.findByRole('alert')
+    await waitFor(() => expect(within(alert).getByRole('button', { name: 'Retry microphone' })).toBeInTheDocument())
     expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  /** Each microphone request waits until the test answers it, in any order. */
+  function heldMicrophone() {
+    const answers: Array<() => void> = []
+    const getUserMedia = navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
+    getUserMedia.mockImplementation(() => new Promise(resolve => answers.push(() => resolve({ getTracks: () => [{ stop: () => {} }] }))))
+    return { answers, answer: (index: number) => act(async () => answers[index]!()) }
+  }
+  const see = (state: 'visible' | 'hidden') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  }
+
+  it('stops only a start still waiting for the microphone when its computer changes hands', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    const mic = heldMicrophone()
+    renderChat()
+    const button = await screen.findByRole('button', { name: 'Voice input' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(mic.answers).toHaveLength(1))
+    act(() => { handOverComposers('node-studio', []) })
+    // The box is ready again at once, for the next person, without waiting for the microphone's answer.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled())
+    await mic.answer(0)
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    expect(rec.started).not.toHaveBeenCalled()
+  })
+
+  it('stops a newer start waiting for the microphone on a handover, after an older one cut off by hiding the app was answered', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    const mic = heldMicrophone()
+    renderChat()
+    const button = await screen.findByRole('button', { name: 'Voice input' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(mic.answers).toHaveLength(1))
+    see('hidden')
+    see('visible')
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(mic.answers).toHaveLength(2))
+    await mic.answer(0)
+    act(() => { handOverComposers('node-studio', []) })
+    await mic.answer(1)
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    expect(rec.started).not.toHaveBeenCalled()
+  })
+
+  /** Groups' send answers as sent. */
+  function sendsGo() {
+    const answer = request as unknown as ReturnType<typeof vi.fn>
+    answer.mockImplementation(async (method: string, input: { channelId: string; clientMessageId?: string }) => (method === 'groups.send'
+      ? { clientMessageId: input.clientMessageId, groupId: 'atlas', channelId: input.channelId, messageId: 'sent-1', sequence: '1' }
+      : page(input.channelId)))
+    return () => answer.mockImplementation(async (_method: string, input: { channelId: string }) => page(input.channelId))
+  }
+
+  it('keeps the same words written again after a dictated message was sent: the sent one took its mark', async () => {
+    const restore = sendsGo()
+    try {
+      const rec = recordings(async () => FAKE_TRANSCRIPT)
+      renderChat()
+      await dictateHeard(rec)
+      await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(box()).toHaveValue(''))
+      fireEvent.change(box(), { target: { value: FAKE_TRANSCRIPT } })
+      await linkBack('node-studio', true)
+      expect(box()).toHaveValue(FAKE_TRANSCRIPT)
+    } finally {
+      restore()
+    }
+  })
+
+  it('keeps a recording on the computer picked now going when the one a sent message was dictated on changes hands', async () => {
+    const restore = sendsGo()
+    try {
+      const rec = recordings(async () => FAKE_TRANSCRIPT)
+      renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+      await dictateHeard(rec)
+      await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(box()).toHaveValue(''))
+      await pickVoice('node-laptop')
+      await startDictation()
+      await waitFor(() => expect(rec.started).toHaveBeenCalledTimes(2))
+      await linkBack('node-studio', true)
+      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    } finally {
+      restore()
+    }
   })
 
   it('takes the last person\'s dictated words off the channel screen shown while the channel is refused', async () => {
