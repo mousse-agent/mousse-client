@@ -247,7 +247,7 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(retryOffered()).not.toBeInTheDocument()
   })
 
-  it('empties a draft with dictated words in it, the words typed around them too, as a thread\'s box empties', async () => {
+  it('empties a mixed draft, typed and dictated, entirely on the speech computer\'s handover', async () => {
     const rec = recordings(linkDown)
     renderChat()
     // The microphone shows on an empty box only: Retry microphone, after one refusal, records into the words.
@@ -273,7 +273,9 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(retryOffered()).not.toBeInTheDocument()
   })
 
-  it('empties a draft dictated into and then typed over, as it held dictated words', async () => {
+  // A stated limit: whether every dictated word is gone cannot be told (the same words could be typed again), so a draft
+  // dictated into keeps its mark until the box is empty.
+  it('empties a fully replaced draft, every dictated word typed over in one edit, on the speech computer\'s handover', async () => {
     const rec = recordings(linkDown)
     renderChat()
     await dictateHeard(rec)
@@ -283,7 +285,7 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(box()).toHaveValue('')
   })
 
-  it('keeps a draft that was only typed: it is the Groups account\'s', async () => {
+  it('keeps a typed-only draft on the speech computer\'s handover: it is the Groups account\'s', async () => {
     renderChat()
     await screen.findByRole('button', { name: 'Voice input' })
     fireEvent.change(box(), { target: { value: 'Typed only' } })
@@ -658,5 +660,65 @@ describe('when the voice computer\'s phone changes hands', () => {
     await act(() => new Promise(resolve => setTimeout(resolve, 50)))
     expect(box()).toHaveValue('')
     expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('empties a dictated draft with some words edited on the speech computer\'s handover', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+    fireEvent.change(box(), { target: { value: FAKE_TRANSCRIPT.replace('phone', 'tablet') } })
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+  })
+
+  it('keeps a draft typed after the box was emptied of dictated words: an empty box holds no dictation', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+    fireEvent.change(box(), { target: { value: '' } })
+    fireEvent.change(box(), { target: { value: 'Typed anew' } })
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('Typed anew')
+  })
+
+  it('keeps a typed-only draft on a speech computer switch', async () => {
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await screen.findByRole('button', { name: 'Voice input' })
+    fireEvent.change(box(), { target: { value: 'Typed only' } })
+    await pickVoice('node-laptop')
+    expect(box()).toHaveValue('Typed only')
+  })
+
+  it('keeps a mixed draft\'s text on a speech computer switch, discarding its dictation in flight, and empties it on the old computer\'s handover', async () => {
+    const rec = recordings(linkDown)
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    fireEvent.change(box(), { target: { value: 'the logging, and typed words' } })
+    await pickVoice('node-laptop')
+    expect(box()).toHaveValue('the logging, and typed words')
+    expect(retryOffered()).not.toBeInTheDocument()
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+  })
+
+  it.each([
+    ['a typed-only draft', false],
+    ['a mixed draft', true],
+  ])('keeps %s on another computer\'s handover', async (_name, mixed) => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    if (mixed) {
+      await dictateHeard(rec)
+      await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+    } else {
+      await screen.findByRole('button', { name: 'Voice input' })
+    }
+    const draft = mixed ? `${FAKE_TRANSCRIPT}, and typed words` : 'Typed only'
+    fireEvent.change(box(), { target: { value: draft } })
+    await linkBack('node-laptop', true)
+    expect(box()).toHaveValue(draft)
   })
 })
