@@ -35,8 +35,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A pre-release made by hand from a "Run workflow" test build pushes its tag, which starts this workflow again.
+  # That release already has its files, so the tag's run stops here instead of failing the package.json check.
+  # Only a release GitHub confirms is there stops the run; any other answer builds and checks as before.
+  published:
+    name: Look for this tag's release
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.look.outputs.exists }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exists=false
+          if [ "$GITHUB_REF_TYPE" = tag ] && gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
+            exists=true
+            echo "::notice::$GITHUB_REF_NAME is already released; nothing to build."
+          fi
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+
   check:
     name: Typecheck and test
+    needs: published
+    if: needs.published.outputs.exists != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
