@@ -20,6 +20,11 @@ export interface PendingShare {
   items: SharedItem[]
   /** The direct-share shortcut it came through: an opaque id, looked up in the phone's own list (shareShortcuts.ts). */
   shortcutId?: string
+  /**
+   * The handovers Android had been told of (`shareHandedOver`) as it took this share, before reading it: told of one
+   * more since, the share was the last person's.
+   */
+  generation?: number
 }
 
 /** A direct-share shortcut as the native side publishes it: an opaque id, a name and a PNG icon (base64). */
@@ -32,6 +37,7 @@ export interface NativeShortcut {
 interface SharePlugin {
   pending(): Promise<unknown>
   clear(options: { id: string }): Promise<void>
+  handedOver(): Promise<{ generation?: unknown }>
   setShortcuts(options: { shortcuts: NativeShortcut[] }): Promise<void>
   addListener(event: 'shareReceived', listener: (share: unknown) => void): Promise<PluginListenerHandle>
 }
@@ -46,7 +52,7 @@ function sharePlugin(): SharePlugin | undefined {
 /** The plugin's answer as a share, or undefined when nothing (usable) was shared. */
 export function parseShare(raw: unknown): PendingShare | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { id, items, shortcutId } = raw as { id?: unknown; items?: unknown; shortcutId?: unknown }
+  const { id, items, shortcutId, generation } = raw as { id?: unknown; items?: unknown; shortcutId?: unknown; generation?: unknown }
   if (typeof id !== 'string' || !id || !Array.isArray(items)) return undefined
   const kept = items.flatMap((item): SharedItem[] => {
     if (!item || typeof item !== 'object') return []
@@ -66,7 +72,12 @@ export function parseShare(raw: unknown): PendingShare | undefined {
     return []
   })
   if (!kept.length) return undefined
-  return typeof shortcutId === 'string' && /^s[0-9a-f]{16}$/.test(shortcutId) ? { id, items: kept, shortcutId } : { id, items: kept }
+  return {
+    id,
+    items: kept,
+    ...(typeof shortcutId === 'string' && /^s[0-9a-f]{16}$/.test(shortcutId) ? { shortcutId } : {}),
+    ...(typeof generation === 'number' && Number.isInteger(generation) && generation >= 0 ? { generation } : {})
+  }
 }
 
 /**
@@ -112,6 +123,22 @@ export async function clearShare(id: string): Promise<void> {
     await sharePlugin()?.clear({ id })
   } catch {
     // Nothing kept natively to forget.
+  }
+}
+
+/**
+ * Tells Android a computer's phone changed hands: it lets go of every share it took before, read or still being read,
+ * and stamps later ones anew. Its count of handovers now; `unsupported` off Android (nothing is shared there) or from
+ * an Android side without it; undefined when the call failed, so nothing is known.
+ */
+export async function shareHandedOver(): Promise<number | 'unsupported' | undefined> {
+  const native = sharePlugin()
+  if (!native) return 'unsupported'
+  try {
+    const { generation } = await native.handedOver()
+    return typeof generation === 'number' && Number.isInteger(generation) && generation >= 0 ? generation : undefined
+  } catch (error) {
+    return (error as { code?: unknown } | undefined)?.code === 'UNIMPLEMENTED' ? 'unsupported' : undefined
   }
 }
 
