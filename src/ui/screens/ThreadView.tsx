@@ -197,6 +197,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const linkWaits = useHeldFor(!connected, RECONNECTING_HINT_MS)
   const outgoing = useOutgoingRows(sendScope, thread.items, linkWaits)
   const { steerWait, steersTaken } = thread.display
+  // Out of reach, a message that waits on this phone started no reply there.
+  const working = connected ? thread.active : thread.replying
   const waitingKeys = useMemo(() => new Set(linkWaits ? textSends.filter((item) => item.state === 'waiting').map((item) => item.key) : []), [textSends, linkWaits])
   const sendsGoing = useMemo(() => thread.sendsOnTheWay.filter((send) => !waitingKeys.has(send.key)), [thread.sendsOnTheWay, waitingKeys])
   const queueGoing = useMemo(() => (waitingKeys.size ? { ...queue, items: queue.items.filter((item) => !item.clientRequestId || !waitingKeys.has(item.clientRequestId)) } : queue), [queue, waitingKeys])
@@ -527,7 +529,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             <Timeline
               items={shownItems}
               display={thread.display}
-              active={thread.active || startingFirst}
+              active={working || startingFirst}
               starting={startingFirst}
               {...(writes ? { onApprovePlan: approvePlan, onAddToDraft: addToDraft } : {})}
               onSendSteersNow={queue.sendSteersNow}
@@ -549,7 +551,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
           )}
-          {!accessLost && (thread.active || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {!accessLost && (working || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}

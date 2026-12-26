@@ -97,6 +97,8 @@ describe('a thread that works when its computer goes offline', () => {
     await wait(3 * 60_000)
     expect(screen.getAllByText('Waiting to send')).toHaveLength(3)
     expect(screen.queryByText(/Not sent/)).toBeNull()
+    // The thread was idle: what waits here started no reply there.
+    expect(screen.queryByText(/^Was working/)).toBeNull()
     fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
     await wait(0)
     // Gone for good: not back in the message box either.

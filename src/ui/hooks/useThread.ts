@@ -24,6 +24,8 @@ export interface ThreadState {
   clearError(): void
   /** True while the computer is working on a turn in this thread. */
   active: boolean
+  /** The computer itself says a reply runs: `active` also counts a message just sent, which may still wait on this phone. */
+  replying: boolean
   sending: boolean
   /**
    * Messages sent from here that the thread does not show yet (`sendsOnTheWay.ts`): drawn as the person's at once, so
@@ -216,7 +218,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   }, [items, onTheWay, sendsOnTheWay, threadId])
   const streaming = items.some((item) => item.status === 'streaming')
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
-  const active = pending || streaming || remoteActive || working
+  const replying = streaming || remoteActive || working
+  const active = pending || replying
 
   const send = useCallback(async (text: string, options?: SendOptions, handled?: (cause: unknown) => boolean) => {
     const trimmed = text.trim()
@@ -362,6 +365,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     errorNeedsAction: !!error && error === actionError,
     clearError,
     active,
+    replying,
     sending,
     sendsOnTheWay,
     display,
