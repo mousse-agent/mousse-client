@@ -57,6 +57,15 @@
   color: var(--text-primary);
 }
 .m-selection-bar__title { flex: 1; min-width: 0; padding: 0 6px; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* At phone width six touch targets leave too little room for "1 selected": the count alone shows, never cut, and
+   screen readers still hear the words. */
+.m-selection-bar { container-type: inline-size; }
+.m-selection-bar__count { display: none; }
+@container (max-width: 420px) {
+  .m-selection-bar__words { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .m-selection-bar__count { display: inline; }
+  .m-selection-bar__title { padding: 0 2px; }
+}
 .m-selection-bar__hint { flex: 2; min-width: 0; color: var(--text-secondary); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-selection-bar__button,
 .m-selection-bar__done {
