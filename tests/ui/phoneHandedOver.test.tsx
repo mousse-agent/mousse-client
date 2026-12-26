@@ -7,7 +7,7 @@ import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { handOverComposers, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
+import { ensureDraftOrigin, handOverComposers, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { fakeIndexedDb } from './fakeIndexedDb'
@@ -107,6 +107,42 @@ it('keeps them all for a change of level of the same person', async () => {
   await sameHolder()
   expect(kept()).toEqual(before)
   expect(loadDraft('node-studio.t-voices')).toBe('words in node-studio.t-voices')
+})
+
+/** Drafts of bots Studio's lists don't name (deleted there): Studio's, Laptop's, one both wrote in, and one from before. */
+function leaveUnlistedBotDrafts() {
+  for (const [key, nodes] of [['bot:bot-deleted', ['node-studio']], ['bot:bot-laptop', ['node-laptop']], ['bot:bot-shared', ['node-laptop', 'node-studio']], ['bot:bot-legacy', []]] as const) {
+    saveDraft(key, `words in ${key}`)
+    localStorage.setItem(`mousse.composer.skill.${key}`, JSON.stringify({ id: 's', name: 'skill' }))
+    for (const node of nodes) ensureDraftOrigin(key, node)
+  }
+}
+const unlisted = () => ['bot:bot-deleted', 'bot:bot-laptop', 'bot:bot-shared', 'bot:bot-legacy'].map(loadDraft)
+
+it('drops the draft of a bot its computer no longer lists, by the computer saved with it, with its flags and attachments', async () => {
+  const { handOver } = open([{ name: 'home' }])
+  await screen.findAllByText('Studio Mac')
+  leaveUnlistedBotDrafts()
+  const picture = { id: 'img-1', name: 'photo.jpg', mimeType: 'image/jpeg', data: 'AAAA', preview: '' }
+  for (const key of ['bot:bot-deleted', 'bot:bot-laptop']) await saveDraftAttachments(key, { images: [picture], files: [] })
+  await handOver()
+  await waitFor(() => expect([...files.rows.keys()]).toEqual(['bot:bot-laptop']))
+  // A draft both computers' bots with one id wrote in goes with either's handover; one from before names none, and stays.
+  expect(unlisted()).toEqual(['', 'words in bot:bot-laptop', '', 'words in bot:bot-legacy'])
+  expect(kept().filter((key) => /bot-(deleted|laptop|shared|legacy)$/.test(key))).toEqual([
+    'mousse.composer.draft.bot:bot-laptop', 'mousse.composer.draft.bot:bot-legacy', 'mousse.composer.origin.bot:bot-laptop',
+    'mousse.composer.skill.bot:bot-laptop', 'mousse.composer.skill.bot:bot-legacy',
+  ])
+})
+
+it('keeps them and the computers saved with them for a change of level of the same person', async () => {
+  const { sameHolder } = open([{ name: 'home' }])
+  await screen.findAllByText('Studio Mac')
+  leaveUnlistedBotDrafts()
+  const before = kept()
+  await sameHolder()
+  expect(kept()).toEqual(before)
+  expect(unlisted()).toEqual(['words in bot:bot-deleted', 'words in bot:bot-laptop', 'words in bot:bot-shared', 'words in bot:bot-legacy'])
 })
 
 it('empties the message box on screen', async () => {
@@ -581,10 +617,10 @@ it('drops the draft of a bot chat opened here once its computer’s lists are go
   expect(loadDraft('bot:elsewhere')).toBe('Another computer’s bot')
 })
 
-it('keeps the draft of a bot whose computer this app never saw it on, since it can’t tell whose it is', async () => {
-  // A limit: a bot draft key names no computer (`bot:<botId>`). A draft saved before the app started, for a bot whose
-  // computer's lists are gone since and whose chat has not opened again, stays: dropping it could drop another
-  // computer's draft, or the same person's.
+it('keeps a legacy bot draft, saved without its computer, whose computer this app never saw it on', async () => {
+  // A limit: a bot draft key names no computer (`bot:<botId>`), and one saved before drafts kept their computer beside
+  // them (`ensureDraftOrigin`) says nothing of whose it is. Without lists naming the bot, nor a chat of it opened since,
+  // it stays: dropping it could drop another computer's draft, or the same person's.
   const { tell } = open([{ name: 'home' }])
   await screen.findAllByText('Studio Mac')
   await act(async () => tell('node-studio', 'ended'))

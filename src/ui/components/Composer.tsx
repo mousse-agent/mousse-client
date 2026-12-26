@@ -9,7 +9,7 @@ import { DictationError, DictationRecorder, DictationText } from '../speech/Dict
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
-import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
+import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
@@ -175,6 +175,8 @@ export interface ComposerProps {
   placeholder?: string
   /** Keeps the unsent text across visits (per thread). */
   draftKey?: string
+  /** The computer a bot's draft is written for, saved beside it with what it keeps (`ensureDraftOrigin`): its key names none. */
+  draftOrigin?: string
   /**
    * Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text
    * instead. `asWords`: the text goes in as it is, its leading `> ` lines staying words rather than becoming quotes.
@@ -289,7 +291,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -384,7 +386,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // The skill, images and files wait with the draft, so they are still here when the app comes back or the page
   // reloads (the text and quotes are kept the same way). Nothing is saved until the kept ones are read back.
   const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey && !startEmpty ? loadDraftSkill(draftKey) : undefined))
-  useEffect(() => { if (draftKey && !keepSaved) saveDraftSkill(draftKey, skill) }, [draftKey, skill, keepSaved])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraftSkill(draftKey, skill, draftOrigin) }, [draftKey, skill, keepSaved, draftOrigin])
   const [attachmentsRead, setAttachmentsRead] = useState(!draftKey || startEmpty)
   useEffect(() => {
     if (!draftKey || startEmpty) return undefined
@@ -401,9 +403,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     })
     return () => { live = false }
   }, [draftKey])
+  // The attachments' last save, still on its way or not: what reads them back for the draft's computer waits for it.
+  const attachmentsSaved = useRef<Promise<unknown>>(Promise.resolve())
   useEffect(() => {
-    if (draftKey && attachmentsRead && !keepSaved) void saveDraftAttachments(draftKey, { images, files })
-  }, [draftKey, attachmentsRead, images, files, keepSaved])
+    if (draftKey && attachmentsRead && !keepSaved) attachmentsSaved.current = saveDraftAttachments(draftKey, { images, files }, draftOrigin).catch(() => undefined)
+  }, [draftKey, attachmentsRead, images, files, keepSaved, draftOrigin])
   // A note inside the field (a limit, a file not added or not sent); a plain error is one too. A draft still marked as
   // sent when the composer opens (the app restarted before the computer answered) may have been sent.
   const [note, setNote] = useState<ComposerNote | undefined>(() => (draftKey && !startEmpty && loadDraftSending(draftKey) ? UNCERTAIN_NOTE : undefined))
@@ -439,9 +443,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const maxFileBytes = filesSupport?.maxBytes ?? THREAD_FILES_MAX_BYTES
   const finePointer = useFinePointer()
   // Reply quotes from text selected in the conversation (ComposerQuotes.tsx); they go out before the typed words.
-  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves)
+  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves, draftOrigin)
   // The quotes are saved as they change, unless saves wait; once they no longer do, the box's are saved.
-  useEffect(() => { if (draftKey && !keepSaved) saveDraftQuotes(draftKey, quotes) }, [keepSaved])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraftQuotes(draftKey, quotes, draftOrigin) }, [keepSaved])
   // What the box holds, for a message offered back between renders.
   const latest = useRef({ text, images, files, quotes, skill })
   latest.current = { text, images, files, quotes, skill }
@@ -551,7 +555,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => { live = false; observer?.disconnect() }
   }, [])
 
-  useEffect(() => { if (draftKey && !keepSaved) saveDraft(draftKey, text) }, [draftKey, text, keepSaved])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraft(draftKey, text, draftOrigin) }, [draftKey, text, keepSaved, draftOrigin])
+  // An empty box: the draft's computer goes once nothing is kept for it, after the attachments' last save.
+  useEffect(() => {
+    if (!draftKey || !draftOrigin || keepSaved || text || quotes.length || images.length || files.some(keptWithDraft) || skill) return
+    void attachmentsSaved.current.then(() => forgetDraftOrigin(draftKey))
+  }, [draftKey, draftOrigin, keepSaved, text, quotes.length, images.length, files, skill])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
   useEffect(() => { onTextChange?.(text) }, [text])
   // Every edit moves the picked bots with their words, and drops one whose word was changed.
@@ -587,7 +596,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       setText((current) => appendSharedText(current, words))
       // Saved now too: words come back as access ends, which takes the box off the screen before it saves them itself.
       if (pausedSaves.current) returned.current.push(words)
-      else saveDraft(key, appendSharedText(loadDraft(key), words))
+      else saveDraft(key, appendSharedText(loadDraft(key), words), draftOrigin)
     }
     window.addEventListener(COMPOSER_RETURN_EVENT, take)
     return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
@@ -747,7 +756,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       if (await onSteer(draft.trim())) return
       // The phone changed hands since the send began: the words were the last person's.
       if (handoverNow() !== since) return
-      if (!here.current && draftKey) returnToComposer(draftKey, typed)
+      if (!here.current && draftKey) returnToComposer(draftKey, typed, false, draftOrigin)
       setText((current) => current || typed)
       restoreQuotes()
       return
@@ -771,7 +780,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
     // Held on the phone until the send settles: words cut off by a force-kill come back to the draft, never sent alone.
     const held = draftKey ? `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined
-    if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
+    if (draftKey && held) holdUnsent(draftKey, held, typed.trim(), draftOrigin)
     const handover = draftKey ? handoverOf(draftKey) : 0
     let sent: SendResult
     try {
@@ -790,15 +799,15 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     }
     if (sent !== true && !here.current && draftKey) {
       // The box went meanwhile, as it does when this phone may only read now: the message is its draft.
-      returnToComposer(draftKey, typed)
-      if (sentImages.length || sentFiles.length) void saveDraftAttachments(draftKey, { images: sentImages, files: sentFiles })
+      returnToComposer(draftKey, typed, false, draftOrigin)
+      if (sentImages.length || sentFiles.length) void saveDraftAttachments(draftKey, { images: sentImages, files: sentFiles }, draftOrigin)
     } else if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {
         setText(typed)
         setBotTokens({ text: typed, tokens: sentTokens })
         // Now too: the box may be about to go.
-        if (draftKey) saveDraft(draftKey, typed)
+        if (draftKey) saveDraft(draftKey, typed, draftOrigin)
       }
       restoreQuotes()
       setImages((current) => current.length ? current : sentImages)
@@ -810,6 +819,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       // A bot's own command typed out counts as run, as one picked from the list does.
       const typedCommand = slashCommands ? parseCommand(draft, commands) : undefined
       if (typedCommand) rememberCommand(typedCommand.name)
+    }
+    // Its words are held no more: the draft's computer goes unless something is kept, also when this box went meanwhile.
+    if (draftKey && draftOrigin) {
+      const key = draftKey
+      void attachmentsSaved.current.then(() => forgetDraftOrigin(key))
     }
   }
 

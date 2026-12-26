@@ -23,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When an owner gives your phone to someone else, or takes it back, nothing left unsent goes out as theirs.
 - Then the words left in that computer's message boxes go too, so the next person never sees them.
 - This also works when you forgot that computer and the app restarted before it was paired again.
+- Words left for that computer's bots go too, also after the app restarted or the bot was deleted.
 - New bots no longer ask which devices may use them.
 - Voice chat now reads the last sentence of a finished message at once, instead of waiting up to a second.
 - Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and it fades out as soon as the answer is ready.

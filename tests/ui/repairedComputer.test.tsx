@@ -10,7 +10,7 @@ import { ConnectionProvider, useComputer, useConnectionContext } from '../../src
 import { THREAD_SEND, type ComputerStore } from '../../src/connection/computerStore'
 import type { Access } from '../../src/net/accessByPerson'
 import type { ComputerLists } from '../../src/connection/types'
-import { holdUnsent, loadDraft, resetHandovers, saveDraft } from '../../src/ui/lib/composerPrefs'
+import { ensureDraftOrigin, holdUnsent, loadDraft, resetHandovers, saveDraft } from '../../src/ui/lib/composerPrefs'
 import { fakeEngine, peer } from '../connection/fakeEngine'
 import * as draftAttachments from '../../src/ui/lib/draftAttachments'
 
@@ -242,6 +242,54 @@ describe('a computer paired again by somebody else', () => {
     expect(left()).toEqual(['Draft of the last person', 'New thread of the last person', 'Failed words of the last person', 'Attic stays'])
     expect(held()).not.toBeNull()
     expect(bots()).toEqual(['Bot draft of the last person', 'Attic’s bot stays'])
+  })
+
+  /**
+   * After a restart, drafts of bots the saved lists no longer name (deleted on Studio, or the lists cleared or capped):
+   * only the computer saved with each says whose it is. One was saved before origins were, and names none.
+   */
+  function leaveUnlistedBotDrafts() {
+    saveDraft('bot:bot-gone', 'Deleted bot’s draft of the last person')
+    ensureDraftOrigin('bot:bot-gone', 'id-studio')
+    saveDraft('bot:bot-attic-gone', 'Attic’s deleted bot stays')
+    ensureDraftOrigin('bot:bot-attic-gone', 'id-attic')
+    saveDraft('bot:bot-legacy', 'A draft from before stays')
+  }
+  const unlisted = () => ['bot:bot-gone', 'bot:bot-attic-gone', 'bot:bot-legacy'].map(loadDraft)
+  const origins = () => ['bot:bot-gone', 'bot:bot-attic-gone', 'bot:bot-legacy'].map((key) => localStorage.getItem(`mousse.composer.origin.${key}`))
+
+  it('drops the draft of a bot no list names by the computer saved with it, after a removal and a pairing by somebody else', async () => {
+    let access = OWNER
+    const { links, paired } = await setup(() => access)
+    leaveUnlistedBotDrafts()
+    await removed(links)
+    access = GUEST
+    await act(async () => paired('id-studio'))
+    await act(async () => undefined)
+    expect(screen.getByLabelText('link').textContent).toBe('open')
+    expect(unlisted()).toEqual(['', 'Attic’s deleted bot stays', 'A draft from before stays'])
+    expect(origins()).toEqual([null, '["id-attic"]', null])
+  })
+
+  it('drops it too after this phone forgot the computer and somebody else paired it', async () => {
+    let access = GUEST
+    const { paired, listed } = await setup(() => access)
+    leaveUnlistedBotDrafts()
+    await act(async () => connection.forgetComputer('id-studio'))
+    access = OWNER
+    await act(async () => { paired('id-studio'); listed() })
+    await act(async () => undefined)
+    expect(unlisted()).toEqual(['', 'Attic’s deleted bot stays', 'A draft from before stays'])
+  })
+
+  it('keeps it, and the computer saved with it, for the same person paired again', async () => {
+    const { links, paired } = await setup(() => OWNER)
+    leaveUnlistedBotDrafts()
+    await removed(links)
+    await act(async () => paired('id-studio'))
+    await act(async () => undefined)
+    expect(unlisted()).toEqual(['Deleted bot’s draft of the last person', 'Attic’s deleted bot stays', 'A draft from before stays'])
+    expect(origins()).toEqual(['["id-studio"]', '["id-attic"]', null])
   })
 })
 
@@ -556,5 +604,53 @@ describe('a computer forgotten here, paired again after a restart', () => {
     expect(screen.getByLabelText('link').textContent).toBe('open')
     await act(async () => { found(true); await forgetting })
     expect(storage.getItem(KEPT)).toBeNull()
+  })
+
+  /**
+   * The only work kept for Studio is the draft of a bot no list names (deleted there, or its lists gone with the forget),
+   * found by the computer saved beside it (`ensureDraftOrigin`): words, or attachments alone. Beside it, Attic's draft
+   * and a legacy bot draft that names no computer. Studio is then forgotten in a run whose first hello said `hello`.
+   */
+  async function forgottenWithUnlistedBot(storage: BootStorage, hello: Access, { attachmentsOnly = false } = {}) {
+    localStorage.clear()
+    saveDraft('id-attic.t1', 'Attic stays')
+    saveDraft('bot:bot-legacy', 'A legacy bot draft stays')
+    vi.spyOn(draftAttachments, 'keepsDraftAttachments').mockImplementation(async (matches) => attachmentsOnly && matches('bot:bot-gone'))
+    const dropped = vi.spyOn(draftAttachments, 'dropDraftAttachments').mockResolvedValue(undefined)
+    await run(storage, () => hello)
+    if (attachmentsOnly) ensureDraftOrigin('bot:bot-gone', 'id-studio')
+    else saveDraft('bot:bot-gone', 'Unlisted bot draft of the last person', 'id-studio')
+    await act(async () => connection.forgetComputer('id-studio'))
+    expect(JSON.parse(storage.getItem(KEPT)!)).toEqual([['id-studio', hello.isMe]])
+    return { droppedBot: () => dropped.mock.calls.some(([matches]) => matches('bot:bot-gone') && !matches('bot:bot-legacy')) }
+  }
+  const others = () => ['id-attic.t1', 'bot:bot-legacy'].map(loadDraft)
+  const botOrigin = () => localStorage.getItem('mousse.composer.origin.bot:bot-gone')
+
+  it.each([['the owner', OWNER, GUEST], ['a guest', GUEST, OWNER]])('drops an unlisted bot’s draft, the only work kept, that %s left, when another person pairs it after a restart', async (_, before, after) => {
+    const storage = memoryStorage()
+    await forgottenWithUnlistedBot(storage, before)
+    await restartedAndPaired(storage, after)
+    expect(loadDraft('bot:bot-gone')).toBe('')
+    expect(botOrigin()).toBeNull()
+    expect(others()).toEqual(['Attic stays', 'A legacy bot draft stays'])
+  })
+
+  it('keeps an unlisted bot’s draft, the only work kept, when the same person pairs it after a restart', async () => {
+    const storage = memoryStorage()
+    await forgottenWithUnlistedBot(storage, OWNER)
+    await restartedAndPaired(storage, OWNER)
+    expect(loadDraft('bot:bot-gone')).toBe('Unlisted bot draft of the last person')
+    expect(botOrigin()).toBe('["id-studio"]')
+    expect(others()).toEqual(['Attic stays', 'A legacy bot draft stays'])
+  })
+
+  it('drops the attachments of an unlisted bot’s draft, the only work kept, when another person pairs it after a restart', async () => {
+    const storage = memoryStorage()
+    const { droppedBot } = await forgottenWithUnlistedBot(storage, OWNER, { attachmentsOnly: true })
+    await restartedAndPaired(storage, GUEST)
+    expect(droppedBot()).toBe(true)
+    expect(botOrigin()).toBeNull()
+    expect(others()).toEqual(['Attic stays', 'A legacy bot draft stays'])
   })
 })

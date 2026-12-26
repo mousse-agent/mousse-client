@@ -2176,6 +2176,7 @@ export function BotChat({
               active={working}
               placeholder={`Message ${bot.name}`}
               draftKey={`bot:${bot.id}`}
+              draftOrigin={nodeId}
               prefill={composerPrefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}
