@@ -267,6 +267,8 @@ export class FakeBots implements ComputerBots {
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[]; spoken?: true }> = []
   /** What voice chat told was not heard of a bot's replies, for tests. */
   readonly heardNotes: Array<{ botId: string; parts: readonly HeardPart[] }> = []
+  /** Bots voice chat asked to get ready, in order. */
+  readonly prepared: string[] = []
 
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
@@ -378,6 +380,11 @@ export class FakeBots implements ComputerBots {
 
   async noteHeard(botId: string, parts: readonly HeardPart[]): Promise<void> {
     this.heardNotes.push({ botId, parts })
+  }
+
+  async prepare(botId: string, current?: () => boolean): Promise<void> {
+    if (current && !current()) return
+    this.prepared.push(botId)
   }
 
   async stop(botId: string): Promise<void> {
