@@ -3,6 +3,15 @@ import { useLayoutEffect, useRef, type MutableRefObject, type RefObject } from '
 import { atEnd } from '../hooks/useFollowEnd'
 import { markScroll, type ScrollMark } from './keepInPlace'
 
+/** The first of `rows` that reaches below `top` (the top of the view), where it is on screen, and the view's position then. */
+export function firstRow(scroller: HTMLElement, rows: Iterable<Element>, top = scroller.getBoundingClientRect().top): { row: Element; at: number; from: ScrollMark } | undefined {
+  for (const row of rows) {
+    const box = row.getBoundingClientRect()
+    if (box.bottom > top) return { row, at: box.top, from: markScroll(scroller) }
+  }
+  return undefined
+}
+
 /**
  * The first message the reader sees, and where its row is on screen. Its turn is found by the turns' own boxes: a turn
  * not drawn yet (content-visibility) would be laid out to answer for its rows, and they hang out of its guessed height.
@@ -11,10 +20,8 @@ export function topRow(scroller: HTMLElement): { id: string; at: number; from: S
   const top = scroller.getBoundingClientRect().top
   for (const turn of Array.from(scroller.querySelectorAll('.m-tl-turn'))) {
     if (turn.getBoundingClientRect().bottom <= top) continue
-    for (const row of Array.from(turn.querySelectorAll('[data-item-id]'))) {
-      const box = row.getBoundingClientRect()
-      if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top, from: markScroll(scroller) }
-    }
+    const first = firstRow(scroller, Array.from(turn.querySelectorAll('[data-item-id]')), top)
+    if (first) return { id: first.row.getAttribute('data-item-id')!, at: first.at, from: first.from }
   }
   return undefined
 }
