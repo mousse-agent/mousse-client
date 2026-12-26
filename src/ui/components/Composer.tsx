@@ -469,15 +469,19 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
   // with the text it was taken from. The text shows the words there while dictating (DictationText).
   const [dictationRange, setDictationRange] = useState<DictationRange | null>(null)
-  // The caret after the words that just landed, for the box's focus when dictation ends.
-  const landedCaret = useRef<number | null>(null)
+  // The caret after the words that just landed (or the selection kept beside them), for the box's focus when
+  // dictation ends.
+  const landedCaret = useRef<{ start: number; end: number } | null>(null)
+  // The box's selection as the focus went from it straight to the microphone (Tab): the words go there.
+  const selectionAtBlur = useRef<DictationRange | null>(null)
   // The soft keyboard was up when dictation started: it comes back with the focus. Otherwise the focus comes back
   // without raising it, which would cover the conversation unasked.
   const keyboardAtStart = useRef(false)
   // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile (before the
   // microphone opened) it goes at the end, where the text showed it.
-  // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
-  // is as they left it.
+  // `unfinished`: the words heard of a recording that failed. They never take a selection's place: they go after it,
+  // and it stays selected, so only a finished text replaces what was typed. Retry puts the whole text in place of the
+  // selection and those words while the text is as they left it.
   const unfinishedWords = useRef<DictationRange | null>(null)
   // The speech computer as the recording in hand began (`dictationComputer`): waiting for the microphone, running,
   // turning into text, or kept for Retry.
@@ -491,8 +495,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setDictationRange(null)
     setText((current) => {
       const spot = dictationSpot(range, current)
-      const next = insertTranscript(current, spot.start, spot.end, transcript)
-      landedCaret.current = next.caret
+      const kept = unfinished && spot.end > spot.start
+      const next = insertTranscript(current, kept ? spot.end : spot.start, spot.end, transcript)
+      landedCaret.current = kept ? { start: spot.start, end: spot.end } : { start: next.caret, end: next.caret }
       unfinishedWords.current = unfinished ? { start: spot.start, end: next.caret, value: next.value } : null
       return next.value
     })
@@ -507,7 +512,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const markDictationSpot = () => {
     const element = field.current
     const value = element?.value ?? text
-    setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value } : { start: value.length, end: value.length, value })
+    const tabbed = selectionAtBlur.current
+    setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value }
+      : tabbed && tabbed.value === value && document.activeElement?.classList.contains('m-composer__dictate') ? tabbed
+      : { start: value.length, end: value.length, value })
     landedCaret.current = null
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
   }
@@ -544,7 +552,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
     // A sheet on its way out is inert and no longer holds the focus.
     if (elsewhere || [...dialogs].some((dialog) => !dialog.closest('[inert]'))) return
-    const spot = landed !== null ? { start: landed, end: landed } : dictationSpot(dictationRange, element.value)
+    const spot = landed ?? dictationSpot(dictationRange, element.value)
     if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
     element.focus({ preventScroll: true })
     element.setSelectionRange(spot.start, spot.end)
@@ -1615,7 +1623,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
         // Focus given back after dictation keeps the keyboard down (inputmode none) until the box is tapped.
         onPointerDown={(event) => allowKeyboard(event.currentTarget)}
-        onBlur={(event) => allowKeyboard(event.currentTarget)}
+        onBlur={(event) => {
+          allowKeyboard(event.currentTarget)
+          const { selectionStart: start, selectionEnd: end, value } = event.currentTarget
+          selectionAtBlur.current = event.relatedTarget instanceof Element && event.relatedTarget.classList.contains('m-composer__dictate') ? { start, end, value } : null
+        }}
       />
       {dictating && <DictationText text={text} start={spot.start} end={spot.end} words={dictation.words} pending={dictation.transcribing} />}
     </div>

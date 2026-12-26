@@ -1132,6 +1132,74 @@ describe('dictation only ever uses a computer', () => {
       expect(box()).toHaveValue('The guest’s own words')
     })
   })
+
+  /** A failure after words were heard, dictating over `login` in "Fix the login bug". */
+  async function failOverSelection() {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    let tries = 0
+    let hear!: () => void
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      hear = () => onWords({ settled: 'the', open: ' logging' })
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await dictateInto(box, 'Fix the login bug', [8, 13])
+    const done = await screen.findByRole('button', { name: 'Done, insert the text' })
+    act(() => hear())
+    fireEvent.click(done)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    return { box, alert }
+  }
+
+  it('never puts the words heard of a failed recording over the selection: they go after it, and it stays selected', async () => {
+    const { box, alert } = await failOverSelection()
+    expect(box).toHaveValue('Fix the login the logging bug')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([8, 13])
+    // Dismissed, the words typed are all still there.
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(box).toHaveValue('Fix the login the logging bug')
+  })
+
+  it('sends a failed recording over a selection again: its text takes the selection’s place, once', async () => {
+    const { box, alert } = await failOverSelection()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('leaves a selection and its words as they were when dictation over it is cancelled', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await dictateInto(box, 'Fix the login bug', [8, 13])
+    await screen.findByRole('group', { name: 'Recording' })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
+    expect(box).toHaveValue('Fix the login bug')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([8, 13])
+  })
+
+  it('replaces the selection when Tab takes the focus from the box straight to the microphone', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
+    box.focus()
+    box.setSelectionRange(8, 13)
+    const microphone = screen.getByRole('button', { name: 'Voice input' })
+    microphone.focus()
+    expect(document.activeElement).toBe(microphone)
+    fireEvent.click(microphone)
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
+  })
 })
 
 describe('read aloud on the phone', () => {
