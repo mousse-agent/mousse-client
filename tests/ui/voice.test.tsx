@@ -1173,6 +1173,58 @@ describe('dictation only ever uses a computer', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  /**
+   * "Lunch at noon" with `selection` picked, and a recording that hears "the logging" again on each try: the first two
+   * fail, the third gives the text.
+   */
+  async function failTwice(selection: [number, number]) {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      return {
+        add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel,
+        finish: () => {
+          if (tries++ >= 2) return upload.finish()
+          onWords({ settled: 'the', open: ' logging' })
+          return Promise.reject(new NetError('peer_offline'))
+        },
+      }
+    })
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await dictateInto(box, 'Lunch at noon', selection)
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    const first = await screen.findByRole('alert')
+    fireEvent.click(within(first).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(tries).toBe(2))
+    const second = await screen.findByRole('alert')
+    expect(second).toHaveTextContent('The recording is kept.')
+    return { box, alert: second }
+  }
+
+  it.each([
+    ['over a selection', [9, 13] as [number, number], [9, 13], `Lunch at ${FAKE_TRANSCRIPT}`],
+    ['at the caret', [13, 13] as [number, number], [25, 25], `Lunch at noon ${FAKE_TRANSCRIPT}`],
+  ])('shows the words heard once when Retry fails again %s, and the text then takes their place once', async (_name, selection, after, result) => {
+    const { box, alert } = await failTwice(selection)
+    // The second try's words take the first one's place; "noon" and its selection stay.
+    expect(box).toHaveValue('Lunch at noon the logging')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual(after)
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(result))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps the words typed, and the words heard once, when a failed Retry is dismissed', async () => {
+    const { box, alert } = await failTwice([9, 13])
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(box).toHaveValue('Lunch at noon the logging')
+  })
+
   it('lets a dismissed failure’s words go: a later recording that fails and is sent again lands at the caret', async () => {
     const { box, alert, session, original } = await failOverSelection()
     fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))

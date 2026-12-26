@@ -277,7 +277,11 @@ function allowKeyboard(element: HTMLTextAreaElement): void {
 
 /** Grows the text box to its text, up to MAX_HEIGHT. */
 /** Where dictated words go in the text, with the text it was taken from. */
-interface DictationRange { start: number; end: number; value: string }
+/**
+ * Where dictated words go in the text, with the text it was taken from. `kept`: for Retry of a failed recording, the
+ * selection (or caret) it was made over; the words heard of it sit from its end to `end`.
+ */
+interface DictationRange { start: number; end: number; value: string; kept?: { start: number; end: number } }
 
 /** Where the words land: the range taken when dictation started while the text is unchanged, else the end. */
 function dictationSpot(range: DictationRange | null, value: string): { start: number; end: number } {
@@ -493,10 +497,18 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setDictationRange(null)
     setText((current) => {
       const spot = dictationSpot(range, current)
-      const kept = unfinished && spot.end > spot.start
-      const next = insertTranscript(current, kept ? spot.end : spot.start, spot.end, transcript)
-      landedCaret.current = kept ? { start: spot.start, end: spot.end } : { start: next.caret, end: next.caret }
-      unfinishedWords.current = unfinished ? { start: spot.start, end: next.caret, value: next.value } : null
+      if (!unfinished) {
+        const next = insertTranscript(current, spot.start, spot.end, transcript)
+        landedCaret.current = { start: next.caret, end: next.caret }
+        unfinishedWords.current = null
+        return next.value
+      }
+      // A failed recording: its words go after the selection it was made over, in place of the words heard of it
+      // before (a Retry that failed again), and the selection stays as it was.
+      const selection = (range?.value === current && range.kept) || spot
+      const next = insertTranscript(current, selection.end, spot.end, transcript)
+      landedCaret.current = selection.end > selection.start ? { start: selection.start, end: selection.end } : { start: next.caret, end: next.caret }
+      unfinishedWords.current = { start: selection.start, end: next.caret, value: next.value, kept: { start: selection.start, end: selection.end } }
       return next.value
     })
   }
