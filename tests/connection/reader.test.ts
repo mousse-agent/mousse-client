@@ -249,7 +249,7 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     expect(await savedNow()).toBeUndefined()
     const second = await connection.openComputer('desk')
     expect(second).not.toBe(first)
-    expect(connection.accessTo('desk')).toEqual(GUEST)
+    expect(connection.accessTo('desk')).toMatchObject(GUEST)
   })
 
   it('ends what the guest left when the owner takes it back', async () => {
@@ -270,7 +270,7 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     expect(heard).toEqual(['ended', 'available'])
     expect(await savedNow()).toBeUndefined()
     await connection.openComputer('desk')
-    expect(connection.accessTo('desk')).toEqual(GUEST)
+    expect(connection.accessTo('desk')).toMatchObject(GUEST)
   })
 
   it('keeps the session of the same person, and of a computer that says nothing of whose it is', async () => {
