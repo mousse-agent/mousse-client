@@ -5,7 +5,7 @@ import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/ui/groups/groupQuestions'
-import { joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
+import { GAP_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
@@ -63,6 +63,8 @@ it('shows the newest page alone when it does not connect to what is shown, never
   await (await c.next('groups.open')).answer(page(range(1, 2)))
   c.hear()
   await (await c.next('groups.open')).answer(page(range(7, 8)))
+  // What is shown stays while older pages are read; none reach it here.
+  await (await c.next('groups.history')).answer(page([], { head: '8' }))
   await waitFor(() => expect(shownSequences()).toEqual(['id7', 'id8']))
   await waitFor(() => expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(['id7', 'id8']))
 })
@@ -174,6 +176,7 @@ it('shows one message once when a page has it at another sequence than what is s
   await (await c.next('groups.open')).answer(page([{ ...message(1), messageId: 'A' }, { ...message(2), messageId: 'B' }]))
   c.hear()
   await (await c.next('groups.open')).answer(page([{ ...message(3), messageId: 'B' }, { ...message(4), messageId: 'C' }]))
+  await (await c.next('groups.history')).answer(page([{ ...message(1), messageId: 'A' }, { ...message(2), messageId: 'B' }], { head: '4' }))
   await waitFor(() => expect(shownSequences()).toEqual(['B', 'C']))
 })
 
@@ -250,8 +253,9 @@ async function gap(c: ReturnType<typeof computer>, known: Message[], newest: Mes
   await waitFor(() => expect(shownSequences()).toEqual(known.map(m => m.messageId)))
   c.hear()
   await (await c.next('groups.open')).answer(page(newest))
-  // The newest page shows at once, as before; older pages are read after it.
-  await waitFor(() => expect(shownSequences()).toEqual(newest.map(m => m.messageId)))
+  // What the person is reading stays in place while older pages are read, as on the desktop.
+  await settle()
+  expect(shownSequences()).toEqual(known.map(m => m.messageId))
   return view
 }
 /** The next page of history, after checking that no other was asked for at the same time. */
@@ -268,6 +272,7 @@ it('closes a gap with up to four older pages, one at a time, and saves only the 
   for (const [before, from] of [[149, 137], [137, 125], [125, 113], [113, 101]] as const) {
     const asked = await nextPage(c)
     expect(asked.input).toEqual({ groupId: 'atlas', channelId: 'd', before: String(before), includeMeta: true })
+    expect(shownSequences()).toEqual(range(1, 100).map(m => m.messageId))
     await asked.answer(older(range(from, before - 1)))
   }
   await waitFor(() => expect(shownSequences()).toEqual(range(1, 160).map(m => m.messageId)))
@@ -316,7 +321,7 @@ it('brings nothing in from an older page answered after a sign-out', async () =>
   await late.answer(older(range(11, 29)))
   await settle()
   expect(historyAsked(c)).toBe(0)
-  expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId))
+  expect(shownSequences()).toEqual(range(1, 10).map(m => m.messageId))
   expect(saved(c)).toEqual(range(30, 35).map(m => m.messageId))
 })
 
@@ -385,4 +390,110 @@ it('asks for no older page when the read failed or the pages already connect', a
   await waitFor(() => expect(shownSequences()).toEqual(range(1, 12).map(m => m.messageId)))
   await settle()
   expect(c.request).not.toHaveBeenCalledWith('groups.history', expect.anything())
+})
+
+it('shows a message that comes while older pages are read at once, and still closes the gap', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const held = await nextPage(c)
+  // Told of a new message while the older page is on its way: it is read and shown now.
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(30, 36)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(30, 36).map(m => m.messageId)))
+  expect(historyAsked(c)).toBe(0)
+  await held.answer(older(range(18, 29)))
+  const last = await nextPage(c)
+  expect(last.input.before).toBe('18')
+  await last.answer(older(range(6, 17)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 36).map(m => m.messageId)))
+  expect(saved(c)).toEqual(range(1, 36).map(m => m.messageId))
+})
+
+it('keeps filling the same gap when a send is read meanwhile, with one older page asked at a time', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const held = await nextPage(c)
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'm36' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const send = await c.next('groups.send')
+  await send.answer({ groupId: 'atlas', channelId: 'd', clientMessageId: send.input.clientMessageId, messageId: 'id36', sequence: '36' })
+  await (await c.next('groups.open')).answer(page(range(31, 36)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(30, 36).map(m => m.messageId)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  await held.answer(older(range(18, 29)))
+  await (await nextPage(c)).answer(older(range(6, 17)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 36).map(m => m.messageId)))
+})
+
+it('goes on from a newer page that does not connect, without a second request at the same time', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const held = await nextPage(c)
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(50, 55)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(50, 55).map(m => m.messageId)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  // The page for the old newest end is of no use now: the next is below the new one.
+  await held.answer(older(range(18, 29)))
+  const next = await nextPage(c)
+  expect(next.input.before).toBe('50')
+  await next.refuse('unsupported')
+  await settle()
+  expect(shownSequences()).toEqual(range(50, 55).map(m => m.messageId))
+})
+
+it('applies retention that moved up, also from an older page with no messages', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  await (await nextPage(c)).answer(older([], { floor: '32' }))
+  await waitFor(() => expect(shownSequences()).toEqual(range(33, 35).map(m => m.messageId)))
+  expect(saved(c)).toEqual(range(33, 35).map(m => m.messageId))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+})
+
+it('joins no older page with a gap inside it, out of order, or with one message twice', async () => {
+  for (const bad of [[message(11), message(29)], [message(29), message(28)], [message(28), { ...message(29), messageId: 'id28' }]]) {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    await (await nextPage(c)).answer(older(bad))
+    await waitFor(() => expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId)))
+    await settle()
+    expect(historyAsked(c)).toBe(0)
+    cleanup(); forgetUnconfirmedSends()
+  }
+})
+
+it('gives up on older pages after a while and shows the newest page alone', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    const held = await nextPage(c)
+    await act(async () => { vi.advanceTimersByTime(GAP_MS) })
+    await waitFor(() => expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId)))
+    await held.answer(older(range(11, 29)))
+    await settle()
+    expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId))
+    expect(historyAsked(c)).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('shows the newest page at once when the chat just opened on saved messages, then fills the gap', async () => {
+  const backend = memoryThreadCacheBackend()
+  groupsCache(backend).scope('acct', 'node').write(chatKey('atlas', 'd'), savedChat(range(1, 20), 1))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const c = computer()
+  const scope = groupsCache(backend).scope('acct', 'node')
+  bindGroupsScope(c.request, scope)
+  c.view()
+  await waitFor(() => expect(text(1)).toBeInTheDocument())
+  await (await c.next('groups.open')).answer(page(range(30, 35)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId)))
+  await (await nextPage(c)).answer(older(range(18, 29)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 35).map(m => m.messageId)))
 })

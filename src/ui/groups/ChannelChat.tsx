@@ -14,7 +14,7 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
-import { GAP_PAGES, joinHistory, type History } from './history'
+import { above, GAP_MS, GAP_PAGES, isRun, joinHistory, type History } from './history'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
@@ -25,6 +25,19 @@ const refused = (code: string) => isRefusal(code) || code === 'signed_out' || co
 // Should one ever say `unknown_operation` for the method, the channel must not be lost for it.
 const refusedOlder = (code: string) => code !== 'unknown_operation' && refused(code)
 const counter = (value?: string) => (value && /^\d+$/.test(value) ? BigInt(value) : 0n)
+/** The answer, or `timeout` once `ms` passed. */
+function within<T>(answer: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject({ code: 'timeout' }), ms) })
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer))
+}
+// A gap being filled with older pages: what was shown before it (`base`), what reads gave since (`newest`), and that
+// with the older pages read so far (`run`). `showing`: the newest messages are on screen instead of `base`. `owner`: the
+// newest read, which saves the outcome and answers for a refusal.
+type Fill = {
+  base: Message[]; newest: History; run: History; pages: number; deadline: number; showing: boolean
+  owner: { order: number; save(list: Message[]): void; fail(reason: unknown): void }
+}
 
 type Pending = { input: Send; busy: boolean; maybe?: boolean }
 /** The desktop's reply quote: `> Sender: ` on the first line, `> ` on the rest, then a blank line. */
@@ -212,6 +225,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // Reads begun before the channel was lost from elsewhere: their answers show nothing.
   const cut = useRef(0)
   const [, lostTick] = useState(0)
+  // A gap being filled with older pages. One at a time: a newer read moves its newest end instead of starting another.
+  const fill = useRef<Fill>()
   const load = useCallback(async () => {
     const read = ++ownReads.current
     const order = channelRead(groupId, channelId)
@@ -220,61 +235,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const since = cache?.mark(key), under = cache?.begin()
     // A later read of this chat was shown, the channel was lost from elsewhere, or the person signed out meanwhile.
     const stale = () => !live.current || read < shown.current || read <= cut.current || order <= readFloor
-    try {
-      const page = await request('groups.open', { groupId, channelId, includeMeta: true })
-      if (stale()) return
-      if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
-      // Joined to what is shown when the two connect; else the newest page alone, as a gap is never hidden.
-      const known = shownMessages.current ?? []
-      const joined = joinHistory(known, page)
-      const list = joined?.messages ?? page.messages
-      shown.current = read
-      // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
-      // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
-      if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) {
-        setMessages(undefined)
-        setRefusedNow(true)
-        return
-      }
-      setMessages(list)
-      setRefusedNow(lost.has(slot))
-      toldGroupAnswered(groupId)
-      const save = (shownNow: Message[]) => {
-        if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(shownNow, Date.now()), since, under)
-      }
-      save(list)
-      if (joined) return
-      // The desktop's gap fill: older pages of the same Group and channel, one at a time, until they reach what was shown.
-      let recent: History = page
-      for (let n = 0; n < GAP_PAGES; n++) {
-        const lowest = recent.messages[0]?.sequence
-        if (!lowest || !/^\d+$/.test(lowest) || BigInt(lowest) <= counter(recent.floor) + 1n) return
-        const before = BigInt(lowest)
-        let older: Reply<'groups.history'>
-        try {
-          older = await request('groups.history', { groupId: page.groupId, channelId, before: String(before), includeMeta: true })
-        } catch (reason) {
-          // Only a refusal of access says anything about the channel. Anything else leaves the newest page as it is.
-          if (refusedOlder(codeOf(reason))) throw reason
-          return
-        }
-        if (stale()) return
-        const messages = older?.groupId === page.groupId && older.channelId === channelId && Array.isArray(older.messages)
-          ? older.messages : []
-        if (!messages.length || !/^\d+$/.test(messages.at(-1)!.sequence) || BigInt(messages.at(-1)!.sequence) >= before) return
-        const longer = joinHistory(messages, recent)
-        if (!longer) return
-        // What retention removed meanwhile is gone from the older messages shown too.
-        const floor = counter(older.floor) > counter(recent.floor) ? counter(older.floor) : counter(recent.floor)
-        recent = { ...longer, ...(floor ? { floor: String(floor) } : {}) }
-        const whole = joinHistory(known, recent)
-        if (whole) {
-          setMessages(whole.messages)
-          save(whole.messages)
-          return
-        }
-      }
-    } catch (reason) {
+    const save = (list: Message[]) => {
+      if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(list, Date.now()), since, under)
+    }
+    const fail = (reason: unknown) => {
       // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
       if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
       // The return to the app opens everything anew. A refusal of a read older than one shown changes nothing more.
@@ -286,10 +250,107 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (refused(codeOf(reason))) {
         // Nothing read before it stays or comes back; what the person wrote does, to copy or remove.
         shown.current = read
+        fill.current = undefined
         setMessages(undefined)
         setRefusedNow(true)
       }
       if (read === ownReads.current) setLoadFailed(true)
+    }
+    /** Ends a fill once its pages reach what was shown, or for good (`last`): then the newest messages show alone. */
+    const settle = (f: Fill, last: boolean) => {
+      const whole = joinHistory(f.base, f.run)
+      if (!whole && !last) return false
+      fill.current = undefined
+      const list = whole?.messages ?? f.newest.messages
+      setMessages(list)
+      f.owner.save(list)
+      return true
+    }
+    // The desktop's gap fill: older pages of the Group the read opened and the same channel, one at a time, in the
+    // background so that newer reads go on meanwhile, and for a bounded time.
+    const fillGap = async (f: Fill, opened: string) => {
+      const current = () => live.current && fill.current === f && f.owner.order > readFloor
+      while (f.pages < GAP_PAGES) {
+        const lowest = f.run.messages[0]?.sequence
+        const left = f.deadline - Date.now()
+        if (!lowest || !/^\d+$/.test(lowest) || BigInt(lowest) <= counter(f.run.floor) + 1n || left <= 0) break
+        f.pages++
+        let older: Reply<'groups.history'>
+        try {
+          older = await within(request('groups.history', { groupId: opened, channelId, before: String(BigInt(lowest)), includeMeta: true }), left)
+        } catch (reason) {
+          if (!current()) return
+          // Only a refusal of access says anything about the channel. Anything else ends the fill as it is.
+          if (!refusedOlder(codeOf(reason))) break
+          fill.current = undefined
+          return f.owner.fail(reason)
+        }
+        if (!current()) return
+        if (older?.groupId !== opened || older.channelId !== channelId || !Array.isArray(older.messages)) break
+        // Retention that moved up removes what it covers everywhere, also when the page has no messages.
+        f.newest = above(f.newest, counter(older.floor))
+        f.run = above(f.run, counter(older.floor))
+        // A newer read replaced the newest end meanwhile: go on below it.
+        if (f.run.messages[0]?.sequence !== lowest) continue
+        const page = older.messages
+        if (!page.length || !isRun(page) || BigInt(page.at(-1)!.sequence) >= BigInt(lowest)) break
+        const longer = joinHistory(page, f.run)
+        if (!longer) break
+        f.run = longer
+        if (settle(f, false)) return
+      }
+      if (current()) settle(f, true)
+    }
+    try {
+      const page = await request('groups.open', { groupId, channelId, includeMeta: true })
+      if (stale()) return
+      if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
+      // The chat's first answer: nothing of the conversation is being read yet, only what was saved.
+      const first = shown.current === 0
+      shown.current = read
+      // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
+      // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
+      if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) {
+        fill.current = undefined
+        setMessages(undefined)
+        setRefusedNow(true)
+        return
+      }
+      setRefusedNow(lost.has(slot))
+      toldGroupAnswered(groupId)
+      const owner = { order, save, fail }
+      const pending = fill.current && fill.current.owner.order > readFloor ? fill.current : undefined
+      if (pending) {
+        // A gap is being filled: this page moves its newest end. A message newer than what that end had shows at once,
+        // with the newest messages it belongs to; what was shown before comes back when the older pages reach it.
+        const newer = counter(page.messages.at(-1)?.sequence) > counter(pending.newest.messages.at(-1)?.sequence)
+        pending.newest = joinHistory(pending.newest.messages, page) ?? page
+        pending.run = joinHistory(pending.run.messages, page) ?? page
+        pending.owner = owner
+        pending.showing ||= newer
+        if (settle(pending, false)) return
+        if (pending.showing) setMessages(pending.newest.messages)
+        save(pending.newest.messages)
+        return
+      }
+      fill.current = undefined
+      // Joined to what is shown when the two connect.
+      const known = shownMessages.current ?? []
+      const joined = joinHistory(known, page)
+      if (joined) {
+        setMessages(joined.messages)
+        save(joined.messages)
+        return
+      }
+      // Else older pages are read to close the gap, and a gap is never hidden: what the person reads stays until they
+      // reach it, or the newest page shows alone. A chat that just opened shows the newest page at once, as the desktop.
+      const f: Fill = { base: known, newest: page, run: page, pages: 0, deadline: Date.now() + GAP_MS, showing: first, owner }
+      fill.current = f
+      if (first) setMessages(page.messages)
+      save(page.messages)
+      void fillGap(f, page.groupId)
+    } catch (reason) {
+      fail(reason)
     }
   }, [request, groupId, channelId, setMessages])
   useEffect(() => { void load() }, [load])
@@ -301,6 +362,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // Allowed again by a newer answer elsewhere: read the channel anew, as only a read of it shows its history.
       if (!lostNow) return void latest.current()
       cut.current = ownReads.current
+      fill.current = undefined
       setMessages(undefined)
       setRefusedNow(true)
       lostTick(n => n + 1)
