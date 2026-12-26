@@ -134,12 +134,8 @@ impl Drop for Root {
     }
 }
 
-#[test]
-fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
-    let root = Root::new();
-    let key = Key::new();
-    let config = root.config(&key);
-    // A cursor at the last enrolled Group returns an empty page locally.
+/// The profile-scoped ID the client gives the enrolled Group.
+fn handle(config: &SpacesProfileConfig, key: &Key) -> String {
     let hash = Sha256::new()
         .chain_update(b"spaces-profile-group-v1")
         .chain_update(PROFILE)
@@ -147,7 +143,16 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         .chain_update(GROUP)
         .chain_update(key.enrolled.as_bytes())
         .finalize();
-    let cursor = serde_json::json!({"cursor": hex(&hash[..16])}).to_string();
+    hex(&hash[..16])
+}
+
+#[test]
+fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
+    let root = Root::new();
+    let key = Key::new();
+    let config = root.config(&key);
+    // A cursor at the last enrolled Group returns an empty page locally.
+    let cursor = serde_json::json!({"cursor": handle(&config, &key)}).to_string();
     let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
     assert_eq!(
         profile.request("groups.list".into(), cursor).unwrap(),
@@ -233,9 +238,11 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
 #[test]
 fn history_is_refused_busy_and_closed_exactly_like_open() {
     let root = Root::new();
-    let profile = root.open().unwrap();
+    let key = Key::new();
+    let config = root.config(&key);
+    let group = handle(&config, &key);
+    let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
     let channel = "01010101010101010101010101010101";
-    let group = hex(&GROUP);
     let ask = |group: &str| {
         let open = profile.request(
             "groups.open".into(),
@@ -247,11 +254,13 @@ fn history_is_refused_busy_and_closed_exactly_like_open() {
         );
         (open, history)
     };
-    // A Group this phone is not in, and one whose server fails the pin.
-    for group in ["unknown", group.as_str()] {
-        let (open, history) = ask(group);
-        assert!(open.is_err());
-        assert_eq!(history, open);
+    // A Group this phone is not in, and the enrolled one, whose server
+    // fails the pin.
+    for (group, code) in [
+        ("unknown", "access_denied"),
+        (group.as_str(), "trust_failed"),
+    ] {
+        assert_eq!(ask(group), (Err(failure(code)), Err(failure(code))));
     }
     {
         let _held = super::acquire(&profile.profile).unwrap();
