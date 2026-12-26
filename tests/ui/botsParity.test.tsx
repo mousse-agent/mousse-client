@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { installMatchMedia } from './helpers'
+import { dragConversation, installMatchMedia } from './helpers'
 import {
   botActionRefusal,
   botActionRefusalText,
@@ -1453,7 +1453,7 @@ describe('BotChat shows a new reply from its top', () => {
   })
 
   it('goes to the end when the reply overruns it by no more than the chat counts as at the end', async () => {
-    const { scroller, reply, end } = await chatWithReply(540)
+    const { scroller, reply, end } = await chatWithReply(494)
     scroller.scrollTop = 2500
     fireEvent.scroll(scroller)
     await reply()
@@ -1470,13 +1470,120 @@ describe('BotChat shows a new reply from its top', () => {
     expect(screen.queryByRole('button', { name: /Go to latest|New message/ })).not.toBeInTheDocument()
   })
 
-  it('leaves a reader who scrolled up where they are, with New message', async () => {
+  it('leaves a reader who scrolled up a little where they are, with New message', async () => {
     const { scroller, reply } = await chatWithReply(1200)
-    scroller.scrollTop = 1000
-    fireEvent.scroll(scroller)
+    scroller.scrollTop = 2500
+    dragConversation(scroller, 40)
+    expect(screen.getByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
+    const up = scroller.scrollTop
+    expect(up).toBeLessThan(2500)
     await reply()
-    expect(scroller.scrollTop).toBe(1000)
+    expect(scroller.scrollTop).toBe(up)
     expect(screen.getByRole('button', { name: 'New message' })).toBeInTheDocument()
+  })
+})
+
+describe('BotChat keeps the reader’s place', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const ROW = 100
+  const page = (from: number, count: number) =>
+    Array.from({ length: count }, (_, index) => stubMessage({ seq: from + index, id: `m${from + index}`, text: `Message ${from + index}` }))
+
+  /**
+   * A chat of rows 100 tall in a view 500 tall, laid out from what is drawn. As a phone's browser does, the view keeps
+   * the row it holds on to where it is when content comes in above it, except at the very top.
+   */
+  async function laidOutChat(chat: ComputerBots['chat'], shown: string) {
+    const bots = stubBots({ chat })
+    const draw = (bot: ListBot) => <BotChat bot={bot} bots={bots} />
+    const { container, rerender } = render(draw(stubBot()))
+    await screen.findByText(shown)
+    const scroller = container.querySelector<HTMLElement>('.m-thread__scroll')!
+    const rows = () => Array.from(scroller.querySelectorAll('[data-message-id]'))
+    let top = 0
+    let held: { row: Element; index: number } | undefined
+    const hold = () => {
+      const index = Math.floor(top / ROW)
+      const row = rows()[index]
+      held = top > 0 && row ? { row, index } : undefined
+    }
+    const layout = () => {
+      const index = held ? rows().indexOf(held.row) : -1
+      if (index >= 0 && index !== held!.index) top += (index - held!.index) * ROW
+      hold()
+      return rows().length * ROW
+    }
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: layout })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => { layout(); return top },
+      set: (value: number) => { top = Math.max(0, Math.min(value, layout() - 500)); hold() },
+    })
+    const original = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === scroller) return { top: 0, bottom: 500, height: 500 } as DOMRect
+      const index = rows().indexOf(this)
+      if (index < 0) return original.call(this)
+      layout()
+      return { top: index * ROW - top, bottom: (index + 1) * ROW - top, height: ROW } as DOMRect
+    })
+    return { scroller, update: (bot: ListBot) => rerender(draw(bot)), at: (id: string) => scroller.querySelector(`[data-message-id="${id}"]`)!.getBoundingClientRect().top }
+  }
+
+  /** Newest page 51–100; the 50 before it are answered when the test says. */
+  async function chatWithOlder() {
+    let answer!: () => void
+    const chat = vi.fn((_botId: string, asked?: { beforeSeq?: number }) => asked?.beforeSeq === undefined
+      ? Promise.resolve({ messages: page(51, 50) })
+      : new Promise<{ messages: BotChatMessage[] }>((resolve) => { answer = () => resolve({ messages: page(1, 50) }) }))
+    const view = await laidOutChat(chat, 'Message 100')
+    view.scroller.scrollTop = 70
+    const older = async () => {
+      await waitFor(() => expect(answer).toBeDefined())
+      await act(async () => answer())
+      expect(screen.getByText('Message 1')).toBeInTheDocument()
+    }
+    return { ...view, older }
+  }
+
+  it('keeps the message being read where it is when older ones load in front of it', async () => {
+    const { scroller, older, at } = await chatWithOlder()
+    dragConversation(scroller, 40)
+    const before = at('m51')
+    expect(before).toBe(-30)
+    await older()
+    expect(at('m51')).toBe(before)
+  })
+
+  it('keeps it there also at the very top, where the browser holds on to nothing', async () => {
+    const { scroller, older, at } = await chatWithOlder()
+    dragConversation(scroller, 100)
+    expect(at('m51')).toBe(0)
+    await older()
+    expect(at('m51')).toBe(0)
+  })
+
+  it('leaves a reader a little above the end where they are as the bot works and replies, until they are back at the end', async () => {
+    let messages = page(1, 20)
+    const { scroller, update, at } = await laidOutChat(vi.fn(async () => ({ messages })), 'Message 20')
+    scroller.scrollTop = 1500
+    dragConversation(scroller, 40)
+    const before = at('m20')
+    expect(before).toBeGreaterThan(400)
+    update(stubBot({ state: 'working', activity: { icon: 'read', text: 'Reading' }, status: 'Reading' }))
+    expect(at('m20')).toBe(before)
+    messages = page(1, 21)
+    await act(refreshChats)
+    expect(screen.getByText('Message 21')).toBeInTheDocument()
+    expect(at('m20')).toBe(before)
+    expect(screen.getByRole('button', { name: 'New message' })).toBeInTheDocument()
+    dragConversation(scroller, -300)
+    expect(screen.queryByRole('button', { name: /Go to latest|New message/ })).not.toBeInTheDocument()
+    messages = page(1, 22)
+    await act(refreshChats)
+    expect(at('m22')).toBe(400)
   })
 })
 

@@ -34,6 +34,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - A message sent while the computer is out of reach now waits until it is back; Delete takes it back.
+- A bot chat stays on the message you are reading when older messages load. Before, it jumped far down.
+- Scroll up even a little in a bot chat and it stays there while the bot works and replies.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
 - A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
