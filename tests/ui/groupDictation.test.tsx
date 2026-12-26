@@ -7,7 +7,7 @@ import { createFakeConnection, FakeMousseConnection } from '../../src/ui/dev/fak
 import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { SpeechError } from '../../src/connection/speech'
 import { LinkDownError, type AccessListener } from '../../src/connection/types'
-import { handOverComposers, resetHandovers } from '../../src/ui/lib/composerPrefs'
+import { COMPOSER_HANDOVER_EVENT, handOverComposers, resetHandovers } from '../../src/ui/lib/composerPrefs'
 import { ChannelChat, channelAnswered, channelRead, forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { ChannelInfo, Request, Session } from '../../src/ui/groups/contract'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
@@ -720,5 +720,95 @@ describe('when the voice computer\'s phone changes hands', () => {
     fireEvent.change(box(), { target: { value: draft } })
     await linkBack('node-laptop', true)
     expect(box()).toHaveValue(draft)
+  })
+
+  it('keeps a typed draft written after an explicit Remove of the kept text, on the old computer\'s handover', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+    const { channelId } = design(group)
+    act(() => loseChannel('atlas', channelId))
+    expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue(FAKE_TRANSCRIPT)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    act(() => { channelAnswered('atlas', channelId, channelRead('atlas', channelId)) })
+    expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+    fireEvent.change(box(), { target: { value: 'New words' } })
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('New words')
+  })
+
+  /** A handover cleared the box of a dictated draft, and the next person typed. */
+  async function clearedThenTyped(finish: () => Promise<string> = linkDown) {
+    const rec = recordings(finish)
+    const view = renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue('the logging'))
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    fireEvent.change(box(), { target: { value: 'The next person’s words' } })
+    return view
+  }
+
+  it('keeps the next person\'s words when the old recording\'s refusal comes after the handover', async () => {
+    let refuse!: () => void
+    const rec = recordings(() => new Promise<string>((_resolve, reject) => { refuse = () => reject(new LinkDownError()) }))
+    renderChat()
+    await startDictation()
+    await waitFor(() => expect(rec.started).toHaveBeenCalled())
+    await rec.hear()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(refuse).toBeTypeOf('function'))
+    await linkBack('node-studio', true)
+    fireEvent.change(box(), { target: { value: 'The next person’s words' } })
+    await act(async () => refuse())
+    expect(box()).toHaveValue('The next person’s words')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('keeps the next person\'s words on a repeated handover event with the same count, and the same hands', async () => {
+    await clearedThenTyped()
+    act(() => { window.dispatchEvent(new Event(COMPOSER_HANDOVER_EVENT)) })
+    await linkBack('node-studio', false)
+    expect(box()).toHaveValue('The next person’s words')
+  })
+
+  it('keeps the next person\'s words when the channel is opened again', async () => {
+    const { rerender } = await clearedThenTyped()
+    rerender(other)
+    expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Message #Release')
+    rerender(design(group))
+    await waitFor(() => expect(box()).toHaveAttribute('placeholder', `Message #${design(group).name}`))
+    expect(box()).toHaveValue('The next person’s words')
+  })
+
+  it('keeps the next person\'s words when posting is refused and allowed again', async () => {
+    await clearedThenTyped()
+    const { channelId } = design(group)
+    act(() => loseChannel('atlas', channelId))
+    expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('The next person’s words')
+    act(() => { channelAnswered('atlas', channelId, channelRead('atlas', channelId)) })
+    expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('The next person’s words')
+  })
+
+  it('drops a dictated draft of a channel not open at the handover before it shows, and keeps what the next person types there', async () => {
+    const rec = recordings(linkDown)
+    const { rerender } = renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue('the logging'))
+    rerender(other)
+    expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Message #Release')
+    await linkBack('node-studio', true)
+    rerender(design(group))
+    await waitFor(() => expect(box()).toHaveAttribute('placeholder', `Message #${design(group).name}`))
+    expect(box()).toHaveValue('')
+    fireEvent.change(box(), { target: { value: 'The next person’s words' } })
+    rerender(other)
+    await waitFor(() => expect(box()).toHaveAttribute('placeholder', 'Message #Release'))
+    rerender(design(group))
+    await waitFor(() => expect(box()).toHaveAttribute('placeholder', `Message #${design(group).name}`))
+    expect(box()).toHaveValue('The next person’s words')
+    await linkBack('node-studio', false)
+    expect(box()).toHaveValue('The next person’s words')
   })
 })
