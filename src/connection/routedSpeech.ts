@@ -5,8 +5,10 @@
 import { NetError } from '../net/errors'
 import type { Access } from '../net/accessByPerson'
 import {
+  CHANGED_HANDS,
   SpeechError,
   finalRecordingError,
+  handedOver,
   holderKey,
   type ComputerSpeech,
   type LocalModelState,
@@ -248,6 +250,11 @@ export class RoutedSpeech implements ComputerSpeech {
     return new RoutedRecording(this, mimeType, onWords, options, this.opts.preferredHolder?.(), this.opts.fallback?.whose?.())
   }
 
+  /** @internal for RoutedRecording: whose the phone is on the picked computer now. */
+  preferredHolderNow(): Access | undefined {
+    return this.opts.preferredHolder?.()
+  }
+
   /** @internal for RoutedRecording */
   get fallbackSpeech(): ComputerSpeech | undefined {
     return this.opts.fallback
@@ -298,6 +305,10 @@ class RoutedRecording implements SpeechRecording {
     } catch (error) {
       // An attempt cancelled and replaced by a Retry leaves the new one alone.
       if (signal !== this.controller.signal) return
+      if (this.changedHandsOnPicked()) {
+        this.error = this.ended = new SpeechError('failed', CHANGED_HANDS, true)
+        return
+      }
       const next = this.routed.switchAfter(error, undefined, signal, this.started)
       if (next) this.use(next, signal)
       else this.error = error
@@ -353,12 +364,23 @@ class RoutedRecording implements SpeechRecording {
         this.ended = error
         throw error
       }
+      // The picked computer failed because it was given to somebody else (its new grant ended the old session): the
+      // recording is the last person's, so it goes nowhere else either.
+      if (this.speech !== this.routed.fallbackSpeech && this.changedHandsOnPicked()) {
+        this.ended = new SpeechError('failed', CHANGED_HANDS, true)
+        throw this.ended
+      }
       const next = this.routed.switchAfter(error, this.speech, signal, this.started)
       if (!next) throw this.routed.standing(error)
       // Later tries (after a `no_model` refusal) go to the thread's computer too.
       this.use(next, signal)
       return await this.settle()
     }
+  }
+
+  /** Whether whose the phone is on the picked computer changed since this recording began (both known). */
+  private changedHandsOnPicked(): boolean {
+    return handedOver(holderKey(this.preferredBegan), holderKey(this.routed.preferredHolderNow()))
   }
 
   /** A `no_model` refusal keeps the model chooser on the computer this recording waits on. */

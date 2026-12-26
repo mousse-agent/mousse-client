@@ -17,11 +17,15 @@ export interface Access {
    * a change and back between two looks still moves it.
    */
   generation?: number
+  /** The computer gave the level without saying whose the phone is: `isMe` is false then, and says nothing of a change. */
+  isMeUnknown?: true
 }
 
 export function accessOf(value: unknown): Access | undefined {
-  const { level, isMe } = (value ?? {}) as Partial<Access>
-  return level === 'off' || level === 'read' || level === 'full' ? { level, isMe: isMe === true } : undefined
+  const { level, isMe, isMeUnknown } = (value ?? {}) as Partial<Access>
+  if (level !== 'off' && level !== 'read' && level !== 'full') return undefined
+  // Also as saved on the phone, where an unknown one was kept with `isMeUnknown`.
+  return typeof isMe === 'boolean' && isMeUnknown !== true ? { level, isMe } : { level, isMe: false, isMeUnknown: true }
 }
 
 /** Everything, as its owner. Not known allows nothing that writes. */
