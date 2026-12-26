@@ -331,6 +331,66 @@ describe('speech on the computer picked in Settings', () => {
     expect(thread.startRecording).not.toHaveBeenCalled()
   })
 
+  it('sends a recording nowhere else when the picked computer fails to open because it was given to somebody else meanwhile (i325)', async () => {
+    let access: { level: 'full'; isMe: boolean; generation?: number } = { level: 'full', isMe: true }
+    let fail!: (error: unknown) => void
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: () => new Promise((_, reject) => { fail = reject }), preferredHolder: () => access, fallback: thread, connectMs: 60_000 })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(12))
+    // Its first hello says the phone is a guest's now: the new grant ends the wait for the old session.
+    access = { level: 'full', isMe: false, generation: 1 }
+    fail(new Error('This computer removed this phone.'))
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(thread.startRecording).not.toHaveBeenCalled()
+    // Retry gives the same no: nothing of it goes anywhere.
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(thread.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('sends a recording nowhere else when the picked computer\'s link drops mid-recording because it was given to somebody else (i325)', async () => {
+    let access: { level: 'full'; isMe: boolean; generation?: number } = { level: 'full', isMe: true }
+    let drop!: (error: unknown) => void
+    const picked = { startRecording: () => ({ bytes: 0, add: () => undefined, cancel: () => undefined, finish: () => new Promise<string>((_, reject) => { drop = reject }) }) } as unknown as ComputerSpeech
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: async () => picked, preferredHolder: () => access, fallback: thread })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(12))
+    const finished = recording.finish()
+    await vi.waitFor(() => expect(drop).toBeTypeOf('function'))
+    access = { level: 'full', isMe: false, generation: 1 }
+    drop(new NetError('peer_offline'))
+    await expect(finished).rejects.toMatchObject({ stopped: true })
+    expect(thread.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('still sends a recording to the thread\'s computer when the picked one\'s link drops as the same person', async () => {
+    const access = { level: 'full' as const, isMe: true }
+    let drop!: (error: unknown) => void
+    const picked = { startRecording: () => ({ bytes: 0, add: () => undefined, cancel: () => undefined, finish: () => new Promise<string>((_, reject) => { drop = reject }) }) } as unknown as ComputerSpeech
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: async () => picked, preferredHolder: () => access, fallback: thread })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(12))
+    const finished = recording.finish()
+    await vi.waitFor(() => expect(drop).toBeTypeOf('function'))
+    drop(new NetError('peer_offline'))
+    await finished
+    expect(thread.startRecording).toHaveBeenCalledTimes(1)
+  })
+
+  it('still sends a recording to the thread\'s computer when the picked one fails to open as the same person', async () => {
+    const access = { level: 'full' as const, isMe: true }
+    let fail!: (error: unknown) => void
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: () => new Promise((_, reject) => { fail = reject }), preferredHolder: () => access, fallback: thread, connectMs: 60_000 })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(12))
+    fail(new Error('The computer is not connected.'))
+    await recording.finish()
+    expect(thread.startRecording).toHaveBeenCalledTimes(1)
+  })
+
   it('tries a cancelled recording again on the same computer under its name, when the person taps Retry', async () => {
     const uploads = new Set<string>()
     const picked = new LeafComputerSpeech(async (method, params) => {
