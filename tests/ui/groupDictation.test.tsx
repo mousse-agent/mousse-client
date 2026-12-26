@@ -9,7 +9,9 @@ import { SpeechError } from '../../src/connection/speech'
 import { LinkDownError, type AccessListener } from '../../src/connection/types'
 import { handOverComposers, resetHandovers } from '../../src/ui/lib/composerPrefs'
 import { ChannelChat, channelAnswered, channelRead, forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
-import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
+import type { ChannelInfo, Request, Session } from '../../src/ui/groups/contract'
+import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
+import type { Directory } from '../../src/ui/groups/useGroups'
 import { atlas, design } from './atlas'
 import { resetVoicePrefs, setSpeechComputer } from '../../src/ui/lib/voicePrefs'
 
@@ -425,5 +427,101 @@ describe('when the voice computer\'s phone changes hands', () => {
     await act(() => new Promise(resolve => setTimeout(resolve, 50)))
     expect(box()).toHaveValue('')
     expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('keeps the mark of a dictated message Send could not take while another is on its way', async () => {
+    const answer = request as unknown as ReturnType<typeof vi.fn>
+    answer.mockImplementation(async (method: string, input: { channelId: string }) => (method === 'groups.send' ? new Promise(() => {}) : page(input.channelId)))
+    try {
+      const rec = recordings(async () => FAKE_TRANSCRIPT)
+      renderChat()
+      await screen.findByRole('button', { name: 'Voice input' })
+      fireEvent.change(box(), { target: { value: 'First, on its way' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(box()).toHaveValue(''))
+      await dictateHeard(rec)
+      await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      expect(await screen.findByText('Your last message is still on its way.')).toBeInTheDocument()
+      expect(box()).toHaveValue(FAKE_TRANSCRIPT)
+      await linkBack('node-studio', true)
+      expect(box()).toHaveValue('')
+    } finally {
+      answer.mockImplementation(async (_method: string, input: { channelId: string }) => page(input.channelId))
+    }
+  })
+
+  it('keeps the mark of a dictated message too long to send', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+    const long = `${FAKE_TRANSCRIPT} ${'x'.repeat(17 * 1024)}`
+    fireEvent.change(box(), { target: { value: long } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(box()).toHaveValue(long)
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+  })
+
+  it('gives a fresh recording on the computer picked now its own computer, once the last one\'s was cleared away', async () => {
+    const rec = recordings(linkDown, async () => FAKE_TRANSCRIPT)
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    fireEvent.change(box(), { target: { value: '' } })
+    await pickVoice('node-laptop')
+    await startDictation()
+    await waitFor(() => expect(rec.started).toHaveBeenCalledTimes(2))
+    // The first computer changes hands while the new recording runs on the other one: it goes on.
+    await linkBack('node-studio', true)
+    expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    await rec.hear()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue(FAKE_TRANSCRIPT)
+    await linkBack('node-laptop', true)
+    expect(box()).toHaveValue('')
+  })
+
+  it('keeps the kept recording\'s computer when the microphone for a new one fails to open', async () => {
+    const rec = recordings(linkDown)
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    fireEvent.change(box(), { target: { value: '' } })
+    await pickVoice('node-laptop')
+    const getUserMedia = navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    // The computer picked now changes hands: the kept recording was made on the first one, and its Retry stays.
+    await linkBack('node-laptop', true)
+    expect(retryOffered()).toBeInTheDocument()
+    await linkBack('node-studio', true)
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('takes the last person\'s dictated words off the channel screen shown while the channel is refused', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    cleanup()
+    const { channelId } = design(group)
+    loseChannel('atlas', channelId)
+    const never = vi.fn(() => new Promise(() => {})) as unknown as Session['request']
+    const directory: Directory = {
+      session: { profileId: 'me', sessionId: 's', writable: true, request: never },
+      sessionVersion: 1, version: 1, groups: [group], status: 'ready',
+      current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+    }
+    render(<ChannelScreen directory={directory} summary={group} target={{ groupId: 'atlas', channelId }} show={() => {}} reload={() => {}} />)
+    expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('the logging')
+    act(() => { handOverComposers('node-studio', []) })
+    expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
   })
 })
