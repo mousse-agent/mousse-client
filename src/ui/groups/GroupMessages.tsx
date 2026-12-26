@@ -78,6 +78,8 @@ function MessageRow({ message, people, starts, ends }: { message: Message; peopl
     return (
       <li className={'mg-msg is-own' + (starts ? ' is-group-start' : '')} data-message-id={message.messageId}>
         <div className="mg-msg__bubble">
+          {/* Only its place on the right says it is one's own: a screen reader hears it. */}
+          <span className="m-sr-only">You: </span>
           <div className="mg-msg__text" dir="auto">{message.text}</div>
           <MentionChips ids={mentions} people={people} />
         </div>

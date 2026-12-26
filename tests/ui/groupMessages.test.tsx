@@ -28,6 +28,7 @@ it('puts one\'s own messages on the right and names everyone else once per run, 
   expect(one!.querySelector('.mg-avatar')).toBeNull()
   expect(mine).toHaveClass('is-own')
   expect(within(mine!).queryByText('Mina')).toBeNull()
+  expect(mine).toHaveTextContent(/^You: Mine$/)
   expect(three).toHaveClass('is-group-start')
 })
 
