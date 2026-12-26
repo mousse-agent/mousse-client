@@ -29,6 +29,8 @@ const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'group
 export type Directory = {
   session: Session
   sessionVersion: number
+  /** Changes with each sign-in check that answers, also the same sign-in's: what was read before one only reads. */
+  signInCheck?: number
   version: number
   readVersion?: number
   groups: GroupSummary[]
@@ -160,6 +162,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
      * then. That list, and those before it, may still have them. */
     const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
     let sessionVersion = 0
+    let signInCheck = 0
     /** Counts each time what is on screen is about to be replaced, before React does it. */
     let screen = 0
     let stop: (() => void) | undefined
@@ -443,7 +446,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return scoped
       }
       const directory = {
-        session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
+        session: scopedSession(false), sessionVersion, signInCheck, version, readVersion, groups: [], current,
         canWrite: () => false,
         hear,
         // Not for another sign-in than the one that read.
@@ -533,11 +536,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       owed = false
       // One of the session before holds up nothing.
       quiet = undefined
-      // The next watch says it again.
-      notLive = new Map()
       refused.clear()
-      // The saved Groups stay on screen while the sign-in is checked again; another sign-in clears them below.
-      const kept = withoutRefused(cachedGroups(cache?.peek(GROUPS_LIST_KEY)) ?? [], 0)
+      // The saved Groups stay on screen while the sign-in is checked again, also when a second check overtakes the
+      // first; another sign-in clears them below.
+      const kept = withoutRefused(cachedGroups((cache ?? checking)?.peek(GROUPS_LIST_KEY)) ?? [], 0)
       checking = cache ?? checking
       cache = undefined
       removed.clear()
@@ -552,8 +554,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       void provider.session().then(next => {
         if (!live || version !== generation) return
         // Another person, a new sign-in of the same one, or no one: nothing typed or unconfirmed before stays.
-        if (next?.profileId !== prior?.session.profileId || next?.sessionId !== prior?.session.sessionId) forgetUnconfirmedSends()
-        sessionVersion = version
+        const signedIn = !!next && next.profileId === prior?.session.profileId && next.sessionId === prior.session.sessionId
+        if (!signedIn) forgetUnconfirmedSends()
+        signInCheck = version
+        // Still the same sign-in (a return to the app, a reconnect): what is open stays open, and reads everything anew
+        // with the list below. Anything else opens nothing of the sign-in before.
+        // The live watch of the same sign-in goes on and says nothing again; another sign-in's next watch says it.
+        if (!signedIn || prior.provider !== provider || !sessionVersion) {
+          sessionVersion = version
+          notLive = new Map()
+        }
         const same = prior?.provider === provider && next && next.profileId === prior.session.profileId
           && next.sessionId === prior.session.sessionId && next.creation?.port.kind === prior.session.creation?.port.kind
         session = next?.creation ? {

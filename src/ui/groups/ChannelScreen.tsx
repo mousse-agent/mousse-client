@@ -34,7 +34,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     if (!away && (!listed || saved.group.myMemberId !== summary.myMemberId)) return undefined
     return { ...saved, cached: true }
   }
-  const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo; cached?: boolean; provisional?: boolean } | undefined>(
+  // `check`: the sign-in check it was read under. What was read before the latest one (a return to the app) only reads.
+  const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo; cached?: boolean; provisional?: boolean; check?: number } | undefined>(
     () => fromCache(groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))))
   // Set once the computer answered or refused: saved details read back later no longer show.
   const settled = useRef(false)
@@ -95,7 +96,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
     // Ordered with every other read of the channel: a refusal of one older than a read that answered changes nothing.
-    const read = channelRead(groupId, channelId)
+    const read = channelRead(groupId, channelId), check = directory.signInCheck
     const refused = () => {
       forgetSavedChannel(cache, groupId, channelId, under)
       // What the person wrote there stays, to copy or remove; posting stops. Also a late refusal shows at once.
@@ -106,7 +107,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       channelAnswered(groupId, channelId, read)
       staleReads.current = 0
       settled.current = true
-      setData(result)
+      setData({ ...result, check })
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, { kind: 'details', ...result, savedAt: Date.now() }, since, under)
     }, reason => {
       const code = (reason as { code?: string } | null)?.code
@@ -149,7 +150,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       checking = true
       const cache = groupsScopeOf(request), under = cache?.begin(), since = goneTicks.current
       // Ordered with every other read of the channel: a refusal here keeps the person's text, as everywhere else.
-      const read = channelRead(groupId, channelId)
+      const read = channelRead(groupId, channelId), check = directory.signInCheck
       const refused = () => {
         forgetSavedChannel(cache, groupId, channelId, under)
         if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
@@ -158,7 +159,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         if (!active || !live.current || goneTicks.current !== since) return
         if (!channelAnswered(groupId, channelId, read) && isLost(groupId, channelId)) return
         // Usable, but only until the list says otherwise: anything that takes the channel away takes this too.
-        setData({ ...result, provisional: true })
+        setData({ ...result, provisional: true, check })
         setBack(true)
       }, reason => {
         checking = false
@@ -219,6 +220,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const role = away && back && known.current ? known.current.role : summary.role
   // The channel can no longer be read, and the person wrote something there.
   const kept = keptText(groupId, channelId)
+  // Posting only on details read under the latest sign-in check and against the Group the list now shows (as last
+  // reachable, while out of reach): details read against an older list, while a newer one loaded, only read.
+  const place = unreachable ? known.current : summary
+  const upToDate = !!data && data.check === directory.signInCheck
+    && data.group.revision === place?.revision && data.group.myMemberId === place.myMemberId
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
@@ -238,7 +244,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {data?.channel && (
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
-            recount={directory.recount} writable={directory.status === 'ready' && !data.cached} />
+            recount={directory.recount} writable={directory.status === 'ready' && !data.cached && upToDate} />
         )}
       </div>
     </ChannelPage>
