@@ -3,8 +3,10 @@
 // or has no speech to offer, the request goes to the thread's computer instead. After such a failure
 // the picked computer is skipped for a while, so an offline one does not slow every request down.
 import { NetError } from '../net/errors'
+import type { Access } from '../net/accessByPerson'
 import {
   SpeechError,
+  finalRecordingError,
   type ComputerSpeech,
   type LocalModelState,
   type SpeakOptions,
@@ -220,7 +222,13 @@ export class RoutedSpeech implements ComputerSpeech {
 
   startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
     this.pinned = undefined
-    return new RoutedRecording(this, mimeType, onWords)
+    // Whose the phone is on the thread's computer as the person begins: a later fallback there goes by that.
+    return new RoutedRecording(this, mimeType, onWords, this.opts.fallback?.whose?.())
+  }
+
+  /** @internal for RoutedRecording */
+  get fallbackSpeech(): ComputerSpeech | undefined {
+    return this.opts.fallback
   }
 
   /** @internal for RoutedRecording */
@@ -250,11 +258,13 @@ class RoutedRecording implements SpeechRecording {
   private speech?: ComputerSpeech
   private recording?: SpeechRecording
   private error?: unknown
+  /** The final no this recording got: it is given again, never sent again. */
+  private ended?: unknown
   private controller = new AbortController()
   private ready: Promise<void>
   private readonly started = generation
 
-  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void) {
+  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void, private readonly fallbackBegan?: Access) {
     this.ready = this.open()
   }
 
@@ -272,7 +282,7 @@ class RoutedRecording implements SpeechRecording {
   private use(speech: ComputerSpeech, signal: AbortSignal): void {
     checkAbort(signal)
     this.speech = speech
-    this.recording = speech.startRecording(this.mimeType, this.onWords)
+    this.recording = speech.startRecording(this.mimeType, this.onWords, speech === this.routed.fallbackSpeech && this.fallbackBegan ? { began: this.fallbackBegan } : undefined)
     for (const part of this.parts) this.recording.add(part)
   }
 
@@ -293,6 +303,8 @@ class RoutedRecording implements SpeechRecording {
   }
 
   async finish(): Promise<string> {
+    // A final no stands, also for Retry: nothing of this recording goes anywhere again.
+    if (this.ended !== undefined) throw this.ended
     // Cancelled before, or the picked computer could not be reached and there was no other: starts over.
     if (this.controller.signal.aborted || this.error !== undefined) {
       this.controller = new AbortController()
@@ -307,6 +319,11 @@ class RoutedRecording implements SpeechRecording {
     try {
       return await this.settle()
     } catch (error) {
+      // A recording that may not go to the picked computer any more goes nowhere else either.
+      if (finalRecordingError(error)) {
+        this.ended = error
+        throw error
+      }
       const next = this.routed.switchAfter(error, this.speech, signal, this.started)
       if (!next) throw this.routed.standing(error)
       // Later tries (after a `no_model` refusal) go to the thread's computer too.
