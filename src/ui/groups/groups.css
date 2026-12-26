@@ -169,6 +169,15 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg__name { display: block; margin-bottom: 1px; font-size: 12.5px; font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour, var(--accent)) 62%, var(--text-primary)); }
 .mg-msg__name.is-person { color: var(--text-secondary); }
 .mg-msg__text { white-space: pre-wrap; }
+/* A bot's question in its message (desktop .group-question): its words, the answers to tap, and what became of it. */
+.mg-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
+.mg-question__words { margin: 0; font-weight: 600; white-space: pre-wrap; }
+.mg-question .bot-question-settled { margin: 0; }
+.mg-question__own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
+.mg-question__own textarea {
+  flex: 1; min-width: 0; min-height: 40px; max-height: 120px; padding: 8px 12px; resize: none;
+  border: 1px solid var(--ui-line-strong); border-radius: 12px; background: var(--ui-raised); color: var(--text-primary); font: inherit;
+}
 .mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
 .mg-tag {
   display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;
