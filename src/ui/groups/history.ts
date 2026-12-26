@@ -5,6 +5,8 @@ export type History = Pick<Page, 'head' | 'floor' | 'messages'>
 
 /** The messages a chat keeps on screen, as the desktop. */
 export const SHOWN_MESSAGES = 240
+/** Older pages read to close a gap to the messages shown, as the desktop. */
+export const GAP_PAGES = 4
 
 const sequenced = (messages: readonly Message[]) => messages.every(m => /^\d+$/.test(m.sequence))
 

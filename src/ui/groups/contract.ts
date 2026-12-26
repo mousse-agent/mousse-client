@@ -78,6 +78,8 @@ type Methods = {
   'groups.delete': [Edit, Revision]
   'groups.commands.status': [Group & { opId: string }, { opId: string; state: string; result?: unknown }]
   'groups.open': [Channel & { after?: string; includeMeta?: true }, Page]
+  // Up to 12 messages just below `before`, oldest first. Read marks do not move.
+  'groups.history': [Channel & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
   'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string }]
 }
 
