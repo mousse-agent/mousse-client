@@ -167,7 +167,38 @@ describe('when the owner changes the level', () => {
     const second = await connection.openComputer('desk')
     expect(second).not.toBe(first)
     expect([first.bots === undefined, second.bots === undefined]).toEqual([false, true])
-    expect(connection.accessTo('desk')).toEqual(READ.access)
+    expect(connection.accessTo('desk')).toMatchObject(READ.access)
+    // The level changed once: whose the phone is, as recordings compare it, moved on.
+    expect(connection.accessTo('desk')?.generation).toBe(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('counts every change of whose the phone is at the same level, so a change and back still shows', async () => {
+    void fakeEngine([peer('desk')])
+    let changed!: (access: Access | undefined) => void
+    const openSessionLink = async () => ({
+      access: FULL.access, state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
+      rpc: async () => ({}), view: () => ({ close: () => undefined }), onAccessChange: (fn: typeof changed) => { changed = fn; return () => undefined },
+    }) as unknown as SessionLink
+    const plugin = {
+      start: async () => ({ bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } }), stop: async () => undefined, forgetComputer: async () => undefined,
+      listComputers: async () => ({ revision: 1, computers: [{ identity: 'desk', name: 'Desk', kind: 'connected' }] }), addListener: async () => ({ remove: async () => undefined }),
+    }
+    const connection = new EngineMousseConnection({ plugin: plugin as never, openSessionLink })
+    await connection.start()
+    const heard: string[] = []
+    connection.onComputerAccessChange((_, state) => heard.push(state))
+    const first = await connection.openComputer('desk')
+    expect(connection.accessTo('desk')).toEqual({ ...FULL.access, generation: 0 })
+    // Given to a guest with Full, then back to the owner: the session stays, the count moves twice.
+    changed({ level: 'full', isMe: false })
+    changed({ level: 'full', isMe: true })
+    expect(connection.accessTo('desk')).toEqual({ level: 'full', isMe: true, generation: 2 })
+    // The same again changes nothing.
+    changed({ level: 'full', isMe: true })
+    expect(connection.accessTo('desk')?.generation).toBe(2)
+    expect(heard).toEqual([])
+    expect(await connection.openComputer('desk')).toBe(first)
     vi.unstubAllGlobals()
   })
 })

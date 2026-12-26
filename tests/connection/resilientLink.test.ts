@@ -90,6 +90,24 @@ function setup(reachable: () => boolean = () => true, opened: (session: Session)
   return { store, sessions, links, hints, network }
 }
 
+/** `setup` for a computer that says whose the phone is: the owner's own, with everything. */
+function setupOwned() {
+  const sessions: Session[] = []
+  const store = new ComputerStore({
+    nodeId: 'node',
+    accountId: 'acct',
+    cache: memoryListsCache(),
+    network: manualNetworkSignals(),
+    drop: () => undefined,
+    access: () => ({ level: 'full', isMe: true }),
+    open: async () => {
+      sessions.push(new Session())
+      return sessions.at(-1)! as unknown as ComputerSession
+    },
+  })
+  return { store, sessions }
+}
+
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
 
@@ -380,6 +398,96 @@ describe('what screens hold across a reconnect', () => {
     expect(order).toEqual(['asked:2'])
     expect(sessions[0]!.speech.rpc).not.toHaveBeenCalledWith('speech.upload', expect.anything(), expect.anything())
     expect(sessions[1]!.speech.rpc).not.toHaveBeenCalledWith('speech.upload', expect.anything(), expect.anything())
+    store.dispose()
+  })
+
+  it('ends a recording for good when the computer took sound of it and then removed this phone', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    sessions[0]!.speech.rpc.mockImplementation(async (method: string, params: unknown) =>
+      method === 'speech.upload' ? { ok: true, bytes: ((params as { at: number }).at) + 1 } : new Promise(() => undefined))
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.advanceTimersByTimeAsync(0)
+    store.endAccess()
+    recording.add(new Uint8Array(1))
+    const finished = recording.finish()
+    finished.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(finished).rejects.toMatchObject({ stopped: true })
+    store.dispose()
+  })
+
+  it('ends a recording for good when its first sound went out unanswered and the computer then removed this phone', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    let cut!: (error: Error) => void
+    sessions[0]!.speech.rpc.mockImplementation((method: string, params: unknown) => {
+      // The first piece reaches the computer; its answer never comes, and the call ends when this phone is removed.
+      if (method === 'speech.upload' && (params as { data?: string }).data) return new Promise((_, reject) => { cut = reject })
+      return new Promise(() => undefined)
+    })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.advanceTimersByTimeAsync(0)
+    store.endAccess()
+    cut(new NetError('cancelled'))
+    const finished = recording.finish()
+    finished.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(finished).rejects.toMatchObject({ stopped: true })
+    store.dispose()
+  })
+
+  it('never sends a recording again once the computer removed this phone, though it gave it back to the same person before the next try', async () => {
+    const { store, sessions } = setupOwned()
+    store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    let cut!: (error: Error) => void
+    sessions[0]!.speech.rpc.mockImplementation((method: string, params: unknown) => {
+      if (method === 'speech.upload' && (params as { data?: string }).data) return new Promise((_, reject) => { cut = reject })
+      return new Promise(() => undefined)
+    })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.advanceTimersByTimeAsync(0)
+    // Removed, the call under way lost, and given back to the owner before the recording tries again.
+    store.endAccess()
+    cut(new NetError('cancelled'))
+    store.paired()
+    const finished = recording.finish()
+    finished.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(finished).rejects.toMatchObject({ stopped: true })
+    const resent = sessions.slice(1).flatMap((session) => session.speech.rpc.mock.calls).filter(([method, params]) => method === 'speech.upload' && (params as { data?: string }).data)
+    expect(resent).toEqual([])
+    store.dispose()
+  })
+
+  it('never sends a recording again on Retry once the computer removed this phone and gave it back meanwhile', async () => {
+    const { store, sessions } = setupOwned()
+    store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    sessions[0]!.speech.rpc.mockImplementation(async (method: string, params: unknown) =>
+      method === 'speech.upload' ? { ok: true, bytes: ((params as { at: number }).at) + 1 } : { ok: false, code: 'busy', error: 'Busy.' })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await expect(recording.finish()).rejects.toMatchObject({ code: 'busy' })
+    store.endAccess()
+    store.paired()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    // Retry: the same person again, after a removal.
+    const again = recording.finish()
+    again.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(again).rejects.toMatchObject({ stopped: true })
+    const resent = sessions.slice(1).flatMap((session) => session.speech.rpc.mock.calls).filter(([method, params]) => method === 'speech.upload' && (params as { data?: string }).data)
+    expect(resent).toEqual([])
     store.dispose()
   })
 

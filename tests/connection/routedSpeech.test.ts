@@ -241,6 +241,52 @@ describe('speech on the computer picked in Settings', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it('goes by whose the phone was on the picked computer as the person began, also when that computer answers only later', async () => {
+    let access: { level: 'full'; isMe: boolean } = { level: 'full', isMe: true }
+    const sent: string[] = []
+    let open!: (speech: ComputerSpeech) => void
+    const picked = new LeafComputerSpeech(async (method, params) => {
+      if (method === 'speech.upload' && (params as { data?: string }).data) sent.push(method)
+      return method === 'speech.upload' ? { ok: true, bytes: 1 } : { ok: true, text: 'never' }
+    }, undefined, () => access)
+    const thread = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: () => new Promise((resolve) => { open = resolve }), preferredHolder: () => access, fallback: thread, connectMs: 60_000 })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    // Given to somebody else there before its session opened.
+    access = { level: 'full', isMe: false }
+    open(picked)
+    await expect(recording.finish()).rejects.toMatchObject({ stopped: true })
+    expect(sent).toEqual([])
+    expect(thread.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('tries a cancelled recording again on the same computer under its name, when the person taps Retry', async () => {
+    const uploads = new Set<string>()
+    const picked = new LeafComputerSpeech(async (method, params) => {
+      uploads.add((params as { upload: string }).upload)
+      return method === 'speech.upload' ? { ok: true, bytes: ((params as { at: number }).at) + 1 } : { ok: true, text: 'Heard.' }
+    })
+    const speech = new RoutedSpeech({ preferred: async () => picked, fallback: fakeSpeech('A') })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(1))
+    await vi.waitFor(() => expect(uploads.size).toBe(1))
+    recording.cancel()
+    expect(await recording.finish()).toBe('Heard.')
+    expect(uploads.size).toBe(1)
+  })
+
+  it('tries again on Retry after a cancel while the picked computer was still being reached', async () => {
+    const picked = fakeSpeech('B')
+    let first = true
+    const speech = new RoutedSpeech({ preferred: () => (first ? (first = false, new Promise<ComputerSpeech>(() => undefined)) : Promise.resolve(picked)), fallback: fakeSpeech('A'), connectMs: 60_000 })
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    recording.add(new Uint8Array(2))
+    recording.cancel()
+    // Retry at once: the cancelled attempt's end must not spoil this one.
+    expect(await recording.finish()).toBe('B:2')
+  })
+
   it('skips the failed computer for a while, then tries it again', async () => {
     let now = 0
     const a = fakeSpeech('A')
