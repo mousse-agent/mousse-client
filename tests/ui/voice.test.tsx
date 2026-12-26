@@ -103,24 +103,21 @@ async function open(threadId = 't-voices', fake: { tickMs?: number } = {}) {
 }
 
 /**
- * Dictation into words already in the box. The microphone steps aside once the box has words, so this starts it the
- * way a phone still can: from Retry under the text, after the microphone was refused once with the box empty.
+ * Dictation into words already in the box, as on the desktop: the microphone stays beside them. With a selection the
+ * box is focused there (a tap on the microphone keeps the focus); without one it is not, and the words go at the end.
  */
-async function retryInto(box: HTMLTextAreaElement, value: string, selection?: [number, number], typed?: () => Promise<void>) {
-  getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-  const alert = await screen.findByRole('alert')
+async function dictateInto(box: HTMLTextAreaElement, value: string, selection?: [number, number], typed?: () => Promise<void>) {
   fireEvent.change(box, { target: { value } })
-  expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
   await typed?.()
-  // With a selection the box is focused there; without one it is not (the refusal gave it the focus back).
   if (selection) {
     box.focus()
     box.setSelectionRange(...selection)
   } else {
     box.blur()
   }
-  fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
+  const microphone = await screen.findByRole('button', { name: 'Voice input' })
+  expect(microphone).toBeEnabled()
+  fireEvent.click(microphone)
 }
 
 
@@ -245,7 +242,7 @@ describe('dictation on the phone', () => {
     expect(session.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'moonshine-base' })
   })
 
-  it('keeps the microphone while the box is empty and slides it away once words are typed, until they are cleared or sent', async () => {
+  it('keeps the microphone whatever the box holds, as on the desktop, and only voice chat gives way to Send', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
@@ -258,7 +255,6 @@ describe('dictation on the phone', () => {
     onTestFinished(() => { document.documentElement.dataset.keyboard = 'closed' })
     box.focus()
     expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
-    expect(microphone()).not.toHaveAttribute('data-away')
     expect(screen.getByRole('button', { name: 'Voice chat' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
     expect(order()).toEqual(['Voice input', 'Voice chat'])
@@ -268,33 +264,27 @@ describe('dictation on the phone', () => {
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
-    // The first letter: the microphone slides away, out of reach, and Send takes its place beside the field. The box
-    // keeps the focus, so the keyboard stays up.
+    // The first letter: Send takes voice chat's place, and the microphone stays beside it, in reach. The box keeps
+    // the focus, so the keyboard stays up.
     fireEvent.change(box, { target: { value: 'F' } })
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
-    expect(microphone()).toHaveAttribute('data-away')
-    expect(microphone()).toHaveAttribute('aria-hidden', 'true')
-    expect(microphone()).toBeDisabled()
-    expect(order()).toEqual(['Attach', 'Send'])
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Voice chat' })).not.toBeInTheDocument()
+    expect(order()).toEqual(['Voice input', 'Send'])
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     expect(document.activeElement).toBe(box)
-    // A tap where it was starts nothing.
-    fireEvent.click(microphone())
-    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-    // It is the same button all along, so it slides rather than jumps.
+    // It is the same button all along, so nothing jumps as words come and go.
     const button = microphone()
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
     expect(microphone()).toBe(button)
+    expect(order()).toEqual(['Voice input', 'Send'])
 
-    // Cleared, it slides back.
+    // Cleared, voice chat is back in Send's place.
     fireEvent.change(box, { target: { value: '' } })
-    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(microphone()).toBe(button)
-    expect(microphone()).not.toHaveAttribute('data-away')
+    expect(order()).toEqual(['Voice input', 'Voice chat'])
 
-    // Sent, the box empties and it comes back too.
+    // Sent, the box empties and the microphone is still there (the reply's Stop, then voice chat, in Send's place).
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', 'Fix the login bug']]))
     expect(box).toHaveValue('')
@@ -302,21 +292,64 @@ describe('dictation on the phone', () => {
     expect(document.activeElement).toBe(box)
   })
 
-  it('slides the microphone with the app’s motion, and keeps it still when the phone asks for less motion', () => {
+  it('dictates after the words typed when the caret is at their end, and keeps them through a cancel', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    document.documentElement.dataset.keyboard = 'open'
+    onTestFinished(() => { document.documentElement.dataset.keyboard = 'closed' })
+    await dictateInto(box, 'Fix the login bug', [17, 17])
+    await screen.findByRole('group', { name: 'Recording' })
+    // Voice chat stays away while dictating into words: Done is in send's place.
+    expect(screen.queryByRole('button', { name: 'Voice chat' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
+    expect(box).toHaveValue('Fix the login bug')
+    expect(box).not.toHaveAttribute('readonly')
+
+    // Again, to the end: the words follow what was typed, and the box has its caret after them with the keyboard
+    // still allowed, as it was up when dictation started.
+    box.setSelectionRange(17, 17)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login bug ${FAKE_TRANSCRIPT}`))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([box.value.length, box.value.length])
+    expect(box).not.toHaveAttribute('inputmode')
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Voice chat' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the words typed when the microphone is refused, says why, and Retry dictates at the caret', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    await dictateInto(box, 'Fix the bug', [8, 8])
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Microphone access was denied. Allow it for Mousse in your phone settings')
+    expect(box).toHaveValue('Fix the bug')
+    expect(box).not.toHaveAttribute('readonly')
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+
+    // Allowed in the phone's settings: Retry records, and the words go where the caret is.
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    box.setSelectionRange(8, 8)
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('has no rule that hides the microphone, for words in the box or for the keyboard', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
-    // No rule takes it away for the keyboard: only words in the box do.
-    for (const rule of css.match(/[^{}]*\.m-composer__dictate[^{}]*\{/g) ?? []) expect(rule).not.toMatch(/data-keyboard|focus-within/)
-    // Away it is disabled too: its rule outranks a disabled icon's dimming (.m-composer--inline .m-composer__icon:disabled),
-    // so it fades all the way out, and with no padding it narrows all the way to nothing.
-    const away = /\.m-composer \.m-composer__icon\.m-composer__dictate\[data-away\] \{([^}]*)\}/.exec(css)?.[1] ?? ''
-    expect(css).toMatch(/\.m-composer--inline \.m-composer__icon:disabled,/)
-    expect(away).toMatch(/width: 0;/)
-    expect(away).toMatch(/opacity: 0;/)
-    expect(away).toMatch(/visibility: hidden;/)
-    expect(away).toMatch(/pointer-events: none;/)
-    expect(away).toMatch(/transition: width 200ms ease/)
-    expect(css).toMatch(/\.m-composer__dictate \{\s*padding: 0;\s*overflow: hidden;\s*transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;/)
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.m-composer__dictate,\s*\.m-composer \.m-composer__icon\.m-composer__dictate\[data-away\] \{ transition: none; \}/)
+    const rules = [...css.matchAll(/([^{}]*\.m-composer__dictate[^{}]*)\{([^}]*)\}/g)]
+    expect(rules.length).toBeGreaterThan(0)
+    for (const [, selector, body] of rules) {
+      expect(selector).not.toMatch(/data-keyboard|focus-within|data-away/)
+      expect(body).not.toMatch(/width: 0|opacity: 0;|visibility: hidden|display: none|pointer-events: none/)
+    }
   })
 
   it('dictates a reply with the keyboard up: the quote stays, the recorder stays as words come, and it goes as a reply', async () => {
@@ -356,10 +389,9 @@ describe('dictation on the phone', () => {
     // The keyboard was up, so the box has the focus back with the keyboard still allowed.
     await waitFor(() => expect(document.activeElement).toBe(box))
     expect(box).not.toHaveAttribute('inputmode')
-    // Dictation over, the words are in: the microphone is out of the way, and the quote is still there.
+    // Dictation over, the words are in: the microphone stays beside Send for more, and the quote is still there.
     expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
-    expect(box.closest('form')!.querySelector('.m-composer__dictate')).toHaveAttribute('data-away')
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.getByRole('list', { name: 'Replying to' })).toHaveTextContent('The relay retries now.')
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -392,23 +424,20 @@ describe('dictation on the phone', () => {
     const chip = await screen.findByRole('status', { name: /^Replying to / })
     await waitFor(() => expect(document.activeElement).toBe(box))
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
-    // The same rule as a thread's: words take it away, and it comes back when they go.
-    fireEvent.change(box, { target: { value: 'S' } })
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
-    fireEvent.change(box, { target: { value: '' } })
-    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
-
+    // The same rule as a thread's: the microphone stays with words in the box, and the dictated ones follow them.
+    fireEvent.change(box, { target: { value: 'Note:' } })
+    box.setSelectionRange(5, 5)
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
     expect(chip).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(box).toHaveValue(FAKE_TRANSCRIPT))
+    await waitFor(() => expect(box).toHaveValue(`Note: ${FAKE_TRANSCRIPT}`))
     await waitFor(() => expect(document.activeElement).toBe(box))
     expect(box).not.toHaveAttribute('inputmode')
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.getByRole('status', { name: /^Replying to / })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(session.bots.sent.at(-1)).toMatchObject({ text: FAKE_TRANSCRIPT, replyTo: target }))
+    await waitFor(() => expect(session.bots.sent.at(-1)).toMatchObject({ text: `Note: ${FAKE_TRANSCRIPT}`, replyTo: target }))
     expect(session.bots.sent.at(-1)).not.toHaveProperty('spoken')
     expect(screen.queryByRole('status', { name: /^Replying to / })).not.toBeInTheDocument()
   })
@@ -483,7 +512,7 @@ describe('dictation on the phone', () => {
       return { add: () => undefined, bytes: 0, finish: () => new Promise<string>((resolve) => { finish = resolve }), cancel: () => undefined }
     })
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    await retryInto(box, 'Fix the login bug', [8, 13])
+    await dictateInto(box, 'Fix the login bug', [8, 13])
     const recorder = await screen.findByRole('group', { name: 'Recording' })
 
     // The text stays, without the selection the words replace; the box takes no typing until the words are in.
@@ -546,7 +575,7 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    await retryInto(box, '/', undefined, async () => { expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument() })
+    await dictateInto(box, '/', undefined, async () => { expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument() })
     await screen.findByRole('group', { name: 'Recording' })
     // The command list goes, so no pick can change the text or send.
     expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
@@ -605,7 +634,7 @@ describe('dictation on the phone', () => {
     const cancel = vi.fn()
     vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, finish: () => new Promise<string>((_resolve, reject) => { cancel.mockImplementation(() => reject(new DOMException('Aborted', 'AbortError'))) }), cancel }))
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    await retryInto(box, 'Draft')
+    await dictateInto(box, 'Draft')
     await screen.findByRole('group', { name: 'Recording' })
     // The words go at the end when the box was not focused.
     expect(screen.getByTestId('dictation-text').firstChild?.textContent).toBe('Draft')
@@ -620,7 +649,7 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    await retryInto(box, 'Fix the bug', [8, 8])
+    await dictateInto(box, 'Fix the bug', [8, 8])
     await screen.findByRole('group', { name: 'Recording' })
     // A tap on the phone can take the focus while recording.
     box.blur()
@@ -998,7 +1027,7 @@ describe('dictation only ever uses a computer', () => {
       return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
     })
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    await retryInto(box, 'Fix now', [4, 4])
+    await dictateInto(box, 'Fix now', [4, 4])
     const done = await screen.findByRole('button', { name: 'Done, insert the text' })
     act(() => hear())
     fireEvent.click(done)
@@ -1102,6 +1131,172 @@ describe('dictation only ever uses a computer', () => {
       await act(async () => land())
       expect(box()).toHaveValue('The guest’s own words')
     })
+  })
+
+  /** A failure after words were heard, dictating over `login` in "Fix the login bug". */
+  async function failOverSelection() {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    let tries = 0
+    let hear!: () => void
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      hear = () => onWords({ settled: 'the', open: ' logging' })
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await dictateInto(box, 'Fix the login bug', [8, 13])
+    const done = await screen.findByRole('button', { name: 'Done, insert the text' })
+    act(() => hear())
+    fireEvent.click(done)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    return { box, alert, session, original }
+  }
+
+  it('never puts the words heard of a failed recording over the selection: they go after it, and it stays selected', async () => {
+    const { box, alert } = await failOverSelection()
+    expect(box).toHaveValue('Fix the login the logging bug')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([8, 13])
+    // Dismissed, the words typed are all still there.
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(box).toHaveValue('Fix the login the logging bug')
+  })
+
+  it('sends a failed recording over a selection again: its text takes the selection’s place, once', async () => {
+    const { box, alert } = await failOverSelection()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  /**
+   * "Lunch at noon" with `selection` picked, and a recording that hears "the logging": the first two tries fail, the
+   * third gives the text. `heardAgain` false: the second try hears nothing new and fails a moment later.
+   */
+  async function failTwice(selection: [number, number], heardAgain = true) {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      return {
+        add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel,
+        finish: () => {
+          const attempt = tries++
+          if (attempt >= 2) return upload.finish()
+          if (attempt === 1 && !heardAgain) return new Promise<string>((_resolve, reject) => setTimeout(() => reject(new NetError('peer_offline')), 20))
+          onWords({ settled: 'the', open: ' logging' })
+          return Promise.reject(new NetError('peer_offline'))
+        },
+      }
+    })
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await dictateInto(box, 'Lunch at noon', selection)
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    const first = await screen.findByRole('alert')
+    fireEvent.click(within(first).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(tries).toBe(2))
+    const second = await screen.findByRole('alert')
+    expect(second).toHaveTextContent('The recording is kept.')
+    return { box, alert: second }
+  }
+
+  it.each([
+    ['over a selection', [9, 13] as [number, number], true, [9, 13], `Lunch at ${FAKE_TRANSCRIPT}`],
+    ['at the caret', [13, 13] as [number, number], true, [25, 25], `Lunch at noon ${FAKE_TRANSCRIPT}`],
+    ['over a selection, hearing nothing new', [9, 13] as [number, number], false, [9, 13], `Lunch at ${FAKE_TRANSCRIPT}`],
+    ['at the caret, hearing nothing new', [13, 13] as [number, number], false, [25, 25], `Lunch at noon ${FAKE_TRANSCRIPT}`],
+  ])('shows the words heard once when Retry fails again %s, and the text then takes their place once', async (_name, selection, heardAgain, after, result) => {
+    const { box, alert } = await failTwice(selection, heardAgain)
+    // The words heard show once; "noon" and its selection stay (or the caret after the words), so typing never takes
+    // the words heard along with it.
+    expect(box).toHaveValue('Lunch at noon the logging')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    await waitFor(() => expect([box.selectionStart, box.selectionEnd]).toEqual(after))
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(result))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps the words typed, and the words heard once, when a failed Retry is dismissed', async () => {
+    const { box, alert } = await failTwice([9, 13])
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(box).toHaveValue('Lunch at noon the logging')
+  })
+
+  it('lets a dismissed failure’s words go: a later recording that fails and is sent again lands at the caret', async () => {
+    const { box, alert, session, original } = await failOverSelection()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(box).toHaveValue('Fix the login the logging bug')
+    // Another recording, from the end, that fails with no words heard; it is kept for Retry.
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    const again = await screen.findByRole('alert')
+    expect(again).toHaveTextContent('The recording is kept.')
+    expect(box).toHaveValue('Fix the login the logging bug')
+    fireEvent.click(within(again).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
+  })
+
+  it('lets a failure over a selection go with the box when the phone changes hands: the next person’s dictation never touches it', async () => {
+    const { box, session, original } = await failOverSelection()
+    expect(box).toHaveValue('Fix the login the logging bug')
+    act(() => handOverComposers('node-studio', []))
+    // The last person's words, the words heard after their selection, and their Retry are gone.
+    expect(box).toHaveValue('')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // The next person writes the same words and dictates at their end; the recording fails with nothing heard and is
+    // sent again: its text goes at the end, never over the last person's range.
+    fireEvent.change(box, { target: { value: 'Fix the login the logging bug' } })
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    const alert = await screen.findByRole('alert')
+    expect(box).toHaveValue('Fix the login the logging bug')
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
+  })
+
+  it('puts a new recording after a dismissed failure at the caret', async () => {
+    const { box, alert } = await failOverSelection()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
+  })
+
+  it('leaves a selection and its words as they were when dictation over it is cancelled', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await dictateInto(box, 'Fix the login bug', [8, 13])
+    await screen.findByRole('group', { name: 'Recording' })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
+    expect(box).toHaveValue('Fix the login bug')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([8, 13])
   })
 })
 

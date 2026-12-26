@@ -277,7 +277,11 @@ function allowKeyboard(element: HTMLTextAreaElement): void {
 
 /** Grows the text box to its text, up to MAX_HEIGHT. */
 /** Where dictated words go in the text, with the text it was taken from. */
-interface DictationRange { start: number; end: number; value: string }
+/**
+ * Where dictated words go in the text, with the text it was taken from. `kept`: for Retry of a failed recording, the
+ * selection (or caret) it was made over; the words heard of it sit from its end to `end`.
+ */
+interface DictationRange { start: number; end: number; value: string; kept?: { start: number; end: number } }
 
 /** Where the words land: the range taken when dictation started while the text is unchanged, else the end. */
 function dictationSpot(range: DictationRange | null, value: string): { start: number; end: number } {
@@ -469,15 +473,17 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
   // with the text it was taken from. The text shows the words there while dictating (DictationText).
   const [dictationRange, setDictationRange] = useState<DictationRange | null>(null)
-  // The caret after the words that just landed, for the box's focus when dictation ends.
-  const landedCaret = useRef<number | null>(null)
+  // The caret after the words that just landed (or the selection kept beside them), for the box's focus when
+  // dictation ends.
+  const landedCaret = useRef<{ start: number; end: number } | null>(null)
   // The soft keyboard was up when dictation started: it comes back with the focus. Otherwise the focus comes back
   // without raising it, which would cover the conversation unasked.
   const keyboardAtStart = useRef(false)
   // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile (before the
   // microphone opened) it goes at the end, where the text showed it.
-  // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
-  // is as they left it.
+  // `unfinished`: the words heard of a recording that failed. They never take a selection's place: they go after it,
+  // and it stays selected, so only a finished text replaces what was typed. Retry puts the whole text in place of the
+  // selection and those words while the text is as they left it.
   const unfinishedWords = useRef<DictationRange | null>(null)
   // The speech computer as the recording in hand began (`dictationComputer`): waiting for the microphone, running,
   // turning into text, or kept for Retry.
@@ -491,9 +497,18 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setDictationRange(null)
     setText((current) => {
       const spot = dictationSpot(range, current)
-      const next = insertTranscript(current, spot.start, spot.end, transcript)
-      landedCaret.current = next.caret
-      unfinishedWords.current = unfinished ? { start: spot.start, end: next.caret, value: next.value } : null
+      if (!unfinished) {
+        const next = insertTranscript(current, spot.start, spot.end, transcript)
+        landedCaret.current = { start: next.caret, end: next.caret }
+        unfinishedWords.current = null
+        return next.value
+      }
+      // A failed recording: its words go after the selection it was made over, in place of the words heard of it
+      // before (a Retry that failed again), and the selection stays as it was.
+      const selection = (range?.value === current && range.kept) || spot
+      const next = insertTranscript(current, selection.end, spot.end, transcript)
+      landedCaret.current = selection.end > selection.start ? { start: selection.start, end: selection.end } : { start: next.caret, end: next.caret }
+      unfinishedWords.current = { start: selection.start, end: next.caret, value: next.value, kept: { start: selection.start, end: selection.end } }
       return next.value
     })
   }
@@ -501,6 +516,16 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // For the handover below, which outlives renders.
   const dictationNow = useRef(dictation)
   dictationNow.current = dictation
+  /**
+   * Drops the dictation in hand (`discard()`) with where its words were to go and the words heard of its failed
+   * recording, so no later Retry or dictation lands there: the phone changed hands, or the speech computer changed.
+   */
+  const discardDictation = () => {
+    dictationNow.current.discard()
+    unfinishedWords.current = null
+    landedCaret.current = null
+    setDictationRange(null)
+  }
   // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
   const askedModel = dictation.chooser.pending
   /** Where the words will land: the caret or selection now, else the end of the text. */
@@ -523,6 +548,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     if (before && before.value === (field.current?.value ?? text)) setDictationRange(before)
     dictation.resend()
   }
+  // The words heard belong to the failed recording kept for Retry: a new recording, or a Dismiss that lets it go, lets
+  // them go too, so a later Retry never replaces them (or the selection before them).
+  useEffect(() => { if (dictation.isRecording) unfinishedWords.current = null }, [dictation.isRecording])
+  const dismissDictationError = () => {
+    unfinishedWords.current = null
+    dictation.dismissError()
+  }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
   const dictating = dictation.isRecording || dictation.transcribing
   // When dictation ends (Done, Cancel, an error or nothing heard), the box has the focus again, as on the desktop: the
@@ -544,7 +576,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
     // A sheet on its way out is inert and no longer holds the focus.
     if (elsewhere || [...dialogs].some((dialog) => !dialog.closest('[inert]'))) return
-    const spot = landed !== null ? { start: landed, end: landed } : dictationSpot(dictationRange, element.value)
+    // A Retry that ended with no words of its own (failed again, stopped): the selection it was made over, or the caret
+    // after the words heard. The whole range is only where a finished text goes.
+    const shown = dictationRange?.value === element.value ? dictationRange : null
+    const retried = shown?.kept && (shown.kept.end > shown.kept.start ? shown.kept : { start: shown.end, end: shown.end })
+    const spot = landed ?? retried ?? dictationSpot(dictationRange, element.value)
     if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
     element.focus({ preventScroll: true })
     element.setSelectionRange(spot.start, spot.end)
@@ -637,7 +673,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       const now = handoverOf(draftKey)
       if (now === seenHandover.current) return
       seenHandover.current = now
-      dictationNow.current.discard()
+      discardDictation()
       filesRef.current.forEach(releaseFile)
       setText('')
       setQuotes([])
@@ -659,7 +695,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     speechComputerWas.current = dictationComputer
     if (was === undefined || was === dictationComputer) return
     recordedOn.current = null
-    dictationNow.current.discard()
+    discardDictation()
   }, [dictationComputer])
   // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's.
   useEffect(() => {
@@ -667,7 +703,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       const on = recordedOn.current
       if (!on || !handedOverSince(on)) return
       recordedOn.current = null
-      dictationNow.current.discard()
+      discardDictation()
     }
     window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
@@ -712,8 +748,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const queryRange = midSkillQuery ?? atQuery
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
-  // Words in the text, as Send counts them: spaces alone are none. The microphone steps aside on the same test, so the
-  // two never disagree; a reply quote, a picture or a file alone leaves the text empty.
+  // Words in the text, as Send counts them: spaces alone are none; a reply quote, a picture or a file alone leaves the
+  // text empty.
   const hasText = text.trim().length > 0
   const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0 || readingPictures > 0
   // Shared files still getting ready and picked pictures still being read hold Send (the button and Enter) until each is
@@ -1508,9 +1544,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
 
   const actionLabel = hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
-  // The microphone sits left of send while the text is empty, keyboard up or down, with a reply quote or files waiting,
-  // and while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Once the
-  // text has words it slides away and gives the text its room, and comes back when the text is emptied or sent.
+  // The microphone sits left of send whatever the box holds, as on the desktop (ComposerFooter.tsx): keyboard up or
+  // down, with words, a reply quote or files waiting, and while a reply runs too (the words then go as typed text does,
+  // queued or steered by the send setting). Words already typed stay: dictated ones go at the caret or over the
+  // selection. Only voice chat gives way to Send once there are words (ActionButton).
   // Dictating puts Done in send's place (in place of Stop during a reply) and keeps its own controls until it ends.
   const dictateShown = !!voice && !dictating
   // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, attach and the
@@ -1634,7 +1671,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       retryDisabled={disabled || dictation.recordingPending || dictation.transcribing}
       resend={dictation.canResend}
       onRetry={dictation.canResend ? resendDictation : startDictation}
-      onDismiss={dictation.dismissError}
+      onDismiss={dismissDictationError}
     />
   )
   return (
@@ -1677,7 +1714,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
                     <Paperclip size={20} />
                   </button>
                 )}
-                {dictateShown && <DictateButton voice={voice} away={hasText} />}
+                {dictateShown && <DictateButton voice={voice} />}
                 {dictating && <span className="m-composer__gap" aria-hidden="true" />}
               </div>
               {recorder}
@@ -1696,7 +1733,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
                   <Paperclip size={18} />
                 </button>
               )}
-              {dictateShown && <DictateButton voice={voice} away={hasText} />}
+              {dictateShown && <DictateButton voice={voice} />}
               <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
@@ -1906,21 +1943,15 @@ interface VoiceAction {
   onStop(): void
 }
 
-/**
- * The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. `away`
- * (the text has words): it stays in place but slides out of sight (app.css), out of reach of taps, focus and screen
- * readers, so the text and the keyboard are never disturbed.
- */
-function DictateButton({ voice, away }: { voice: VoiceAction; away: boolean }) {
+/** The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. */
+function DictateButton({ voice }: { voice: VoiceAction }) {
   return (
     <button
       type="button"
       className="m-composer__icon m-composer__dictate"
       aria-label="Voice input"
       aria-busy={voice.busy || undefined}
-      aria-hidden={away || undefined}
-      data-away={away || undefined}
-      disabled={voice.disabled || away}
+      disabled={voice.disabled}
       // The box keeps focus, so the caret and selection it had are where the words go.
       onPointerDown={(event) => event.preventDefault()}
       onClick={voice.onStart}
