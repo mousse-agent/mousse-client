@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { ConnectionProvider, useComputers, useSpeechOffComputer } from '../../src/ui/hooks/connection'
 import { memoryListsCache } from '../../src/connection/computerStore'
-import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
+import { createFakeConnection, FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { SpeechError } from '../../src/connection/speech'
-import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
+import { LinkDownError, type AccessListener } from '../../src/connection/types'
+import { handOverComposers, resetHandovers } from '../../src/ui/lib/composerPrefs'
+import { ChannelChat, channelAnswered, channelRead, forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
 import { resetVoicePrefs, setSpeechComputer } from '../../src/ui/lib/voicePrefs'
@@ -172,4 +174,256 @@ it('gives a new sign-in its own speech, never the one routed through the last pe
   render(<ConnectionProvider connection={createFakeConnection({ latencyMs: 0, signedIn: true })} listsCache={memoryListsCache()}><Probe /></ConnectionProvider>)
   await waitFor(() => expect(seen.at(-1)).not.toBe(before))
   expect(seen.at(-1)).toBeDefined()
+})
+
+describe('when the voice computer\'s phone changes hands', () => {
+  // A Group channel dictates on the computer picked for voice (else the first). A draft that holds words dictated on a
+  // computer goes, as a thread's box of that computer does, once that computer's phone changes hands
+  // (`handOverComposers`): the words, the Retry, and a recording or text still on its way. A draft only typed is the
+  // Groups account's and stays. The same person's, and another computer's handover, keep it all.
+  const phone = FakeMousseConnection.prototype as { onComputerAccessChange?: unknown }
+  let tell!: AccessListener
+  beforeEach(() => {
+    resetHandovers()
+    phone.onComputerAccessChange = (listener: AccessListener) => { tell = listener; return () => undefined }
+  })
+  afterEach(() => { delete phone.onComputerAccessChange })
+
+  /** The link comes back to `nodeId`, given to somebody else meanwhile (`handedOver`) or still in the same hands. */
+  const linkBack = (nodeId: string, handedOver: boolean) => act(async () => {
+    tell(nodeId, 'ended', handedOver ? { handedOver: true } : undefined)
+    tell(nodeId, 'available')
+  })
+  const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
+  // What the device showed: the link dropped while the recording was being turned into text.
+  const linkDown = () => Promise.reject(new LinkDownError())
+  const STOPPED = 'This recording was stopped, because whose device this is has changed. Say it again.'
+
+  /** Each recording hears "the logging"; `finish` gives its text, try by try (the last one again once they run out). */
+  function recordings(...finish: Array<() => Promise<string>>) {
+    const hear: Array<() => void> = []
+    let tries = 0
+    const started = vi.spyOn(FakeComputerSpeech.prototype, 'startRecording').mockImplementation((_type, onWords) => {
+      let bytes = 0
+      hear.push(() => onWords({ settled: 'the', open: ' logging' }))
+      return {
+        add: (chunk: Uint8Array) => { bytes += chunk.length },
+        get bytes() { return bytes },
+        finish: () => finish[Math.min(tries++, finish.length - 1)]!(),
+        cancel: () => undefined,
+      }
+    })
+    return { started, hear: () => act(() => hear.at(-1)!()) }
+  }
+  /** Dictates until the words were heard, then taps Done; the recording fails or lands as `recordings` says. */
+  async function dictateHeard(rec: ReturnType<typeof recordings>) {
+    await startDictation()
+    await waitFor(() => expect(rec.started).toHaveBeenCalled())
+    await rec.hear()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+  }
+  const retryOffered = () => screen.queryByRole('button', { name: 'Send the recording again' })
+
+  /** Switches Settings › Voice to `nodeId` (null: back to the first computer) while the chat is open. */
+  const pickVoice = (nodeId: string | null) => act(() => { setSpeechComputer(nodeId) })
+  const online = (connection: ReturnType<typeof createFakeConnection>) => {
+    ;(connection as unknown as { setOnline(id: string, on: boolean): void }).setOnline('node-laptop', true)
+    return connection
+  }
+
+  it('empties a box that holds only the heard words of a failed recording, and closes its Retry', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The computer is not connected. The recording is kept.')
+    expect(box()).toHaveValue('the logging')
+    expect(retryOffered()).toBeInTheDocument()
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('empties a draft with dictated words in it, the words typed around them too, as a thread\'s box empties', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    // The microphone shows on an empty box only: Retry microphone, after one refusal, records into the words.
+    const getUserMedia = navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    const mic = await screen.findByRole('button', { name: 'Voice input' })
+    await waitFor(() => expect(mic).toBeEnabled())
+    fireEvent.click(mic)
+    const refused = await screen.findByRole('alert')
+    fireEvent.change(box(), { target: { value: 'Fix this now' } })
+    box().focus()
+    box().setSelectionRange(4, 8)
+    fireEvent.click(within(refused).getByRole('button', { name: 'Retry microphone' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    await waitFor(() => expect(rec.started).toHaveBeenCalled())
+    await rec.hear()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    expect(box()).toHaveValue('Fix the logging now')
+    fireEvent.change(box(), { target: { value: 'Fix the logging now, please' } })
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('empties a draft dictated into and then typed over, as it held dictated words', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    fireEvent.change(box(), { target: { value: 'My typed replacement' } })
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+  })
+
+  it('keeps a draft that was only typed: it is the Groups account\'s', async () => {
+    renderChat()
+    await screen.findByRole('button', { name: 'Voice input' })
+    fireEvent.change(box(), { target: { value: 'Typed only' } })
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('Typed only')
+  })
+
+  it('keeps the heard words and Retry when the link comes back in the same hands, or another computer changed hands', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    await linkBack('node-studio', false)
+    await linkBack('node-laptop', true)
+    expect(box()).toHaveValue('the logging')
+    expect(retryOffered()).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the first computer, then one picked', null, 'node-studio', 'node-laptop'],
+    ['a picked computer, then back to the first', 'node-laptop', 'node-laptop', 'node-studio'],
+  ])('follows the computer a recording was made on, %s in Settings › Voice', async (_name, pickedFirst, owner, pickedAfter) => {
+    if (pickedFirst) setSpeechComputer(pickedFirst)
+    const rec = recordings(linkDown)
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    await pickVoice(pickedAfter === 'node-studio' ? null : pickedAfter)
+    // The computer picked now changes hands: the recording was made on the other one, and stays.
+    await linkBack(pickedAfter, true)
+    expect(box()).toHaveValue('the logging')
+    expect(retryOffered()).toBeInTheDocument()
+    await linkBack(owner, true)
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('drops the dictated draft of a channel left during the handover before it shows again', async () => {
+    const rec = recordings(linkDown)
+    const { rerender } = renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    rerender(other)
+    expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Message #Release')
+    await linkBack('node-studio', true)
+    rerender(design(group))
+    await waitFor(() => expect(box()).toHaveAttribute('placeholder', `Message #${design(group).name}`))
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('drops the dictated draft while posting is refused, so it is neither kept to copy nor back once allowed', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    const { channelId } = design(group)
+    act(() => loseChannel('atlas', channelId))
+    expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('the logging')
+    await linkBack('node-studio', true)
+    expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
+    act(() => { channelAnswered('atlas', channelId, channelRead('atlas', channelId)) })
+    expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('empties a draft whose recording failed twice', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    fireEvent.change(box(), { target: { value: 'the logging, then' } })
+    // Retry fails too: the link is still down.
+    fireEvent.click(retryOffered()!)
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The computer is not connected. The recording is kept.'))
+    expect(retryOffered()).toBeInTheDocument()
+    expect(box()).toHaveValue('the logging, then')
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('clears again when the phone goes back to the first person (A to B to A), each time keeping the next person\'s words', async () => {
+    const rec = recordings(linkDown)
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    // The next person dictates too, and the link drops on theirs.
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    expect(box()).toHaveValue('the logging')
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+    fireEvent.change(box(), { target: { value: 'Back in my hands' } })
+    await linkBack('node-studio', false)
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('Back in my hands')
+  })
+
+  it('refuses a Retry tapped before the phone learned of the handover, and the heard words go once it does', async () => {
+    const rec = recordings(linkDown, () => Promise.reject(new SpeechError('failed', STOPPED, true)))
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(retryOffered()).toBeInTheDocument())
+    fireEvent.click(retryOffered()!)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(STOPPED))
+    expect(retryOffered()).not.toBeInTheDocument()
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('puts in nothing of a recording whose text comes after the handover, and keeps what the next person typed', async () => {
+    let land!: () => void
+    const rec = recordings(() => new Promise<string>(resolve => { land = () => resolve(FAKE_TRANSCRIPT) }))
+    renderChat()
+    await dictateHeard(rec)
+    await waitFor(() => expect(land).toBeTypeOf('function'))
+    await linkBack('node-studio', true)
+    fireEvent.change(box(), { target: { value: 'The guest’s own words' } })
+    await act(async () => land())
+    expect(box()).toHaveValue('The guest’s own words')
+    expect(retryOffered()).not.toBeInTheDocument()
+    // Nothing of the last person's recording marks the guest's draft: a later handover keeps it.
+    await linkBack('node-studio', true)
+    expect(box()).toHaveValue('The guest’s own words')
+  })
+
+  it('ends a recording under way with the link up, so none of its words land for the next person', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    renderChat()
+    await startDictation()
+    await waitFor(() => expect(rec.started).toHaveBeenCalled())
+    await rec.hear()
+    act(() => { handOverComposers('node-studio', []) })
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
 })
