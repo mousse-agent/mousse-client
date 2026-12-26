@@ -7,6 +7,7 @@ import type { RpcOptions } from '../net/session'
 import { fencedBlocks } from './chatOnly'
 import { RecordingSender, type SentWords } from './recordingSender'
 import { isComputerAccessLoss, isLinkDown, isUnreachable } from './types'
+import { readVoiceLearning, setVoiceLearning, type VoiceLearning, type VoiceLearningChange } from './voiceLearning'
 
 export type { SentWords }
 
@@ -161,6 +162,10 @@ export interface ComputerSpeech {
    * warm dictation there (after a reconnect). Changes no choice: the chooser and a waiting recording keep their computer.
    */
   recheck?(): Promise<void>
+  /** Voice Learning, kept on the computer (`voiceLearning.ts`). Absent where it cannot be asked. */
+  learning?(): Promise<VoiceLearning>
+  /** Changes Voice Learning as it was at `revision`; see `setVoiceLearning`. */
+  setLearning?(revision: number, change: VoiceLearningChange, idem?: string): Promise<VoiceLearning>
   /** How its calls reach the computer, for `ComputerStore.speech`; absent without a link (the fake one). */
   readonly rpc?: SpeechRpc
 }
@@ -531,6 +536,14 @@ export class LeafComputerSpeech implements ComputerSpeech {
     await this.options('dictation')
   }
 
+
+  learning(): Promise<VoiceLearning> {
+    return readVoiceLearning(this.rpc)
+  }
+
+  setLearning(revision: number, change: VoiceLearningChange, idem?: string): Promise<VoiceLearning> {
+    return setVoiceLearning(this.rpc, revision, change, idem)
+  }
 
   async speak(markdown: string, options: SpeakOptions): Promise<void> {
     const parts = new Map<number, Uint8Array[]>()
