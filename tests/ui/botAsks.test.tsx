@@ -163,9 +163,6 @@ describe('a person’s answers from the phone', () => {
       const sandbox = { 'bots.sandbox.get': sandboxView({ launches: ['launch-1'] }) }
       expect(await refuse('bots.fileAccess.set', conflict('ask_changed'), access).answerFileAsk('b', 'a', '/d', 'folder', 'read'))
         .toBe("The folder leads somewhere else now. Choose Don't allow, then let the bot ask again.")
-      // A phone at Use: the read of the revision is a Full row too.
-      expect(await refuse('bots.fileAccess.get', forbidden('bots_full_needed')).answerFileAsk('b', 'a', '/d', 'folder', 'read'))
-        .toBe('Give this phone Full control on the computer to change this.')
       expect(await refuse('bots.sandbox.forward', conflict('stale'), sandbox).answerServerAsk('b', 'a', 4173, 'browser'))
         .toEqual({ refused: 'This changed meanwhile. Look again, then answer.' })
       expect(await refuse('bots.sandbox.forward', conflict('port_in_use'), sandbox).answerServerAsk('b', 'a', 4173, 4173))
@@ -173,25 +170,19 @@ describe('a person’s answers from the phone', () => {
       expect((await refuse('bots.sandbox.forward', conflict(), sandbox).answerServerAsk('b', 'a', 4173, 4173)).refused).toMatch(/couldn't be opened/)
       await expect(refuse('bots.sandbox.launch', conflict()).answerLaunch('b', { id: 'l', revision: 1, command: 'x' }, 'allow_once'))
         .rejects.toThrow('This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
-      await expect(refuse('bots.sandbox.launch', forbidden('bots_full_needed')).answerLaunch('b', { id: 'l', revision: 1, command: 'x' }, 'allow_once'))
-        .rejects.toThrow('Give this phone Full control on the computer to change this.')
       await expect(refuse('bots.chainHold.answer', conflict()).answerChainHold('b', 'h', 'stop'))
         .rejects.toThrow('These were already answered. The chat shows what waits now.')
       await expect(refuse('bots.memory.export', new NetError('bad_request', 'bad_request', { reason: 'save_folder_hidden' })).exportMemory('b', '/x'))
         .rejects.toThrow('Hidden folders cannot be used from another computer.')
       await expect(refuse('bots.memory.export', new NetError('bad_request')).exportMemory('b', '/x'))
         .rejects.toThrow('Its computer can’t save the memory in that folder. Pick another one.')
-      await expect(refuse('bots.memory.export', forbidden('bots_full_needed')).exportMemory('b', '/x'))
-        .rejects.toThrow('Give this phone Full control on the computer to change this.')
-      // An older computer still refuses a let-alone or memory export ask from a phone; a Use phone is told it needs Full.
+      // An older computer still refuses a let-alone or memory export ask from a phone.
       await expect(refuse('bots.asks.answer', forbidden('answer_on_computer')).answer('b', 'a', 'allow')).rejects.toThrow('Answer this on the computer.')
       await expect(refuse('bots.asks.answer', forbidden('full_access_needed')).answer('b', 'a', 'allow')).rejects.toThrow('Allow this on the computer.')
-      await expect(refuse('bots.asks.answer', forbidden('bots_full_needed')).answer('b', 'a', 'not_now')).rejects.toThrow('Give this phone Full control on the computer to change this.')
     })
 
     it('says why the folders of the computer can’t be read', async () => {
       const refusing = (reply: unknown) => computer({ 'routed.folders.browse': reply }).bots
-      await expect(refusing({ ok: false, error: { code: 'forbidden', reason: 'work_off' } }).folders()).rejects.toThrow('This computer lets this phone view threads only. Pick the folder on the computer.')
       await expect(refusing({ ok: false, error: { code: 'not_found' } }).folders()).rejects.toThrow('Update Mousse on the computer to pick a folder there from your phone.')
       await expect(computer({}).bots.folders()).rejects.toThrow('Update Mousse on the computer to pick a folder there from your phone.')
       await expect(refusing({ ok: true, result: { nope: true } }).folders()).rejects.toThrow('unexpected answer to folders.browse')

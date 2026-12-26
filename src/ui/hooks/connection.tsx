@@ -1,10 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ComputerStore, storageListsCache, type ComputerView, type ListsCache } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
-import { routeSpeech } from '../../connection/routedSpeech'
+import { RoutedSpeech, routeSpeech } from '../../connection/routedSpeech'
 import type { ComputerSpeech } from '../../connection/speech'
 import type { Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
+import { handOverComposers, noteComputerBots, returnToComposer } from '../lib/composerPrefs'
+import { dropDraftAttachments } from '../lib/draftAttachments'
+import { dropMediaThumbs } from '../lib/mediaThumbs'
+import { dropReplyFiles } from '../lib/replyFiles'
+import { dropAppletSources } from '../timeline/AppletCard'
 import { errorMessage } from './useAsync'
 
 export interface ComputersView {
@@ -61,6 +67,12 @@ export interface ConnectionProviderProps {
   children: ReactNode
 }
 
+/** Whether a key (`picturesPrefix`, or a file's of the Files panel) names something read from a thread of the computer, beside those `shared`. */
+const threadIn = (nodeId: string, shared?: ReadonlySet<string>) => (key: string): boolean => {
+  const [node, thread] = key.replace(/^files\n/, '').split('\n', 2)
+  return node === nodeId && !shared?.has(thread!)
+}
+
 export function ConnectionProvider({ connection, listsCache, children }: ConnectionProviderProps) {
   const sessions = useRef(new Map<string, Promise<ComputerSession>>())
   const stores = useRef(new Map<string, ComputerStore>())
@@ -75,15 +87,34 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
   }, [])
 
   useEffect(() => closeAll, [closeAll])
-  useEffect(() => connection.onComputerAccessChange?.((nodeId, state) => {
+  useEffect(() => connection.onComputerAccessChange?.((nodeId, state, change) => {
     const store = stores.current.get(nodeId)
+    // The phone changed hands: what the last person wrote here is not the next one's. Before the store ends, so a send it
+    // cuts off finds its message box handed over; its bots are the ones this phone last read for it.
+    if (change?.handedOver) void dropDraftAttachments(handOverComposers(nodeId, ((store?.view().lists ?? cache.read('', nodeId))?.bots ?? []).map((bot) => bot.id)))
+    if (state === 'ended') {
+      void dropMedia(mediaOf(nodeId))
+      dropMediaThumbs(mediaOf(nodeId))
+      dropAppletSources(threadIn(nodeId))
+      dropReplyFiles(threadIn(nodeId))
+      // A bot's files don't say whose they are; one still coming ends with its session.
+      dropReplyFiles((key) => /^(bot|panels)\n/.test(key), false)
+    }
     if (state === 'available') store?.paired()
-    else if (store) store.endAccess()
+    else if (store) store.endAccess(change)
     else {
       const pending = sessions.current.get(nodeId)
       sessions.current.delete(nodeId)
       void pending?.then((session) => session.close(), () => undefined)
     }
+  }), [connection, cache])
+  // A project the owner no longer shares takes what was read from its threads with it.
+  useEffect(() => connection.onSharedThreads?.((nodeId, shared) => {
+    const media = mediaNotIn(nodeId, shared)
+    void dropMedia(media)
+    dropMediaThumbs(media)
+    dropAppletSources(threadIn(nodeId, shared))
+    dropReplyFiles(threadIn(nodeId, shared))
   }), [connection])
   // A new pairing with a computer that removed this phone is a new grant: its store connects again, without a restart.
   useEffect(() => connection.onComputerPaired?.((nodeId) => {
@@ -124,7 +155,13 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
         let store = stores.current.get(nodeId)
         if (!store) {
           // Coming back to the app or to a network reconnects a dropped computer at once instead of waiting for a retry.
-          store = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), drop: () => dropSession(nodeId) })
+          const made = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId), unsent: (threadId, text, maybeSent) => returnToComposer(`${nodeId}.${threadId}`, text, maybeSent) })
+          // The bots it lists, saved from before or read since, stay known as its own after a removal or a forget takes
+          // its lists, for a handover later.
+          const noteBots = () => noteComputerBots(nodeId, (made.view().lists?.bots ?? []).map((bot) => bot.id))
+          noteBots()
+          made.watch(noteBots)
+          store = made
           stores.current.set(nodeId, store)
         }
         return store
@@ -217,7 +254,49 @@ export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | u
   const computer = context?.computer
   const own = (nodeId && computer?.(nodeId).speech()) || speech
   return useMemo(
-    () => (computer ? routeSpeech(own, nodeId, preferred, (id) => computer(id).whenOpen().then(() => computer(id).speech())) : own),
+    () => (computer ? routeSpeech(own, nodeId, preferred, (id) => computer(id).whenOpen().then(() => computer(id).speech()), (id) => computer(id).holder()) : own),
     [own, nodeId, preferred, computer],
   )
+}
+
+/**
+ * Speech for chats on no computer, by provider (its `computer`, new with each connection) and computer: shared by every
+ * Group chat of one sign-in, and never reused by the next, whose stores and sessions are another person's.
+ */
+const offComputerSpeech = new WeakMap<(nodeId: string) => ComputerStore, Map<string, RoutedSpeech>>()
+
+/**
+ * The computer a chat on no computer (a Group channel) dictates on: the one picked in Settings › Voice, else the first of
+ * the account's computers this phone can open. Null outside a ConnectionProvider, or with no computer.
+ */
+export function useSpeechComputerOffComputer(): string | null {
+  const context = useContext(ConnectionContext)
+  const picked = useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer)
+  const list = useSyncExternalStore(context?.computers.subscribe ?? noSubscribe, () => context?.computers.get().data)
+  return context
+    ? speechComputerIn(picked, list) ?? list?.find((device) => device.kind === 'computer' && device.enrolled)?.nodeId ?? null
+    : null
+}
+
+/**
+ * Speech for a chat that is on no computer (a Group channel), through `useSpeechComputerOffComputer`'s computer.
+ * Undefined outside a ConnectionProvider, or with no computer.
+ */
+export function useSpeechOffComputer(): ComputerSpeech | undefined {
+  const context = useContext(ConnectionContext)
+  const nodeId = useSpeechComputerOffComputer()
+  const computer = context?.computer
+  return useMemo(() => {
+    if (!computer || !nodeId) return undefined
+    let byNode = offComputerSpeech.get(computer)
+    if (!byNode) offComputerSpeech.set(computer, (byNode = new Map()))
+    let routed = byNode.get(nodeId)
+    // Whose the phone is there as a recording begins (the store's holder, a removal and regrant counted too): one the
+    // computer stops because the phone changed hands since is never sent again, as in a thread (useSpeech).
+    if (!routed) {
+      routed = new RoutedSpeech({ preferred: () => computer(nodeId).whenOpen().then(() => computer(nodeId).speech()), preferredHolder: () => computer(nodeId).holder() })
+      byNode.set(nodeId, routed)
+    }
+    return routed
+  }, [computer, nodeId])
 }

@@ -10,7 +10,7 @@ const engine = vi.hoisted(() => ({ hostedSession: vi.fn(), hostedWatch: vi.fn(),
 vi.mock('../../src/net/engine/plugin', () => ({ nativeMousseNet: () => engine }))
 vi.mock('@capacitor/core', async original => ({
   ...await original<object>(),
-  Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true },
+  Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true, getPlatform: () => 'android' },
 }))
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks() })

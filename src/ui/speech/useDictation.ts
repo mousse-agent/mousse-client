@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording, type SpeechSelection } from '../../connection/speech'
+import { SpeechError, finalRecordingError, type ComputerSpeech, type SentWords, type SpeechRecording, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { computerCannotDictate, downloadingText, firstDictationModel } from './firstModel'
@@ -177,6 +177,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         setChooser({ type: 'transcribe', recording })
         return
       }
+      // A recording the computer will not take any more (whose device this is changed) is not kept for Retry, and the
+      // words heard of it are not put in the message: what one person said does not go on as another's.
+      if (finalRecordingError(cause)) return fail(errorMessage(cause), null)
       // The words already on screen stay with the person; Retry puts the whole text in their place.
       const heard = wordsRef.current && (wordsRef.current.settled + wordsRef.current.open).trim()
       if (heard) onTranscriptRef.current(heard, true)
@@ -289,7 +292,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       capture.current = null
       if (mounted.current && attempt.current === mine) setError(microphoneError(cause))
     } finally {
-      if (mounted.current) setRecordingPending(false)
+      // Only this start's own wait ends here: one abandoned or cancelled meanwhile ended it then, and a newer one waits on.
+      if (mounted.current && attempt.current === mine) setRecordingPending(false)
     }
   }
 
@@ -444,8 +448,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   /** Throws the recording away, or stops waiting for its text. */
   const cancel = () => {
-    // Audio still on its way to the computer is dropped with the recording.
+    // Audio still on its way to the computer is dropped with the recording; a start waiting for the microphone too.
     attempt.current += 1
+    setRecordingPending(false)
     const current = capture.current
     if (current) {
       current.discard = true
@@ -485,6 +490,17 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     cancel: () => {
       cancel()
       setKept(null)
+    },
+    /**
+     * Drops everything of this dictation, as when the phone changed hands: the recording and its text, a kept recording
+     * and its Retry, the model chooser's question (closing it brings no Retry back) and a first-use download.
+     */
+    discard: () => {
+      cancel()
+      setKept(null)
+      setError(undefined)
+      setChooser(null)
+      cancelPreparing()
     },
     chooser: {
       open: chooser !== null,

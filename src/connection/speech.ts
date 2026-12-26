@@ -2,10 +2,12 @@
 // (text-to-speech). The phone records and plays; the paired computer runs the model it is set up
 // to use, through its `speech.*` RPCs. See mousse/src/shared/speechRelay.ts for the contract.
 import { NetError } from '../net/errors'
+import type { Access } from '../net/accessByPerson'
 import type { RpcOptions } from '../net/session'
 import { fencedBlocks } from './chatOnly'
 import { RecordingSender, type SentWords } from './recordingSender'
-import { isLinkDown, isUnreachable } from './types'
+import { isComputerAccessLoss, isLinkDown, isUnreachable } from './types'
+import { readVoiceLearning, setVoiceLearning, type VoiceLearning, type VoiceLearningChange } from './voiceLearning'
 
 export type { SentWords }
 
@@ -59,6 +61,16 @@ export interface SpeechOptions {
   voice?: string
   /** Read aloud only: the speed the computer reads at unless a request names one. */
   speed?: number
+  /**
+   * Dictation only: the computer can warm its model without stopping a recording that runs on another model now.
+   * Older computers do not say, and their dictation is never warmed: there a warm could cut off someone's recording.
+   */
+  warmKeepsListening?: boolean
+  /**
+   * Dictation only: the computer takes `voice: true` on `speech.listen`, which marks a recording as voice chat's (it then
+   * writes the words Voice Learning learned; dictation never gets them). Older computers do not say, and refuse the key.
+   */
+  takesVoice?: boolean
   providers: SpeechProviderModel[]
   local: SpeechLocalModel[]
 }
@@ -76,7 +88,8 @@ export type SpeechErrorCode = 'no_host' | 'no_model' | 'unavailable' | 'invalid'
 
 /** A refusal from the computer, with a message meant for the user. */
 export class SpeechError extends Error {
-  constructor(readonly code: SpeechErrorCode, message: string) {
+  /** `stopped`: a recording the computer will not take any more (whose device this is has changed); never sent again. */
+  constructor(readonly code: SpeechErrorCode, message: string, readonly stopped = false) {
     super(message)
     this.name = 'SpeechError'
   }
@@ -94,11 +107,31 @@ export interface SpeechRecording {
   cancel(): void
 }
 
+/** How a recording goes. */
+export interface RecordingOptions {
+  /**
+   * A voice chat recording: marked `voice: true` for a computer whose latest dictation options, on the link it goes
+   * over, said `takesVoice`. Never for dictation, and never on a link those options were not read on.
+   */
+  voice?: boolean
+  /**
+   * Whose the phone was when the person began to speak, for a recording sent to this computer only later (a fallback):
+   * a change since then ends it before anything goes. Left out, it is what this computer says as the recording starts.
+   */
+  began?: Access
+}
+
 export interface SpeakOptions {
   onClip: (clip: SpeechClip) => void
   signal?: AbortSignal
   /** One of `SPEECH_SPEEDS`. */
   speed?: number
+}
+
+/** How a warm-up goes: `dictation` false leaves dictation out; `current` false by the time it is sent sends nothing. */
+export interface WarmOptions {
+  dictation?: boolean
+  current?: () => boolean
 }
 
 export interface ComputerSpeech {
@@ -107,19 +140,39 @@ export interface ComputerSpeech {
   /** Downloads a local model on the computer; `onState` follows its progress. Abort cancels it. */
   download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState>
   /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
-  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording
+  startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
+  /** What the computer lets whoever holds this phone do now (the last known while offline); absent when it is not known. */
+  whose?(): Access | undefined
+  /**
+   * Whose the phone is, and every change seen to it, on each computer a recording may go to, as one value: a recording
+   * held on the phone since another value goes nowhere. Absent or undefined when not known.
+   */
+  handoverKey?(): string | undefined
   /** Reads `markdown` aloud with the computer's voice, at `speed` or the computer's own; clips arrive as they are made. */
   speak(markdown: string, options: SpeakOptions): Promise<void>
   /**
    * Asks the computer to load its dictation and read aloud models now, so the first turn of voice chat does not wait
-   * for them. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
+   * for them. Dictation only when its latest `options` said `warmKeepsListening`, and not at all with `dictation`
+   * false; a read aloud warm never stops a reading. Nothing when `current` says the one who asked is gone by the time
+   * it would be sent. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
    */
-  warm?(): void
+  warm?(options?: WarmOptions): void
+  /**
+   * Reads the dictation options again on the computer that serves speech now, only so that a warm knows whether it may
+   * warm dictation there (after a reconnect). Changes no choice: the chooser and a waiting recording keep their computer.
+   */
+  recheck?(): Promise<void>
+  /** Voice Learning, kept on the computer (`voiceLearning.ts`). Absent where it cannot be asked. */
+  learning?(): Promise<VoiceLearning>
+  /** Changes Voice Learning as it was at `revision`; see `setVoiceLearning`. */
+  setLearning?(revision: number, change: VoiceLearningChange, idem?: string): Promise<VoiceLearning>
   /** How its calls reach the computer, for `ComputerStore.speech`; absent without a link (the fake one). */
   readonly rpc?: SpeechRpc
 }
 
-export type SpeechRpc = (method: string, params: unknown, options?: RpcOptions) => Promise<unknown>
+/** `beforeSend` runs right before the call goes, after any wait for a link; it may throw to stop it. */
+export type SpeechRpcOptions = RpcOptions & { beforeSend?: () => void }
+export type SpeechRpc = (method: string, params: unknown, options?: SpeechRpcOptions) => Promise<unknown>
 
 /** Longest text read aloud in one request, in UTF-8 bytes. */
 export const MAX_SPEAK_BYTES = 40 * 1024
@@ -140,16 +193,56 @@ function answer(value: unknown, method: string): Record<string, unknown> {
   if (!isObject(value)) throw new SpeechError('failed', `The computer sent an unexpected answer to ${method}.`)
   if (value.ok === false) {
     const code = CODES.has(value.code as SpeechErrorCode) ? (value.code as SpeechErrorCode) : 'failed'
+    // A stopped recording says so in the phone's own words: a refusal passed on from another computer could name it.
+    if (value.stopped === true) throw new SpeechError(code, CHANGED_HANDS, true)
     throw new SpeechError(code, typeof value.error === 'string' && value.error ? value.error : 'The computer could not do that.')
   }
   return value
 }
 
-/** An older Mousse on the computer does not know these methods. */
+/** Reasons of a `forbidden` from a computer that knows the method but does not let this phone use it now. */
+const NO_ACCESS_REASONS: ReadonlySet<string> = new Set(['off', 'read_only'])
+const NO_ACCESS_MESSAGE = 'This computer no longer lets this phone send this recording.'
+
+/**
+ * An older Mousse on the computer does not know these methods (a `forbidden` without a reason, or `not_offered` or
+ * `unknown`). One that does not let this phone in now (`off`, `read_only`) is left as it is: that is no access, which an
+ * update would not change.
+ */
 function unsupported(error: unknown): never {
-  if (error instanceof NetError && error.code === 'forbidden')
+  if (error instanceof NetError && error.code === 'forbidden' && !NO_ACCESS_REASONS.has(error.reason ?? ''))
     throw new SpeechError('unsupported', 'Update Mousse on this computer to use voice from your phone.')
   throw error
+}
+
+/**
+ * The computer does not let this phone in, or not any more: a `forbidden` with `off` or `read_only`, `access_denied`, or a
+ * pairing that is gone; also a `forbidden` that gives no reason (seen as "unsupported" here), which an older Mousse sends.
+ * Of a computer that has sound of the recording, the shared sender makes it a final no; else it may go elsewhere.
+ */
+function recordingNoAccess(error: unknown): boolean {
+  if (error instanceof SpeechError) return error.code === 'unsupported'
+  if (!(error instanceof NetError)) return false
+  return (error.code === 'forbidden' && NO_ACCESS_REASONS.has(error.reason ?? '')) || error.code === 'access_denied' || isComputerAccessLoss(error.code)
+}
+
+/** The computer's own words for a recording it stopped because the device changed hands (mousse SpeechRelay). */
+export const CHANGED_HANDS = 'This recording was stopped, because whose device this is has changed. Say it again.'
+
+/**
+ * Whether a `handoverKey` moved since `began`: a part (one per computer, `|` between) known then and different now. A
+ * part not known then, or not known now, says nothing.
+ */
+export function handedOver(began: string | undefined, now: string | undefined): boolean {
+  if (began === undefined || now === undefined) return false
+  const then = began.split('|')
+  const later = now.split('|')
+  return then.some((part, index) => part !== '' && (later[index] ?? '') !== '' && later[index] !== part)
+}
+
+/** Whose a phone is on a computer and every change it saw, as one value to compare; undefined when not known. */
+export function holderKey(access: Access | undefined): string | undefined {
+  return access && `${access.generation ?? 0}:${access.isMe ? 'me' : 'other'}:${access.level}`
 }
 
 function state(value: unknown): LocalModelState {
@@ -273,19 +366,60 @@ export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): 
  * Whether a call of a recording did not get through, or its answer was lost: the recording makes it again. `cancelled`
  * is a session the app itself closed, to open a new one.
  */
+/**
+ * Whether `error` ended a recording for good, so nothing sends it again, not even to another computer: whose device this
+ * is has changed (`stopped` from the computer, or seen on this phone), or the computer had sound of it and then stopped
+ * letting this phone in. Busy, no model, unavailable, unsupported, a plain failure and a broken link (`cancelled` too)
+ * are sent again as before, and a no from a computer that never had any of it may go elsewhere.
+ */
+export function finalRecordingError(error: unknown): boolean {
+  return error instanceof SpeechError && error.stopped
+}
+
 const linkBroke = (error: unknown): boolean =>
   isLinkDown(error) || (error instanceof NetError && (isUnreachable(error) || error.code === 'cancelled'))
 
 export class LeafComputerSpeech implements ComputerSpeech {
-  constructor(readonly rpc: SpeechRpc) {}
+  /**
+   * Whether the latest dictation options said a warm leaves a recording on another model alone, and on which link to
+   * the computer. False while they are asked for again and after they fail; an answer to an older request changes
+   * nothing. Only for that link: after a reconnect the computer may run another version of Mousse.
+   */
+  private dictationWarmable = false
+  /** Whether those options said `takesVoice`, on the same terms: that link only, and the latest answer only. */
+  private dictationVoice = false
+  private dictationLink: unknown
+  private dictationAsked = 0
+
+  /** `link` names the link to the computer open now (undefined when none), for an object kept across reconnects. */
+  /** `access` is what the computer lets whoever holds this phone do now (the last known while offline). */
+  constructor(readonly rpc: SpeechRpc, private readonly link?: () => unknown, private readonly access?: () => Access | undefined) {}
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
+    const asked = kind === 'dictation' ? ++this.dictationAsked : 0
+    if (kind === 'dictation') {
+      this.dictationWarmable = false
+      this.dictationVoice = false
+    }
+    const linkBefore = this.link?.()
     const value = answer(await this.rpc('speech.options', { kind }).catch(unsupported), 'speech.options')
+    const warmKeepsListening = kind === 'dictation' && value.warmKeepsListening === true
+    const takesVoice = kind === 'dictation' && value.takesVoice === true
+    if (asked && asked === this.dictationAsked) {
+      // An answer that came over a link that opened while it was asked is not known to be this link's: not trusted.
+      const linkAfter = this.link?.()
+      // With links to tell apart, one must be open: an answer handled with none open belongs to no link.
+      this.dictationWarmable = warmKeepsListening && linkAfter === linkBefore && (!this.link || linkAfter !== undefined)
+      this.dictationVoice = takesVoice && linkAfter === linkBefore && (!this.link || linkAfter !== undefined)
+      this.dictationLink = linkAfter
+    }
     return {
       kind,
       selection: selection(value.selection),
       ...(typeof value.voice === 'string' ? { voice: value.voice } : {}),
       ...(typeof value.speed === 'number' ? { speed: value.speed } : {}),
+      ...(warmKeepsListening ? { warmKeepsListening } : {}),
+      ...(takesVoice ? { takesVoice } : {}),
       providers: Array.isArray(value.providers)
         ? value.providers.flatMap((row): SpeechProviderModel[] =>
             isObject(row) && typeof row.providerId === 'string' && typeof row.modelId === 'string'
@@ -333,18 +467,82 @@ export class LeafComputerSpeech implements ComputerSpeech {
     return state(value.state)
   }
 
-  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+  whose(): Access | undefined {
+    return this.access?.()
+  }
+
+  handoverKey(): string | undefined {
+    return holderKey(this.access?.())
+  }
+
+  startRecording(mimeType: string, onWords: (words: SentWords) => void, recording: RecordingOptions = {}): SpeechRecording {
+    // Whose this phone is, and how far it may act, as the person began (the last known, when offline then).
+    const began = recording.began ?? this.access?.()
+    /** The phone is somebody else's by now, or may no longer act: nothing more of this recording may go. */
+    const sameHands = () => {
+      const now = began && this.access?.()
+      if (now && (now.isMe !== began.isMe || now.level !== 'full' || (now.generation ?? 0) !== (began.generation ?? 0))) throw new SpeechError('failed', CHANGED_HANDS, true)
+    }
     return new RecordingSender({
-      call: async (method, params, options) =>
-        answer(await this.rpc(method, params, { ...options, deadlineMs: method === 'speech.listen' ? LISTEN_DEADLINE_MS : UPLOAD_DEADLINE_MS }).catch(unsupported), method),
+      call: async (method, params, options) => {
+        sameHands()
+        // Decided again on each call: one made again after a reconnect may reach another Mousse, which may refuse the key.
+        const voice = method === 'speech.listen' && recording.voice === true && this.takesVoice()
+        let raw: unknown
+        try {
+          // Asked again right before it goes, also after waiting for a link: whose the phone is may change meanwhile.
+          raw = await this.rpc(method, voice ? { ...params, voice: true } : params, { ...options, deadlineMs: method === 'speech.listen' ? LISTEN_DEADLINE_MS : UPLOAD_DEADLINE_MS, beforeSend: sameHands })
+        } catch (error) {
+          unsupported(error)
+        }
+        try {
+          return answer(raw, method)
+        } catch (error) {
+          // A Mousse from before `stopped` says the same in words only.
+          if (error instanceof SpeechError && !error.stopped && error.message === CHANGED_HANDS) throw new SpeechError(error.code, error.message, true)
+          throw error
+        }
+      },
       linkBroke,
+      final: (error) => finalRecordingError(error) || recordingNoAccess(error),
+      noAccess: recordingNoAccess,
+      // The phone's own sentence, never the refusal's words, which could name somebody.
+      ended: () => new SpeechError('failed', NO_ACCESS_MESSAGE, true),
       encode: bytesToBase64,
     }, { mimeType }, onWords)
   }
 
-  warm(): void {
-    // `{ ok: false }` and an older computer's `forbidden` mean the same here: nothing to warm.
-    for (const kind of ['dictation', 'readAloud'] as const) void this.rpc('speech.warm', { kind }).catch(() => undefined)
+  /** Whether a `speech.listen` sent now, on the link open now, may say `voice: true`. */
+  private takesVoice(): boolean {
+    if (!this.dictationVoice) return false
+    if (!this.link) return true
+    const now = this.link()
+    return now !== undefined && now === this.dictationLink
+  }
+
+  warm({ dictation = true, current }: WarmOptions = {}): void {
+    if (current && !current()) return
+    // The computer counts a warm as a change, which it refuses without a key; a fresh one each time so it loads again
+    // instead of replaying the first answer. `{ ok: false }` and an older computer's `forbidden` mean the same here:
+    // nothing to warm.
+    // The link is checked right before the calls, which go out on the link open now.
+    const now = this.link?.()
+    const sameLink = !this.link || (now !== undefined && now === this.dictationLink)
+    const kinds: SpeechKind[] = dictation && this.dictationWarmable && sameLink ? ['dictation', 'readAloud'] : ['readAloud']
+    for (const kind of kinds)
+      void this.rpc('speech.warm', { kind }, { idem: crypto.randomUUID() }).catch(() => undefined)
+  }
+  async recheck(): Promise<void> {
+    await this.options('dictation')
+  }
+
+
+  learning(): Promise<VoiceLearning> {
+    return readVoiceLearning(this.rpc)
+  }
+
+  setLearning(revision: number, change: VoiceLearningChange, idem?: string): Promise<VoiceLearning> {
+    return setVoiceLearning(this.rpc, revision, change, idem)
   }
 
   async speak(markdown: string, options: SpeakOptions): Promise<void> {

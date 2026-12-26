@@ -92,10 +92,9 @@ export interface TerminalAttachment {
 
 export interface ThreadTerminals {
   /**
-   * Whether this phone can use the thread's terminals on this computer: the computer has the routed terminal rows,
-   * and lets this phone call them (they need the computer grant, which phones are not given by default).
+   * Whether this computer has the routed terminal rows.
    */
-  supported(threadId: string): Promise<boolean>
+  supported(): Promise<boolean>
   list(threadId: string): Promise<TerminalRow[]>
   /** Opens a shell in the thread's folder; resolves with its id. */
   create(threadId: string): Promise<string>
@@ -168,18 +167,8 @@ export function splitInput(text: string, size = INPUT_PART): string[] {
 /** Why attaching stopped for good: no access, or a Mousse there with no terminal rows for devices. */
 const FINAL_CODES = new Set(['forbidden', 'not_member', 'revoked', 'disabled', 'upgrade_required', 'unsupported_version'])
 
-/**
- * The computer refused because terminals, like every routed thread call, need the grant it gives its other computers
- * ("Works on threads"); a phone does not get it.
- */
-export function needsComputerGrant(error: unknown): boolean {
-  return error instanceof NetError && error.code === 'forbidden' && error.reason === 'capability'
-}
-
 export function terminalMessage(error: unknown): string {
   if (error instanceof NetError) {
-    if (needsComputerGrant(error)) return 'Terminals need this phone to have the access this computer gives its other computers. Phones don’t have it, so use the terminal on the computer.'
-    if (error.code === 'forbidden') return 'This computer does not let this phone use its terminals. Turn on Terminal for this phone in its Settings → Devices.'
     if (error.code === 'upgrade_required' || error.code === 'unsupported_version') return 'Update Mousse on this computer to use its terminals from the phone.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
   }
@@ -212,18 +201,9 @@ export class SessionTerminals implements ThreadTerminals {
     return this.routes
   }
 
-  async supported(threadId: string): Promise<boolean> {
+  async supported(): Promise<boolean> {
     const routed = await this.routed()
-    if (!routed || !['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in routed)) return false
-    // `net.info` lists the rows whether or not this phone may call them: ask once, so a phone without the grant is
-    // not offered a screen that can only be refused.
-    try {
-      await this.list(threadId)
-      return true
-    } catch (error) {
-      if (needsComputerGrant(error)) return false
-      throw error
-    }
+    return ['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in (routed ?? {}))
   }
 
   async list(threadId: string): Promise<TerminalRow[]> {

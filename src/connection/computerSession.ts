@@ -14,12 +14,14 @@ import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import { endUpload, reportUpload } from './uploadProgress'
+import { mayWrite, type Access } from '../net/accessByPerson'
 import { checkCancelled, NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
 import type { LiveSubject } from '../net/live'
+import { validateAppletSubmission } from './applets'
 import { FollowedLists, parseLists } from './lists'
 import { LiveViews } from './liveViews'
-import { FollowedThread, type ItemsListener } from './followedThread'
+import { FollowedThread, REJOIN_PAGE_MESSAGES, type ItemsListener } from './followedThread'
 import { queuedMessage } from './threadProjection'
 import type { ThreadCacheScope } from './threadCache'
 import type { BotChatCacheScope } from './botChatCache'
@@ -39,6 +41,7 @@ import type {
   LlmModelOption,
   LlmProviderOption,
   ModelChoice,
+  NewThread,
   PermissionMode,
   Project,
   AnswerCallOptions,
@@ -55,7 +58,8 @@ import type {
   ThreadDetails,
   ThreadSummary,
 } from './types'
-import { canReorderQueued, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
+import type { AppletSubmission } from './types'
+import { canReorderQueued, isPermissionMode, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
@@ -125,12 +129,6 @@ function project(value: unknown): Project | undefined {
   }
 }
 
-const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
-
-function isPermissionMode(value: unknown): value is PermissionMode {
-  return typeof value === 'string' && (PERMISSION_MODES as readonly string[]).includes(value)
-}
-
 function threadSummary(value: unknown): ThreadSummary | undefined {
   if (!isObject(value) || typeof value.id !== 'string' || !value.id) return undefined
   const updatedAt = typeof value.updatedAt === 'string' ? Date.parse(value.updatedAt) : typeof value.updatedAt === 'number' ? value.updatedAt : NaN
@@ -157,6 +155,9 @@ function queueOf(value: unknown, method: string): QueuedMessage[] {
   return value.items.map(queuedMessage).filter((item): item is QueuedMessage => !!item)
 }
 
+/** A choice as the computer stores it, with its level apart from the model id. */
+const wireModel = ({ instanceId, model, effort }: ModelChoice) => ({ instanceId, model, ...(effort ? { effort } : {}) })
+
 /** Composer writes answer `{ ok: false, error }` for expected refusals; turn them into errors. */
 /** What the computer said when it took a sent message: the run it started, or the message it queued instead. */
 function receiptOf(value: unknown): SendReceipt {
@@ -164,6 +165,9 @@ function receiptOf(value: unknown): SendReceipt {
   const queued = isObject(value.queueItem) && typeof value.queueItem.content === 'string' ? value.queueItem.content : undefined
   return { ...(typeof value.runId === 'string' && value.runId ? { runId: value.runId } : {}), ...(queued ? { content: queued } : {}) }
 }
+
+/** Gets a thread's agent ready before voice chat's first words (desktop `thread.prepare`): changes nothing, so no key. */
+const THREAD_PREPARE = 'thread.prepare'
 
 function refusal(value: unknown): void {
   if (!isObject(value) || value.ok !== false) return
@@ -223,13 +227,14 @@ function composerOptionsOf(value: unknown): ComposerOptions {
       instanceId: provider.instanceId,
       label: typeof provider.label === 'string' && provider.label ? provider.label : provider.id,
       models,
+      modes: Array.isArray(provider.modes) ? provider.modes.filter(isPermissionMode) : [],
     }]
   })
   const named = <T extends { name: string }>(rows: unknown, map: (row: Record<string, unknown>) => T | undefined): T[] =>
     Array.isArray(rows) ? rows.flatMap((row) => (isObject(row) && typeof row.name === 'string' ? [map(row)].filter((entry): entry is T => !!entry) : [])) : []
   const defaultModel = choiceOf(value.defaultModel)
   const permission = isObject(value.permission) && isPermissionMode(value.permission.defaultMode)
-    ? { defaultMode: value.permission.defaultMode, ...(isPermissionMode(value.permission.limit) ? { limit: value.permission.limit } : {}) }
+    ? { defaultMode: value.permission.defaultMode }
     : undefined
   return {
     providers,
@@ -258,6 +263,25 @@ const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
 /** Standard base64, as `reply.page` sends it. */
 function fromBase64(text: string): Uint8Array {
   return fromB64url(text.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''))
+}
+
+/** The page of a thread's messages before the cursor `before`. */
+async function readOlder(leaf: Pick<SessionLink, 'rpc'>, threadId: string, before: string, limit?: number): Promise<unknown> {
+  try {
+    for (let from = before; ; ) {
+      const params = { threadId, before: from, ...(limit ? { limit } : {}) }
+      const page = await wholeReply(leaf, 'thread.messages', await leaf.rpc('thread.messages', params))
+      // A page that held nothing a reader gets is empty, with more before it.
+      const next = isObject(page) && Array.isArray(page.messages) && !page.messages.length && isObject(page.earlier) ? page.earlier.before : undefined
+      if (typeof next !== 'string' || !next || next === from) return page
+      from = next
+    }
+  } catch (error) {
+    // A computer that predates paged reads refuses the method: say where the messages are.
+    if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
+      throw new Error('This computer cannot send older messages to the phone yet. Update Mousse on it, or read them there.')
+    throw error
+  }
 }
 
 /**
@@ -312,6 +336,8 @@ export interface RealSessionOptions {
   threadCache?: ThreadCacheScope
   /** Saved bot chats for this account and computer; without it every bot chat opens from the computer. */
   botChatCache?: BotChatCacheScope
+  /** Told the threads a reader's phone may read, whenever some may have gone. */
+  onShared?: (threadIds: ReadonlySet<string>) => void
   /** The computer's live views, which outlive the session; its own without them. */
   views?: LiveViews
   /**
@@ -326,21 +352,24 @@ export const DEFAULT_THREAD_NAME = 'New Thread'
 
 export class RealComputerSession implements ComputerSession {
   readonly nodeId: string
-  readonly speech: ComputerSpeech
-  readonly bots: ComputerBots
-  readonly threadMenu: ThreadActions
-  readonly secretRequests: SessionSecretRequests
-  readonly terminals: ThreadTerminals
-  readonly files: ThreadFiles
-  readonly panels: SessionThreadPanels
-  readonly quickActions: QuickActionsApi
-  readonly usageLimits: UsageLimitsApi
-  readonly background: ThreadBackgroundApi
+  readonly access?: Access
+  readonly speech?: ComputerSpeech
+  readonly bots?: ComputerBots
+  readonly threadMenu?: ThreadActions
+  readonly secretRequests?: SessionSecretRequests
+  readonly terminals?: ThreadTerminals
+  readonly files?: ThreadFiles
+  readonly panels?: SessionThreadPanels
+  readonly quickActions?: QuickActionsApi
+  readonly usageLimits?: UsageLimitsApi
+  readonly background?: ThreadBackgroundApi
   private readonly leaf: SessionLink
   private readonly views: LiveViews
   private readonly threadAccessListeners = new Set<(threadId: string) => void>()
   /** What a thread message here may carry besides pictures, read once from `net.info`. */
   private filesInfo?: Promise<ThreadFilesSupport>
+  /** Whether the computer lists `thread.prepare` among its phone methods (`net.info`); a failed read is not kept. */
+  private prepareOffered?: Promise<boolean>
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
   private readonly runs = new Map<string, string>()
   /** {@link RealSessionOptions.routedStop}. */
@@ -354,54 +383,50 @@ export class RealComputerSession implements ComputerSession {
   private listsUsed = false
   private readonly cache?: ThreadCacheScope
 
-  constructor(options: RealSessionOptions) {
+  constructor(private readonly options: RealSessionOptions) {
     this.nodeId = options.nodeId
     this.leaf = options.leaf
     this.routedStop = options.routedStop === true
     this.cache = options.threadCache
     this.views = options.views ?? new LiveViews()
-    const notes: ThreadNotes = (threadId, listener) => this.views.hear(threadSubject(threadId), listener)
-    this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
-    this.bots = new SessionBots(
-      (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
-      options.botChatCache,
-      this.views,
-      // A call's result by its id, without its params (`/secform`'s lost answers): a link without it can't tell.
-      (id, method) => (this.leaf.rpcResult ? this.leaf.rpcResult(id, method) : Promise.reject(new NetError('outcome_uncertain'))),
-      // A message's files to a bot go as one send on the bulk lane where the link has it (`bots.send.open`).
-      this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
-      // A bot's file read for the person goes as one stream on the bulk lane where the link has it (`mousse.blob`).
-      this.leaf.readBotFile ? (botId, path, maxBytes, readOptions) => this.leaf.readBotFile!(botId, path, maxBytes, readOptions) : undefined,
-      // A bot's browser's pictures come on a view stream of their own (`mousse.botview`) where the link has one.
-      this.leaf.openBotView ? (botId, watchId, handlers) => this.leaf.openBotView!(botId, watchId, handlers) : undefined,
-    )
-    this.secretRequests = new SessionSecretRequests(
-      (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
-      this.leaf.rpcResult ? (id, method) => this.leaf.rpcResult!(id, method) : undefined,
-      (threadId, listener) => {
-        const place = secretPlaceOf(threadId)
-        return this.views.hear('botId' in place ? { kind: 'bot', botId: place.botId } : threadSubject(place.threadId), listener)
-      },
-    )
-    this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
-    this.terminals = new SessionTerminals(this.leaf, this.views)
-    this.files = new SessionFiles(this.leaf)
-    this.panels = new SessionThreadPanels(this.leaf)
-    // The phone method's reply may come in pages, put together here.
-    this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
-    this.usageLimits = new SessionUsageLimits(
-      (method, params) => this.leaf.rpc(method, params),
-      async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)),
-    )
-    this.background = new SessionBackground(this.leaf, notes)
-    const stopAccess = this.leaf.onAccessChange?.((mine) => {
-      this.panels.invalidateAccess()
-      this.secretRequests.invalidateAccess()
-      const saved = this.bots.saved
-      if (isObject(mine) && mine.bots === 'off' && saved) void saved.refused(saved.begin())
-      // While it is blocked every view would be refused again.
-      if (!isObject(mine) || mine.blocked !== true) this.views.accessChanged()
-    })
+    this.access = this.leaf.access
+    // A reader's screens show without any of these.
+    if (mayWrite(this.access)) {
+      const notes: ThreadNotes = (threadId, listener) => this.views.hear(threadSubject(threadId), listener)
+      this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
+      this.bots = new SessionBots(
+        (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
+        options.botChatCache,
+        this.views,
+        // A call's result by its id, without its params (`/secform`'s lost answers): a link without it can't tell.
+        (id, method) => (this.leaf.rpcResult ? this.leaf.rpcResult(id, method) : Promise.reject(new NetError('outcome_uncertain'))),
+        // A message's files to a bot go as one send on the bulk lane where the link has it (`bots.send.open`).
+        this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
+        // A bot's file read for the person goes as one stream on the bulk lane where the link has it (`mousse.blob`).
+        this.leaf.readBotFile ? (botId, path, maxBytes, readOptions) => this.leaf.readBotFile!(botId, path, maxBytes, readOptions) : undefined,
+        // A bot's browser's pictures come on a view stream of their own (`mousse.botview`) where the link has one.
+        this.leaf.openBotView ? (botId, watchId, handlers) => this.leaf.openBotView!(botId, watchId, handlers) : undefined,
+      )
+      this.secretRequests = new SessionSecretRequests(
+        (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
+        this.leaf.rpcResult ? (id, method) => this.leaf.rpcResult!(id, method) : undefined,
+        (threadId, listener) => {
+          const place = secretPlaceOf(threadId)
+          return this.views.hear('botId' in place ? { kind: 'bot', botId: place.botId } : threadSubject(place.threadId), listener)
+        },
+      )
+      this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
+      this.terminals = new SessionTerminals(this.leaf, this.views)
+      this.files = new SessionFiles(this.leaf)
+      this.panels = new SessionThreadPanels(this.leaf)
+      // The phone method's reply may come in pages, put together here.
+      this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
+      this.usageLimits = new SessionUsageLimits(
+        (method, params) => this.leaf.rpc(method, params),
+        async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)),
+      )
+      this.background = new SessionBackground(this.leaf, notes)
+    }
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
       // A drop with no words of its own says no more than that the connection was lost.
@@ -412,10 +437,7 @@ export class RealComputerSession implements ComputerSession {
     this.leaf.onStateChange((state) => {
       if (state === 'closed') decide(this.leaf.closeReason)
     })
-    this.leaf.onClose(() => {
-      stopAccess?.()
-      options.onClose?.()
-    })
+    this.leaf.onClose(() => options.onClose?.())
     this.views.attach(this.leaf)
   }
 
@@ -476,13 +498,18 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary> {
+  async createThread(input: NewThread): Promise<ThreadSummary> {
     // The computer names a thread from its first message only while it has its default name, which is
     // exactly "New Thread": any other name counts as one the person chose and is kept.
     const name = input.title?.trim() || DEFAULT_THREAD_NAME
     const value = await this.leaf.rpc(
       'threads.create',
-      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}) },
+      {
+        name,
+        ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      },
       { idem: input.clientRequestId ?? crypto.randomUUID() },
     )
     if (isObject(value) && value.kind === 'bridge.artifact.result.v1') {
@@ -503,7 +530,13 @@ export class RealComputerSession implements ComputerSession {
   }
 
   openThread(threadId: string, onItems: ItemsListener): () => void {
-    const { model, release } = this.views.follow(threadSubject(threadId), () => new FollowedThread(threadId, this.cache))
+    // A followed thread outlives this session: it reads over whichever link there is then.
+    const { views, cache } = this
+    const older = async (before: string) => {
+      if (!views.current) throw new NetError('peer_offline')
+      return readOlder(views.current, threadId, before, REJOIN_PAGE_MESSAGES)
+    }
+    const { model, release } = views.follow(threadSubject(threadId), () => new FollowedThread(threadId, cache, older))
     const stop = model.add((items, state) => {
       if (state?.accessError) this.notifyThreadAccessEnd(threadId)
       onItems(items, state)
@@ -536,17 +569,7 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async loadEarlier(threadId: string, options?: { limit?: number }): Promise<void> {
-    await this.followed(threadId)?.loadEarlier(async (before) => {
-      try {
-        const params = { threadId, before, ...(options?.limit ? { limit: options.limit } : {}) }
-        return await wholeReply(this.leaf, 'thread.messages', await this.leaf.rpc('thread.messages', params))
-      } catch (error) {
-        // A computer that predates paged reads refuses the method: say where the messages are.
-        if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
-          throw new Error('This computer cannot send older messages to the phone yet. Update Mousse on it, or read them there.')
-        throw error
-      }
-    })
+    await this.followed(threadId)?.loadEarlier((before) => readOlder(this.leaf, threadId, before, options?.limit))
   }
 
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
@@ -569,7 +592,8 @@ export class RealComputerSession implements ComputerSession {
       if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       throw error
     }
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
+    const expect = options.permissionMode ? { expect: { permissionMode: options.permissionMode } } : {}
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
     let early = true
     const settled = call.then(
       (value) => {
@@ -696,7 +720,11 @@ export class RealComputerSession implements ComputerSession {
   }
 
   watchLists(handlers: ListsHandlers): () => void {
-    const { model, release } = this.views.follow(LISTS, () => new FollowedLists((kept) => void this.cache?.retain((id) => kept.has(id))))
+    const { model, release } = this.views.follow(LISTS, () => new FollowedLists((kept) => {
+      void this.cache?.retain((id) => kept.has(id))
+      this.views.retainThreads(kept)
+      if (!mayWrite(this.access)) this.options.onShared?.(kept)
+    }))
     if (!this.listsUsed) {
       this.listsUsed = true
       this.useLists(model)
@@ -728,8 +756,8 @@ export class RealComputerSession implements ComputerSession {
         }),
       )
     }
-    const saved = this.bots.saved
-    if (saved) stops.push(lists.add(new BotReadAhead(this.bots, saved, () => this.leaf.state === 'open').listener(() => lists.live, () => lists.current)))
+    const { bots } = this
+    if (bots?.saved) stops.push(lists.add(new BotReadAhead(bots, bots.saved, () => this.leaf.state === 'open').listener(() => lists.live, () => lists.current)))
   }
 
   async composerOptions(scope: { threadId?: string; projectId?: string } = {}): Promise<ComposerOptions> {
@@ -747,18 +775,17 @@ export class RealComputerSession implements ComputerSession {
       ...(typeof thread.projectId === 'string' && thread.projectId ? { projectId: thread.projectId } : {}),
       ...(model ? { model } : {}),
       ...(isPermissionMode(thread.permissionMode) ? { permissionMode: thread.permissionMode } : {}),
+      ...(thread.firstSendPending === true ? { firstSendPending: true } : {}),
     }
   }
 
-  /** `threads.setModel`: the choice as the computer stores it, with its level apart from the model id. */
   async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
-    const model = { instanceId: choice.instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) }
-    refusal(await this.leaf.rpc('threads.setModel', { threadId, model }, { idem: crypto.randomUUID() }))
+    refusal(await this.leaf.rpc('threads.setModel', { threadId, model: wireModel(choice) }, { idem: crypto.randomUUID() }))
   }
 
-  /** The thread's access, as the desktop's `threads.setPermissionMode` (its param is `mode`). */
-  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
+  async forkThread(threadId: string, { permissionMode, model, clientRequestId }: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string> {
+    const value = await this.leaf.rpc('thread.fork', { sourceThreadId: threadId, permissionMode, ...(model ? { model: wireModel(model) } : {}), clientRequestId }, { idem: clientRequestId })
+    return isObject(value) && typeof value.threadId === 'string' && value.threadId ? value.threadId : badAnswer('thread.fork')
   }
 
   async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void | SteerQueued> {
@@ -935,6 +962,11 @@ export class RealComputerSession implements ComputerSession {
     return readHandedFile((method, params) => this.pictureCall(method, params), threadId, messageId, file, sink, signal)
   }
 
+  async readerApplet(threadId: string, messageId: string, fileId: string): Promise<AppletSubmission> {
+    const value = await this.leaf.rpc('thread.handedFile', { threadId, messageId, fileId })
+    return validateAppletSubmission({ ...(isObject(value) && isObject(value.applet) ? value.applet : {}), schemaVersion: 1 })
+  }
+
   handedFileStates(threadId: string, messageId: string): Promise<Map<string, HandedFileState>> {
     return readHandedFileStates((method, params) => this.pictureCall(method, params), threadId, messageId)
   }
@@ -1081,6 +1113,30 @@ export class RealComputerSession implements ComputerSession {
   async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
     if (!this.leaf.routedVersion || (await this.leaf.routedVersion('threads.noteHeard')) < 1) return
     refusal(await this.leaf.rpc('threads.noteHeard', { threadId, parts }, { idem: crypto.randomUUID() }))
+  }
+
+  /**
+   * Asks the computer to get the thread's agent ready for voice chat: nothing runs, no model is asked. Only a computer
+   * that lists the call is asked (an older one, or one whose `net.info` cannot be read, is not); the computer's answer
+   * says nothing the phone acts on, and its refusals come back as they are. With `current` false by the time `net.info`
+   * is in (voice chat ended, or was refused meanwhile), nothing is sent.
+   */
+  async prepare(threadId: string, current?: () => boolean): Promise<void> {
+    if (!(await this.offersPrepare().catch(() => false))) return
+    // Checked right before the call, with nothing awaited in between.
+    if (current && !current()) return
+    await this.leaf.rpc(THREAD_PREPARE, { threadId })
+  }
+
+  private offersPrepare(): Promise<boolean> {
+    const reading = (this.prepareOffered ??= (this.leaf.netInfo ? this.leaf.netInfo() : this.leaf.rpc('net.info', {})).then(
+      (info) => isObject(info) && Array.isArray(info.remote) && info.remote.includes(THREAD_PREPARE),
+      (error: unknown) => {
+        if (this.prepareOffered === reading) this.prepareOffered = undefined
+        throw error
+      },
+    ))
+    return reading
   }
 
   onVoiceAsk(threadId: string, listener: (ask: VoiceAsk) => void): () => void {

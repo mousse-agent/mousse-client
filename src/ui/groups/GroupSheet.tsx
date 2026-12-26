@@ -21,7 +21,8 @@ type Details = { group: GroupInfo; channel?: ChannelInfo }
 export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target,
   refused?: (reason: unknown) => void): Promise<Details> {
   const reads = [
-    request('groups.info', { groupId }),
+    // With each bot's shared look, so the chat shows its face (only given when asked, as on the desktop).
+    request('groups.info', { groupId, includeLook: true }),
     channelId ? request('groups.channels.info', { groupId, channelId }) : Promise.resolve(undefined),
   ] as const
   // Told of every refusal, also one that comes after another failure (offline) has already ended this read.

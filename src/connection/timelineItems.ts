@@ -599,7 +599,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     if (words.some((piece) => piece.voiceText !== undefined) || said.trimEnd() !== text.trimEnd()) voiceText = said
     parts = parts?.map((part, index) => (part.type === 'text' ? { ...part, text: words[index]!.text } : part))
   }
-  const handedFiles = message.role === 'assistant' ? handedFilesOf(message.handedFiles) : []
+  const handedFiles = handedFilesOf(message.role === 'assistant' ? message.handedFiles ?? message.attachments : message.attachments)
   if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
   const meta = message.role === 'assistant' ? metaOf(message.responseMetadata) : undefined
   return {

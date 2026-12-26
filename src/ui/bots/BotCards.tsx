@@ -1,7 +1,6 @@
 // Structured cards on a bot's message (facts, checklist, progress, gallery, automation, offer, sandbox),
 // ported from mousse/src/renderer/components/bots/BotCards.tsx and BotStartedCards.tsx.
 import { useEffect, type ReactNode } from 'react'
-import { BOTS_FULL_NEEDED } from '../../connection/bots'
 import type {
   BotChecklistCard,
   BotChecklistState,
@@ -181,14 +180,12 @@ function SandboxCard({ card, bots, botId, cardKey }: { card: BotSandboxCard; bot
         </details>
       )}
       {!settled && launch && <code className="bot-card-code bot-sandbox-launch__command" data-testid="bot-sandbox-kept">{launch.command}</code>}
-      {!settled && (state.needsFull
-        ? <span className="bot-ask-refusal" role="note">{BOTS_FULL_NEEDED}</span>
-        : view && (
-          <BotSandboxActions bots={bots} botId={botId} {...(card.computer ? { computer: card.computer } : {})}
-            policy={policy}
-            {...(card.entry !== undefined ? { entry: card.entry } : {})} cardKey={cardKey}
-            {...(launch ? { launch } : {})} />
-        ))}
+      {!settled && view && (
+        <BotSandboxActions bots={bots} botId={botId} {...(card.computer ? { computer: card.computer } : {})}
+          policy={policy}
+          {...(card.entry !== undefined ? { entry: card.entry } : {})} cardKey={cardKey}
+          {...(launch ? { launch } : {})} />
+      )}
       {state.error && <span className="bot-file-ask__refused" role="alert">{state.error}</span>}
     </NoticeCard>
   )

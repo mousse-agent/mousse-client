@@ -8,8 +8,8 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { COMPOSER_RETURN_EVENT, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
-import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
+import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, handoverOfComputer, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
+import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
@@ -121,9 +121,20 @@ function unsentPreview(message: SentDraft): string {
  * send ends. Meanwhile the draft stays saved as it was sent (the box's own saves wait), so a composer that opens after
  * an app restart finds it there, marked as sent (`saveDraftSending`); one that opens before the answer starts empty and
  * takes the outcome from here. Taken by the computer, the saved draft is cleared; not taken, the message waits here
- * for a composer of that draft to put it back.
+ * for a composer of that draft to put it back. `handover`: its computer's `handoverOf` when it was sent; once the phone
+ * changed hands the message is the last person's, and no composer takes it (`sendingOf`).
  */
-const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult> }>()
+const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult>; handover: number }>()
+
+/** The draft's message with files on its way, or not taken, unless its computer's phone changed hands since. */
+function sendingOf(key: string) {
+  const entry = sendingDrafts.get(key)
+  if (entry?.handover === handoverOf(key)) return entry
+  if (!entry) return undefined
+  sendingDrafts.delete(key)
+  entry.draft.files.forEach(releaseFile)
+  return undefined
+}
 
 /** Clears a draft's saved words, quotes, bots, skill and attachments: its message was taken. */
 function clearSavedDraft(key: string): void {
@@ -155,15 +166,31 @@ export interface ComposerFiles {
   refusal?(file: File): string | undefined
 }
 
+/** The computer words were dictated on, and its handover count as the recording began (`handoverOfComputer`). */
+export interface DictationMark {
+  nodeId: string
+  at: number
+}
+
+/** Whether the phone changed hands on the computer of a mark since. */
+export const handedOverSince = (mark: DictationMark): boolean => handoverOfComputer(mark.nodeId) !== mark.at
+
 export interface ComposerProps {
   /** A turn is running: an empty composer's button stops it; a message is queued instead of sent. */
   active: boolean
   disabled?: boolean
+  /** False while nothing can go (a Group channel read-only for now): the box still takes words, and Send waits. */
+  sendable?: boolean
   placeholder?: string
   /** Keeps the unsent text across visits (per thread). */
   draftKey?: string
-  /** Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text instead. */
-  prefill?: { text: string; key: number; append?: boolean }
+  /** The computer a bot's draft is written for, saved beside it with what it keeps (`ensureDraftOrigin`): its key names none. */
+  draftOrigin?: string
+  /**
+   * Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text
+   * instead. `asWords`: the text goes in as it is, its leading `> ` lines staying words rather than becoming quotes.
+   */
+  prefill?: { text: string; key: number; append?: boolean; asWords?: boolean }
   controls?: ComposerControls
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
@@ -194,6 +221,19 @@ export interface ComposerProps {
   threadFiles?: ComposerThreadFiles
   /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
   taggableBots?: readonly TaggableBot[]
+  /** A pick from the `@` list stays the plain words `@Name ` (a Group channel, which names its bots from the text). */
+  plainTags?: boolean
+  /** Without `draftKey`: the text the box opens with, for a draft its screen keeps itself. */
+  initialText?: string
+  /** The text as it changes, for a draft its screen keeps itself. */
+  onTextChange?(text: string): void
+  /**
+   * Without `draftKey` (a Group channel's box): the computer dictation goes to now. Each recording keeps the computer it
+   * was made on, with Retry: once that computer's phone changes hands it goes, and its text with it (`discard()`).
+   */
+  dictationComputer?: string
+  /** Dictated words went into the box: the computer they were dictated on, for a draft its screen keeps itself. */
+  onDictated?(mark: DictationMark): void
   /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
   onDraftLength?(length: number): void
   /**
@@ -237,7 +277,11 @@ function allowKeyboard(element: HTMLTextAreaElement): void {
 
 /** Grows the text box to its text, up to MAX_HEIGHT. */
 /** Where dictated words go in the text, with the text it was taken from. */
-interface DictationRange { start: number; end: number; value: string }
+/**
+ * Where dictated words go in the text, with the text it was taken from. `kept`: for Retry of a failed recording, the
+ * selection (or caret) it was made over; the words heard of it sit from its end to `end`.
+ */
+interface DictationRange { start: number; end: number; value: string; kept?: { start: number; end: number } }
 
 /** Where the words land: the range taken when dictation started while the text is unchanged, else the end. */
 function dictationSpot(range: DictationRange | null, value: string): { start: number; end: number } {
@@ -267,9 +311,9 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
-  const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
+  const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
   const [unsent, setUnsent] = useState<Unsent>()
   // Meanwhile the box's changes are not saved: the draft as sent stays saved until it is taken, or put back.
@@ -278,7 +322,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   pausedSaves.current = keepSaved
   // Opened while the draft's message is on its way, the box starts empty: the message comes back if it is not taken.
   const startEmpty = !!sending
-  const [text, setText] = useState(() => (draftKey && !startEmpty ? recoverUnsent(draftKey) : ''))
+  const [text, setText] = useState(() => (draftKey ? (startEmpty ? '' : recoverUnsent(draftKey)) : (initialText ?? '')))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
@@ -362,13 +406,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // The skill, images and files wait with the draft, so they are still here when the app comes back or the page
   // reloads (the text and quotes are kept the same way). Nothing is saved until the kept ones are read back.
   const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey && !startEmpty ? loadDraftSkill(draftKey) : undefined))
-  useEffect(() => { if (draftKey && !keepSaved) saveDraftSkill(draftKey, skill) }, [draftKey, skill, keepSaved])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraftSkill(draftKey, skill, draftOrigin) }, [draftKey, skill, keepSaved, draftOrigin])
   const [attachmentsRead, setAttachmentsRead] = useState(!draftKey || startEmpty)
   useEffect(() => {
     if (!draftKey || startEmpty) return undefined
     let live = true
+    const handover = handoverOf(draftKey)
     void loadDraftAttachments(draftKey).then((kept) => {
       if (!live) return
+      // Read for the last person, the phone having changed hands meanwhile: none of them is the next one's.
+      if (handoverOf(draftKey) !== handover) kept = { images: [], files: [] }
       // Picked while they were read: those stay first.
       if (kept.images.length) setImages((current) => [...current, ...kept.images.filter((image) => !current.some((entry) => entry.id === image.id))].slice(0, MAX_IMAGES))
       if (kept.files.length) setFiles((current) => [...current, ...kept.files.filter((file) => !current.some((entry) => entry.id === file.id))])
@@ -376,9 +423,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     })
     return () => { live = false }
   }, [draftKey])
+  // The attachments' last save, still on its way or not: what reads them back for the draft's computer waits for it.
+  const attachmentsSaved = useRef<Promise<unknown>>(Promise.resolve())
   useEffect(() => {
-    if (draftKey && attachmentsRead && !keepSaved) void saveDraftAttachments(draftKey, { images, files })
-  }, [draftKey, attachmentsRead, images, files, keepSaved])
+    if (draftKey && attachmentsRead && !keepSaved) attachmentsSaved.current = saveDraftAttachments(draftKey, { images, files }, draftOrigin).catch(() => undefined)
+  }, [draftKey, attachmentsRead, images, files, keepSaved, draftOrigin])
   // A note inside the field (a limit, a file not added or not sent); a plain error is one too. A draft still marked as
   // sent when the composer opens (the app restarted before the computer answered) may have been sent.
   const [note, setNote] = useState<ComposerNote | undefined>(() => (draftKey && !startEmpty && loadDraftSending(draftKey) ? UNCERTAIN_NOTE : undefined))
@@ -389,6 +438,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const [highlight, setHighlight] = useState(0)
   const [dismissedFor, setDismissedFor] = useState<string>()
   const field = useRef<HTMLTextAreaElement>(null)
+  /** Words that came back while the saved draft holds a message with files on its way: saved with it once that ends. */
+  const returned = useRef<string[]>([])
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false }
+  }, [])
   const picker = useRef<HTMLInputElement>(null)
   const camera = useRef<HTMLInputElement>(null)
   const photos = useRef<HTMLInputElement>(null)
@@ -407,9 +463,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const maxFileBytes = filesSupport?.maxBytes ?? THREAD_FILES_MAX_BYTES
   const finePointer = useFinePointer()
   // Reply quotes from text selected in the conversation (ComposerQuotes.tsx); they go out before the typed words.
-  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves)
+  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves, draftOrigin)
   // The quotes are saved as they change, unless saves wait; once they no longer do, the box's are saved.
-  useEffect(() => { if (draftKey && !keepSaved) saveDraftQuotes(draftKey, quotes) }, [keepSaved])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraftQuotes(draftKey, quotes, draftOrigin) }, [keepSaved])
   // What the box holds, for a message offered back between renders.
   const latest = useRef({ text, images, files, quotes, skill })
   latest.current = { text, images, files, quotes, skill }
@@ -417,28 +473,59 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
   // with the text it was taken from. The text shows the words there while dictating (DictationText).
   const [dictationRange, setDictationRange] = useState<DictationRange | null>(null)
-  // The caret after the words that just landed, for the box's focus when dictation ends.
-  const landedCaret = useRef<number | null>(null)
+  // The caret after the words that just landed (or the selection kept beside them), for the box's focus when
+  // dictation ends.
+  const landedCaret = useRef<{ start: number; end: number } | null>(null)
   // The soft keyboard was up when dictation started: it comes back with the focus. Otherwise the focus comes back
   // without raising it, which would cover the conversation unasked.
   const keyboardAtStart = useRef(false)
   // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile (before the
   // microphone opened) it goes at the end, where the text showed it.
-  // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
-  // is as they left it.
+  // `unfinished`: the words heard of a recording that failed. They never take a selection's place: they go after it,
+  // and it stays selected, so only a finished text replaces what was typed. Retry puts the whole text in place of the
+  // selection and those words while the text is as they left it.
   const unfinishedWords = useRef<DictationRange | null>(null)
+  // The speech computer as the recording in hand began (`dictationComputer`): waiting for the microphone, running,
+  // turning into text, or kept for Retry.
+  const recordedOn = useRef<DictationMark | null>(null)
   const insertDictation = (transcript: string, unfinished = false) => {
+    const on = recordedOn.current
+    // Its computer changed hands meanwhile: the words were the last person's.
+    if (on && handedOverSince(on)) return
+    if (on) onDictated?.(on)
     const range = dictationRange
     setDictationRange(null)
     setText((current) => {
       const spot = dictationSpot(range, current)
-      const next = insertTranscript(current, spot.start, spot.end, transcript)
-      landedCaret.current = next.caret
-      unfinishedWords.current = unfinished ? { start: spot.start, end: next.caret, value: next.value } : null
+      if (!unfinished) {
+        const next = insertTranscript(current, spot.start, spot.end, transcript)
+        landedCaret.current = { start: next.caret, end: next.caret }
+        unfinishedWords.current = null
+        return next.value
+      }
+      // A failed recording: its words go after the selection it was made over, in place of the words heard of it
+      // before (a Retry that failed again), and the selection stays as it was.
+      const selection = (range?.value === current && range.kept) || spot
+      const next = insertTranscript(current, selection.end, spot.end, transcript)
+      landedCaret.current = selection.end > selection.start ? { start: selection.start, end: selection.end } : { start: next.caret, end: next.caret }
+      unfinishedWords.current = { start: selection.start, end: next.caret, value: next.value, kept: { start: selection.start, end: selection.end } }
       return next.value
     })
   }
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
+  // For the handover below, which outlives renders.
+  const dictationNow = useRef(dictation)
+  dictationNow.current = dictation
+  /**
+   * Drops the dictation in hand (`discard()`) with where its words were to go and the words heard of its failed
+   * recording, so no later Retry or dictation lands there: the phone changed hands, or the speech computer changed.
+   */
+  const discardDictation = () => {
+    dictationNow.current.discard()
+    unfinishedWords.current = null
+    landedCaret.current = null
+    setDictationRange(null)
+  }
   // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
   const askedModel = dictation.chooser.pending
   /** Where the words will land: the caret or selection now, else the end of the text. */
@@ -450,6 +537,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
   }
   const startDictation = () => {
+    if (dictationComputer) recordedOn.current = { nodeId: dictationComputer, at: handoverOfComputer(dictationComputer) }
     markDictationSpot()
     dictation.start()
   }
@@ -459,6 +547,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const before = unfinishedWords.current
     if (before && before.value === (field.current?.value ?? text)) setDictationRange(before)
     dictation.resend()
+  }
+  // The words heard belong to the failed recording kept for Retry: a new recording, or a Dismiss that lets it go, lets
+  // them go too, so a later Retry never replaces them (or the selection before them).
+  useEffect(() => { if (dictation.isRecording) unfinishedWords.current = null }, [dictation.isRecording])
+  const dismissDictationError = () => {
+    unfinishedWords.current = null
+    dictation.dismissError()
   }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
   const dictating = dictation.isRecording || dictation.transcribing
@@ -481,7 +576,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
     // A sheet on its way out is inert and no longer holds the focus.
     if (elsewhere || [...dialogs].some((dialog) => !dialog.closest('[inert]'))) return
-    const spot = landed !== null ? { start: landed, end: landed } : dictationSpot(dictationRange, element.value)
+    // A Retry that ended with no words of its own (failed again, stopped): the selection it was made over, or the caret
+    // after the words heard. The whole range is only where a finished text goes.
+    const shown = dictationRange?.value === element.value ? dictationRange : null
+    const retried = shown?.kept && (shown.kept.end > shown.kept.start ? shown.kept : { start: shown.end, end: shown.end })
+    const spot = landed ?? retried ?? dictationSpot(dictationRange, element.value)
     if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
     element.focus({ preventScroll: true })
     element.setSelectionRange(spot.start, spot.end)
@@ -516,8 +615,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return () => { live = false; observer?.disconnect() }
   }, [])
 
-  useEffect(() => { if (draftKey && !keepSaved) saveDraft(draftKey, text) }, [draftKey, text, keepSaved])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraft(draftKey, text, draftOrigin) }, [draftKey, text, keepSaved, draftOrigin])
+  // An empty box: the draft's computer goes once nothing is kept for it, after the attachments' last save.
+  useEffect(() => {
+    if (!draftKey || !draftOrigin || keepSaved || text || quotes.length || images.length || files.some(keptWithDraft) || skill) return
+    void attachmentsSaved.current.then(() => forgetDraftOrigin(draftKey))
+  }, [draftKey, draftOrigin, keepSaved, text, quotes.length, images.length, files, skill])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
+  useEffect(() => { onTextChange?.(text) }, [text])
   // Every edit moves the picked bots with their words, and drops one whose word was changed.
   useEffect(() => {
     if (botTokens.text !== text) setBotTokens({ text, tokens: remapBotTokens(botTokens.text, text, botTokens.tokens) })
@@ -529,7 +634,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   useEffect(() => {
     if (!prefill) return
     if (prefill.append) setText((text) => (text.trim() ? `${text}\n\n${prefill.text}` : prefill.text))
-    else {
+    else if (prefill.asWords) {
+      setText(prefill.text)
+      setCaret(prefill.text.length)
+      requestAnimationFrame(() => field.current?.setSelectionRange(prefill.text.length, prefill.text.length))
+    } else {
       // A message moved back for editing gets its reply quotes back as quotes.
       const parts = quotesOfMessage(prefill.text)
       setText(parts.text)
@@ -545,10 +654,60 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (key !== draftKey) return
       event.preventDefault()
       setText((current) => appendSharedText(current, words))
+      // Saved now too: words come back as access ends, which takes the box off the screen before it saves them itself.
+      if (pausedSaves.current) returned.current.push(words)
+      else saveDraft(key, appendSharedText(loadDraft(key), words), draftOrigin)
     }
     window.addEventListener(COMPOSER_RETURN_EVENT, take)
     return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
   }, [draftKey])
+
+  // The phone changed hands: what the box holds was the last person's, and so is a message offered back with Restore,
+  // and a failed recording's Retry; a recording still turning into text puts nothing in. What the next person writes
+  // from here on stays.
+  const seenHandover = useRef(0)
+  useEffect(() => {
+    if (!draftKey) return undefined
+    seenHandover.current = handoverOf(draftKey)
+    const take = () => {
+      const now = handoverOf(draftKey)
+      if (now === seenHandover.current) return
+      seenHandover.current = now
+      discardDictation()
+      filesRef.current.forEach(releaseFile)
+      setText('')
+      setQuotes([])
+      setImages([])
+      setFiles([])
+      setSkill(undefined)
+      setUnsent(undefined)
+      setNote(undefined)
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [draftKey, setQuotes])
+
+  // The speech computer changed (Settings › Voice, or the picked one gone): all dictation in flight or kept goes, so every
+  // recording and its Retry are the current computer's. Words already in the box keep their mark.
+  const speechComputerWas = useRef(dictationComputer)
+  useEffect(() => {
+    const was = speechComputerWas.current
+    speechComputerWas.current = dictationComputer
+    if (was === undefined || was === dictationComputer) return
+    recordedOn.current = null
+    discardDictation()
+  }, [dictationComputer])
+  // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's.
+  useEffect(() => {
+    const take = () => {
+      const on = recordedOn.current
+      if (!on || !handedOverSince(on)) return
+      recordedOn.current = null
+      discardDictation()
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [])
 
   const commands = useMemo(
     () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
@@ -589,13 +748,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const queryRange = midSkillQuery ?? atQuery
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
-  // Words in the text, as Send counts them: spaces alone are none. The microphone steps aside on the same test, so the
-  // two never disagree; a reply quote, a picture or a file alone leaves the text empty.
+  // Words in the text, as Send counts them: spaces alone are none; a reply quote, a picture or a file alone leaves the
+  // text empty.
   const hasText = text.trim().length > 0
   const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0 || readingPictures > 0
   // Shared files still getting ready and picked pictures still being read hold Send (the button and Enter) until each is
   // added, refused or removed: the message never goes without them.
-  const canSend = !disabled && hasContent && readying.length === 0 && readingPictures === 0
+  const canSend = !disabled && sendable && hasContent && readying.length === 0 && readingPictures === 0
   // Steer applies while a reply runs, to a message with pictures and files too. One with a skill still queues.
   const steers = active && sendMode === 'steer' && !!onSteer
   /** Whether Send puts this message into the running reply. `invert`: the key that does the other one was pressed. */
@@ -605,6 +764,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setSkillQuery(query)
     setSheetKey((value) => value + 1)
     setSheet('skills')
+  }
+
+  /** The handover count of this box's computer now: what began under another count was the last person's. */
+  function handoverNow(): number {
+    return draftKey ? handoverOf(draftKey) : 0
   }
 
   async function runCommand(command: ParsedCommand): Promise<boolean> {
@@ -642,6 +806,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   async function submit(event?: FormEvent, invert = false) {
+    const since = handoverNow()
     event?.preventDefault()
     // While dictating, Done is in send's place: the words heard are not in the text yet.
     if (dictating) return
@@ -662,14 +827,20 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       rememberCommand(command.name)
       setText('')
       const handled = await runCommand(command)
-      if (handled) return
+      // The phone changed hands meanwhile: the words were the last person's, sent by no one else.
+      if (handled || handoverNow() !== since) return
     }
     const steer = goesIntoReply(invert)
     if (steer && onSteer && !images.length && !files.length) {
       setText('')
       setQuotes([])
       setError(undefined)
-      if (!(await onSteer(draft.trim()))) { setText((current) => current || typed); restoreQuotes() }
+      if (await onSteer(draft.trim())) return
+      // The phone changed hands since the send began: the words were the last person's.
+      if (handoverNow() !== since) return
+      if (!here.current && draftKey) returnToComposer(draftKey, typed, false, draftOrigin)
+      setText((current) => current || typed)
+      restoreQuotes()
       return
     }
     // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
@@ -691,18 +862,34 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
     // Held on the phone until the send settles: words cut off by a force-kill come back to the draft, never sent alone.
     const held = draftKey ? `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined
-    if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
+    if (draftKey && held) holdUnsent(draftKey, held, typed.trim(), draftOrigin)
+    const handover = draftKey ? handoverOf(draftKey) : 0
     let sent: SendResult
     try {
       sent = await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
     }
-    if (sent !== true) {
+    // The phone changed hands meanwhile: nothing of the message comes back, it was the last person's.
+    if (draftKey && handoverOf(draftKey) !== handover) {
+      sentFiles.forEach(releaseFile)
+      return
+    }
+    if (sent !== true && draftKey && isUncertain(sent)) {
+      saveDraftSending(draftKey, true)
+      setNote(UNCERTAIN_NOTE)
+    }
+    if (sent !== true && !here.current && draftKey) {
+      // The box went meanwhile, as it does when this phone may only read now: the message is its draft.
+      returnToComposer(draftKey, typed, false, draftOrigin)
+      if (sentImages.length || sentFiles.length) void saveDraftAttachments(draftKey, { images: sentImages, files: sentFiles }, draftOrigin)
+    } else if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {
         setText(typed)
         setBotTokens({ text: typed, tokens: sentTokens })
+        // Now too: the box may be about to go.
+        if (draftKey) saveDraft(draftKey, typed, draftOrigin)
       }
       restoreQuotes()
       setImages((current) => current.length ? current : sentImages)
@@ -714,6 +901,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       // A bot's own command typed out counts as run, as one picked from the list does.
       const typedCommand = slashCommands ? parseCommand(draft, commands) : undefined
       if (typedCommand) rememberCommand(typedCommand.name)
+    }
+    // Its words are held no more: the draft's computer goes unless something is kept, also when this box went meanwhile.
+    if (draftKey && draftOrigin) {
+      const key = draftKey
+      void attachmentsSaved.current.then(() => forgetDraftOrigin(key))
     }
   }
 
@@ -736,20 +928,38 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     pausedSaves.current = true
     // The attachments as sent are saved before the send goes: an earlier save may still be on its way.
     const saved = saveDraftAttachments(key, { images, files: sentDraft.files }).catch(() => undefined)
+    const handover = handoverOf(key)
     const outcome: Promise<SendResult> = saved
       // Like the desktop, an image-only message still needs words for the agent; files alone are a message (the
       // computer adds the line naming them).
       .then(() => onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload))
       .catch((): SendResult => false)
-      .then((result) => {
+      .then((result): SendResult => {
+        // The phone changed hands meanwhile: nothing of the message, nor words handed back since, comes back, as if it had
+        // gone; they were the last person's. The draft is the next person's now: only this message's own files go, unless
+        // a box that opened since already let them go (`sendingOf`).
+        if (handoverOf(key) !== handover) {
+          returned.current.splice(0)
+          if (sendingDrafts.get(key)?.outcome === outcome) {
+            sendingDrafts.delete(key)
+            sentDraft.files.forEach(releaseFile)
+          }
+          return true
+        }
         if (result === true) {
           clearSavedDraft(key)
           sentDraft.files.forEach(releaseFile)
           if (sendingDrafts.get(key)?.outcome === outcome) sendingDrafts.delete(key)
         } else if (!isUncertain(result)) saveDraftSending(key, false)
+        if (returned.current.length) {
+          // With the message too, for a box that opens again and takes it from `sendingDrafts`.
+          const words = returned.current.splice(0)
+          sentDraft.text = words.reduce(appendSharedText, sentDraft.text)
+          saveDraft(key, words.reduce(appendSharedText, loadDraft(key)))
+        }
         return result
       })
-    const entry = { draft: sentDraft, outcome }
+    const entry = { draft: sentDraft, outcome, handover }
     sendingDrafts.set(key, entry)
     setSending(entry)
     setText('')
@@ -873,6 +1083,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       applyEdit(edit.text, edit.caret)
       return
     }
+    if (plainTags) {
+      // As the desktop's Group composer: the name as the Group has it stays words, and a space follows it.
+      const edit = replaceRange(text, queryRange.start, end, `@${item.bot.name}`)
+      applyEdit(edit.text, edit.caret)
+      return
+    }
     const mention = botMention(item.bot.name)
     const edit = replaceRange(text, queryRange.start, end, mention)
     const kept = remapBotTokens(text, edit.text, botTokens.text === text ? botTokens.tokens : [])
@@ -888,12 +1104,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       return
     }
     setText(`/${command.name}`)
+    const since = handoverNow()
     void (async () => {
       setText('')
       if (slashCommands || !(await runCommand({ name: command.name, args: '' }))) {
         // A bot's or a thread's command goes alone: the files and images stay in the composer for the next message.
         const sent = await onSend(`/${command.name}`, slashCommands || threadFiles ? {} : extras())
-        if (sent !== true) setText(`/${command.name}`)
+        if (sent !== true && handoverNow() === since) setText(`/${command.name}`)
       }
     })()
   }
@@ -928,8 +1145,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }
 
-  /** `alive`: false once the composer is gone (a share's add), so nothing is added to an abandoned composer. */
-  async function addFiles(files: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
+  /**
+   * `alive`: false once the composer is gone (a share's add), so nothing is added to an abandoned composer. `since`: the
+   * computer's handover count when the pick began (`handoverNow`); once it moved, the pictures were the last person's.
+   */
+  async function addFiles(files: File[], alive?: () => boolean, since = handoverNow()): Promise<ComposerNote | undefined> {
     if (!files.length) return undefined
     const room = MAX_IMAGES - images.length
     if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return plainNote(`Up to ${MAX_IMAGES} images per message.`) }
@@ -937,6 +1157,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
     setReadingPictures((count) => count - 1)
     if (alive && !alive()) return undefined
+    // Picked by the last person, the phone having changed hands meanwhile.
+    if (handoverNow() !== since) return undefined
     const ok = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     const failed = read.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     setImages((current) => [...current, ...ok].slice(0, MAX_IMAGES))
@@ -969,10 +1191,21 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return { accepted, ...(note ? { note } : {}) }
   }
 
+  /**
+   * The handover count as each picker was opened (`choose`): what it gives back, maybe after the phone changed hands
+   * while the system's picker or camera was open, is taken under it (`since`).
+   */
+  const pickersOpened = useRef(new WeakMap<HTMLInputElement, number>())
+  /** The mark of the picker `input` was last opened with (each opening sets it anew), or now's. */
+  function openedSince(input: HTMLInputElement): number {
+    return pickersOpened.current.get(input) ?? handoverNow()
+  }
+
   /** Opens a picker from the attach sheet, inside the tap so the system lets it open. */
   function choose(input: { current: HTMLInputElement | null }) {
     setAttaching(false)
     setCameraChoice(false)
+    if (input.current) pickersOpened.current.set(input.current, handoverNow())
     input.current?.click()
   }
 
@@ -990,7 +1223,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   function onCaptured(input: HTMLInputElement) {
     const picked = [...(input.files ?? [])]
     input.value = ''
-    void Promise.all(picked.map((file) => (file.type.startsWith('image/') ? keepCapturedPhoto(file).catch(() => file) : file))).then((kept) => takeLatest.current(kept))
+    const since = openedSince(input)
+    void Promise.all(picked.map((file) => (file.type.startsWith('image/') ? keepCapturedPhoto(file).catch(() => file) : file))).then((kept) => takeLatest.current(kept, undefined, since))
   }
   // A camera closed without a photo leaves an empty file: one over an hour old goes when a composer opens.
   useEffect(() => { if (native.videoChoice) void releaseCameraFiles() }, [native.videoChoice])
@@ -998,7 +1232,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   function onPicked(input: HTMLInputElement) {
     const picked = [...(input.files ?? [])]
     input.value = ''
-    take(picked)
+    take(picked, undefined, openedSince(input))
   }
 
   /**
@@ -1056,17 +1290,18 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return undefined
   }
 
-  /** Adds picked files through the limits; resolves with the note it showed, if any. */
-  function take(picked: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
+  /** Adds picked files through the limits; resolves with the note it showed, if any. `since`: as for `addFiles`. */
+  function take(picked: File[], alive?: () => boolean, since = handoverNow()): Promise<ComposerNote | undefined> {
+    if (handoverNow() !== since) return Promise.resolve(undefined)
     if (fileOptions) { const { note } = addAnyFiles(picked); return Promise.resolve(note ? plainNote(note) : undefined) }
-    if (!threadFiles) return addFiles(picked, alive)
+    if (!threadFiles) return addFiles(picked, alive, since)
     // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
     const pictures = picked.filter((file) => file.type.startsWith('image/'))
     const others = picked.filter((file) => !file.type.startsWith('image/'))
-    if (!others.length) return addFiles(pictures, alive)
+    if (!others.length) return addFiles(pictures, alive, since)
     // The files' note comes last, so it is the one that shows.
-    return (pictures.length ? addFiles(pictures, alive) : Promise.resolve(undefined)).then((picturesNote) => {
-      if (alive && !alive()) return undefined
+    return (pictures.length ? addFiles(pictures, alive, since) : Promise.resolve(undefined)).then((picturesNote) => {
+      if ((alive && !alive()) || handoverNow() !== since) return undefined
       const note = addThreadFiles(others)
       if (note) setNote(note)
       else if (!pictures.length) setNote(undefined)
@@ -1227,8 +1462,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setAttaching(false)
     setCameraChoice(false)
     const room = fileOptions ? fileOptions.max - files.length : MAX_IMAGES - images.length
+    const since = handoverNow()
     const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(Math.max(1, room))
-    picking.then((picked) => takeLatest.current(picked), (error: unknown) => {
+    picking.then((picked) => takeLatest.current(picked, undefined, since), (error: unknown) => {
+      // The last person's camera or library failing says nothing to the next one.
+      if (handoverNow() !== since) return
       if (!photoCancelled(error)) setError(error instanceof Error ? error.message : 'The photo could not be read.')
     })
   }
@@ -1306,9 +1544,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   const actionLabel = hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
-  // The microphone sits left of send while the text is empty, keyboard up or down, with a reply quote or files waiting,
-  // and while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Once the
-  // text has words it slides away and gives the text its room, and comes back when the text is emptied or sent.
+  // The microphone sits left of send whatever the box holds, as on the desktop (ComposerFooter.tsx): keyboard up or
+  // down, with words, a reply quote or files waiting, and while a reply runs too (the words then go as typed text does,
+  // queued or steered by the send setting). Words already typed stay: dictated ones go at the caret or over the
+  // selection. Only voice chat gives way to Send once there are words (ActionButton).
   // Dictating puts Done in send's place (in place of Stop during a reply) and keeps its own controls until it ends.
   const dictateShown = !!voice && !dictating
   // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, attach and the
@@ -1432,7 +1671,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       retryDisabled={disabled || dictation.recordingPending || dictation.transcribing}
       resend={dictation.canResend}
       onRetry={dictation.canResend ? resendDictation : startDictation}
-      onDismiss={dictation.dismissError}
+      onDismiss={dismissDictationError}
     />
   )
   return (
@@ -1475,7 +1714,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                     <Paperclip size={20} />
                   </button>
                 )}
-                {dictateShown && <DictateButton voice={voice} away={hasText} />}
+                {dictateShown && <DictateButton voice={voice} />}
                 {dictating && <span className="m-composer__gap" aria-hidden="true" />}
               </div>
               {recorder}
@@ -1494,7 +1733,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                   <Paperclip size={18} />
                 </button>
               )}
-              {dictateShown && <DictateButton voice={voice} away={hasText} />}
+              {dictateShown && <DictateButton voice={voice} />}
               <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
@@ -1663,7 +1902,13 @@ function SuggestionBody({ item }: { item: Suggestion }) {
         </>
       )
     case 'bot':
-      return <span className="m-command__head"><Bot size={14} aria-hidden="true" /><span className="m-command__name">@{item.bot.name}</span></span>
+      return (
+        <span className="m-command__head">
+          {item.bot.face ?? <Bot size={14} aria-hidden="true" />}
+          <span className="m-command__name">@{item.bot.name}</span>
+          {item.bot.online !== undefined && <span className={'m-command__presence' + (item.bot.online ? ' is-online' : '')} role="img" aria-label={item.bot.online ? 'Online' : 'Offline'} />}
+        </span>
+      )
   }
 }
 
@@ -1698,21 +1943,15 @@ interface VoiceAction {
   onStop(): void
 }
 
-/**
- * The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. `away`
- * (the text has words): it stays in place but slides out of sight (app.css), out of reach of taps, focus and screen
- * readers, so the text and the keyboard are never disturbed.
- */
-function DictateButton({ voice, away }: { voice: VoiceAction; away: boolean }) {
+/** The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. */
+function DictateButton({ voice }: { voice: VoiceAction }) {
   return (
     <button
       type="button"
       className="m-composer__icon m-composer__dictate"
       aria-label="Voice input"
       aria-busy={voice.busy || undefined}
-      aria-hidden={away || undefined}
-      data-away={away || undefined}
-      disabled={voice.disabled || away}
+      disabled={voice.disabled}
       // The box keeps focus, so the caret and selection it had are where the words go.
       onPointerDown={(event) => event.preventDefault()}
       onClick={voice.onStart}

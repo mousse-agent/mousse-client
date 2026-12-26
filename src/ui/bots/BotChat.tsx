@@ -38,7 +38,6 @@ import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
-import { holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
 import { failedOnItsWay, isTakenBack, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
@@ -71,7 +70,7 @@ import { useHeldFor } from '../hooks/useHeldFor'
 import { useSecretRequests } from '../hooks/useSecretRequests'
 import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
-import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
+import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { leadingReply, quoteSource } from '../lib/composerQuotes'
@@ -103,6 +102,8 @@ import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { replyTop } from '../lib/replyTop'
+import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
+import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -1549,6 +1550,7 @@ export function BotChat({
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = [], options?: BotSendOptions) => {
     const previous = failedSend.current
+    const handover = handoverOf(`bot:${bot.id}`)
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
     // The files are kept on this phone too, so a tap on them in the sent message opens this copy.
@@ -1583,11 +1585,13 @@ export function BotChat({
     if (outbox) {
       // Through the outbox the message stays in the chat while it waits, and if it fails it stays there too, with why,
       // Retry and Delete (`failedSends`), also after the chat closes. The composer is free for the next message.
-      // Its words are kept on the phone until then: an app closed while it waits finds them in the message box again.
+      // Its words are kept on the phone until then, with their computer (a phone that changes hands drops them): an app
+      // closed while it waits finds them in the message box again.
       const draft = `bot:${bot.id}`
-      holdUnsent(draft, admission.clientRequestId, content)
+      holdUnsent(draft, admission.clientRequestId, content, nodeId)
       const drop = () => {
         releaseUnsent(draft, admission.clientRequestId)
+        void forgetDraftOrigin(draft)
         setPending((current) => current.filter((message) => message.id !== local.id))
       }
       const settled = sending.then(
@@ -1604,6 +1608,8 @@ export function BotChat({
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
           if (!kept) forgetFiles(admission.clientRequestId)
           if (kept) return isLinkDown(failure) || isUnreachable(failure)
+          // The phone changed hands meanwhile: the words were the last person's.
+          if (handoverOf(`bot:${bot.id}`) !== handover) return false
           unsent(failure)
           // Its words go back to the end of the draft, after anything written since.
           if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))
@@ -1913,15 +1919,19 @@ export function BotChat({
   }, [bot.id, bots])
 
   // Voice chat reads the bot's text replies to its message aloud without their chat-only text, not its notices, reports
-  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud.
+  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud. A posted reply is whole:
+  // the bot never writes on in it. What it is still writing could be replaced, and is never here.
   const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
-    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text }] : []
+    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text, final: true }] : []
   }), [messages, pending])
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
   const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
+  const prepare = useCallback((current: () => boolean) => (live ? bots.prepare?.(bot.id, current) : undefined) ?? Promise.resolve(), [bot.id, bots, live])
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  useVoiceLinkBack(voice, live)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)
@@ -2184,6 +2194,7 @@ export function BotChat({
               active={working}
               placeholder={`Message ${bot.name}`}
               draftKey={`bot:${bot.id}`}
+              draftOrigin={nodeId}
               prefill={composerPrefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}

@@ -20,23 +20,14 @@ export interface BrowserControlHandle {
 const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
 
 /**
- * What this phone may do with the page through `panels` (one session): `true` (use it), `'update'` (the computer's
- * Mousse has no control rows), `'view'` (the computer says view only), or undefined until both answers came for this
- * session. The one access decision of the Browser screen.
+ * Whether the page can be used through `panels` (one session): the computer's Mousse has the control rows. Undefined
+ * until it answered for this session.
  */
-export type BrowserUse = true | 'update' | 'view'
-export function useBrowserAccess(panels: BrowserSource): BrowserUse | undefined {
-  const [known, setKnown] = useState<{ panels: BrowserSource; use: BrowserUse }>()
+export function useBrowserUse(panels: BrowserSource): boolean | undefined {
+  const [known, setKnown] = useState<{ panels: BrowserSource; use: boolean }>()
   useEffect(() => {
     let current = true
-    void Promise.all([
-      panels.browserControl().catch(() => undefined),
-      // Access unknown (an older computer, no answer) lets the rows decide; a refusal then says why.
-      panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const),
-    ]).then(([rows, access]) => {
-      if (!current || rows === undefined) return
-      setKnown({ panels, use: !rows ? 'update' : access === 'view' ? 'view' : true })
-    })
+    panels.browserControl().then((use) => { if (current) setKnown({ panels, use }) }, () => undefined)
     return () => { current = false }
   }, [panels])
   return known?.panels === panels ? known.use : undefined
@@ -44,7 +35,7 @@ export function useBrowserAccess(panels: BrowserSource): BrowserUse | undefined 
 
 /**
  * The control of the browser this Browser screen watches as `viewId` through `panels`, while it is shown and `allowed`
- * (`useBrowserAccess` said `true` for this session). The app going to the background (`shown` false) gives it back; so
+ * (`useBrowserUse` said so for this session). The app going to the background (`shown` false) gives it back; so
  * does the screen closing. Everything here belongs to one session and view: a new session (another `panels`) starts
  * passive, with nothing wanted, held or sent from the one before.
  */

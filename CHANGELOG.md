@@ -6,8 +6,36 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's question in a Group chat shows its answers to tap, and what became of it.
+- A Group chat keeps the messages it already showed when it reads new ones, instead of only the newest page.
+- Press and hold a Group message to reply, copy, share or hear it read aloud. Swipe left on it to reply.
+- Group chats use the bot chat's message box: type @ to pick a bot of the channel, and dictate with the microphone.
+- A Group message you send shows in the chat at once. One that wasn't sent offers Retry and Remove.
+- Group chats show messages as bubbles, with who wrote each one, a bot's face and colour, and the bots a message names.
+- With messages selected, a narrow phone shows how many in full, instead of cutting it to "1 sel…".
+- Voice chat on your phone uses the words Voice Learning learned on your computer. Dictation stays as it was.
+- When a computer stops a recording because the phone changed hands, the phone says so and never sends it again.
+- A thread keeps the access you start it with. To go on with another, fork the thread with one tap in its settings.
+- A model without the access of your thread now offers a fork that runs on it.
+- New threads offer only the access modes that the picked model has.
+- A computer's owner now gives you Full, Read-only or no access. With Read-only you can read threads, not change them.
+- When someone lowers your access to their computer, what the phone kept of it goes too.
+- When an owner gives your phone to someone else, or takes it back, nothing left unsent goes out as theirs.
+- Then the words left in that computer's message boxes go too, so the next person never sees them.
+- This also works when you forgot that computer and the app restarted before it was paired again.
+- Words left for that computer's bots go too, also after the app restarted or the bot was deleted.
+- New bots no longer ask which devices may use them.
+- Voice chat now reads the last sentence of a finished message at once, instead of waiting up to a second.
+- Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and it fades out as soon as the answer is ready.
+- Voice chat starts getting your computer's speech models ready when you open it.
+- Voice chat keeps your computer's speech models ready for five minutes after each answer.
+- Voice chat also gets the agent ready on your computer when you open it and after each answer.
+- Turn on Voice Learning and pick its model under Labs in Settings. It stays in step with Labs on your computer.
+- Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - A message sent while the computer is out of reach now waits until it is back; Delete takes it back.
+- Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
+- A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
 - A Group deleted or left on another device no longer stays on the phone as "Unnamed Group".
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.
@@ -214,6 +242,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A card for a key no longer says the agent is waiting once it went on. You can still enter the key.
 - A key you type stays out of screenshots and recordings until its box is gone. Before, it could show for a moment.
 - The question of a review you started shows as your own message, not as one from an agent.
+- A turn that ends while you read its earlier steps stays open. It folds once you go to the latest message.
+- The chat no longer jumps to the end when your computer connects or after a long time away. You stay where you read.
+- A Group channel stays open when you come back to the app, for example after allowing the microphone.
+- A Group chat that missed many messages reads a few older pages to fill the gap, so earlier messages stay in view.
+- After the phone changes hands, a Group channel drops a draft with the last person's dictated words, and its Retry.
+- You can dictate into a message that already has text, as on the desktop. The words go where the cursor is.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

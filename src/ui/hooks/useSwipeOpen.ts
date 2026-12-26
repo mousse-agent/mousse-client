@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type AnimationEvent, type RefObject } from
 import { EDGE_ZONE } from '../components/MessageSelection'
 import { useMotionScale } from '../bots/motion'
 import { picksText } from '../lib/textPicking'
+import { keepTouch, ownsSidewaysDrag } from '../lib/touches'
 
 /** How far a finger moves before the gesture is told apart from a tap or a scroll. */
 const SLOP = 10
@@ -17,17 +18,6 @@ const FLING_MIN = 48
 
 /** What a touch on `target` must leave alone: fields, the composer, bars over the chat, and opted-out areas. */
 const IGNORE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], .m-composer, .bot-chat__composer, .bot-find-bar, .m-selection-bar, [role="dialog"], [data-no-page-swipe]'
-
-function scrollsSideways(target: EventTarget | null, root: HTMLElement): boolean {
-  for (let node = target instanceof Element ? target : null; node && node !== root; node = node.parentElement) {
-    if (node.scrollWidth > node.clientWidth + 1) {
-      const overflow = getComputedStyle(node).overflowX
-      if (overflow === 'auto' || overflow === 'scroll') return true
-    }
-  }
-  return false
-}
-
 
 /** Whether a drag of `dx` px across a `width` px screen, ending at `speed` px/ms to the right, opens the page. */
 export function swipeOpens(dx: number, speed: number, width: number): boolean {
@@ -65,11 +55,12 @@ export function useSwipeOpen(root: RefObject<HTMLElement | null>, enabled: boole
       mode = 'off'
       if (touch.clientX < EDGE_ZONE || touch.clientX > width - EDGE_ZONE) return
       const target = event.target instanceof Element ? event.target : null
-      if (target?.closest(IGNORE) || scrollsSideways(target, element) || picksText(target)) return
+      if (target?.closest(IGNORE) || ownsSidewaysDrag(target, element) || picksText(target)) return
       start = { x: touch.clientX, y: touch.clientY, at: event.timeStamp, id: touch.identifier }
       recent = [{ x: touch.clientX, at: event.timeStamp }]
       dx = 0
       mode = 'pending'
+      keepTouch(element, event, (later) => (later.type === 'touchmove' ? onMove(later) : later.type === 'touchend' ? onEnd(later) : onCancel()))
     }
     const onMove = (event: TouchEvent) => {
       if (!start || mode === 'off') return

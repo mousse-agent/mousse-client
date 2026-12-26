@@ -67,7 +67,7 @@ describe('the background work rail', () => {
   })
 
   it('shows nothing when the computer does not send background work to phones', async () => {
-    vi.spyOn(FakeBackground.prototype, 'access').mockResolvedValue(undefined)
+    vi.spyOn(FakeBackground.prototype, 'offered').mockResolvedValue(false)
     renderApp({ signedIn: true, routes: THREAD })
     await screen.findByLabelText('Message')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -341,16 +341,6 @@ describe('the background work rail', () => {
     fireEvent.click(within(list).getByRole('button', { name: 'Stop Review the tablet layout' }))
     expect(await screen.findByText('The computer didn’t answer.')).toBeInTheDocument()
     expect(within(list).getAllByRole('listitem')).toHaveLength(4)
-  })
-
-  it('offers no Stop or Cancel when the computer lets this phone view threads only', async () => {
-    vi.spyOn(FakeBackground.prototype, 'access').mockResolvedValue({ act: false })
-    renderApp({ signedIn: true, routes: THREAD })
-    fireEvent.click(pills(await rail())[0]!)
-    const list = await screen.findByRole('list', { name: 'What runs in the background' })
-    expect(within(list).queryByRole('button', { name: /^(Stop|Cancel) / })).not.toBeInTheDocument()
-    expect(within(list).getByRole('button', { name: 'Open Review the tablet layout' })).toBeInTheDocument()
-    expect(screen.getByText(/view its threads only/)).toBeInTheDocument()
   })
 })
 

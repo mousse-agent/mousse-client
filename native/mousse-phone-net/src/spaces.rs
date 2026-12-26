@@ -186,6 +186,7 @@ impl PhoneSpacesProfile {
                 | Operation::Info
                 | Operation::ChannelInfo
                 | Operation::Open
+                | Operation::History
                 | Operation::Send
                 | Operation::JoinPreview
                 | Operation::Join

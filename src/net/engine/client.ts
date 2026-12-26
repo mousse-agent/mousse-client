@@ -13,6 +13,7 @@ import {
   type ProofSelf,
   type ProofTranscript,
 } from '../computerProof'
+import { accessOf, type Access } from '../accessByPerson'
 import { NetError } from '../errors'
 import type { ComputerId } from '../ref'
 import { isBotLiveKind, LiveMessages, type LiveSubject } from '../live'
@@ -20,8 +21,7 @@ import type { LiveOpened, LiveReaderOptions } from '../liveReader'
 import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
-export const ACCESS_CHANGES_FEATURE = 'access-changes'
-export const ENGINE_FEATURES = ['one-way', ACCESS_CHANGES_FEATURE] as const
+export const ENGINE_FEATURES = ['one-way', 'access-changes'] as const
 
 /**
  * What this app says of itself in its hello: the phone app's version and the platform it runs on, so the computer
@@ -53,6 +53,8 @@ export interface HelloAnswer {
   name: string
   features: string[]
   role?: string
+  /** What the computer's owner gave whoever holds this phone. */
+  access?: Access
   /** The computer id the other side proved in this hello. */
   computer?: ComputerId
 }
@@ -381,8 +383,9 @@ export class EngineClient {
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
+    const access = accessOf(reply.header.access)
     this.connection.markAppReady?.()
-    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
+    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(access ? { access } : {}), ...(computer ? { computer } : {}) }
   }
 
   /**
@@ -409,25 +412,15 @@ export class EngineClient {
     }
   }
 
-  watchAccessChanges(changed: () => void, ended: () => void): () => void {
+  /** Told what the computer lets this phone do: at once, and each time it changes. */
+  watchAccess(changed: (access: Access | undefined) => void): () => void {
     const channel = new Channel(this.connection.open('mousse.hello'))
     let live = true
     channel.onMessage(({ header }) => {
-      if (live && header.t === 'access.changed') changed()
+      if (live && header.t === 'access.changed') changed(accessOf(header))
     })
-    channel.onEnd(() => {
-      if (!live) return
-      live = false
-      channel.end()
-      ended()
-    })
-    try {
-      channel.send({ t: 'access.watch' })
-    } catch (error) {
-      live = false
-      channel.reset('cancelled')
-      throw error
-    }
+    channel.onEnd(() => channel.end())
+    channel.send({ t: 'access.watch' })
     return () => {
       live = false
       channel.end()

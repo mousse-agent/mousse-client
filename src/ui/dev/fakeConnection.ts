@@ -20,6 +20,7 @@ import type {
   ComputerSession,
   ContextUsage,
   ModelChoice,
+  NewThread,
   PermissionMode,
   QueuedMessage,
   QueueEditResult,
@@ -65,6 +66,9 @@ import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground, type FakeBlocker } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
 import { fakeSpeedEngine } from './fakeSpeed'
+import { PERMISSION_META } from '../components/ComposerSheets'
+import { fakeReaderSession } from './fakeReader'
+import type { Access, AccessLevel } from '../../net/accessByPerson'
 
 export interface FakeConnectionOptions {
   /** Start with the demo computers paired, so the app opens past its first screen. */
@@ -112,6 +116,8 @@ export interface FakeConnectionOptions {
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
   manyThreads?: boolean
+  /** What Studio Mac gives whoever holds this phone (`fakeReader.ts`); everything without it. */
+  access?: AccessLevel
   /** The Plus account's computers (`fakeAccounts.ts`). */
   accounts?: AccountComputersApi
 }
@@ -237,6 +243,11 @@ function initialItems(threadId: string, title: string): ChatItem[] {
   ]
 }
 
+const DEFAULT_MODE: PermissionMode = 'accept_edits'
+/** Projects with a default mode of their own. */
+const PROJECT_MODES: Record<string, PermissionMode> = { 'p-site': 'ask' }
+const defaultModeOf = (projectId = ''): PermissionMode => PROJECT_MODES[projectId] ?? DEFAULT_MODE
+
 /** The demo computer's models: two model APIs and three agents (two accounts of Claude Code), efforts, a Fast variant and a long-context variant. */
 export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   providers: [
@@ -244,6 +255,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       id: 'anthropic',
       instanceId: 'pi:anthropic',
       label: 'Anthropic',
+      modes: ['ask', 'accept_edits', 'auto', 'full'],
       models: [
         { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
         { id: 'claude-opus-4-8:fast', label: 'Claude Opus 4.8 (fast)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], speed: 'fast' },
@@ -256,6 +268,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       id: 'openai',
       instanceId: 'pi:openai',
       label: 'OpenAI',
+      modes: ['ask', 'accept_edits', 'full'],
       models: [
         { id: 'gpt-5.5', label: 'GPT 5.5', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
         { id: 'gpt-5.5-mini', label: 'GPT 5.5 mini', efforts: ['low', 'medium', 'high'] }
@@ -266,6 +279,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       id: 'claude',
       instanceId: 'claude',
       label: 'Claude Code',
+      modes: ['ask', 'accept_edits', 'auto', 'full'],
       models: [
         { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
         { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'] }
@@ -275,6 +289,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       id: 'claude',
       instanceId: 'claude:work',
       label: 'Claude Code 2',
+      modes: ['ask', 'accept_edits', 'auto', 'full'],
       models: [
         { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
         { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'] }
@@ -284,6 +299,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       id: 'antigravity',
       instanceId: 'antigravity',
       label: 'Antigravity',
+      modes: ['ask', 'full'],
       models: [
         { id: 'gemini-3-pro', label: 'Gemini 3 Pro', efforts: ['low', 'high'] },
         { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)', efforts: [] }
@@ -292,7 +308,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   ],
   defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
   modes: ['plan', 'agent', 'build'],
-  permission: { defaultMode: 'accept_edits' },
+  permission: { defaultMode: DEFAULT_MODE },
   skills: [
     { id: 'skill-review', name: 'Code review', description: 'Review the current diff for bugs' },
     { id: 'skill-release', name: 'Release notes', description: 'Write release notes from merged PRs' }
@@ -320,6 +336,7 @@ function replyFor(text: string): string {
 }
 
 export class FakeSession implements ComputerSession {
+  readonly access: Access = { level: 'full', isMe: true }
   private sessionState: SessionState = 'open'
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
@@ -369,6 +386,8 @@ export class FakeSession implements ComputerSession {
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What voice chat told was not heard of a thread's replies, for tests. */
   readonly heardNotes: Array<{ threadId: string; parts: readonly HeardPart[] }> = []
+  /** Threads voice chat asked to get ready, in order. */
+  readonly prepared: string[] = []
   private readonly voiceAskHearers = new Set<{ threadId: string; listener: (ask: VoiceAsk) => void }>()
   /** What this phone answered the agents' voice tools, for tests. */
   readonly voiceAnswers: Array<{ threadId: string; askId: string; values: VoiceValues }> = []
@@ -483,8 +502,10 @@ export class FakeSession implements ComputerSession {
     return this.branches
   }
 
-  async createThread({ clientRequestId: _key, ...input }: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary> {
+  async createThread({ clientRequestId: _key, model, permissionMode: picked, ...input }: NewThread): Promise<ThreadSummary> {
     await sleep(this.opts.latencyMs)
+    const permissionMode = picked ?? defaultModeOf(input.projectId)
+    this.requireMode(model, permissionMode)
     this.created.push({ ...input })
     const thread: ThreadSummary = {
       id: `t-new-${this.nextId++}`,
@@ -494,6 +515,8 @@ export class FakeSession implements ComputerSession {
     }
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
+    if (model) this.models.set(thread.id, { ...model })
+    this.permissionModes.set(thread.id, permissionMode)
     if (this.opts.startMs > 0) this.unset.add(thread.id)
     if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
@@ -544,6 +567,11 @@ export class FakeSession implements ComputerSession {
     if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
     await sleep(this.opts.sendMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
+    if (options?.permissionMode) {
+      this.requireMode(this.models.get(threadId), options.permissionMode)
+      this.permissionModes.set(threadId, options.permissionMode)
+    }
+    this.unsentForks.delete(threadId)
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
     const runId = `run-${this.nextId++}`
@@ -613,24 +641,50 @@ export class FakeSession implements ComputerSession {
     return this.isActive(threadId)
   }
 
-  async composerOptions(_scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
+  async composerOptions(scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
     await sleep(this.opts.latencyMs)
-    return structuredClone(FAKE_COMPOSER_OPTIONS)
+    return { ...structuredClone(FAKE_COMPOSER_OPTIONS), permission: { defaultMode: defaultModeOf(scope?.projectId) } }
   }
 
   async getThread(threadId: string): Promise<ThreadDetails> {
     await sleep(this.opts.latencyMs)
     const thread = this.threads.find((entry) => entry.id === threadId)
     const model = this.models.get(threadId)
-    const permissionMode = this.permissionModes.get(threadId)
-    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}), ...(permissionMode ? { permissionMode } : {}) }
+    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}), permissionMode: this.modeOf(threadId), ...(this.unsentForks.has(threadId) ? { firstSendPending: true as const } : {}) }
   }
 
   private readonly permissionModes = new Map<string, PermissionMode>()
+  /** Forks without a message of their own yet: the first one chooses the mode. */
+  private readonly unsentForks = new Set<string>()
 
-  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+  private modeOf(threadId: string): PermissionMode {
+    return this.permissionModes.get(threadId) ?? DEFAULT_MODE
+  }
+
+  /** As the computer does: a mode the model's agent doesn't have is refused. */
+  private requireMode(model: ModelChoice | undefined, mode: PermissionMode): void {
+    const agent = FAKE_COMPOSER_OPTIONS.providers.find((provider) => provider.instanceId === model?.instanceId)
+    if (!agent?.modes || agent.modes.includes(mode)) return
+    const has = agent.modes.map((entry) => PERMISSION_META[entry].label).join(' and ')
+    throw new NetError('permission_mode_unenforceable', `${agent.label} has no ${PERMISSION_META[mode].label}. It has ${has}.`)
+  }
+
+  async forkThread(threadId: string, { permissionMode, model: onto }: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string> {
     await sleep(this.opts.latencyMs)
-    this.permissionModes.set(threadId, mode)
+    const source = this.threads.find((entry) => entry.id === threadId)!
+    const model = onto ?? this.models.get(threadId)
+    this.requireMode(model, permissionMode)
+    const id = `t-fork-${this.nextId++}`
+    this.threads.unshift({ ...source, id, updatedAt: Date.now() })
+    this.items.set(id, [
+      ...structuredClone(this.itemsFor(threadId)),
+      { id: `s${this.nextId++}`, role: 'system', kind: 'handoff', text: '', createdAt: Date.now(), status: 'done', handoff: { status: `Forked from ${source.title}`, to: 'Opus 4.8', transfer: 'fork' } },
+    ])
+    if (model) this.models.set(id, model)
+    this.permissionModes.set(id, permissionMode)
+    this.unsentForks.add(id)
+    this.emitLists()
+    return id
   }
 
   /** As the computer does: only a model the account lists, with its level apart from the id and one the model takes. */
@@ -639,11 +693,17 @@ export class FakeSession implements ComputerSession {
     const model = FAKE_COMPOSER_OPTIONS.providers.find((provider) => provider.instanceId === choice.instanceId)?.models.find((entry) => entry.id === choice.model)
     if (!model) throw new NetError('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
     if (choice.effort && choice.effort !== 'off' && !model.efforts.includes(choice.effort)) throw new NetError('bad_request', `${model.label} doesn’t take ${choice.effort}.`)
+    if (!this.unsentForks.has(threadId)) this.requireMode(choice, this.modeOf(threadId))
     this.models.set(threadId, { ...choice })
   }
 
   async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
     this.heardNotes.push({ threadId, parts })
+  }
+
+  async prepare(threadId: string, current?: () => boolean): Promise<void> {
+    if (current && !current()) return
+    this.prepared.push(threadId)
   }
 
   onVoiceAsk(threadId: string, listener: (ask: VoiceAsk) => void): () => void {
@@ -1046,6 +1106,7 @@ export class FakeMousseConnection implements MousseConnection {
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
+      access: options.access ?? 'full',
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
       botSendDownMs: options.botSendDownMs ?? 0,
@@ -1085,6 +1146,10 @@ export class FakeMousseConnection implements MousseConnection {
     this.setOnline(nodeId, true)
   }
 
+  accessTo(nodeId: string): Access {
+    return { level: nodeId === 'node-studio' ? this.opts.access : 'full', isMe: this.opts.access === 'full' }
+  }
+
   async openComputer(nodeId: string): Promise<ComputerSession> {
     await sleep(this.opts.latencyMs)
     const computer = this.computers.find((entry) => entry.nodeId === nodeId)
@@ -1092,6 +1157,7 @@ export class FakeMousseConnection implements MousseConnection {
     if (this.gone.has(nodeId)) throw new NetError('peer_offline', `${computer.name} is offline.`)
     if (!computer.online) throw new Error(`${computer.name} is offline.`)
     if (!computer.enrolled) throw new Error(`Add this phone to ${computer.name} first.`)
+    if (this.opts.access !== 'full' && nodeId === 'node-studio') return fakeReaderSession(nodeId, this.opts.access, BASE_TIME)
     let threads = this.threadsByNode.get(nodeId)
     if (!threads) this.threadsByNode.set(nodeId, (threads = [...initialThreads(), ...(this.opts.manyThreads && nodeId === 'node-studio' ? longList() : [])]))
     this.lastSession = new FakeSession(nodeId, threads, this.opts, this.menuSupport.get(nodeId))

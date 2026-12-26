@@ -3,6 +3,7 @@ import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, type Handler } from './harness'
+import { FULL } from '../../access'
 
 const make = (handler: Handler) => {
   const connection = new FakeConnection(handler)
@@ -78,7 +79,7 @@ describe('bot files read in one stream over a routed link', () => {
       onClosed: () => () => undefined,
       getBotFile: vi.fn(() => new Promise((resolve) => { ends.push(() => resolve({ bytes: new Uint8Array(), mime: 'image/png', name: 'a.png' })) })),
     }
-    const link = new RoutedSessionLink(client as unknown as EngineClient)
+    const link = new RoutedSessionLink(client as unknown as EngineClient, FULL)
     const first = link.readBotFile('bot', 'a.png', 10)
     void link.readBotFile('bot', 'b.png', 10)
     await expect(link.readBotFile('bot', 'c.png', 10)).rejects.toMatchObject({ code: 'rate_limited' })

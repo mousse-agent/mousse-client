@@ -7,8 +7,11 @@ import { AttachmentTile } from '../components/AttachmentTile'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { UploadMark, type UploadPhase } from '../components/UploadMark'
 import { SendingClock } from '../components/SendingClock'
-import { createContext, useContext, useMemo } from 'react'
-import type { ChatItem } from '../../connection/types'
+import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
+import { isLinkDown, isUnreachable, type ChatItem } from '../../connection/types'
+import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
+import type { OutboxItem } from '../../connection/outbox'
+import { useHeldFor } from '../hooks/useHeldFor'
 import { wordsBesideImages } from '../../connection/timelineItems'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
 import type { RowOnTheWay } from '../lib/sendsOnTheWay'
@@ -74,6 +77,32 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
       </div>
     </div>
   )
+}
+
+/** A text message in the computer's outbox: on its way, waiting for the link (`waiting`) or not sent. */
+export function OutboxText({ store, scope, item, waiting, onSent }: { store?: ComputerStore; scope: string; item: OutboxItem<ThreadSendMeta>; waiting: boolean; onSent?(): void }) {
+  return (
+    <Outgoing scope={scope} waiting={waiting} onDelete={() => store?.outbox.forget(THREAD_SEND, item.key)}
+      message={{ id: item.key, text: item.meta.text, tiles: [], createdAt: item.queuedAt, state: item.state === 'failed' ? 'failed' : 'sending',
+        error: isLinkDown(item.cause) || isUnreachable(item.cause) ? undefined : item.error,
+        retry: () => store?.retryThreadText(item.key, onSent ?? (() => undefined)),
+      }}
+    />
+  )
+}
+
+/** A thread's messages still on this phone, under its saved copy: a thread opened with its computer out of reach shows them too. */
+export function UnsentMessages({ store, threadId }: { store: ComputerStore; threadId: string }) {
+  const { outbox } = store
+  const scope = `${store.view().nodeId}.${threadId}`
+  const items = useSyncExternalStore((listener) => outbox.subscribe(listener), () => outbox.items())
+  const outgoing = useOutgoingMessages(scope)
+  const waits = useHeldFor(true, RECONNECTING_HINT_MS)
+  const texts = items.filter((item): item is OutboxItem<ThreadSendMeta> => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+  return [
+    ...texts.map((item) => ({ at: item.queuedAt, row: <OutboxText key={item.key} store={store} scope={scope} item={item} waiting={waits && item.state === 'waiting'} /> })),
+    ...outgoing.filter((message) => message.state !== 'sent').map((message) => ({ at: message.createdAt, row: <Outgoing key={message.id} scope={scope} message={message} waiting={waits && message.state === 'sending'} /> })),
+  ].sort((a, b) => a.at - b.at).map(({ row }) => row)
 }
 
 /** A row drawn for an outgoing message among the thread's (`withRowsOnTheWay`); `pending:` rows are not selectable. */

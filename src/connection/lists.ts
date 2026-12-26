@@ -46,7 +46,7 @@ export function listThread(value: unknown): ListThread | undefined {
     // `archivedAt`; a desktop from before archived threads were called archived names the time `settledAt`.
     settled: !!value.archivedAt || !!value.settledAt,
     // The desktop hides empty drafts: never sent to, still under their default name.
-    started: !!value.startedAt || (!!name && !/^new (thread|chat)$/i.test(name)),
+    started: !!value.startedAt || 'working' in value || (!!name && !/^new (thread|chat)$/i.test(name)),
     ...(value.worktreeEnabled === true ? { worktree: true } : {}),
     ...lineageOf(value),
     ...rowExtras(value),
@@ -181,6 +181,7 @@ function chat(value: unknown): ListChat | undefined {
   }
 }
 
+const WORKING: ThreadStatus = { state: 'processing' }
 const listOf = <T>(value: unknown, parse: (entry: unknown) => T | undefined): T[] =>
   Array.isArray(value) ? value.map(parse).filter((entry): entry is T => !!entry) : []
 
@@ -237,7 +238,8 @@ export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLis
   const { listed: rows, unlisted } = rowsOf(value.threads)
   const statuses: Record<string, ThreadStatus> = {}
   for (const row of rows) {
-    const parsed = text(row.id) ? statusOnce(row.status) : undefined
+    // A reader is told only whether a thread is working.
+    const parsed = text(row.id) ? (row.working === true ? WORKING : statusOnce(row.status)) : undefined
     if (parsed) statuses[row.id as string] = parsed
   }
   const threads = threadsOf(rows)

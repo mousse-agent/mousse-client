@@ -988,7 +988,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-permission-detail p { margin: 0; }
 .bot-permission-detail__note { font-size: 14px; line-height: 1.5; color: var(--text-primary); white-space: pre-line; overflow-wrap: anywhere; }
 .bot-permission-detail__state { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--text-secondary); }
-.bot-permission-detail__aside { font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 .bot-about__empty { font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.5; }
 .bot-about__foot { display: flex; gap: 8px; }
 .bot-about__foot > * { flex: 1; }
@@ -1008,7 +1007,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-sysinstr-entry:active:not(:disabled) { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-sysinstr-entry:disabled { opacity: 0.6; }
 .bot-sysinstr-mark { font-size: 11px; font-weight: 550; padding: 1px 6px; border-radius: 6px; color: var(--accent-text); background: var(--accent-tint); }
-.bot-sysinstr-note { margin: 0; max-width: 32ch; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
 .bot-sysinstr-sheet { display: flex; flex-direction: column; gap: 10px; }
 .bot-sysinstr-warning { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--status-waiting, #e5a94c); }
 .bot-sysinstr-field {
@@ -1032,13 +1030,11 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* About → Can use → Sandbox (BotSandboxSettings.tsx): the row, its settings sheet, and the Files part. */
 .bot-sandbox-entry { width: 100%; align-items: center; text-align: left; color: var(--text-primary); }
 .bot-sandbox-entry > svg { margin-top: 0; }
-.bot-sandbox-entry.is-locked { align-items: flex-start; }
 /* Its name keeps its width: a long value wraps instead of running over it. */
 .bot-sandbox-entry > span:not(.bot-sandbox-entry__value) { min-width: min-content; }
-.bot-sandbox-entry.is-locked > svg { margin-top: 2px; }
 .bot-sandbox-entry .bot-sandbox-entry__value { flex: 0 1 auto; min-width: 0; max-width: 60%; font-size: 13px; color: var(--text-secondary); text-align: right; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bot-sandbox-entry__value.is-warn { color: var(--status-waiting, #e5a94c); }
-.bot-sandbox-entry:active:not(.is-locked) { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
+.bot-sandbox-entry:active { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
 .bot-sandbox-sheet { display: flex; flex-direction: column; gap: 10px; }
 .bot-sandbox-where { margin: 0; font-size: 13px; color: var(--text-secondary); }
 .bot-sandbox-section { display: flex; flex-direction: column; }
@@ -1242,8 +1238,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-new__computers { margin-top: 6px; }
 .bot-new__setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 0; font-size: 15px; border-bottom: 1px solid var(--ui-line); }
 .bot-new__setting > span { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.bot-new__setting small { flex-basis: 100%; font-size: 12.5px; color: var(--text-secondary); }
-.bot-new__setting.is-locked { opacity: .7; }
 .bot-new__retry { margin-left: 6px; font: inherit; font-weight: 600; color: var(--accent-text); background: none; border: 0; padding: 0; }
 .bot-new__review-face { display: flex; justify-content: center; margin: 4px 0 8px; }
 .bot-new__review { margin: 0; padding: 0; list-style: none; border-radius: 14px; background: var(--ui-raised, #0002); }

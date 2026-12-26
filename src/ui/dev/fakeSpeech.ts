@@ -12,8 +12,10 @@ import {
   type SpeechProviderModel,
   type SentWords,
   type SpeechRecording,
+  type RecordingOptions,
   type SpeechSelection,
 } from '../../connection/speech'
+import { VoiceLearningError, type VoiceLearning, type VoiceLearningChange, type VoiceLearningOffer } from '../../connection/voiceLearning'
 
 const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
   dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
@@ -48,6 +50,12 @@ function demoWav(ms = 0, rate = 24_000): Uint8Array {
   return bytes
 }
 
+/** The models the computer's Voice Learning picker offers. */
+const LEARNING_MODELS: VoiceLearningOffer[] = [
+  { providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-5-mini', label: 'GPT-5 mini' },
+  { providerId: 'anthropic', providerLabel: 'Anthropic', modelId: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+]
+
 const wait = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
@@ -66,10 +74,18 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly spoken: string[] = []
   /** The speed each of `spoken` was asked at; none for the computer's own. */
   readonly speeds: Array<number | undefined> = []
+  /** How each recording was started, for tests: voice chat's say `voice`. */
+  readonly recordingOptions: RecordingOptions[] = []
   /** Bytes of each recording transcribed, for tests. */
   readonly recordings: number[] = []
   /** How many times voice chat asked to warm the models, for tests. */
   warmed = 0
+  /** Voice Learning as the computer keeps it; null for an older computer. Tests change it as the computer would. */
+  voiceLearning: VoiceLearning | null = { enabled: false, model: null, models: [...LEARNING_MODELS], revision: 1 }
+  /** Whether this phone may change Voice Learning ("Work on threads" on the computer). */
+  learningWritable = true
+  /** Voice Learning changes asked for, for tests. */
+  readonly learningChanges: Array<{ revision: number; change: VoiceLearningChange }> = []
 
   /** `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment). */
   constructor(private readonly delayMs = 5, private readonly msPerChar = 0) {}
@@ -120,7 +136,8 @@ export class FakeComputerSpeech implements ComputerSpeech {
     return (this.states[modelId] = { status: 'downloaded' })
   }
 
-  startRecording(_mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+  startRecording(_mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
+    this.recordingOptions.push(options)
     let bytes = 0
     let stop = new AbortController()
     return {
@@ -139,8 +156,36 @@ export class FakeComputerSpeech implements ComputerSpeech {
     }
   }
 
+  async recheck(): Promise<void> {
+    await this.options('dictation')
+  }
+
   warm(): void {
     this.warmed++
+  }
+
+  async learning(): Promise<VoiceLearning> {
+    await wait(this.delayMs)
+    if (!this.voiceLearning) throw new VoiceLearningError('unsupported', 'Update Mousse on this computer to use Voice Learning.')
+    return structuredClone(this.voiceLearning)
+  }
+
+  async setLearning(revision: number, change: VoiceLearningChange): Promise<VoiceLearning> {
+    await wait(this.delayMs)
+    this.learningChanges.push({ revision, change })
+    const now = this.voiceLearning
+    if (!now) throw new VoiceLearningError('unsupported', 'Update Mousse on this computer to use Voice Learning.')
+    if (!this.learningWritable) throw new VoiceLearningError('forbidden', 'This phone can’t change Voice Learning.')
+    if (revision !== now.revision) throw new VoiceLearningError('stale', 'Voice Learning was changed on another device.', structuredClone(now))
+    let model = now.model
+    if (change.model) {
+      const { providerId, modelId } = change.model
+      const offer = now.models.find((row) => row.providerId === providerId && row.modelId === modelId)
+      if (!offer) throw new VoiceLearningError('invalid', 'The computer no longer offers that model.')
+      model = { providerId, modelId, label: offer.label }
+    }
+    this.voiceLearning = { ...now, ...(change.enabled === undefined ? {} : { enabled: change.enabled }), model, revision: now.revision + 1 }
+    return structuredClone(this.voiceLearning)
   }
 
   async speak(markdown: string, options: SpeakOptions): Promise<void> {

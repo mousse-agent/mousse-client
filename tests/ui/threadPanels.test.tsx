@@ -106,6 +106,18 @@ describe('a thread’s page', () => {
     expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
   })
 
+  it('slides away again when what is under the finger is redrawn during a short swipe', async () => {
+    renderApp({ signedIn: true, routes: THREAD })
+    const words = await message()
+    touch('touchstart', words, 80, 300)
+    for (let x = 90; x <= 140; x += 10) act(() => touch('touchmove', words, x, 300))
+    expect(document.querySelector('.thread-page-layer')).not.toBeNull()
+    words.replaceWith(words.cloneNode(true))
+    act(() => touch('touchmove', words, 120, 300))
+    act(() => touch('touchend', words, 120, 300, true))
+    await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+  })
+
   it('shows one panel at a time, switches through the list, and opens on the list again after a panel was used', async () => {
     const stops: Array<ReturnType<typeof vi.fn>> = []
     const attach = FakeTerminals.prototype.attach
@@ -799,12 +811,11 @@ describe('a thread’s page', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Try a bottom tab bar' })).toBeInTheDocument()
   })
 
-  it('leaves out panels the computer does not offer, and shows a refused one disabled with why', async () => {
-    vi.spyOn(FakeThreadPanels.prototype, 'offer').mockImplementation(async (kind: string) => (kind === 'browser' ? undefined : kind === 'changes' ? 'This computer lets this phone view threads only' : true))
+  it('leaves out panels the computer does not offer', async () => {
+    vi.spyOn(FakeThreadPanels.prototype, 'offer').mockImplementation(async (kind: string) => kind !== 'browser')
     renderApp({ signedIn: true, routes: pageAt('choose') })
     const list = await screen.findByRole('list', { name: 'Panels' })
-    await waitFor(() => expect(within(list).getByRole('button', { name: /Changes/ })).toBeDisabled())
-    expect(within(list).getByText('This computer lets this phone view threads only')).toBeInTheDocument()
+    await waitFor(() => expect(within(list).getByRole('button', { name: /Changes/ })).toBeEnabled())
     expect(within(list).queryByRole('button', { name: /Browser/ })).not.toBeInTheDocument()
     expect(within(list).getByRole('button', { name: 'Pull request' })).toBeEnabled()
   })

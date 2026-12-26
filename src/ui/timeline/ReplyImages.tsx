@@ -50,6 +50,7 @@ export function ThreadPicturesProvider({ session, threadId, computerName, childr
       ...(session.replyImage ? { replyImage: (messageId: string, src: string) => session.replyImage!(threadId, messageId, src) } : {}),
       ...(session.messageImage || session.queuedImage ? { messageImage: (messageId: string, index: number, queued = false) => readMessagePicture(session, threadId, messageId, index, queued) } : {}),
       ...(session.handedFile ? { handedFile: (messageId, file, sink, signal) => session.handedFile!(threadId, messageId, file, sink, signal) } : {}),
+      ...(session.readerApplet ? { readerApplet: (messageId: string, fileId: string) => session.readerApplet!(threadId, messageId, fileId) } : {}),
       ...(session.handedFileStates ? { handedFileStates: (messageId: string) => session.handedFileStates!(threadId, messageId) } : {}),
       threadId,
       sentScope: `${session.nodeId}.${threadId}`,

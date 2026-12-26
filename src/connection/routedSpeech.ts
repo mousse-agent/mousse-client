@@ -3,8 +3,13 @@
 // or has no speech to offer, the request goes to the thread's computer instead. After such a failure
 // the picked computer is skipped for a while, so an offline one does not slow every request down.
 import { NetError } from '../net/errors'
+import type { Access } from '../net/accessByPerson'
 import {
+  CHANGED_HANDS,
   SpeechError,
+  finalRecordingError,
+  handedOver,
+  holderKey,
   type ComputerSpeech,
   type LocalModelState,
   type SpeakOptions,
@@ -14,7 +19,9 @@ import {
   type SpeechOptions,
   type SentWords,
   type SpeechRecording,
+  type RecordingOptions,
   type SpeechSelection,
+  type WarmOptions,
 } from './speech'
 import { isLinkDown } from './types'
 
@@ -24,6 +31,8 @@ export const PREFERRED_CONNECT_MS = 8_000
 export const PREFERRED_SKIP_MS = 30_000
 
 export interface RoutedSpeechOptions {
+  /** Whose the phone is on the picked computer now (the last known while offline), read as a recording begins. */
+  preferredHolder?(): Access | undefined
   /** The picked computer's speech: opens or reuses its session. Rejects or resolves undefined when it has none. */
   preferred(): Promise<ComputerSpeech | undefined>
   /** The thread's computer's speech, used when the picked computer fails. */
@@ -209,14 +218,46 @@ export class RoutedSpeech implements ComputerSpeech {
     }
   }
 
-  /** Warms the computer that serves speech now: the picked one, or the thread's when the picked one cannot be reached. */
-  warm(): void {
-    void this.run(async (target) => target.warm?.()).catch(() => undefined)
+  /**
+   * Warms the computer that serves speech now: the picked one, or the thread's when the picked one cannot be reached.
+   * Its dictation only when it is the computer whose dictation options were read last: what another one said about
+   * warming safely says nothing of this one.
+   */
+  warm({ dictation = true, current }: WarmOptions = {}): void {
+    // Finding the computer can take a while: the one who asked may be gone by then.
+    void this.run(async (target) => {
+      if (current && !current()) return
+      target.warm?.({ dictation: dictation && target === this.chooser.dictation, ...(current ? { current } : {}) })
+    }).catch(() => undefined)
   }
 
-  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+  /** On the computer that serves speech now, leaving the chooser's computer as it is. */
+  async recheck(): Promise<void> {
+    await this.run(async (target) => {
+      if (target.recheck) await target.recheck()
+    })
+  }
+
+  handoverKey(): string | undefined {
+    const picked = holderKey(this.opts.preferredHolder?.())
+    const thread = this.opts.fallback?.handoverKey?.()
+    return picked === undefined && thread === undefined ? undefined : `${picked ?? ''}|${thread ?? ''}`
+  }
+
+  startRecording(mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
     this.pinned = undefined
-    return new RoutedRecording(this, mimeType, onWords)
+    // Whose the phone is on each computer as the person begins: wherever the recording goes later goes by that.
+    return new RoutedRecording(this, mimeType, onWords, options, this.opts.preferredHolder?.(), this.opts.fallback?.whose?.())
+  }
+
+  /** @internal for RoutedRecording: whose the phone is on the picked computer now. */
+  preferredHolderNow(): Access | undefined {
+    return this.opts.preferredHolder?.()
+  }
+
+  /** @internal for RoutedRecording */
+  get fallbackSpeech(): ComputerSpeech | undefined {
+    return this.opts.fallback
   }
 
   /** @internal for RoutedRecording */
@@ -246,11 +287,14 @@ class RoutedRecording implements SpeechRecording {
   private speech?: ComputerSpeech
   private recording?: SpeechRecording
   private error?: unknown
+  /** The final no this recording got: it is given again, never sent again. */
+  private ended?: unknown
   private controller = new AbortController()
   private ready: Promise<void>
   private readonly started = generation
 
-  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void) {
+  /** Each computer it goes to decides from its own dictation options whether `voice` reaches it. */
+  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void, private readonly options: RecordingOptions, private readonly preferredBegan?: Access, private readonly fallbackBegan?: Access) {
     this.ready = this.open()
   }
 
@@ -259,6 +303,12 @@ class RoutedRecording implements SpeechRecording {
     try {
       this.use(await this.routed.pick(signal), signal)
     } catch (error) {
+      // An attempt cancelled and replaced by a Retry leaves the new one alone.
+      if (signal !== this.controller.signal) return
+      if (this.changedHandsOnPicked()) {
+        this.error = this.ended = new SpeechError('failed', CHANGED_HANDS, true)
+        return
+      }
       const next = this.routed.switchAfter(error, undefined, signal, this.started)
       if (next) this.use(next, signal)
       else this.error = error
@@ -268,7 +318,8 @@ class RoutedRecording implements SpeechRecording {
   private use(speech: ComputerSpeech, signal: AbortSignal): void {
     checkAbort(signal)
     this.speech = speech
-    this.recording = speech.startRecording(this.mimeType, this.onWords)
+    const began = speech === this.routed.fallbackSpeech ? this.fallbackBegan : this.preferredBegan
+    this.recording = speech.startRecording(this.mimeType, this.onWords, { ...this.options, ...(began ? { began } : {}) })
     for (const part of this.parts) this.recording.add(part)
   }
 
@@ -289,12 +340,17 @@ class RoutedRecording implements SpeechRecording {
   }
 
   async finish(): Promise<string> {
-    // Cancelled before, or the picked computer could not be reached and there was no other: starts over.
+    // A final no stands, also for Retry: nothing of this recording goes anywhere again.
+    if (this.ended !== undefined) throw this.ended
+    // Cancelled before: the same recording on the same computer tries again, under its name, so that computer can still
+    // tell whose it is. The picked computer could not be reached and there was no other: starts over.
     if (this.controller.signal.aborted || this.error !== undefined) {
       this.controller = new AbortController()
-      this.error = undefined
-      this.recording = undefined
-      this.ready = this.open()
+      if (this.error !== undefined || !this.recording) {
+        this.error = undefined
+        this.recording = undefined
+        this.ready = this.open()
+      }
     }
     const { signal } = this.controller
     await this.ready
@@ -303,12 +359,28 @@ class RoutedRecording implements SpeechRecording {
     try {
       return await this.settle()
     } catch (error) {
+      // A recording that may not go to the picked computer any more goes nowhere else either.
+      if (finalRecordingError(error)) {
+        this.ended = error
+        throw error
+      }
+      // The picked computer failed because it was given to somebody else (its new grant ended the old session): the
+      // recording is the last person's, so it goes nowhere else either.
+      if (this.speech !== this.routed.fallbackSpeech && this.changedHandsOnPicked()) {
+        this.ended = new SpeechError('failed', CHANGED_HANDS, true)
+        throw this.ended
+      }
       const next = this.routed.switchAfter(error, this.speech, signal, this.started)
       if (!next) throw this.routed.standing(error)
       // Later tries (after a `no_model` refusal) go to the thread's computer too.
       this.use(next, signal)
       return await this.settle()
     }
+  }
+
+  /** Whether whose the phone is on the picked computer changed since this recording began (both known). */
+  private changedHandsOnPicked(): boolean {
+    return handedOver(holderKey(this.preferredBegan), holderKey(this.routed.preferredHolderNow()))
   }
 
   /** A `no_model` refusal keeps the model chooser on the computer this recording waits on. */
@@ -337,6 +409,7 @@ export function routeSpeech(
   threadNodeId: string | undefined,
   preferredNodeId: string | null,
   open: (nodeId: string) => Promise<ComputerSpeech | undefined>,
+  holderOf?: (nodeId: string) => Access | undefined,
 ): ComputerSpeech | undefined {
   if (!preferredNodeId || preferredNodeId === threadNodeId) return threadSpeech
   const key = threadSpeech ?? NO_FALLBACK
@@ -344,7 +417,7 @@ export function routeSpeech(
   if (!byNode) cache.set(key, (byNode = new Map()))
   let routed = byNode.get(preferredNodeId)
   if (!routed) {
-    routed = new RoutedSpeech({ preferred: () => open(preferredNodeId), ...(threadSpeech ? { fallback: threadSpeech } : {}) })
+    routed = new RoutedSpeech({ preferred: () => open(preferredNodeId), ...(holderOf ? { preferredHolder: () => holderOf(preferredNodeId) } : {}), ...(threadSpeech ? { fallback: threadSpeech } : {}) })
     byNode.set(preferredNodeId, routed)
   }
   return routed

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { newThreadReport, resetNewThreadTraces } from '../../src/perf/newThread'
 import { resetOutgoing } from '../../src/ui/lib/outgoingMessages'
 import { installMatchMedia, renderApp } from './helpers'
@@ -24,7 +24,7 @@ beforeEach(() => {
   resetNewThreadTraces()
   resetOutgoing()
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const NEW = [{ name: 'home' as const }, { name: 'new' as const, nodeId: 'node-studio', projectId: 'p-mousse' }]
 
@@ -81,31 +81,95 @@ describe('starting a new thread', () => {
     expect(steps.shown! - steps.sent!).toBeGreaterThanOrEqual(1200)
   })
 
-  it('sets the picked model and access before the message goes, without holding the thread back', async () => {
-    const { connection } = renderApp({ signedIn: true, latencyMs: 120, routes: NEW })
+  it('makes the thread with the model and access shown, in one call', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: NEW })
     fireEvent.click(await screen.findByRole('button', { name: 'Model, Opus 4.8' }))
     fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Access, Auto-accept edits' }))
-    fireEvent.click(within(await screen.findByRole('menu', { name: 'Access' })).getByRole('menuitemradio', { name: /^Full access/ }))
     const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
-    const order: string[] = []
-    const setModel = session.setThreadModel.bind(session)
-    const setAccess = session.setThreadPermissionMode.bind(session)
-    const send = session.send.bind(session)
-    vi.spyOn(session, 'setThreadModel').mockImplementation(async (...args) => { order.push('model'); await setModel(...args); order.push('model done') })
-    vi.spyOn(session, 'setThreadPermissionMode').mockImplementation(async (...args) => { order.push('access'); await setAccess(...args); order.push('access done') })
-    vi.spyOn(session, 'send').mockImplementation(async (...args) => { order.push('send'); await send(...args) })
-
+    const create = vi.spyOn(session, 'createThread')
+    const setModel = vi.spyOn(session, 'setThreadModel')
     await write('Use the picked model')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    // The thread is open while the model and access are still being set.
-    await waitFor(() => expect(screen.getByText('mousse · Studio Mac')).toBeInTheDocument())
-    expect(order).not.toContain('send')
     await shownInThread('Use the picked model')
-    // Both are asked for together, and the message goes once both are set.
-    expect(order.slice(0, 2).sort()).toEqual(['access', 'model'])
-    expect(order.indexOf('send')).toBeGreaterThan(Math.max(order.indexOf('model done'), order.indexOf('access done')))
-    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }, permissionMode: 'full' })
+    const model = { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }
+    expect(create.mock.calls).toEqual([[{ projectId: 'p-mousse', model, permissionMode: 'accept_edits', clientRequestId: expect.any(String) }]])
+    expect(setModel).not.toHaveBeenCalled()
+    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model, permissionMode: 'accept_edits' })
+  })
+
+  it('offers only the modes of the model, says when it lacks the one picked, and makes no thread until another is', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: NEW })
+    const pick = async (row: RegExp, menu: string, option: string | RegExp) => {
+      fireEvent.click(await screen.findByRole('button', { name: row }))
+      fireEvent.click(within(await screen.findByRole('menu', { name: menu })).getByRole('menuitemradio', { name: option }))
+    }
+    // Nobody picked a mode: the default gives way to the nearest stricter one, and says so.
+    await pick(/^Model, /, 'Models', 'Gemini 3 Pro, Antigravity')
+    expect(await screen.findByRole('button', { name: 'Access, Ask before acting, Antigravity has no Auto-accept edits' })).toBeInTheDocument()
+
+    await pick(/^Model, /, 'Models', 'Claude Opus 4.8, Claude Code')
+    await pick(/^Access, /, 'Access', /^Auto(?!-)/)
+    await pick(/^Model, /, 'Models', 'Gemini 3 Pro, Antigravity')
+    expect(await screen.findByRole('button', { name: 'Access, Auto, Antigravity has no Auto' })).toBeInTheDocument()
+    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    await write('Start with a mode it has')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const modes = within(await screen.findByRole('menu', { name: 'Access' })).getAllByRole('menuitemradio')
+    expect(modes.map((mode) => mode.querySelector('.m-option__title')?.textContent)).toEqual(['Ask before acting', 'Full access'])
+    expect(session.created).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('Start with a mode it has')
+    fireEvent.click(modes[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    await shownInThread('Start with a mode it has')
+    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model: { instanceId: 'antigravity' }, permissionMode: 'ask' })
+  })
+
+  it('leaves the model and access to the computer while its default model is not listed', async () => {
+    const read = FakeSession.prototype.composerOptions
+    vi.spyOn(FakeSession.prototype, 'composerOptions').mockImplementation(async function (this: FakeSession, scope) {
+      return { ...await read.call(this, scope), defaultModel: { instanceId: 'pi:gone', model: 'gone' } }
+    })
+    const create = vi.spyOn(FakeSession.prototype, 'createThread')
+    renderApp({ signedIn: true, routes: NEW })
+    expect(await screen.findByRole('button', { name: 'Access, Default' })).toBeInTheDocument()
+    await write('Go with what there is')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await shownInThread('Go with what there is')
+    expect(create.mock.calls).toEqual([[{ projectId: 'p-mousse', clientRequestId: expect.any(String) }]])
+  })
+
+  it('starts in the default of the project picked, never another one’s, and keeps a mode picked by hand', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: NEW })
+    const pickProject = async (name: string) => {
+      fireEvent.click(await screen.findByRole('button', { name: /^Project, / }))
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project' })).getByText(name))
+    }
+    expect(await screen.findByRole('button', { name: 'Access, Auto-accept edits' })).toBeInTheDocument()
+    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    const read = session.composerOptions.bind(session)
+    let answer = () => {}
+    const asked = vi.spyOn(session, 'composerOptions').mockImplementationOnce(async (scope) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return read(scope)
+    })
+
+    // Until the computer answers for the website, the last project's default isn't shown for it.
+    await pickProject('website')
+    expect(await screen.findByRole('button', { name: 'Access, Default' })).toBeInTheDocument()
+    expect(asked).toHaveBeenLastCalledWith({ projectId: 'p-site' })
+    answer()
+    expect(await screen.findByRole('button', { name: 'Access, Ask before acting' })).toBeInTheDocument()
+
+    await pickProject('mousse')
+    fireEvent.click(await screen.findByRole('button', { name: 'Access, Auto-accept edits' }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Access' })).getByRole('menuitemradio', { name: /^Auto(?!-)/ }))
+    await pickProject('website')
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(3))
+    await write('Keep my pick')
+    expect(screen.getByRole('button', { name: 'Access, Auto' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await shownInThread('Keep my pick')
+    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ projectId: 'p-site', permissionMode: 'auto' })
   })
 
   it('keeps a first message the computer did not take in the thread, with why and Retry, and sends it again with the same key', async () => {

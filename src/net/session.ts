@@ -1,5 +1,6 @@
 import type { BotFileReadOptions, LiveViewHandlers } from './engine/client'
 import type { ThreadViewHandlers, ThreadViewStream } from './engine/threadView'
+import type { Access } from './accessByPerson'
 import type { LiveSubject } from './live'
 import type { LiveOpened } from './liveReader'
 
@@ -41,8 +42,10 @@ export interface SessionLink {
   /** Follows a live view of the computer on this link (`LiveReader`); throws while the link is not open. */
   view(subject: LiveSubject, handlers: LiveViewHandlers): LiveOpened
   close(error?: Error): void
-  /** Told what the computer lets this phone do each time that changes, and once at first; `undefined` when it could not be read. */
-  onAccessChange?(listener: (mine: unknown) => void): () => void
+  /** What the computer's owner gave whoever holds this phone; undefined when the computer does not say. */
+  readonly access?: Access
+  /** Told of it soon after the link opened, and each time it changes. */
+  onAccessChange?(listener: (access: Access | undefined) => void): () => void
   /** Tells the computer that this phone forgot it (an engine link), and whether it heard. Never throws. */
   sayForgotten?(): Promise<boolean>
   /**

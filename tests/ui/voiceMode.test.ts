@@ -3,16 +3,19 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
-import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
+import { CUE_FADE_MS, CUE_PHRASES, HUM, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
-import type { SentWords, SpeechClip } from '../../src/connection/speech'
-import { LinkDownError } from '../../src/connection/types'
+import { SpeechError, type SentWords, type SpeechClip } from '../../src/connection/speech'
+import { LinkDownError, type ChatItem } from '../../src/connection/types'
+import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
 import type { HeardPart } from '../../src/connection/heardReply'
 import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { FakeConnection } from '../net/engine/harness'
+import { FULL } from '../access'
+import { NetError } from '../../src/net/errors'
 
 describe('end of speech', () => {
   it('starts after sustained speech, ends after the pause, and reports each event once', () => {
@@ -168,8 +171,21 @@ class FakePlayer implements VoicePlayer {
   heard: number[] = []
   /** Plays until stopped, as a long clip would. */
   lasting = false
-  constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
-  push(clip: SpeechClip, gapMs = 0) { this.clips.push(clip); this.gaps.push(gapMs); if (!this.paused) this.events.playing() }
+  /** The fades asked for; null where it cannot fade, as on iOS. */
+  fades: number[] | null = null
+  /** When its first clip came, and when it was first heard. */
+  readyAt = 0
+  audibleAt = 0
+  private readonly events: { playing(): void; done(): void; failed(error: Error): void }
+  constructor(events: { playing(): void; done(): void; failed(error: Error): void }) {
+    this.events = { ...events, playing: () => { this.audibleAt ||= performance.now(); events.playing() } }
+  }
+  push(clip: SpeechClip, gapMs = 0) { this.readyAt ||= performance.now(); this.clips.push(clip); this.gaps.push(gapMs); if (!this.paused) this.events.playing() }
+  fadeOut(ms: number) {
+    if (!this.fades) return false
+    this.fades.push(ms)
+    return true
+  }
   end() { this.ended = true; if (!this.paused) this.finish() }
   pause() { this.paused = true }
   resume() {
@@ -186,7 +202,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; fades?: boolean; unlockAudio?: () => void; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -227,7 +243,13 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   voice = new VoiceModeController({
     speech,
     openMic: async (_onError, onWords) => Object.assign(mic, { onWords }),
-    createPlayer: (events) => { const player = new FakePlayer(events); player.lasting = !!options.lasting; players.push(player); return player },
+    createPlayer: (events) => {
+      const player = new FakePlayer(events)
+      player.lasting = !!options.lasting
+      if (options.fades) player.fades = []
+      players.push(player)
+      return player
+    },
     tickMs: 2,
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
@@ -236,6 +258,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     cues: options.cues ?? false,
+    unlockAudio: options.unlockAudio,
     heldTakeMs: options.heldTakeMs,
     now: () => Date.now() + clock.ahead,
   })
@@ -319,6 +342,129 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Let me look.', 'Found it: the token expired.']))
   })
 
+  describe('a notice from Mousse inside the reply', () => {
+    const item = (id: string, role: ChatItem['role'], text: string, extra: Partial<ChatItem> = {}): ChatItem => ({ id, role, text, createdAt: 0, ...extra })
+    const BACKGROUND = { notice: { background: [{ taskId: 'b1' }] } }
+    /** The thread's rows as voice chat gets them: the earlier exchange and the turn just spoken, then `rest`. */
+    const thread = (rest: ChatItem[]) => threadVoiceMessages([
+      item('old-q', 'user', 'Earlier question'), item('old', 'assistant', 'An earlier reply.'), item('u1', 'user', FAKE_TRANSCRIPT), ...rest,
+    ])
+
+    // Work that finished in the background tells the agent while it writes; what it writes then is the same reply.
+    it.each([
+      ['carried structured', BACKGROUND],
+      ['carried only as text', { text: '<mousse_notice kind="subagent_result">Subagent finished.</mousse_notice>' }],
+    ])('reads the reply to its last paragraph past a notice %s', async (_how, notice) => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      const first = item('a1', 'assistant', 'First paragraph.\n\nSecond paragraph.')
+      ctx.change({ working: true, messages: thread([first]) })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['First paragraph.']))
+      const noticeRow = item('n1', 'user', 'Background task finished.', notice)
+      ctx.change({ messages: thread([first, noticeRow, item('a2', 'assistant', 'Final paragraph.')]) })
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['First paragraph.', 'Second paragraph.', 'Final paragraph.']))
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.speech.spoken.join(' ')).not.toContain('Background task')
+      ctx.voice.exit()
+    })
+
+    // Which message is the one just said is only guessed until its words show: a guess reads no more past a notice than before.
+    it('reads nothing for a notice and another message of the person\'s that show before the one just said', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      const before = [...ctx.conversation.messages]
+      ctx.change({ messages: [...before, ...threadVoiceMessages([
+        item('n1', 'user', 'Background task finished.', BACKGROUND), item('other', 'user', 'Asked on the computer'), item('other-a', 'assistant', 'Earlier answer.\n\nMore.'),
+      ])] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      // The words just said show: their reply is read, past a notice too.
+      ctx.change({ messages: [...ctx.conversation.messages, ...threadVoiceMessages([
+        item('u1', 'user', FAKE_TRANSCRIPT), item('a1', 'assistant', 'Here is your answer.'), item('n2', 'user', 'Done.', BACKGROUND), item('a2', 'assistant', 'And the rest.'),
+      ])] })
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is your answer.', 'And the rest.']))
+      ctx.voice.exit()
+    })
+
+    // Older rows can load above the ones voice chat knew; a guess among them reads no more than it did before.
+    it('reads nothing of older history that loads above the thread while the message just said is on its way', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      const older = threadVoiceMessages([
+        item('prev-q', 'user', 'Previous job'), item('n0', 'user', 'Background task finished.', BACKGROUND), item('prev', 'assistant', 'Old result.\n\nMore history.'),
+      ])
+      ctx.change({ messages: [...older, ...ctx.conversation.messages] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      // Two older messages of the person's, then another device's question and its answer.
+      ctx.change({ messages: [{ id: 'old-1', text: 'Oldest question', mine: true }, { id: 'old-2', text: 'Older question', mine: true }, ...ctx.conversation.messages,
+        { id: 'desk', text: 'Asked on the computer', mine: true }, { id: 'desk-a', text: 'Desktop answer.\n\nMore.' }] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      // The sent message shows after all: its reply is read.
+      ctx.change({ working: false, messages: [...ctx.conversation.messages, { id: 'u1', text: FAKE_TRANSCRIPT, mine: true }, { id: 'a1', text: 'Here is your answer.' }] })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is your answer.']))
+      ctx.voice.exit()
+    })
+
+    // A message sent from another device can show first; a notice after it ends what is read for that guess, as before.
+    it('reads nothing past a notice for a message of the person\'s that is not the one just said', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      const before = [...ctx.conversation.messages]
+      ctx.change({ messages: [...before, ...threadVoiceMessages([
+        item('other', 'user', 'Asked on another device'), item('n0', 'user', 'Background task finished.', BACKGROUND), item('other-a', 'assistant', 'Earlier answer.\n\nMore.'),
+      ])] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+
+    it('keeps the end of what was there when the thread held only a notice and older history loads above it', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      ctx.change({ messages: threadVoiceMessages([item('n-only', 'user', 'Background task finished.', BACKGROUND)]) })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      ctx.change({ messages: [...threadVoiceMessages([
+        item('prev-q', 'user', 'Previous job'), item('n0', 'user', 'Done.', BACKGROUND), item('prev', 'assistant', 'Older answer.\n\nOlder still.'),
+      ]), ...ctx.conversation.messages] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+
+    it('reads on past the notice when Mute is tapped while the reply plays, and records nothing while muted', async () => {
+      const ctx = setup({ lasting: true })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      const first = item('a1', 'assistant', 'First paragraph.\n\nMore')
+      ctx.change({ working: true, messages: thread([first]) })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.voice.toggleMute()
+      expect(ctx.mic.recording).toBe(false)
+      ctx.change({ working: false, messages: thread([{ ...first, text: 'First paragraph.\n\nMore to say.' }, item('n1', 'user', 'Done.', BACKGROUND), item('a2', 'assistant', 'Final paragraph.')]) })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['First paragraph.', 'More to say.', 'Final paragraph.']))
+      expect(ctx.mic.recording).toBe(false)
+      expect(ctx.mic.uploads).toBe(1)
+      // Unmuted halfway, it listens for speech over the reply again; the reply plays on.
+      ctx.voice.toggleMute()
+      expect(ctx.mic.recording).toBe(true)
+      expect(ctx.voice.get().phase).toBe('speaking')
+      expect(ctx.players[0].stopped).toBe(false)
+      ctx.voice.exit()
+    })
+  })
+
   // Voice chat is the app's only sound that follows a live view; a first load or a catch-up must not set it off.
   it('says nothing of what a thread catches up on, only the reply to what was just said', async () => {
     const ctx = setup({ replyTimeoutMs: 10_000 })
@@ -375,6 +521,84 @@ describe('voice chat', () => {
     ctx.voice.exit()
   })
 
+  describe('a message written to its end', () => {
+    // Neither wait ends in time here: what is read is read because the message is finished.
+    const SLOW = { lineWholeMs: 60_000, settleMs: 60_000 }
+    const words = 'I will look at the build log first.'
+    const start = async (options: Parameters<typeof setup>[0] = SLOW) => {
+      const ctx = setup(options)
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      /** Sets the message `id`, as the conversation has it now, while the agent works on. */
+      const write = (id: string, text: string, final?: true) => ctx.change({ working: true, messages: [...ctx.conversation.messages.filter((message) => message.id !== id), { id, text, ...(final ? { final } : {}) }] })
+      return { ...ctx, write }
+    }
+
+    it('is read at once while the agent works on, and only once', async () => {
+      const ctx = await start()
+      ctx.write('r1', words)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      // Its words stay the same: only that they are all there is new.
+      ctx.write('r1', words, true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words]))
+      ctx.write('r1', words, true)
+      ctx.write('r2', 'It is fixed.', true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words, 'It is fixed.']))
+      await pause(30)
+      expect(ctx.speech.spoken).toHaveLength(2)
+      ctx.voice.exit()
+    })
+
+    it('waits when it closes in the middle of a sentence, as the next message may go on with it', async () => {
+      const ctx = await start()
+      ctx.write('r1', 'The build failed bec', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+
+    it('is read past a notice from Mousse', async () => {
+      const ctx = await start()
+      ctx.write('r1', words, true)
+      ctx.change({ messages: [...ctx.conversation.messages, { id: 'n1', text: '', notice: true }] })
+      ctx.write('r2', 'It is fixed.', true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words, 'It is fixed.']))
+      ctx.voice.exit()
+    })
+
+    // Queued words show only once the turn before them is over: until then a notice is taken for them, as a guess.
+    it('is not read when which message is the one just said is only guessed, as it can be the answer to an earlier one', async () => {
+      const ctx = await start({ ...SLOW, admit: false, replyTimeoutMs: 60_000 })
+      ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'n1', text: '', notice: true }] })
+      ctx.write('r0', 'The answer to the turn before.', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.change({ messages: [...ctx.conversation.messages, { id: 'mine', text: FAKE_TRANSCRIPT, mine: true }] })
+      ctx.write('r1', words, true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words]))
+      ctx.voice.exit()
+    })
+
+    it('says nothing more when it was rewritten after its first words were read', async () => {
+      const ctx = await start()
+      ctx.write('r1', 'Yes. It')
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual(['Yes.']))
+      ctx.write('r1', 'No.', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual(['Yes.'])
+      ctx.voice.exit()
+    })
+
+    it('is not read as the answer when it was there before the words just said', async () => {
+      const ctx = await start()
+      ctx.change({ working: true, messages: ctx.conversation.messages.map((message) => (message.id === 'old' ? { ...message, final: true as const } : message)) })
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+  })
+
   it('reads a one-paragraph reply sentence by sentence, in order, with the pause each break needs', async () => {
     // The turn settles only after a minute here, so whatever is read before that is read without waiting for it.
     const ctx = setup({ settleMs: 60_000 })
@@ -408,11 +632,377 @@ describe('voice chat', () => {
     expect(ctx.speech.warmed).toBe(1)
     ctx.voice.exit()
 
+    // Only once the options say whether the computer can warm without cutting off a recording.
+    const ordered = setup()
+    const asked: string[] = []
+    const options = ordered.speech.options.bind(ordered.speech)
+    ordered.speech.options = async (kind) => { const value = await options(kind); asked.push(`options:${kind}`); return value }
+    ordered.speech.warm = () => { asked.push('warm') }
+    await ordered.voice.start()
+    expect(asked).toEqual(['options:dictation', 'options:readAloud', 'warm'])
+    ordered.voice.exit()
+
     const failing = setup()
     failing.speech.warm = () => { throw new Error('older computer') }
     await failing.voice.start()
     expect(failing.voice.get().phase).toBe('listening')
     failing.voice.exit()
+  })
+
+  describe('keeping the computer\'s models ready', () => {
+    it('warms them again once a reply has been read to its end, before listening', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Sure.\n\nFirst I will check the file.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      // Nothing more while the reply is made and read.
+      expect(ctx.speech.warmed).toBe(1)
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.speech.warmed).toBe(2)
+
+      await speakTurn(ctx)
+      ctx.reply('r2', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+      ctx.voice.exit()
+    })
+
+    it('warms them again when a reply has nothing to read, or its voice fails', async () => {
+      const empty = setup()
+      await empty.voice.start()
+      await speakTurn(empty)
+      empty.reply('r1', '   ', false)
+      await waitFor(() => expect(empty.voice.get().notice).toBe('The reply had nothing to read aloud.'))
+      expect(empty.voice.get().phase).toBe('listening')
+      expect(empty.speech.warmed).toBe(2)
+      empty.voice.exit()
+
+      const failing = setup()
+      await failing.voice.start()
+      await speakTurn(failing)
+      failing.reply('r1', 'One.\n\nTwo', true)
+      await waitFor(() => expect(failing.voice.get().phase).toBe('speaking'))
+      failing.players[0]!.fail(new Error('No sound.'))
+      expect(failing.voice.get().phase).toBe('listening')
+      expect(failing.speech.warmed).toBe(2)
+      failing.voice.exit()
+    })
+
+    it('sends nothing more once voice chat has ended, even when the old reply\'s voice ends late', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'One.\n\nTwo.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      const player = ctx.players[0]! as unknown as { events: { done(): void; failed(error: Error): void } }
+      ctx.voice.exit()
+      player.events.done()
+      player.events.failed(new Error('late'))
+      await pause(20)
+      expect(ctx.speech.warmed).toBe(1)
+    })
+
+    it('reads the dictation options again when the link comes back, then warms; nothing while voice chat is off', async () => {
+      const ctx = setup()
+      ctx.voice.linkBack()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(0)
+      await ctx.voice.start()
+      const asked: string[] = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = async (kind) => { asked.push(`options:${kind}`); return options(kind) }
+      const warm = ctx.speech.warm.bind(ctx.speech)
+      ctx.speech.warm = () => { asked.push('warm'); warm() }
+      ctx.voice.linkBack()
+      await waitFor(() => expect(asked).toEqual(['options:dictation', 'warm']))
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('warms nothing for a link-back whose options come after voice chat ended, after another link-back, or fail', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      const answers: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = (kind) => new Promise((resolve, reject) => {
+        answers.push({ resolve: () => resolve(options(kind)), reject })
+      })
+      // Two link-backs: the first one's late answer warms nothing, the latest one's does.
+      ctx.voice.linkBack()
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(2))
+      answers[0]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(1)
+      answers[1]!.resolve()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      // A read that fails warms nothing, and voice chat goes on.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(3))
+      answers[2]!.reject(new Error('link down'))
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+      expect(ctx.voice.get().phase).toBe('listening')
+      // Voice chat ends before the answer: nothing.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(4))
+      ctx.voice.exit()
+      answers[3]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+    })
+
+    it('goes on listening when the computer cannot be asked to warm them mid-chat', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      ctx.speech.warm = () => { throw new Error('link down') }
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      await speakTurn(ctx)
+      expect(ctx.sent).toHaveLength(2)
+      ctx.voice.exit()
+    })
+  })
+
+  describe('getting the agent ready', () => {
+    /** Gives the conversation a `prepare` that answers as `answer` does, and counts its calls. */
+    function preparing(ctx: ReturnType<typeof setup>, answer: () => Promise<void> = async () => undefined) {
+      const prepare = vi.fn(answer)
+      ctx.change({ prepare })
+      return prepare
+    }
+
+    it('asks when voice chat opens and once each reply\'s voice ends, never during a turn nor on leaving', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx)
+      await ctx.voice.start()
+      expect(prepare).toHaveBeenCalledTimes(1)
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Sure.\n\nFirst I will check the file.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      expect(prepare).toHaveBeenCalledTimes(1)
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(prepare).toHaveBeenCalledTimes(2)
+
+      // A reply with nothing to read is over at once.
+      await speakTurn(ctx)
+      expect(prepare).toHaveBeenCalledTimes(2)
+      ctx.reply('r2', '   ', false)
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(3))
+      ctx.voice.exit()
+      await pause(20)
+      expect(prepare).toHaveBeenCalledTimes(3)
+    })
+
+    it.each([
+      ['forbidden', () => Promise.reject(new NetError('forbidden'))],
+      ['stream_unknown', () => Promise.reject(new NetError('stream_unknown'))],
+      ['bad_request', () => Promise.reject(new NetError('bad_request'))],
+      ['a dropped link', () => Promise.reject(new LinkDownError())],
+      ['a throw', () => { throw new Error('No session.') }],
+    ] as Array<[string, () => Promise<void>]>)('goes on as before, and shows nothing, when asking fails with %s', async (_, answer) => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        const ctx = setup()
+        const prepare = preparing(ctx, answer)
+        await ctx.voice.start()
+        expect(ctx.voice.get().phase).toBe('listening')
+        await speakTurn(ctx)
+        ctx.reply('r1', 'Done.', false)
+        await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+        expect(ctx.voice.get().phase).toBe('listening')
+        await speakTurn(ctx)
+        expect(ctx.sent).toHaveLength(2)
+        expect(ctx.voice.get().notice).toBeFalsy()
+        expect(ctx.voice.get().error).toBeFalsy()
+        ctx.reply('r2', 'Done again.', false)
+        await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+        ctx.voice.linkBack()
+        await waitFor(() => expect(ctx.speech.warmed).toBe(4))
+        // Only `forbidden` says the phone may not: anything else is asked again when a reply is over or the link is back.
+        expect(prepare).toHaveBeenCalledTimes(_ === 'forbidden' ? 1 : 4)
+        expect(ctx.voice.get().phase).toBe('listening')
+        ctx.voice.exit()
+        await pause(20)
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+      expect(unhandled).not.toHaveBeenCalled()
+    })
+
+    it('asks no more once refused, also after the link comes back, while the models are still warmed', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx, () => Promise.reject(new NetError('forbidden')))
+      await ctx.voice.start()
+      await pause(10)
+      // The computer may allow it now, but the refusal holds for the rest of this voice chat.
+      prepare.mockImplementation(async () => undefined)
+      ctx.voice.linkBack()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      ctx.voice.linkBack()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(3))
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(4))
+      expect(prepare).toHaveBeenCalledTimes(1)
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('asks again in the next voice chat after a refusal, from when it opens', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx, () => Promise.reject(new NetError('forbidden')))
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      expect(prepare).toHaveBeenCalledTimes(1)
+      ctx.voice.exit()
+
+      prepare.mockImplementation(async () => undefined)
+      await ctx.voice.start()
+      expect(prepare).toHaveBeenCalledTimes(2)
+      await speakTurn(ctx)
+      ctx.reply('r2', 'Done again.', false)
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(3))
+      ctx.voice.exit()
+    })
+
+    it('lets a refusal that comes back after voice chat ended stop nothing in the next one', async () => {
+      const ctx = setup()
+      let refuse!: () => void
+      const prepare = preparing(ctx, () => new Promise<void>((_, reject) => { refuse = () => reject(new NetError('forbidden')) }))
+      await ctx.voice.start()
+      ctx.voice.exit()
+      prepare.mockImplementation(async () => undefined)
+      await ctx.voice.start()
+      refuse()
+      await pause(10)
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Done.', false)
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(3))
+      ctx.voice.exit()
+    })
+
+    it('asks nothing once voice chat has ended, even when the old reply\'s voice ends late', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx)
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'One.\n\nTwo.', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      const player = ctx.players[0]! as unknown as { events: { done(): void; failed(error: Error): void } }
+      ctx.voice.exit()
+      player.events.done()
+      player.events.failed(new Error('late'))
+      ctx.voice.linkBack()
+      await pause(20)
+      expect(prepare).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks again with the models when the link comes back, once the dictation options are read again, and not when that read fails', async () => {
+      const ctx = setup()
+      const prepare = preparing(ctx)
+      await ctx.voice.start()
+      ctx.voice.linkBack()
+      await waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
+      expect(ctx.speech.warmed).toBe(2)
+
+      ctx.speech.options = async () => { throw new LinkDownError() }
+      ctx.voice.linkBack()
+      await pause(20)
+      expect(prepare).toHaveBeenCalledTimes(2)
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    /**
+     * A link whose computer lists both prepare calls. `held` keeps its net.info answer until `giveInfo`; `refuse` answers a
+     * prepare `forbidden` once `answer` is called (it waits until then).
+     */
+    function computerLink({ held = false, refuse = false } = {}) {
+      const calls: string[] = []
+      let giveInfo!: () => void
+      const infoGiven = held ? new Promise<void>((resolve) => { giveInfo = resolve }) : Promise.resolve()
+      const answers: Array<() => void> = []
+      const connection = new FakeConnection((stream, { header }) => {
+        if (header.t !== 'call') return
+        const method = String(header.method)
+        calls.push(method)
+        const routed = method.startsWith('routed.')
+        if (method === 'net.info') {
+          void infoGiven.then(() => stream.send({ t: 'result', result: { remote: ['thread.prepare'], routed: {}, bots: { 'bots.chat.prepare': 1 } } }))
+          return
+        }
+        answers.push(() => stream.send(refuse
+          ? (routed ? { t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'No.' } } } : { t: 'error', error: { code: 'forbidden' } })
+          : { t: 'result', result: routed ? { ok: true, result: { ok: true } } : { ok: true } }))
+      })
+      const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
+      return {
+        session,
+        prepares: () => calls.filter((method) => /prepare/.test(method)),
+        asked: () => calls.includes('net.info'),
+        giveInfo: () => giveInfo(),
+        answer: () => answers.shift()?.(),
+      }
+    }
+
+    const PREPARES = [['a thread', false], ['a bot chat', true]] as const
+    const prepareOn = (link: ReturnType<typeof computerLink>, bot: boolean): VoiceConversation['prepare'] =>
+      (current) => (bot ? link.session.bots!.prepare!('b1', current) : link.session.prepare('t1', current))
+
+    it.each(PREPARES)('sends nothing for %s once voice chat ended while net.info was on its way', async (_, bot) => {
+      const ctx = setup()
+      const link = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(link, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(link.asked()).toBe(true))
+      ctx.voice.exit()
+      link.giveInfo()
+      await pause(20)
+      expect(link.prepares()).toEqual([])
+      link.session.close()
+    })
+
+    it.each(PREPARES)('sends a prepare for %s whose net.info comes late while voice chat is still open', async (_, bot) => {
+      const ctx = setup()
+      const link = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(link, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(link.asked()).toBe(true))
+      await pause(10)
+      link.giveInfo()
+      await waitFor(() => expect(link.prepares()).toEqual([bot ? 'bots.chat.prepare' : 'routed.thread.prepare']))
+      ctx.voice.exit()
+      link.session.close()
+    })
+
+    it.each(PREPARES)('sends nothing for %s that waits on net.info when a refusal lands meanwhile', async (_, bot) => {
+      const ctx = setup()
+      // The first link takes the prepare and refuses it late; the link after a reconnect is still reading net.info.
+      const first = computerLink({ refuse: true })
+      ctx.change({ prepare: prepareOn(first, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(first.prepares()).toHaveLength(1))
+      const second = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(second, bot) })
+      ctx.voice.linkBack()
+      await waitFor(() => expect(second.asked()).toBe(true))
+      first.answer()
+      await pause(20)
+      second.giveInfo()
+      await pause(20)
+      expect(second.prepares()).toEqual([])
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+      first.session.close()
+      second.session.close()
+    })
   })
 
   it('reads a long reply in pieces the computer can read, with a code block always whole', async () => {
@@ -542,19 +1132,206 @@ describe('voice chat', () => {
     ctx.voice.exit()
   })
 
-  it('plays a cue while the reply is awaited and stops it the moment the reply speaks', async () => {
-    const ctx = setup({ cues: { initialDelayMs: 5, followUpMs: [10_000], longAfterMs: 60_000 }, lasting: true })
-    await ctx.voice.start()
-    await speakTurn(ctx)
-    await waitFor(() => expect(ctx.speech.spoken).toHaveLength(1))
-    expect(CUE_PHRASES.thinking).toContain(ctx.speech.spoken[0])
-    const cue = ctx.players[0]
-    expect(cue.stopped).toBe(false)
-    ctx.reply('r1', 'Here it is.', false)
-    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
-    expect(cue.stopped).toBe(true)
-    expect(ctx.players).toHaveLength(2)
-    ctx.voice.exit()
+  describe('cues while a reply is awaited', () => {
+    const CUES: CueTiming = { initialDelayMs: 5, humGapMs: 5, followUpMs: [10_000], longAfterMs: 60_000 }
+    /** Voice chat with cues, once it voiced the ones a wait needs while listening. */
+    const ready = async (options: Parameters<typeof setup>[0] = {}) => {
+      const ctx = setup({ cues: CUES, lasting: true, ...options })
+      await ctx.voice.start()
+      await waitFor(() => expect(ctx.speech.spoken).toHaveLength(4))
+      expect(ctx.speech.spoken[0]).toBe(HUM)
+      expect(CUE_PHRASES.thinking).toContain(ctx.speech.spoken[1])
+      return ctx
+    }
+
+    it('voices its cues while listening, and stops as soon as the person speaks', async () => {
+      const ctx = setup({ cues: CUES })
+      const signals: AbortSignal[] = []
+      // The computer takes its time: the first cue is still being voiced when the person speaks.
+      ctx.speech.speak = (_text, options) => new Promise<void>((_resolve, reject) => {
+        signals.push(options.signal!)
+        options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      })
+      await ctx.voice.start()
+      await waitFor(() => expect(signals).toHaveLength(1))
+      expect(signals[0].aborted).toBe(false)
+      await speakTurn(ctx)
+      expect(signals[0].aborted).toBe(true)
+      // Nothing was kept, so the wait stays quiet and asks nothing more of the computer's voice.
+      await pause(60)
+      expect(ctx.players).toHaveLength(0)
+      expect(signals).toHaveLength(1)
+      ctx.voice.exit()
+    })
+
+    it('where a cue cannot fade (iOS), holds the reply until the hum ends, never over it or cutting it short', async () => {
+      const ctx = await ready()
+      const voiced = ctx.speech.spoken.length
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      const hum = ctx.players[0]
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.speech.spoken.slice(voiced)).toEqual(['Here it is.']))
+      await pause(30)
+      // The reply is ready: it waits, and no phrase follows the hum.
+      expect(ctx.voice.get().phase).toBe('thinking')
+      expect(ctx.players).toHaveLength(2)
+      expect(ctx.players[1].paused).toBe(true)
+      expect(hum.stopped).toBe(false)
+      hum.lasting = false
+      hum.end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      expect(hum.stopped).toBe(false)
+      expect(ctx.players[1].paused).toBe(false)
+      expect(ctx.players).toHaveLength(2)
+      ctx.voice.exit()
+    })
+
+    it('never plays a reply held for a cue once voice chat has ended', async () => {
+      const ctx = await ready()
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.players).toHaveLength(2))
+      ctx.voice.exit()
+      await pause(20)
+      expect(ctx.players[0].stopped).toBe(true)
+      expect(ctx.players[1]).toMatchObject({ stopped: true, paused: true })
+      expect(ctx.voice.get().phase).toBe('off')
+    })
+
+    it('lets the fillers\' sound play as each voice chat starts, before it waits for anything', async () => {
+      const unlockAudio = vi.fn()
+      const ctx = setup({ cues: CUES, unlockAudio })
+      const started = ctx.voice.start()
+      // Synchronously, so it is still in the person's tap.
+      expect(unlockAudio).toHaveBeenCalledTimes(1)
+      await started
+      ctx.voice.exit()
+      void ctx.voice.start()
+      expect(unlockAudio).toHaveBeenCalledTimes(2)
+      ctx.voice.exit()
+    })
+
+    it('starts a reply ready during the hum or a long phrase within the fade, against no cues at all', async () => {
+      /** From the reply's first clip being ready to it being heard, with the reply ready `during` that. */
+      const delay = async (during: 'no cues' | 'hum' | 'phrase') => {
+        const ctx = during === 'no cues' ? setup({ lasting: true }) : await ready({ fades: true })
+        if (during === 'no cues') await ctx.voice.start()
+        await speakTurn(ctx)
+        if (during !== 'no cues') await waitFor(() => expect(ctx.players).toHaveLength(1))
+        if (during === 'phrase') {
+          const hum = ctx.players[0]
+          hum.lasting = false
+          hum.end()
+          await waitFor(() => expect(ctx.players).toHaveLength(2))
+        }
+        const cue = ctx.players.at(-1)
+        ctx.reply('r1', 'Here it is.', false)
+        await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+        const reply = ctx.players.at(-1)!
+        if (during !== 'no cues') {
+          expect(cue).not.toBe(reply)
+          expect(cue).toMatchObject({ fades: [CUE_FADE_MS], stopped: true })
+          // Nothing of the cue is heard under the reply: it was stopped before the reply was heard.
+        }
+        ctx.voice.exit()
+        return reply.audibleAt - reply.readyAt
+      }
+      const none = await delay('no cues')
+      const hum = await delay('hum')
+      const phrase = await delay('phrase')
+      expect(none).toBeLessThan(CUE_FADE_MS)
+      // The cues never end by themselves here: a reply heard at all did not wait for them. The bound leaves room for a
+      // busy machine; the fade's own timing is checked exactly in voiceCues.test.ts.
+      for (const measured of [hum, phrase]) {
+        expect(measured).toBeGreaterThanOrEqual(CUE_FADE_MS - 5)
+        expect(measured).toBeLessThan(1000)
+      }
+    })
+
+    it('lets a cue end before listening again when the reply cannot be voiced', async () => {
+      const ctx = await ready()
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      const hum = ctx.players[0]
+      ctx.speech.speak = async () => { throw new Error('The voice failed') }
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.voice.get().notice).toMatch(/Read aloud failed/))
+      await pause(30)
+      expect(hum.stopped).toBe(false)
+      expect(ctx.voice.get().phase).toBe('thinking')
+      hum.lasting = false
+      hum.end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(hum.stopped).toBe(false)
+      ctx.voice.exit()
+    })
+
+    it('lets a cue end before listening again when the reply had nothing to read', async () => {
+      const ctx = await ready()
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      const hum = ctx.players[0]
+      await waitFor(() => expect(ctx.voice.get().notice).toBe('The reply had nothing to read aloud.'), { timeout: 2000 })
+      expect(hum.stopped).toBe(false)
+      expect(ctx.voice.get().phase).toBe('thinking')
+      hum.lasting = false
+      hum.end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      // The cue held the turn open while the empty reply was noticed again: the models were warmed once for it.
+      expect(ctx.speech.warmed).toBe(2)
+      ctx.voice.exit()
+    })
+
+    it('voices its cues again once another read aloud voice is chosen during the conversation', async () => {
+      const ctx = await ready({ lasting: false })
+      const hums = () => ctx.speech.spoken.filter((text) => text === HUM).length
+      expect(hums()).toBe(1)
+      await speakTurn(ctx)
+      const readAloud = ctx.speech.selections.readAloud
+      ctx.speech.selections.readAloud = null
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.voice.get().chooser).toBe('readAloud'))
+      ctx.speech.selections.readAloud = { ...readAloud!, modelId: 'another-voice', label: 'Another voice' }
+      ctx.voice.chosen()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'), { timeout: 2000 })
+      await waitFor(() => expect(hums()).toBe(2))
+      ctx.voice.exit()
+    })
+
+    it("voices its cues afresh in each voice chat, as the computer's voice or speed may have changed since", async () => {
+      const ctx = await ready()
+      const hums = () => ctx.speech.spoken.filter((text) => text === HUM).length
+      ctx.voice.exit()
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = async (kind) => ({ ...(await options(kind)), ...(kind === 'readAloud' ? { speed: 1.25 } : {}) })
+      await ctx.voice.start()
+      await waitFor(() => expect(hums()).toBe(2))
+      ctx.voice.exit()
+
+      // The first speed back on the computer: the cues kept at the other speed are not used.
+      ctx.speech.options = options
+      await ctx.voice.start()
+      await waitFor(() => expect(hums()).toBe(3))
+      ctx.voice.exit()
+    })
+
+    it('says nothing while the agent waits for the person, and fills the wait once it goes on', async () => {
+      const ctx = await ready()
+      ctx.conversation.send = vi.fn(async (text: string) => {
+        ctx.sent.push(text)
+        ctx.change({ working: true, waiting: true, messages: [...ctx.conversation.messages, { id: 'u1', text, mine: true }] })
+        return true
+      })
+      ctx.voice.update(ctx.conversation)
+      await speakTurn(ctx)
+      await pause(60)
+      expect(ctx.players).toHaveLength(0)
+      ctx.change({ waiting: false })
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      ctx.voice.exit()
+    })
   })
 
   describe('what the agent asks', () => {
@@ -562,7 +1339,7 @@ describe('voice chat', () => {
       localStorage.clear()
       resetVoicePrefs()
     })
-    const CUES: CueTiming = { initialDelayMs: 5, followUpMs: [10], longAfterMs: 60_000 }
+    const CUES: CueTiming = { initialDelayMs: 5, humGapMs: 5, followUpMs: [10], longAfterMs: 60_000 }
     /** Voice chat with an agent that asks, and what it was answered. */
     const asked = async (options: Parameters<typeof setup>[0] = {}) => {
       const ctx = setup(options)
@@ -606,14 +1383,17 @@ describe('voice chat', () => {
     })
 
     it('turns its spoken updates off and on while a reply is awaited', async () => {
-      const ctx = await asked({ cues: CUES })
+      const ctx = await asked({ cues: CUES, lasting: true })
+      // The cues a wait needs are voiced while listening.
+      await waitFor(() => expect(ctx.speech.spoken).toHaveLength(4))
       await speakTurn(ctx)
       await ctx.voice.takeAsk({ askId: 'a1', set: { processingCues: false } })
-      const said = ctx.speech.spoken.length
+      const played = ctx.players.length
       await pause(60)
-      expect(ctx.speech.spoken).toHaveLength(said)
+      expect(ctx.players).toHaveLength(played)
       await ctx.voice.takeAsk({ askId: 'a2', set: { processingCues: true } })
-      await waitFor(() => expect(ctx.speech.spoken.length).toBeGreaterThan(said))
+      await waitFor(() => expect(ctx.players.length).toBeGreaterThan(played))
+      expect(ctx.speech.spoken).toHaveLength(4)
       ctx.voice.exit()
     })
 
@@ -680,6 +1460,23 @@ describe('voice chat', () => {
     ctx.voice.exit()
   })
 
+  it('says in the computer’s own words why a recording was stopped, sends nothing of it, and listens for the next turn', async () => {
+    const stopped = 'This recording was stopped, because whose device this is has changed. Say it again.'
+    const ctx = setup()
+    await ctx.voice.start()
+    ctx.transcripts.push(new SpeechError('failed', stopped, true))
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.voice.get().notice).toBe(stopped))
+    expect(ctx.voice.get().phase).toBe('listening')
+    expect(ctx.sent).toEqual([])
+    // What is said next goes as before.
+    await speakTurn(ctx)
+    await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT]))
+    ctx.voice.exit()
+  })
+
   it('plays a paused reply on with a note when the words could not be transcribed', async () => {
     const ctx = setup()
     await ctx.voice.start()
@@ -730,7 +1527,7 @@ describe('voice chat', () => {
   })
 
   it('plays no cue over a reply that is already speaking when the send is confirmed', async () => {
-    const ctx = setup({ cues: { initialDelayMs: 5, followUpMs: [10], longAfterMs: 60_000 }, lasting: true })
+    const ctx = setup({ cues: { initialDelayMs: 5, humGapMs: 5, followUpMs: [10], longAfterMs: 60_000 }, lasting: true })
     // The computer takes the message and its reply starts before the send says it is done.
     ctx.conversation.send = vi.fn(async (text: string) => {
       ctx.sent.push(text)
@@ -743,7 +1540,9 @@ describe('voice chat', () => {
     await speakTurn(ctx).catch(() => undefined)
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
     await pause(60)
-    expect(ctx.speech.spoken).toEqual(['Here it is.'])
+    // Only the reply plays, read once.
+    expect(ctx.players).toHaveLength(1)
+    expect(ctx.speech.spoken.filter((text) => text === 'Here it is.')).toHaveLength(1)
     ctx.voice.exit()
   })
 
@@ -1278,7 +2077,7 @@ describe('what was not heard of a reply', () => {
       const value = method === 'net.info' ? info : method === 'bots.chat.send' ? { message } : { ok: true }
       setTimeout(() => stream.send({ t: 'result', result: String(header.method).startsWith('routed.') ? { ok: true, result: value } : value }), 10)
     })
-    const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+    const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
     const ctx = computer()
     await ctx.hearReply(IN_SECOND)
     ctx.change({

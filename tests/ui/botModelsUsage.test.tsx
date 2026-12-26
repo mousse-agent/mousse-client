@@ -60,9 +60,8 @@ describe('bots.model.get', () => {
     expect(parseModels('nope')).toBeUndefined()
   })
 
-  it('says Full control is needed only for bots_full_needed; any other refusal fails', async () => {
+  it('asks for a bot’s models, and fails when refused', async () => {
     const refuse = (reason: string) => new SessionBots(async () => { throw refusal(reason) })
-    await expect(refuse('bots_full_needed').models('b')).resolves.toEqual({ needsFull: true })
     await expect(refuse('bots_off').models('b')).rejects.toBeInstanceOf(Error)
     const rpc = vi.fn(async () => ({ slots: { talk: { instanceId: 'x', model: 'm' } } }))
     await expect(new SessionBots(rpc).models('b')).resolves.toEqual({ rows: [{ level: 'Talk', model: 'm' }] })
@@ -80,9 +79,6 @@ describe('bots.model.get', () => {
     // Work back on Talk's model.
     await new SessionBots(rpc).setModelSlots('b', { work: null })
     expect(rpc).toHaveBeenLastCalledWith('bots.model.setSlots', { botId: 'b', slots: { work: null } }, expect.anything())
-    // A phone below Full access is told what to change on the computer.
-    await expect(new SessionBots(async () => { throw refusal('bots_full_needed') }).setModelSlots('b', { talk: { instanceId: 'cc', model: 'm' } }))
-      .rejects.toThrow('Give this phone Full control on the computer to change this.')
   })
 })
 
@@ -207,10 +203,7 @@ describe('Bot page → Models and usage', () => {
     expect(screen.getByRole('button', { name: 'Talk, Opus 5.5 · High' })).toBeInTheDocument()
   })
 
-  it('says Full access is needed below Full, and leaves out what the computer can’t say', async () => {
-    const { unmount } = page(new FakeBots(() => undefined), 'bot-inbox')
-    expect(await screen.findByText(/Full control on the computer to see and change its models/)).toBeInTheDocument()
-    unmount()
+  it('leaves out what the computer can’t say', async () => {
     page(Object.assign(new FakeBots(() => undefined), { models: undefined, talkUsage: undefined }), 'bot-release')
     await screen.findByRole('tabpanel')
     expect(screen.queryByRole('region', { name: 'Runs on' })).not.toBeInTheDocument()
@@ -231,7 +224,7 @@ describe('Bot page → Models and usage', () => {
     view.rerender(<BotPage {...props} bot={bot({ id: 'bot-inbox', name: 'Pip' })} />)
     expect(screen.queryByRole('region', { name: 'Runs on' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /^Usage left/ })).not.toBeInTheDocument()
-    await act(async () => releaseModels({ needsFull: true }))
-    expect(screen.getByRole('region', { name: 'Runs on' })).toHaveTextContent('Full control')
+    await act(async () => releaseModels(await FakeBots.prototype.models.call(fake, 'bot-inbox')))
+    expect(await screen.findByRole('region', { name: 'Runs on' })).toBeInTheDocument()
   })
 })
