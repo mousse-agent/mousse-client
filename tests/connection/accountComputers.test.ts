@@ -6,8 +6,11 @@ import {
   accountConnectState,
   groupedShortId,
   loadAccountComputers,
+  loadAccountUrl,
   saveAccountComputers,
+  saveAccountUrl,
 } from '../../src/connection/accountComputers'
+import { saveDraft } from '../../src/ui/lib/composerPrefs'
 import { accountComputerLabel, EngineMousseConnection, RELIST_AFTER_FORGET_MS } from '../../src/connection/engineConnection'
 import * as ports from '../../src/connection/computerProofPort'
 import { ComputerPins } from '../../src/connection/computerPins'
@@ -528,5 +531,95 @@ describe('EngineMousseConnection explicitly connecting account computers', () =>
     first.accountChanged([{ identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' }])
     expect(conn.accounts.has(DESK)).toBe(false)
     expect(conn.accounts.has(WIN)).toBe(false)
+  })
+})
+
+/** Whose the phone was on a computer forgotten here (`keepWhoseItWas`) is the account's: it goes with it. */
+describe('whose the phone was on forgotten computers, at an account change', () => {
+  const KEPT = 'mousse.forgottenIsMe.v1'
+  const OTHER = 'https://plus.example.com'
+  /** The open Plus URL was saved; Gone was forgotten earlier, its draft stays; Studio is listed, the phone the owner's. */
+  function setup(savedUrl = 'https://api.mousse.work') {
+    // Where the message boxes keep their drafts.
+    const drafts = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      get length() { return drafts.size },
+      key: (index: number) => [...drafts.keys()][index] ?? null,
+      getItem: (key: string) => drafts.get(key) ?? null,
+      setItem: (key: string, value: string) => void drafts.set(key, value),
+      removeItem: (key: string) => void drafts.delete(key),
+    })
+    saveDraft('id-gone.t1', 'Draft of the last person')
+    saveDraft('id-studio.t1', 'Draft of the last person')
+    const accountStorage = memoryStorage()
+    saveAccountUrl(savedUrl, accountStorage)
+    const boot = memoryStorage()
+    boot.setItem(KEPT, JSON.stringify([['id-gone', true]]))
+    boot.setItem('mousse.bootCache.v1', JSON.stringify({ version: 1, savedAt: 1, computers: [{ nodeId: 'id-studio', name: 'Studio', access: { level: 'full', isMe: true } }], threads: {} }))
+    const made = plugin()
+    const conn = new EngineMousseConnection({ plugin: made.plugin, openSessionLink: async () => ({}) as SessionLink, bootStorage: boot, threadCache: null, accountStorage })
+    return { ...made, conn, boot, accountStorage }
+  }
+
+  it('keeps a computer of another Plus URL connected when an older status answers after it', async () => {
+    const { conn, plugin: p, plusState, status } = setup()
+    await conn.start()
+    // A status read before the switch, if one is made, answers late, with the old URL.
+    const real = p.plusStatus.getMockImplementation()!
+    let stale: (() => void) | undefined
+    let hold = true
+    p.plusStatus.mockImplementation(async () => {
+      if (!hold) return real()
+      hold = false
+      return new Promise((resolve) => { stale = () => resolve({ url: 'https://api.mousse.work', state: 'connected' }) })
+    })
+    status()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    hold = false
+    plusState.url = OTHER
+    await conn.accounts.connect(DESK, 'Mac')
+    stale?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(conn.accounts.has(DESK)).toBe(true)
+  })
+
+  it('stays when a computer connects while Plus doesn’t answer, which reads as no URL', async () => {
+    const { conn, boot, accountStorage, plusState } = setup()
+    await conn.start()
+    plusState.url = ''
+    await conn.accounts.connect(DESK, 'Mac')
+    expect(JSON.parse(boot.getItem(KEPT)!)).toEqual([['id-gone', true]])
+    void accountStorage
+  })
+
+  it('goes when the first computer of another Plus URL connects', async () => {
+    const { conn, boot, accountStorage, plusState } = setup()
+    await conn.start()
+    plusState.url = OTHER
+    await conn.accounts.connect(DESK, 'Mac')
+    expect(boot.getItem(KEPT)).toBeNull()
+    expect(loadAccountUrl(accountStorage)).toBe(OTHER)
+    expect(conn.accounts.has(DESK)).toBe(true)
+  })
+
+  it('is kept by a forget, and not by one still on its way when the first computer of another Plus URL connects', async () => {
+    const kept = setup()
+    kept.plugin.forgetComputer.mockImplementation(async () => undefined)
+    await kept.conn.start()
+    await kept.conn.forgetComputer('id-studio')
+    expect(JSON.parse(kept.boot.getItem(KEPT)!)).toEqual([['id-gone', true], ['id-studio', true]])
+
+    const { conn, boot, plugin: p, plusState } = setup()
+    let release!: () => void
+    p.forgetComputer.mockImplementation(() => new Promise<undefined>((resolve) => { release = () => resolve(undefined) }))
+    await conn.start()
+    const forgetting = conn.forgetComputer('id-studio')
+    await vi.waitFor(() => expect(p.forgetComputer).toHaveBeenCalled())
+    plusState.url = OTHER
+    await conn.accounts.connect(DESK, 'Mac')
+    expect(boot.getItem(KEPT)).toBeNull()
+    release()
+    await forgetting
+    expect(boot.getItem(KEPT)).toBeNull()
   })
 })
