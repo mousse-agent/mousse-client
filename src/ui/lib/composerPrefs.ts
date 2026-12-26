@@ -155,6 +155,11 @@ export function handoverOf(draftKey: string): number {
   return at
 }
 
+/** The last handover of a computer, for words dictated on it into a box that is none of its own (a Group channel's). */
+export function handoverOfComputer(nodeId: string): number {
+  return handovers.get(nodeId)?.at ?? 0
+}
+
 /**
  * The message boxes of a computer as this app knows them: its threads', and its bots' as noted (`noteComputerBots`) or
  * as their saved drafts say (`botsWrittenOn`), which no list may name any more.

@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
+import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter, useDraftHandover } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
@@ -218,7 +218,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   named.current = name
   // Never more than the list says the person may do; while it says out of reach, what it last said.
   const role = away && back && known.current ? known.current.role : summary.role
-  // The channel can no longer be read, and the person wrote something there.
+  // The channel can no longer be read, and the person wrote something there. Read again once a handover drops it.
+  const [, redraw] = useReducer((count: number) => count + 1, 0)
+  useDraftHandover(groupId, channelId, redraw)
   const kept = keptText(groupId, channelId)
   // Posting only on details read under the latest sign-in check and against the Group the list now shows (as last
   // reachable, while out of reach): details read against an older list, while a newer one loaded, only read.

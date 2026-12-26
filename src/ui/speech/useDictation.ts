@@ -292,7 +292,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       capture.current = null
       if (mounted.current && attempt.current === mine) setError(microphoneError(cause))
     } finally {
-      if (mounted.current) setRecordingPending(false)
+      // Only this start's own wait ends here: one abandoned or cancelled meanwhile ended it then, and a newer one waits on.
+      if (mounted.current && attempt.current === mine) setRecordingPending(false)
     }
   }
 
@@ -447,8 +448,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   /** Throws the recording away, or stops waiting for its text. */
   const cancel = () => {
-    // Audio still on its way to the computer is dropped with the recording.
+    // Audio still on its way to the computer is dropped with the recording; a start waiting for the microphone too.
     attempt.current += 1
+    setRecordingPending(false)
     const current = capture.current
     if (current) {
       current.discard = true

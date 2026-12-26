@@ -738,6 +738,43 @@ describe('dictation only ever uses a computer', () => {
     vi.stubGlobal('SpeechRecognition', refuse)
   })
 
+  it('keeps a newer start waiting for the microphone when an older one, cut off by hiding the app, is answered', async () => {
+    const speech = new FakeComputerSpeech()
+    speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const answers: Array<() => void> = []
+    getUserMedia.mockImplementation(() => new Promise((resolve) => answers.push(() => resolve({ getTracks: () => [{ stop: trackStop }] }))))
+    const { result } = renderHook(() => useDictation({ speech, disabled: false, onTranscript: vi.fn() }))
+    act(() => result.current.start())
+    await waitFor(() => expect(answers).toHaveLength(1))
+    see('hidden')
+    see('visible')
+    expect(result.current.recordingPending).toBe(false)
+    act(() => result.current.start())
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await act(async () => answers[0]!())
+    // The older answer is no one's now: the newer start still waits, and a second tap starts nothing.
+    expect(result.current.recordingPending).toBe(true)
+    expect(result.current.isRecording).toBe(false)
+    await act(async () => answers[1]!())
+    expect(result.current.isRecording).toBe(true)
+    expect(result.current.recordingPending).toBe(false)
+  })
+
+  it('is ready again at once when a start waiting for the microphone is discarded, and records nothing once it answers', async () => {
+    const speech = new FakeComputerSpeech()
+    speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    let answer!: () => void
+    getUserMedia.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ getTracks: () => [{ stop: trackStop }] }) }))
+    const { result } = renderHook(() => useDictation({ speech, disabled: false, onTranscript: vi.fn() }))
+    act(() => result.current.start())
+    await waitFor(() => expect(answer).toBeTypeOf('function'))
+    expect(result.current.recordingPending).toBe(true)
+    act(() => result.current.discard())
+    expect(result.current.recordingPending).toBe(false)
+    await act(async () => answer())
+    expect(result.current.isRecording).toBe(false)
+  })
+
   it('says no computer is available, and records nothing, when there is no computer speech', () => {
     const { result } = renderHook(() => useDictation({ disabled: false, onTranscript: vi.fn() }))
     act(() => result.current.start())
