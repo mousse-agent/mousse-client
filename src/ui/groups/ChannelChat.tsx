@@ -67,8 +67,8 @@ const drafts = new Map<string, string>()
 // The computers words of a draft were dictated on. Once one changes hands the draft goes, as a thread's box of that
 // computer does: the words were the last person's. A draft only typed is the Groups account's, and stays.
 const dictatedOn = new Map<string, DictationMark[]>()
-// The marks of a draft Send took out of the box: back with the same words if the send was refused (one on its way, too
-// long), gone with any other.
+// The marks of a draft Send could not take (one on its way, too long): back with the words it puts back in the box,
+// gone with any other.
 const sending = new Map<string, { text: string; marks: DictationMark[] }>()
 // How many times each channel's draft went with its dictation computer's handover, for every screen showing it.
 const handedOverDrafts = new Map<string, number>()
@@ -251,21 +251,21 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const slot = slotOf(groupId, channelId)
   const [refusedNow, setRefusedNow] = useState(() => lost.has(slot))
   const [text, setTextState] = useState(() => draftOf(slot) ?? '')
-  // Send is taking the words out of the box (`composerSend` runs before the box says it is empty).
-  const sendTakes = useRef(false)
+  // Send refused the words it took out of the box, and puts them back (`composerSend` runs before the box says it is empty).
+  const sendRefused = useRef(false)
   function setText(next: string) {
-    const bySend = sendTakes.current
-    sendTakes.current = false
+    const refusedSend = sendRefused.current
+    sendRefused.current = false
     if (next) {
       drafts.set(slot, next)
       const away = sending.get(slot)
       sending.delete(slot)
       if (away?.text === next && !dictatedOn.has(slot)) dictatedOn.set(slot, away.marks)
     } else {
-      // Emptied by Send, which puts the words back if the send is refused: their marks wait for them. Emptied by the
-      // person, nothing dictated is left.
+      // Emptied by a send refused, which puts the words back: their marks wait for them. Emptied by a send that went,
+      // or by the person, nothing dictated is left.
       const marks = dictatedOn.get(slot)
-      if (marks && bySend) sending.set(slot, { text: drafts.get(slot) ?? '', marks })
+      if (marks && refusedSend) sending.set(slot, { text: drafts.get(slot) ?? '', marks })
       drafts.delete(slot)
       dictatedOn.delete(slot)
     }
@@ -616,7 +616,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const outside = outsideBots(text, group, channel)
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   function composerSend(typed: string): SendResult {
-    sendTakes.current = true
+    const sent = sendNow(typed)
+    sendRefused.current = sent !== true
+    if (sent === true) sending.delete(slot)
+    return sent
+  }
+  function sendNow(typed: string): SendResult {
     if (pending) {
       setSaidFor({ text: typed, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
       return false

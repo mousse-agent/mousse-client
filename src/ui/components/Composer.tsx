@@ -479,10 +479,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
   // is as they left it.
   const unfinishedWords = useRef<DictationRange | null>(null)
-  // The computer of the recording in hand (`dictationComputer`): running, turning into text, or kept for Retry. A new
-  // start's (`startingOn`) takes its place only once that one records: a microphone that fails to open keeps it.
+  // The computer of the recording in hand (`dictationComputer`), from its start on: waiting for the microphone, running,
+  // turning into text, or kept for Retry. One at a time: a new start lets a kept recording and its Retry go at once.
   const recordedOn = useRef<DictationMark | null>(null)
-  const startingOn = useRef<DictationMark | null>(null)
   const insertDictation = (transcript: string, unfinished = false) => {
     const on = recordedOn.current
     // Its computer changed hands meanwhile: the words were the last person's.
@@ -513,8 +512,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
   }
   const startDictation = () => {
-    startingOn.current = dictationComputer ? { nodeId: dictationComputer, at: handoverOfComputer(dictationComputer) } : null
-    if (!dictation.canResend) recordedOn.current = null
+    if (dictationComputer) {
+      if (dictation.canResend) dictation.dismissError()
+      recordedOn.current = { nodeId: dictationComputer, at: handoverOfComputer(dictationComputer) }
+    }
     markDictationSpot()
     dictation.start()
   }
@@ -653,31 +654,14 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
   }, [draftKey, setQuotes])
 
-  // The new recording runs: it is the one in hand now, the kept one went (useDictation).
-  useEffect(() => {
-    if (!dictation.isRecording || !startingOn.current) return
-    recordedOn.current = startingOn.current
-    startingOn.current = null
-  }, [dictation.isRecording])
   // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's, whichever
   // computer dictation goes to now.
   useEffect(() => {
     const take = () => {
-      const now = dictationNow.current
-      const starting = startingOn.current
-      if (starting && handedOverSince(starting)) {
-        startingOn.current = null
-        // A start still opening the microphone, or asking for or fetching a model, stops; one that failed is no more.
-        if (now.recordingPending || now.preparing || now.chooser.open) {
-          recordedOn.current = null
-          now.discard()
-          return
-        }
-      }
       const on = recordedOn.current
       if (!on || !handedOverSince(on)) return
       recordedOn.current = null
-      now.discard()
+      dictationNow.current.discard()
     }
     window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
