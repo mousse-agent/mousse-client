@@ -97,6 +97,14 @@ export type Message = { messageId: string; sequence: string; memberId: string; t
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: Message[] }
 export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
 
+/** A message with every field the chat reads without a guard (`botId` and `mentions` are read with one). */
+export function isMessage(value: unknown): value is Message {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const message = value as Record<string, unknown>
+  return typeof message.messageId === 'string' && typeof message.sequence === 'string'
+    && typeof message.memberId === 'string' && typeof message.text === 'string'
+}
+
 const maxMessageBytes = 16 * 1024
 // Mirrors the desktop and Spaces check: some non-space text, no lone surrogates, at most 16 KiB.
 export function messageText(value: string) {

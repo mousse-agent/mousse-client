@@ -1,4 +1,4 @@
-import type { Message, Page } from './contract'
+import { isMessage, type Message, type Page } from './contract'
 
 /** A run of a channel's messages with no gap. Messages never change once sent; only retention (`floor`) removes them. */
 export type History = Pick<Page, 'head' | 'floor' | 'messages'>
@@ -45,9 +45,6 @@ export function joinHistory(older: readonly Message[], newer: History): History 
 }
 
 const canonical = (sequence: string) => /^(0|[1-9]\d*)$/.test(sequence)
-
-const isMessage = (m: unknown): m is Message => typeof m === 'object' && m !== null
-  && typeof (m as Message).messageId === 'string' && typeof (m as Message).sequence === 'string'
 
 /** Whether rows are messages that follow one another by sequence with no gap, each once: a page as the server gives it. */
 export function isRun(messages: readonly unknown[]): messages is Message[] {
