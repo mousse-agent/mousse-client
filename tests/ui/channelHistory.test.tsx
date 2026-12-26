@@ -237,3 +237,152 @@ it('joins only runs with no gap that agree on every message', () => {
   expect(joinHistory([{ ...message(1), messageId: 'A' }, { ...message(2), messageId: 'B' }],
     page([{ ...message(3), messageId: 'B' }, { ...message(4), messageId: 'C' }]))).toBeNull()
 })
+
+// Filling the gap with older pages, as the desktop (`groups.history`, at most four pages, one at a time).
+const older = (messages: Message[], extra: { floor?: string } = {}) => page(messages, { head: '200', ...extra })
+const saved = (c: ReturnType<typeof computer>, channelId = 'd') => cachedMessages(c.scope.peek(chatKey('atlas', channelId)))?.map(m => m.messageId)
+const historyAsked = (c: ReturnType<typeof computer>) => c.asked.filter(a => a.method === 'groups.history').length
+const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 20)))
+/** Shows `known`, then a read told of a message answers with `newest`, which does not connect to it. */
+async function gap(c: ReturnType<typeof computer>, known: Message[], newest: Message[]) {
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(known))
+  await waitFor(() => expect(shownSequences()).toEqual(known.map(m => m.messageId)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(newest))
+  // The newest page shows at once, as before; older pages are read after it.
+  await waitFor(() => expect(shownSequences()).toEqual(newest.map(m => m.messageId)))
+  return view
+}
+/** The next page of history, after checking that no other was asked for at the same time. */
+async function nextPage(c: ReturnType<typeof computer>) {
+  const asked = await c.next('groups.history')
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  return asked
+}
+
+it('closes a gap with up to four older pages, one at a time, and saves only the newest 100', async () => {
+  const c = computer()
+  await gap(c, range(1, 100), range(149, 160))
+  for (const [before, from] of [[149, 137], [137, 125], [125, 113], [113, 101]] as const) {
+    const asked = await nextPage(c)
+    expect(asked.input).toEqual({ groupId: 'atlas', channelId: 'd', before: String(before), includeMeta: true })
+    await asked.answer(older(range(from, before - 1)))
+  }
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 160).map(m => m.messageId)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  expect(saved(c)).toEqual(range(61, 160).map(m => m.messageId))
+})
+
+it('shows the newest page alone when four older pages do not reach what was shown', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(100, 105))
+  for (const before of [100, 88, 76, 64]) {
+    const asked = await nextPage(c)
+    expect(asked.input.before).toBe(String(before))
+    await asked.answer(older(range(before - 12, before - 1)))
+  }
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  expect(shownSequences()).toEqual(range(100, 105).map(m => m.messageId))
+  expect(saved(c)).toEqual(range(100, 105).map(m => m.messageId))
+})
+
+it('stops at what retention removed, and at an empty page', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  // Retention removed everything up to 24: the older messages shown are gone, and nothing older is asked for.
+  await (await nextPage(c)).answer(older(range(25, 29), { floor: '24' }))
+  await waitFor(() => expect(shownSequences()).toEqual(range(25, 35).map(m => m.messageId)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  cleanup(); forgetUnconfirmedSends()
+
+  const d = computer()
+  await gap(d, range(1, 10), range(30, 35))
+  await (await nextPage(d)).answer(older([]))
+  await settle()
+  expect(historyAsked(d)).toBe(0)
+  expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId))
+})
+
+it('brings nothing in from an older page answered after a sign-out', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const late = await nextPage(c)
+  forgetUnconfirmedSends()
+  await late.answer(older(range(11, 29)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId))
+  expect(saved(c)).toEqual(range(30, 35).map(m => m.messageId))
+})
+
+it('brings nothing in from an older page answered after another channel opened', async () => {
+  const c = computer()
+  const view = await gap(c, range(1, 10), range(30, 35))
+  const late = await nextPage(c)
+  const group = atlas()
+  // A channel opens in a chat of its own, as the app keys each one.
+  view.rerender(<ChannelChat key="g" group={group} channel={{ ...design(group), channelId: 'g', name: 'general' }} request={c.request} writable />)
+  await late.answer(older(range(11, 29)))
+  await settle()
+  expect(historyAsked(c)).toBe(0)
+  expect(shownSequences()).toEqual([])
+  expect(saved(c)).toEqual(range(30, 35).map(m => m.messageId))
+})
+
+it('drops everything shown and saved when an older page is refused, and keeps what the person wrote', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 10)))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'my words' } })
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(30, 35)))
+  await (await nextPage(c)).refuse('access_denied')
+  expect(await screen.findByText(/You can’t post here any more/)).toBeInTheDocument()
+  expect(shownSequences()).toEqual([])
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('my words')
+  await waitFor(() => expect(c.scope.peek(chatKey('atlas', 'd'))).toBeUndefined())
+  expect(historyAsked(c)).toBe(0)
+})
+
+it('keeps the newest page and forgets nothing when older pages cannot be read', async () => {
+  // `unknown_operation` included: no build answers an unknown method with it (native says `unsupported`, Plus
+  // `invalid_request`); for these it only means an unknown operation ID, which says nothing about access.
+  for (const code of ['unsupported', 'invalid_request', 'busy', 'offline', 'timeout', 'unknown_operation', 'something_new']) {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    await (await nextPage(c)).refuse(code)
+    await settle()
+    expect(historyAsked(c)).toBe(0)
+    expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId))
+    expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
+    expect(saved(c)).toEqual(range(30, 35).map(m => m.messageId))
+    cleanup(); forgetUnconfirmedSends()
+  }
+})
+
+it('asks for no older page when the read failed or the pages already connect', async () => {
+  for (const code of ['timeout', 'access_denied']) {
+    const c = computer()
+    c.view()
+    await (await c.next('groups.open')).answer(page(range(1, 10)))
+    c.hear()
+    await (await c.next('groups.open')).refuse(code)
+    await settle()
+    expect(c.request).not.toHaveBeenCalledWith('groups.history', expect.anything())
+    cleanup(); forgetUnconfirmedSends()
+  }
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 10)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 12)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 12).map(m => m.messageId)))
+  await settle()
+  expect(c.request).not.toHaveBeenCalledWith('groups.history', expect.anything())
+})

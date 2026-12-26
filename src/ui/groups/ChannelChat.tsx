@@ -5,7 +5,7 @@ import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { useSpeechOffComputer } from '../hooks/connection'
 import type { TaggableBot } from '../lib/composerText'
 import { parseWireBotLook } from './groupLooks'
-import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
+import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Answering, type Outgoing } from './GroupMessages'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { groupAnswerText, type GroupAnswer } from './groupQuestions'
@@ -14,12 +14,17 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
-import { joinHistory } from './history'
+import { GAP_PAGES, joinHistory, type History } from './history'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
+// The same for an older page, but for `unknown_operation`: for these calls it only ever names an unknown operation ID,
+// and an older build that does not know `groups.history` says `unsupported` (native) or `invalid_request` (Plus).
+// Should one ever say `unknown_operation` for the method, the channel must not be lost for it.
+const refusedOlder = (code: string) => code !== 'unknown_operation' && refused(code)
+const counter = (value?: string) => (value && /^\d+$/.test(value) ? BigInt(value) : 0n)
 
 type Pending = { input: Send; busy: boolean; maybe?: boolean }
 /** The desktop's reply quote: `> Sender: ` on the first line, `> ` on the rest, then a blank line. */
@@ -220,7 +225,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (stale()) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       // Joined to what is shown when the two connect; else the newest page alone, as a gap is never hidden.
-      const list = joinHistory(shownMessages.current ?? [], page)?.messages ?? page.messages
+      const known = shownMessages.current ?? []
+      const joined = joinHistory(known, page)
+      const list = joined?.messages ?? page.messages
       shown.current = read
       // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
@@ -232,7 +239,41 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       setMessages(list)
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
-      if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(list, Date.now()), since, under)
+      const save = (shownNow: Message[]) => {
+        if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(shownNow, Date.now()), since, under)
+      }
+      save(list)
+      if (joined) return
+      // The desktop's gap fill: older pages of the same Group and channel, one at a time, until they reach what was shown.
+      let recent: History = page
+      for (let n = 0; n < GAP_PAGES; n++) {
+        const lowest = recent.messages[0]?.sequence
+        if (!lowest || !/^\d+$/.test(lowest) || BigInt(lowest) <= counter(recent.floor) + 1n) return
+        const before = BigInt(lowest)
+        let older: Reply<'groups.history'>
+        try {
+          older = await request('groups.history', { groupId: page.groupId, channelId, before: String(before), includeMeta: true })
+        } catch (reason) {
+          // Only a refusal of access says anything about the channel. Anything else leaves the newest page as it is.
+          if (refusedOlder(codeOf(reason))) throw reason
+          return
+        }
+        if (stale()) return
+        const messages = older?.groupId === page.groupId && older.channelId === channelId && Array.isArray(older.messages)
+          ? older.messages : []
+        if (!messages.length || !/^\d+$/.test(messages.at(-1)!.sequence) || BigInt(messages.at(-1)!.sequence) >= before) return
+        const longer = joinHistory(messages, recent)
+        if (!longer) return
+        // What retention removed meanwhile is gone from the older messages shown too.
+        const floor = counter(older.floor) > counter(recent.floor) ? counter(older.floor) : counter(recent.floor)
+        recent = { ...longer, ...(floor ? { floor: String(floor) } : {}) }
+        const whole = joinHistory(known, recent)
+        if (whole) {
+          setMessages(whole.messages)
+          save(whole.messages)
+          return
+        }
+      }
     } catch (reason) {
       // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
       if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
