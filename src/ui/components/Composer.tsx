@@ -479,8 +479,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
   // is as they left it.
   const unfinishedWords = useRef<DictationRange | null>(null)
-  // The computer of the recording in hand (`dictationComputer`), from its start on: waiting for the microphone, running,
-  // turning into text, or kept for Retry. One at a time: a new start lets a kept recording and its Retry go at once.
+  // The speech computer as the recording in hand began (`dictationComputer`): waiting for the microphone, running,
+  // turning into text, or kept for Retry.
   const recordedOn = useRef<DictationMark | null>(null)
   const insertDictation = (transcript: string, unfinished = false) => {
     const on = recordedOn.current
@@ -512,10 +512,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
   }
   const startDictation = () => {
-    if (dictationComputer) {
-      if (dictation.canResend) dictation.dismissError()
-      recordedOn.current = { nodeId: dictationComputer, at: handoverOfComputer(dictationComputer) }
-    }
+    if (dictationComputer) recordedOn.current = { nodeId: dictationComputer, at: handoverOfComputer(dictationComputer) }
     markDictationSpot()
     dictation.start()
   }
@@ -654,8 +651,17 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
   }, [draftKey, setQuotes])
 
-  // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's, whichever
-  // computer dictation goes to now.
+  // The speech computer changed (Settings › Voice, or the picked one gone): all dictation in flight or kept goes, so every
+  // recording and its Retry are the current computer's. Words already in the box keep their mark.
+  const speechComputerWas = useRef(dictationComputer)
+  useEffect(() => {
+    const was = speechComputerWas.current
+    speechComputerWas.current = dictationComputer
+    if (was === undefined || was === dictationComputer) return
+    recordedOn.current = null
+    dictationNow.current.discard()
+  }, [dictationComputer])
+  // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's.
   useEffect(() => {
     const take = () => {
       const on = recordedOn.current
