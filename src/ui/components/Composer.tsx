@@ -472,8 +472,6 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // The caret after the words that just landed (or the selection kept beside them), for the box's focus when
   // dictation ends.
   const landedCaret = useRef<{ start: number; end: number } | null>(null)
-  // The box's selection as the focus went from it straight to the microphone (Tab): the words go there.
-  const selectionAtBlur = useRef<DictationRange | null>(null)
   // The soft keyboard was up when dictation started: it comes back with the focus. Otherwise the focus comes back
   // without raising it, which would cover the conversation unasked.
   const keyboardAtStart = useRef(false)
@@ -512,10 +510,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const markDictationSpot = () => {
     const element = field.current
     const value = element?.value ?? text
-    const tabbed = selectionAtBlur.current
-    setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value }
-      : tabbed && tabbed.value === value && document.activeElement?.classList.contains('m-composer__dictate') ? tabbed
-      : { start: value.length, end: value.length, value })
+    setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value } : { start: value.length, end: value.length, value })
     landedCaret.current = null
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
   }
@@ -530,6 +525,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const before = unfinishedWords.current
     if (before && before.value === (field.current?.value ?? text)) setDictationRange(before)
     dictation.resend()
+  }
+  // The words heard belong to the failed recording kept for Retry: a new recording, or a Dismiss that lets it go, lets
+  // them go too, so a later Retry never replaces them (or the selection before them).
+  useEffect(() => { if (dictation.isRecording) unfinishedWords.current = null }, [dictation.isRecording])
+  const dismissDictationError = () => {
+    unfinishedWords.current = null
+    dictation.dismissError()
   }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
   const dictating = dictation.isRecording || dictation.transcribing
@@ -1623,11 +1625,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
         // Focus given back after dictation keeps the keyboard down (inputmode none) until the box is tapped.
         onPointerDown={(event) => allowKeyboard(event.currentTarget)}
-        onBlur={(event) => {
-          allowKeyboard(event.currentTarget)
-          const { selectionStart: start, selectionEnd: end, value } = event.currentTarget
-          selectionAtBlur.current = event.relatedTarget instanceof Element && event.relatedTarget.classList.contains('m-composer__dictate') ? { start, end, value } : null
-        }}
+        onBlur={(event) => allowKeyboard(event.currentTarget)}
       />
       {dictating && <DictationText text={text} start={spot.start} end={spot.end} words={dictation.words} pending={dictation.transcribing} />}
     </div>
@@ -1647,7 +1645,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       retryDisabled={disabled || dictation.recordingPending || dictation.transcribing}
       resend={dictation.canResend}
       onRetry={dictation.canResend ? resendDictation : startDictation}
-      onDismiss={dictation.dismissError}
+      onDismiss={dismissDictationError}
     />
   )
   return (

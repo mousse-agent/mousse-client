@@ -1152,7 +1152,7 @@ describe('dictation only ever uses a computer', () => {
     fireEvent.click(done)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The recording is kept.')
-    return { box, alert }
+    return { box, alert, session, original }
   }
 
   it('never puts the words heard of a failed recording over the selection: they go after it, and it stays selected', async () => {
@@ -1173,6 +1173,37 @@ describe('dictation only ever uses a computer', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('lets a dismissed failure’s words go: a later recording that fails and is sent again lands at the caret', async () => {
+    const { box, alert, session, original } = await failOverSelection()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(box).toHaveValue('Fix the login the logging bug')
+    // Another recording, from the end, that fails with no words heard; it is kept for Retry.
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    const again = await screen.findByRole('alert')
+    expect(again).toHaveTextContent('The recording is kept.')
+    expect(box).toHaveValue('Fix the login the logging bug')
+    fireEvent.click(within(again).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
+  })
+
+  it('puts a new recording after a dismissed failure at the caret', async () => {
+    const { box, alert } = await failOverSelection()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
+  })
+
   it('leaves a selection and its words as they were when dictation over it is cancelled', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -1184,21 +1215,6 @@ describe('dictation only ever uses a computer', () => {
     expect(box).toHaveValue('Fix the login bug')
     await waitFor(() => expect(document.activeElement).toBe(box))
     expect([box.selectionStart, box.selectionEnd]).toEqual([8, 13])
-  })
-
-  it('replaces the selection when Tab takes the focus from the box straight to the microphone', async () => {
-    const session = await open()
-    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
-    box.focus()
-    box.setSelectionRange(8, 13)
-    const microphone = screen.getByRole('button', { name: 'Voice input' })
-    microphone.focus()
-    expect(document.activeElement).toBe(microphone)
-    fireEvent.click(microphone)
-    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
   })
 })
 
