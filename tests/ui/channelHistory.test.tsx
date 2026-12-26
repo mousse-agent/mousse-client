@@ -1,0 +1,174 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { bindGroupsScope, cachedMessages, chatKey, groupsCache, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
+import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
+import type { Message, Request } from '../../src/ui/groups/contract'
+import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
+import { joinHistory } from '../../src/ui/groups/history'
+import { atlas, design } from './atlas'
+
+afterEach(() => { cleanup(); forgetUnconfirmedSends() })
+
+const message = (n: number, text = `m${n}`): Message => ({ messageId: `id${n}`, sequence: String(n), memberId: 'jo', text })
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => message(from + i))
+const page = (messages: Message[], extra: { head?: string; floor?: string } = {}) =>
+  ({ groupId: 'atlas', channelId: 'd', head: messages.at(-1)?.sequence ?? '0', messages, ...extra })
+const text = (n: number) => screen.queryByText(`m${n}`, { selector: '.mg-msg__text' })
+const shownSequences = () => [...document.querySelectorAll<HTMLElement>('[data-message-id]')].map(row => row.dataset.messageId)
+
+type Asked = { method: string; input: Record<string, unknown>; resolve(value: unknown): void; reject(reason: unknown): void }
+/** A computer whose every answer the test gives by hand, a cache bound to it, and a way to tell the chat of a message. */
+function computer() {
+  const asked: Asked[] = []
+  const request = vi.fn((method: string, input: Record<string, unknown>) =>
+    new Promise((resolve, reject) => { asked.push({ method, input, resolve, reject }) })) as unknown as Request
+  const scope: GroupsCacheScope = groupsCache(memoryThreadCacheBackend()).scope('acct', `node${Math.random()}`)
+  bindGroupsScope(request, scope)
+  let heard!: () => void
+  const group = atlas()
+  const view = () => render(<ChannelChat group={group} channel={design(group)} request={request} writable
+    hear={(_g, _c, on) => { heard = on; return () => {} }} />)
+  /** The next unanswered request, once it is asked. */
+  const next = async (method: string) => {
+    let found: Asked | undefined
+    await waitFor(() => {
+      found = asked.find(a => a.method === method)
+      expect(found).toBeDefined()
+    })
+    asked.splice(asked.indexOf(found!), 1)
+    return {
+      input: found!.input,
+      answer: (value: unknown) => act(async () => found!.resolve(value)),
+      refuse: (code: string) => act(async () => found!.reject({ code })),
+    }
+  }
+  return { request, scope, view, next, hear: () => heard(), asked }
+}
+
+it('joins a new read to the messages shown, each once', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  expect(text(1)).toBeInTheDocument()
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(2, 4)))
+  await waitFor(() => expect(text(4)).toBeInTheDocument())
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3', 'id4'])
+})
+
+it('shows the newest page alone when it does not connect to what is shown, never a hidden gap', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(7, 8)))
+  await waitFor(() => expect(shownSequences()).toEqual(['id7', 'id8']))
+  await waitFor(() => expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(['id7', 'id8']))
+})
+
+it('drops everything joined, shown and saved, when a later read is refused, and keeps what the person wrote', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(3, 4)))
+  await waitFor(() => expect(shownSequences()).toEqual(['id1', 'id2', 'id3', 'id4']))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'my words' } })
+  c.hear()
+  await (await c.next('groups.open')).refuse('access_denied')
+  expect(await screen.findByText(/You can’t post here any more/)).toBeInTheDocument()
+  expect(shownSequences()).toEqual([])
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('my words')
+  await waitFor(() => expect(c.scope.peek(chatKey('atlas', 'd'))).toBeUndefined())
+})
+
+it('joins nothing from a read that a newer read was shown before', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  // A read told of a message is on its way...
+  c.hear()
+  const late = await c.next('groups.open')
+  // ...while a send's read answers first.
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'hi' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const send = await c.next('groups.send')
+  await send.answer({ groupId: 'atlas', channelId: 'd', clientMessageId: send.input.clientMessageId, messageId: 'id5', sequence: '5' })
+  await (await c.next('groups.open')).answer(page(range(3, 5)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 5).map(m => m.messageId)))
+  await late.answer(page([message(2), message(3, 'late')]))
+  expect(screen.queryByText('late')).toBeNull()
+  expect(shownSequences()).toEqual(range(1, 5).map(m => m.messageId))
+})
+
+it('brings nothing in from a read answered after a sign-out', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  await waitFor(() => expect(c.scope.peek(chatKey('atlas', 'd'))).toBeDefined())
+  c.hear()
+  const late = await c.next('groups.open')
+  forgetUnconfirmedSends()
+  await late.answer(page(range(3, 4)))
+  expect(text(3)).toBeNull()
+  expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(['id1', 'id2'])
+})
+
+it('joins saved messages to the live ones after a restart, and saves only the newest', async () => {
+  const backend = memoryThreadCacheBackend()
+  groupsCache(backend).scope('acct', 'node').write(chatKey('atlas', 'd'), savedChat(range(1, 100), 1))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const c = computer()
+  const scope = groupsCache(backend).scope('acct', 'node')
+  bindGroupsScope(c.request, scope)
+  c.view()
+  // From disk, before the read answers.
+  await waitFor(() => expect(text(1)).toBeInTheDocument())
+  await (await c.next('groups.open')).answer(page(range(100, 110)))
+  await waitFor(() => expect(text(110)).toBeInTheDocument())
+  expect(text(1)).toBeInTheDocument()
+  expect(shownSequences()).toHaveLength(110)
+  await waitFor(() => expect(cachedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.sequence)).toEqual(range(11, 110).map(m => m.sequence)))
+})
+
+it('leaves out what retention removed', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(4, 4), { floor: '2' }))
+  await waitFor(() => expect(shownSequences()).toEqual(['id3', 'id4']))
+})
+
+it('keeps a bot’s question, a sent message and one not sent working on a joined list', async () => {
+  const c = computer()
+  const ask: Message = { messageId: 'q1', sequence: '1', memberId: 'mina', botId: 'notes', text: groupQuestionText({ question: 'Which colour?', choices: [{ label: 'Blue' }], other: false }, 'Sure.') }
+  c.view()
+  await (await c.next('groups.open')).answer(page([ask, message(2)]))
+  expect(await screen.findByRole('region', { name: 'Question from Notes' })).toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Mine' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const send = await c.next('groups.send')
+  await send.answer({ groupId: 'atlas', channelId: 'd', clientMessageId: send.input.clientMessageId, messageId: 'id4', sequence: '4' })
+  await (await c.next('groups.open')).answer(page([message(3), { messageId: 'id4', sequence: '4', memberId: 'mina', text: 'Mine' }]))
+  await waitFor(() => expect(shownSequences()).toEqual(['q1', 'id2', 'id3', 'id4']))
+  expect(screen.getAllByText('Mine', { selector: '.mg-msg__text' })).toHaveLength(1)
+  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).getByRole('button', { name: /Blue/ })).toBeInTheDocument()
+  // A send with no answer stays with Retry under the joined list.
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Later' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await (await c.next('groups.send')).refuse('timeout')
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  expect(shownSequences()).toEqual(['q1', 'id2', 'id3', 'id4', expect.stringMatching(/^local:/)])
+  expect(screen.getByText('Later', { selector: '.mg-msg__text' })).toBeInTheDocument()
+})
+
+it('joins only runs with no gap that agree on every message', () => {
+  expect(joinHistory(range(1, 2), page(range(3, 4)))?.messages).toEqual(range(1, 4))
+  expect(joinHistory(range(1, 2), page(range(4, 5)))).toBeNull()
+  expect(joinHistory(range(1, 3), page([message(3, 'other'), message(4)].map(m => ({ ...m, messageId: m.sequence === '3' ? 'x' : m.messageId }))))).toBeNull()
+  // Past the newer head: a server restored from a backup.
+  expect(joinHistory(range(1, 5), page(range(2, 3)))?.messages).toEqual(range(1, 3))
+  expect(joinHistory([{ ...message(1), sequence: 'x' }], page(range(2, 3)))).toBeNull()
+})
