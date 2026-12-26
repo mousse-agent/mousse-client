@@ -9,7 +9,7 @@
 import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
 import type { AppletSubmission } from './types'
-import { FollowedBot, type BotChatShown } from './followedBot'
+import { FollowedBot, REJOIN_BOT_MESSAGES, type BotChatShown } from './followedBot'
 import type { LiveViews } from './liveViews'
 import { browseFolders, type FolderList } from './folders'
 import { NetError } from '../net/errors'
@@ -1819,6 +1819,12 @@ export function parseChatPage(value: unknown): BotChatPage | undefined {
   }
 }
 
+function chatPageOf(value: unknown): BotChatPage {
+  const page = parseChatPage(value)
+  if (!page) throw new Error('The computer sent an unexpected answer to bots.chat.list.')
+  return page
+}
+
 /** A bot's status words as one line: blank, or not text, is none. */
 function statusText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -2539,7 +2545,15 @@ export class SessionBots implements ComputerBots {
 
   private view(botId: string): { model: FollowedBot; release(): void } {
     if (!this.views) throw new Error('This link has no live views.')
-    return this.views.follow({ kind: 'bot', botId }, () => new FollowedBot(botId, this.saved))
+    const { views } = this
+    // A followed chat outlives this session: it reads over whichever link there is then.
+    const older = async (beforeSeq: number) => {
+      if (!views.current) throw new NetError('peer_offline')
+      const value = await views.current.rpc('bots.chat.list', { botId, beforeSeq, limit: REJOIN_BOT_MESSAGES })
+      refusalOf(value)
+      return chatPageOf(value)
+    }
+    return views.follow({ kind: 'bot', botId }, () => new FollowedBot(botId, this.saved, older))
   }
 
   follow(botId: string, onChat: (chat: BotChatShown) => void): FollowedBotChat {
@@ -2559,9 +2573,7 @@ export class SessionBots implements ComputerBots {
   }
 
   async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
-    const value = parseChatPage(await this.call('bots.chat.list', { botId, ...page }, false))
-    if (!value) throw new Error('The computer sent an unexpected answer to bots.chat.list.')
-    return value
+    return chatPageOf(await this.call('bots.chat.list', { botId, ...page }, false))
   }
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = [], options: BotSendOptions = {}): Promise<BotChatMessage> {

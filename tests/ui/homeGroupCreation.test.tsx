@@ -11,6 +11,7 @@ import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
 vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
+vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
 
 beforeEach(() => {
   installMatchMedia()

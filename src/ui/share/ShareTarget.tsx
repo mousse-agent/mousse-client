@@ -1,11 +1,12 @@
 // "Share to": what another app shared to Mousse (sharedItems.ts) goes to the thread or bot chat picked here, into its
 // composer, ready for a note before it is sent. Shown when the app opens with a share, or a share reaches it.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isLimited } from '../../net/accessByPerson'
 import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter, type Route } from '../state/router'
 import { threadComputers } from '../lib/newThread'
+import { COMPOSER_HANDOVER_EVENT, handoverOf } from '../lib/composerPrefs'
 import { clearShare, handToComposer, onShareReceived, pendingShare, publishShareShortcuts, shareSubtitle, type PendingShare } from '../lib/sharedItems'
 import { Sheet } from '../components/Sheet'
 import { showToast } from '../toast/toastStore'
@@ -13,6 +14,7 @@ import { Button, SearchField } from '../components/primitives'
 import { MessageSquare } from '../components/icons'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { shareTargets, type ShareSource, type ShareTargetRow } from './shareTargets'
+import { handoversAnswered, handoversFound, staleShare } from './shareHandover'
 import { pruneRecent, recentDestinations, resolveShortcut, saveRecentDestinations, shortcutPlan, ShortcutPublisher, subscribeRecentDestinations } from './shareShortcuts'
 import { botShortcutIcon, threadShortcutIcon } from './shortcutIcons'
 import './shareTarget.css'
@@ -23,19 +25,55 @@ export function isShownRoute(route: Route, target: ShareTargetRow['route']): boo
   return route.name === 'thread' ? target.name === 'thread' && route.threadId === target.threadId : target.name === 'bot' && route.botId === target.botId
 }
 
-export function ShareTarget({ initial }: { initial?: PendingShare }) {
-  const [share, setShare] = useState<PendingShare | undefined>(initial)
-  useEffect(() => {
-    let live = true
-    void pendingShare().then((found) => { if (live && found) setShare(found) })
-    const stop = onShareReceived((found) => setShare(found))
-    return () => { live = false; stop() }
-  }, [])
-  const done = useCallback((id: string) => {
-    setShare((current) => (current?.id === id ? undefined : current))
+/** A share, and the handovers the page had found as it got it (`handoversFound`). */
+type Arrived = { share: PendingShare; seen: number }
+
+export function ShareTarget() {
+  const [arrived, setArrived] = useState<Arrived | undefined>()
+  const handedOver = useCallback((id: string) => {
+    setArrived((current) => (current?.share.id === id ? undefined : current))
+    showToast({ key: 'share-missed', message: 'This phone changed hands, so that share wasn’t added. Share it again.' })
     void clearShare(id)
   }, [])
-  return share ? <SharePicker key={share.id} share={share} onDone={() => done(share.id)} /> : null
+  useEffect(() => {
+    let live = true
+    let arrivals = 0
+    // The latest share offered: one that waited never comes after it, shown or cancelled.
+    let newest = 0
+    // Each share as it comes, once no report of a handover waits for Android's answer (shareHandover.ts). One from
+    // before a handover goes at once, and never takes the place of the share already shown.
+    // One that waited never takes the place of one that came after it.
+    const offer = (share: PendingShare, seen = handoversFound(), order = ++arrivals) => {
+      if (!live) return
+      const stale = staleShare(share, seen)
+      if (stale === undefined) void handoversAnswered().then(() => offer(share, seen, order))
+      else if (stale) handedOver(share.id)
+      else if (order < newest) void clearShare(share.id)
+      else {
+        newest = order
+        setArrived({ share, seen })
+      }
+    }
+    void pendingShare().then((found) => { if (found) offer(found) })
+    const stop = onShareReceived((found) => offer(found))
+    return () => { live = false; stop() }
+  }, [handedOver])
+  // Before the picker shows: a handover found since the share came lets it go, and so does any computer's handover
+  // from now on, as the share can't say for which computer it was meant.
+  useLayoutEffect(() => {
+    if (!arrived) return undefined
+    const drop = () => handedOver(arrived.share.id)
+    if (staleShare(arrived.share, arrived.seen) === true) drop()
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, drop)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, drop)
+  }, [arrived, handedOver])
+  const done = useCallback((id: string) => {
+    setArrived((current) => (current?.share.id === id ? undefined : current))
+    void clearShare(id)
+  }, [])
+  if (!arrived) return null
+  const { share, seen } = arrived
+  return <SharePicker key={share.id} share={share} seen={seen} onDone={() => done(share.id)} onHandedOver={() => handedOver(share.id)} />
 }
 
 /**
@@ -64,7 +102,7 @@ function useShareSources(): { sources: ShareSource[]; complete: boolean } | unde
 /** How long a share through a shortcut waits for its chat's lists before the picker shows. */
 const SHORTCUT_WAIT_MS = 3_000
 
-function SharePicker({ share, onDone }: { share: PendingShare; onDone(): void }) {
+function SharePicker({ share, seen, onDone, onHandedOver }: { share: PendingShare; seen: number; onDone(): void; onHandedOver(): void }) {
   const router = useRouter()
   const known = useShareSources()
   const sources = useMemo(() => known?.sources ?? [], [known])
@@ -85,7 +123,10 @@ function SharePicker({ share, onDone }: { share: PendingShare; onDone(): void })
   const pick = (row: ShareTargetRow) => {
     if (picked.current) return
     picked.current = true
-    handToComposer(row.draftKey, share.items, () => showToast({ key: 'share-missed', message: 'Couldn’t open that chat. Share it again.' }))
+    // Checked again as it is used, and handed in the same tick, so no handover comes between: one may have come
+    // before the picker could hear of it. Not known to be from after every handover found: it goes.
+    if (staleShare(share, seen) !== false) return onHandedOver()
+    handToComposer(row.draftKey, share.items, () => handoverOf(row.draftKey), () => showToast({ key: 'share-missed', message: 'Couldn’t open that chat. Share it again.' }))
     // The chat already on screen (no panel over its composer) takes the items at once; going there again would stack it.
     if (!isShownRoute(router.route, row.route)) router.push(row.route)
     onDone()

@@ -22,6 +22,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - When an owner gives your phone to someone else, or takes it back, nothing left unsent goes out as theirs.
 - Then the words left in that computer's message boxes go too, so the next person never sees them.
+- Files shared from another app that weren't added yet go too.
+- A share not yet put into a chat goes whenever any of your paired computers changes hands. Share it again.
 - This also works when you forgot that computer and the app restarted before it was paired again.
 - Words left for that computer's bots go too, also after the app restarted or the bot was deleted.
 - New bots no longer ask which devices may use them.
@@ -36,6 +38,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message sent while the computer is out of reach now waits until it is back; Delete takes it back.
 - A bot chat stays on the message you are reading when older messages load. Before, it jumped far down.
 - Scroll up even a little in a bot chat and it stays there while the bot works and replies.
+- After a long time away, a bot chat stays where you were reading. Before, over 50 new messages replaced it all.
+- A bot chat opens at its newest message, also when much came since you last had it open.
+- When you clear a bot's chat on the computer, its messages leave the phone at once too.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
 - A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.

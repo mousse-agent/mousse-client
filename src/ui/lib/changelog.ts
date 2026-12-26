@@ -1,4 +1,5 @@
 import { Preferences } from '@capacitor/preferences'
+import { groupsPreview } from '../groups/preview'
 
 /** One version's changes, as the build bundles them from CHANGELOG.md (scripts/changelog.mjs). */
 export interface ChangelogRelease {
@@ -15,8 +16,16 @@ export interface WhatsNewState {
   current: string
 }
 
+/** The changes this build shows: none about Groups while they are hidden, nor a version with nothing else. */
+export function shownChanges(changelog: readonly ChangelogRelease[]): readonly ChangelogRelease[] {
+  if (groupsPreview()) return changelog
+  return changelog
+    .map((release) => ({ ...release, items: release.items.filter((item) => !/\bGroups?\b(?! by )/.test(item)) }))
+    .filter((release) => release.items.length)
+}
+
 /** Every version's changes this build knows, newest first; empty where the build bundled none (tests). */
-export const BUNDLED_CHANGELOG: readonly ChangelogRelease[] = typeof __MOUSSE_CHANGELOG__ !== 'undefined' && Array.isArray(__MOUSSE_CHANGELOG__) ? __MOUSSE_CHANGELOG__ : []
+export const BUNDLED_CHANGELOG: readonly ChangelogRelease[] = shownChanges(typeof __MOUSSE_CHANGELOG__ !== 'undefined' && Array.isArray(__MOUSSE_CHANGELOG__) ? __MOUSSE_CHANGELOG__ : [])
 
 /** How many lines of each version "What's new" shows; the rest are in the full list. */
 export const WHATS_NEW_HIGHLIGHTS = 8

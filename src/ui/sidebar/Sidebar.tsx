@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import { GroupsTree, matchingGroups, NoGroupsHere } from '../groups/GroupsTree'
+import { groupsPreview } from '../groups/preview'
 import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
@@ -789,8 +790,9 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
   const listsGroups = useRef(false)
   if (!directory || directory.status === 'ready' || directory.groups.length)
     listsGroups.current = !!directory?.groups.length || lists.chats.some((chat) => chat.kind === 'group')
-  // Recent: direct chats, the latest first.
-  const recent = model.direct
+  // Recent: direct chats, the latest first. While the Groups tab is hidden, also the group chats an older computer lists
+  // and this phone can open: they are that computer's, not Groups, and have no other place.
+  const recent = (groupsPreview() ? model.direct : [...model.direct, ...model.groups.filter((chat) => chat.threadId && !chat.network)])
     .map((chat) => ({ at: chat.updatedAt, key: chat.id, row: () => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} /> }))
     .sort((a, b) => b.at - a.at)
   const [recentShown, setRecentShown] = useState(RECENT_PAGE)

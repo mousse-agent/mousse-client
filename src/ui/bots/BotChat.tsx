@@ -1476,6 +1476,8 @@ export function BotChat({
     setFollowing(isAtEnd(element))
   }, [openIds, setFollowing])
   const seenSeq = useRef<number>()
+  /** The computer gave this chat since it opened: what came until then is not a reply to read from its top. */
+  const answered = useRef(false)
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element) return
@@ -1483,12 +1485,15 @@ export function BotChat({
     seenSeq.current = lastSeq
     if (seen !== undefined && lastSeq !== undefined && lastSeq > seen) {
       const fresh = messages.at(-1)?.author === 'bot'
+      // A chat that opens, or was away for so long that messages are still missing, shows its end.
+      const reading = fresh && answered.current && !followedChat.missing
       // The first new reply drawn: a message kept off the chat (background work) has no row.
-      firstNew.current = fresh ? messages.find((message) => message.seq > seen && message.author === 'bot' && rowIn(element, message.id))?.id : undefined
+      firstNew.current = reading ? messages.find((message) => message.seq > seen && message.author === 'bot' && rowIn(element, message.id))?.id : undefined
       if (fresh && !following.current) setUnseen(true)
     }
+    if (followedChat.state === 'live') answered.current = true
     land()
-  }, [lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
+  }, [followedChat, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
   // Older messages came in front: what the reader looked at just before stays where it was (keepInPlace). The browser
   // may have done that already, so the view moves only by what is still off.
   useLayoutEffect(() => {
@@ -1497,8 +1502,11 @@ export function BotChat({
     readingRow.current = undefined
     if (!element || !held || following.current) return
     letGo.current?.()
+    // What they read is gone (the chat was cleared on the computer): the end shows.
+    const read = held.row.getAttribute('data-message-id')
+    if (!chatRef.current?.messages.some(({ id }) => id === read)) return toEnd()
     letGo.current = keepInPlace(element, held.row, held.at, transcript.current, held.from)
-  }, [firstId, following])
+  }, [firstId, following, toEnd])
 
   // Find in chat (opened from BotMenuSheet).
   const find = useBotChatFind({

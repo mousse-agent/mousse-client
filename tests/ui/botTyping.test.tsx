@@ -20,7 +20,7 @@ const answer: BotChatMessage = { seq: 1, id: 'm1', at: '2026-12-13T12:13:22.000Z
 const asked: BotChatMessage = { seq: 2, id: 'm2', at: '2026-12-13T12:13:40.000Z', author: 'owner', kind: 'text', text: 'It worked on and off', chips: [] }
 const reply: BotChatMessage = { seq: 3, id: 'm3', at: '2026-12-13T12:13:49.000Z', author: 'bot', kind: 'text', text: 'That points to the relay.', chips: [] }
 
-const idle: ListBot = { id: 'b', name: 'Chat', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', work: [], threads: [] }
+const idle: ListBot = { id: 'b', name: 'Chat', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', work: [], threads: [], last: { text: answer.text, at: answer.at, author: 'bot' } }
 const turning = (extra: Partial<ListBot> = {}): ListBot => ({ ...idle, state: 'working', stateText: 'Working…', chat: { activationId: 'a1' }, ...extra })
 
 /** Bots whose chats say nothing of a turn: the lists alone do. */
