@@ -366,6 +366,23 @@ describe('what screens hold across a reconnect', () => {
     store.dispose()
   })
 
+  it('asks a recording call’s last question once the link is back, right before it goes, and sends nothing when it says no', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const rpc = store.speech()!.rpc!
+    sessions[0]!.close('lost')
+    const order: string[] = []
+    const call = rpc('speech.upload', { upload: 'rec_x', at: 0, data: 'AA==' }, { beforeSend: () => { order.push(`asked:${sessions.length}`); throw new Error('Somebody else’s now.') } })
+    call.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(call).rejects.toThrow('Somebody else’s now.')
+    // Asked on the new link, not on the old one, and nothing went on either.
+    expect(order).toEqual(['asked:2'])
+    expect(sessions[0]!.speech.rpc).not.toHaveBeenCalledWith('speech.upload', expect.anything(), expect.anything())
+    expect(sessions[1]!.speech.rpc).not.toHaveBeenCalledWith('speech.upload', expect.anything(), expect.anything())
+    store.dispose()
+  })
+
   it('warms dictation only on the link whose options said it is safe: after a reconnect, not until they are read again', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)

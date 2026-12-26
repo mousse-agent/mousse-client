@@ -881,12 +881,15 @@ export class ComputerStore {
         const session = now ?? (recording || method === 'speech.options' ? await this.whenOpen(!recording, giveUp.signal) : undefined)
         clearTimeout(timer)
         if (!session?.speech?.rpc) throw new LinkDownError(NOT_CONNECTED)
-        return await session.speech.rpc(method, params, options)
+        // Last, once the link is there: a recording asks whose the phone is now (it may have changed while it waited).
+        const { beforeSend, ...rest } = options ?? {}
+        beforeSend?.()
+        return await session.speech.rpc(method, params, rest)
       } finally {
         clearTimeout(timer)
         keep?.()
       }
-    }, () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined)))
+    }, () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined), () => this.options.access?.() ?? this.current.access))
   }
 
   private botsView?: ComputerBots
