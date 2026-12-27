@@ -12,7 +12,7 @@ import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, type History } from './history'
 import type { Directory } from './useGroups'
-import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered } from '../../connection/groupsCache'
+import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
@@ -238,10 +238,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   // What is shown, at once: a read that answers before the screen draws joins to it.
   const shownMessages = useRef(messages)
   // After a restart the saved messages are in the phone's storage, not yet in memory. They are read once each time the
-  // chat opens; null once they came, or once the history was taken away (refused, lost, signed out) before they did.
-  const stored = useRef<Promise<Message[] | undefined> | null>()
+  // chat opens; null once they came, or once the person signed out before they did.
+  const stored = useRef<StoredMessages | null>()
   const setMessages = useCallback((next: Message[] | undefined) => {
-    if (!next) stored.current = null
     shownMessages.current = next
     setShown(next)
   }, [])
@@ -297,10 +296,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const [, lostTick] = useState(0)
   // A gap being filled with older pages. One at a time: a newer read moves its newest end instead of starting another.
   const fill = useRef<Fill>()
-  // The newest messages the computer gave, as last saved, and the highest retention floor heard of: what was saved before
-  // a restart joins these when it comes after them.
+  // The newest messages the computer gave, as last saved: what was saved before a restart joins these when it comes after
+  // them.
   const newestRun = useRef<{ head: string; messages: Message[]; owner: Fill['owner'] }>()
-  const floorHeard = useRef(0n)
   const endFill = () => {
     clearTimeout(fill.current?.timer)
     fill.current = undefined
@@ -356,7 +354,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     }
     /** Retention that moved up: what it removed goes at once from what is shown, what was shown before and the saved copy. */
     const retain = (f: Fill, floor: bigint) => {
-      if (floor > floorHeard.current) floorHeard.current = floor
       if (floor <= f.floor) return
       f.floor = floor
       f.base = f.base.filter(m => counter(m?.sequence) > floor)
@@ -404,6 +401,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         }
         if (!current()) return
         if (older?.groupId !== opened || older.channelId !== channelId || !Array.isArray(older.messages)) break
+        stored.current?.accept(older)
         // Retention that moved up removes what it covers everywhere, also when the page has no messages.
         retain(f, counter(older.floor))
         // A newer read replaced the newest end meanwhile: go on below it.
@@ -447,15 +445,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       })
     }
     /** The messages saved before the restart came. The live ones, when they were first, are shown and saved already. */
-    const joinStored = (saved: Message[]) => {
-      if (lost.has(slot)) return
+    const joinStored = (saved: Message[], floor: string) => {
       const known = shownMessages.current, newest = newestRun.current
       if (!newest) {
         // Nothing from the computer yet: what an earlier chat of this channel saved since may show.
         return setMessages(known?.length ? joinHistory(saved, { head: known.at(-1)!.sequence, messages: known })?.messages ?? known : saved)
       }
       if (newest.owner.order <= readFloor) return
-      const floor = String(floorHeard.current)
       const f = fill.current
       if (f) {
         // A gap above the first live messages is being closed: these go under them, to show and be saved with them.
@@ -471,10 +467,15 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     if (cache && stored.current === undefined) {
       const reading = lost.has(slot) ? undefined : storedMessages(cache, key)
       stored.current = reading ?? null
-      void reading?.then(saved => {
+      // Lost before they came, also with no chat of the channel open: they are from before the loss.
+      const gone = (where: string, lostNow: boolean) => { if (where === slot && lostNow) reading?.drop() }
+      if (reading) lostListeners.add(gone)
+      void reading?.ready.then(() => {
+        lostListeners.delete(gone)
         if (stored.current !== reading) return
         stored.current = null
-        if (saved) joinStored(saved)
+        const saved = reading.standing()
+        if (saved) joinStored(saved, String(reading.floor))
       })
     }
     try {
@@ -499,7 +500,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       }
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
-      if (counter(page.floor) > floorHeard.current) floorHeard.current = counter(page.floor)
+      stored.current?.accept(page)
       const owner: Fill['owner'] = {
         order,
         save(list) {

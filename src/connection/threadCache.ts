@@ -142,6 +142,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   private queue: Promise<void> = Promise.resolve()
   /** Raised by every clear, so sessions opened before it can no longer write. */
   private readonly revisions = new Map<string, number>()
+  /** The scope of each account and computer until a clear ends it: asked for again, it is the same one. */
+  private readonly scopes = new Map<string, { revision: string; scope: ThreadCacheScope<T> }>()
   private readonly maxThreads: number
   private readonly maxBytes: number
   private readonly maxThreadBytes: number
@@ -163,6 +165,14 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
 
   scope(accountId: string, nodeId: string): ThreadCacheScope<T> {
     const revision = this.revision(accountId, nodeId)
+    const open = this.scopes.get(scopeOf(accountId, nodeId))
+    if (open?.revision === revision) return open.scope
+    const scope = this.openScope(accountId, nodeId, revision)
+    this.scopes.set(scopeOf(accountId, nodeId), { revision, scope })
+    return scope
+  }
+
+  private openScope(accountId: string, nodeId: string, revision: string): ThreadCacheScope<T> {
     const current = () => this.revision(accountId, nodeId) === revision
     const outdated = (request: number, threadId?: string) =>
       request < (this.refusedAt.get(scopeOf(accountId, nodeId)) ?? 0) ||

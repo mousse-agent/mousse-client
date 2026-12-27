@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cachedDetails, cachedGroups, cachedMessages, chatKey, detailsKey, encryptedBackend, forgetGroups, groupsCache, GROUPS_CACHE_FORMAT, GROUPS_CACHE_MESSAGES, GROUPS_LIST_KEY,
-  isOfGroup, keptEntries, openGroupsScope, savedChat, savedList, secureCacheKey, type CachedGroups,
+  isOfGroup, keptEntries, openGroupsScope, savedChat, savedList, secureCacheKey, storedMessages, StoredMessages, type CachedGroups,
 } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend, ThreadCache, type ThreadCacheBackend } from '../../src/connection/threadCache'
 
@@ -81,6 +81,40 @@ describe('groups cache', () => {
     expect(cachedMessages(await older)?.map(m => m.messageId)).toEqual(['id1'])
     // The newer one stays the saved one.
     expect(cachedMessages(scope.peek('chat'))?.map(m => m.messageId)).toEqual(['id2'])
+  })
+
+  it('reads a chat from storage once for one person, also when their saved Groups are opened again meanwhile, and anew after a sign-out', async () => {
+    const cache = groupsCache(memoryThreadCacheBackend()), scope = cache.scope('acct', 'node')
+    const read = storedMessages(scope, chat)
+    expect(storedMessages(cache.scope('acct', 'node'), chat)).toBe(read)
+    expect(cache.scope('acct', 'other')).not.toBe(scope)
+    await forgetGroups('acct', cache)
+    expect(cache.scope('acct', 'node')).not.toBe(scope)
+  })
+
+  it('says which saved messages stand by every page that came while they were read', async () => {
+    const saved = [1, 2, 3, 4, 5].map(n => message(n)), other = (n: number) => ({ ...message(n), messageId: `other${n}` })
+    const standing = async (...pages: Array<Parameters<StoredMessages['accept']>[0]>) => {
+      const stored = new StoredMessages(Promise.resolve(saved))
+      for (const page of pages) stored.accept(page)
+      await stored.ready
+      return stored.standing()?.map(m => m.messageId)
+    }
+    const all = saved.map(m => m.messageId)
+    expect(await standing()).toEqual(all)
+    expect(await standing({ head: '9', messages: [message(9)] })).toEqual(all)
+    // The highest floor and the lowest head count, in whatever order they came.
+    expect(await standing({ head: '9', floor: '2', messages: [] }, { head: '9', floor: '1', messages: [] }, { head: '9', messages: [] })).toEqual(['id3', 'id4', 'id5'])
+    expect(await standing({ head: '3', messages: [] }, { head: '9', messages: [] })).toEqual(['id1', 'id2', 'id3'])
+    expect(await standing({ head: '0', messages: [] })).toBeUndefined()
+    // A head or floor that is not a number says nothing.
+    expect(await standing({ head: 'x', floor: '', messages: [] }, { messages: [] })).toEqual(all)
+    // Another message at 4: what agrees below it stands; with nothing that agrees, nothing does.
+    expect(await standing({ head: '4', messages: [message(3), other(4)] }, { head: '9', messages: [message(9)] })).toEqual(['id1', 'id2', 'id3'])
+    expect(await standing({ head: '5', messages: [other(4), other(5)] }, { head: '9', messages: [message(9)] })).toBeUndefined()
+    expect(await standing({ head: '5', messages: [message(1), { ...message(3), sequence: '2' }] })).toEqual(['id1'])
+    // A saved message the computer has at another place.
+    expect(await standing({ head: '6', messages: [message(4), { ...message(5), sequence: '6' }] })).toEqual(['id1', 'id2', 'id3', 'id4'])
   })
 
   it('keeps an entry written while a broken older one was read', async () => {

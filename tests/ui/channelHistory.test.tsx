@@ -1128,3 +1128,115 @@ it.each([['before', false], ['after', true]])('waits for the same storage read w
   expect(await c.afterRestart()).toEqual(ids(1, 8))
   expect(c.reads).toHaveLength(1)
 })
+
+// What the computer says while the saved messages are awaited also counts for a chat of the channel opened later.
+it.each([
+  ['before the next page', undefined, 7],
+  ['after a page with the same floor', { floor: '3' }, 8],
+  ['after a page that says no floor', {}, 8],
+])('keeps what retention removed away from a chat opened again, the saved messages coming %s', async (_when, extra, last) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(4, 7), { floor: '3' }))
+  view.unmount()
+  c.view()
+  const again = await c.next('groups.open')
+  if (extra) await again.answer(page(range(7, 8), extra))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(4, last))
+  expect(await c.afterRestart()).toEqual(ids(4, last))
+  expect(c.reads).toHaveLength(1)
+})
+
+it('keeps it away also after the app was left and opened again, with one read of the phone’s storage', async () => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7), { floor: '3' }))
+  view.unmount()
+  // The sign-in is checked anew then, which opens the same person's saved Groups again.
+  bindGroupsScope(c.request, c.cache.scope('acct', 'node'))
+  c.view()
+  await (await c.next('groups.open')).refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(4, 7))
+  expect(await c.afterRestart()).toEqual(ids(4, 7))
+  expect(c.reads).toHaveLength(1)
+})
+
+it('takes the floor an older page says for the saved messages too', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 9)))
+  await (await c.next('groups.history')).answer(page(range(6, 7), { head: '9', floor: '2' }))
+  expect(shownSequences()).toEqual(ids(4, 9))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(3, 9))
+  expect(await c.afterRestart()).toEqual(ids(3, 9))
+})
+
+it.each([
+  ['the same chat', false, false], ['the same chat, after new messages', false, true],
+  ['a chat opened again', true, false], ['a chat opened again, after new messages', true, true],
+])('brings no saved message back once the computer said the channel is empty: %s', async (_which, reopened, advanced) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page([], { head: '0' }))
+  if (reopened) {
+    view.unmount()
+    c.view()
+  } else c.hear()
+  const later = await c.next('groups.open')
+  if (advanced) await later.answer(page(range(6, 8)))
+  else await later.refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(advanced ? ids(6, 8) : [])
+  expect(await c.afterRestart()).toEqual(advanced ? ids(6, 8) : [])
+})
+
+it.each([['the same chat', false], ['a chat opened again', true]])('keeps only the saved messages a server restored from a backup still has: %s', async (_which, reopened) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(3, 3)))
+  if (reopened) {
+    view.unmount()
+    c.view()
+  } else c.hear()
+  // New messages took the place of 4 and 5.
+  await (await c.next('groups.open')).answer(page([message(4, 'new 4'), message(5, 'new 5')].map(m => ({ ...m, messageId: `new${m.sequence}` }))))
+  await c.release()
+  expect(shownSequences()).toEqual([...ids(1, 3), 'new4', 'new5'])
+  expect(await c.afterRestart()).toEqual([...ids(1, 3), 'new4', 'new5'])
+})
+
+it('does not join saved messages past a restored server’s head to later ones they only seem to touch', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(3, 3)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  // The gap from 3 to 6 stays open, and the newest messages show alone.
+  await (await c.next('groups.history')).answer(page([], { head: '8' }))
+  expect(shownSequences()).toEqual(ids(6, 8))
+  await c.release()
+  await (await c.next('groups.history')).answer(page([], { head: '8' }))
+  expect(shownSequences()).toEqual(ids(6, 8))
+  expect(await c.afterRestart()).toEqual(ids(6, 8))
+})
+
+it('brings no saved message back when the channel was lost and allowed again with no chat open', async () => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  loseChannel('atlas', 'd')
+  const second = c.view()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  second.unmount()
+  c.view()
+  await (await c.next('groups.open')).refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(6, 8))
+  expect(await c.afterRestart()).toEqual(ids(6, 8))
+})
