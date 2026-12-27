@@ -152,7 +152,7 @@ it('drops a direct channel’s readers during a foreground check and names only 
   const group = state.groups[0]!
   await open('plans')
   const line = () => screen.queryByRole('button', { name: /^(Could read at .+|Can read):/ })
-  await waitFor(() => expect(line()).toHaveTextContent('Mina and Jo'))
+  await waitFor(() => expect(line()).toHaveTextContent('you and Jo'))
   await away()
   const next = held<void>()
   state.list = next.promise
@@ -162,7 +162,7 @@ it('drops a direct channel’s readers during a foreground check and names only 
   await back()
   expect(line()).toBeNull()
   await next.answer()
-  await waitFor(() => expect(line()).toHaveTextContent('Mina'))
+  await waitFor(() => expect(line()).toHaveTextContent('you'))
   expect(line()).not.toHaveTextContent('Jo')
 })
 

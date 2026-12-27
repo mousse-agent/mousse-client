@@ -36,23 +36,28 @@ export type SampleSend = 'now' | 'slow' | 'fail'
  * workshop, with replies under Sam's question (atlasReplies.tsx). `dated: false` leaves the times out, as real Groups
  * have none. `readers`: the Group says who can read its channels, or cannot just now. In memory, for the browser walkthrough and UI tests only.
  */
-export function atlasChat({ dated = true, send = 'now', now = new Date(), readers }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'unknown' } = {}) {
+export function atlasChat({ dated = true, send = 'now', now = new Date(), readers }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown' } = {}) {
   const preview = atlasPreview()
   const { group, groups, channels } = preview
   // One Group, with its people's places in the story.
   groups.splice(1)
   group.myMemberId = 'jo'
+  group.revision = '7'
   group.members = [
     { memberId: 'jo', name: 'Jo', role: 'owner' },
     { memberId: 'sam', name: 'Sam', role: 'admin' },
     { memberId: 'lee', name: 'Lee', role: 'member' },
+    ...(readers ? [{ memberId: 'kim', name: 'Kim', role: 'member' as const }] : []),
   ]
-  group.bots = []
+  // Two Group bots in #design, with their looks as the wire carries them, when the sample says who reads it.
+  group.bots = readers ? [
+    { botId: 'scout', name: 'Scout', ownerMemberId: 'sam', online: false }, { botId: 'notes', name: 'Notes', ownerMemberId: 'kim', online: false },
+  ] : []
   for (const channel of [...channels, ...group.channels]) {
     if (channel.channelId === 'd') channel.name = 'design'
     channel.unread = 0
   }
-  for (const channel of channels) Object.assign(channel, { memberIds: channel.isGeneral ? [] : ['jo', 'lee', 'sam'], botIds: [] })
+  for (const channel of channels) Object.assign(channel, { memberIds: channel.isGeneral ? [] : ['jo', 'lee', 'sam'], botIds: group.bots.map(bot => bot.botId) })
 
   const told = (channelId: string, lines: Line[], first = 1): SampleMessage[] => lines.map(([memberId, day, time, text], index) => {
     const [hours, minutes] = time.split(':').map(Number)
@@ -77,7 +82,7 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     return logs.get(channelId)!
   }
   /** Writes one of Jo's messages, once for each client message ID. */
-  function write(channelId: string, clientMessageId: string, text: string, extra?: Pick<SampleMessage, 'replyTo'>) {
+  function write(channelId: string, clientMessageId: string, text: string, extra?: Pick<SampleMessage, 'replyTo' | 'mentions'>) {
     const { messages, receipts } = logOf(channelId)
     let message = receipts.get(clientMessageId)
     if (!message) {
@@ -107,9 +112,9 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     setAlso: (also: boolean) => update({ also }),
   }
 
-  // Scout is Sam's bot, and Kim is not in #design but owns Notes, which is.
+  // Scout is Sam's bot, and Kim is not in #design but owns Notes, which is. `told`: the phone hears of changes.
   const audience = (channelId: string): GroupAudience => ({
-    version: 1, everyone: channelId !== 'd', laterReadEarlier: true,
+    version: Number(group.revision), everyone: channelId !== 'd', laterReadEarlier: true,
     readers: [
       { memberId: 'jo', name: 'Jo', why: 'you' }, { memberId: 'sam', name: 'Sam', why: 'member' }, { memberId: 'lee', name: 'Lee', why: 'member' },
       { memberId: 'kim', name: 'Kim', ...(channelId === 'd' ? { why: 'bot_owner', botId: 'notes' } as const : { why: 'member' } as const) },
@@ -120,7 +125,7 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
   const request = async (method: Method, input: Input<Method>) => {
     if (method === 'groups.features') return { methods: readers ? ['groups.audience'] : [] }
     if (method === 'groups.audience') {
-      if (readers !== 'yes') throw { code: 'cannot_check' }
+      if (readers === 'unknown') throw { code: 'cannot_check' }
       return audience((input as Input<'groups.audience'>).channelId)
     }
     if (method === 'groups.open' || method === 'groups.history') {
@@ -130,14 +135,14 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
       return structuredClone({ groupId, channelId, head: known.at(-1)?.sequence ?? '0', messages: page })
     }
     if (method === 'groups.send') {
-      const { groupId, channelId, clientMessageId, text } = input as Input<'groups.send'>
+      const { groupId, channelId, clientMessageId, text, mentions } = input as Input<'groups.send'>
       if (channelId === thread && !alsoFor.has(clientMessageId)) {
         alsoFor.set(clientMessageId, state.also)
         update({ also: false })
       }
       if (sending.send === 'fail') throw { code: 'timeout' }
       if (sending.send === 'slow') await new Promise(resolve => setTimeout(resolve, 5000))
-      const message = write(channelId, clientMessageId, text)
+      const message = write(channelId, clientMessageId, text, { mentions })
       if (channelId === thread) {
         const written = logOf(thread).messages.slice(1)
         update({ count: written.length, people: [...new Set(written.map(reply => reply.memberId))] })
@@ -151,7 +156,7 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     }
     return preview.session.request(method, input)
   }
-  const session: Session = { ...preview.session, chat: true, request: request as Request }
+  const session: Session = { ...preview.session, chat: true, request: request as Request, ...(readers === 'told' ? { watch: async () => undefined } : {}) }
   const source: GroupsSource = { session: async () => session, listen: async change => { changed = change; return () => { changed = undefined } } }
   return { session, source, group, replies, sending }
 }

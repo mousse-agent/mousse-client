@@ -123,6 +123,15 @@ describe('who can read a channel', () => {
   })
 })
 
+it('says you for this person, also when the client names everybody alike', async () => {
+  const { asked } = setup()
+  await flush()
+  await act(async () => asked[0]!.resolve(audience([{ ...me, why: 'member' }, sam])))
+  const line = screen.getByRole('button', { name: /^Can read: you and Sam/ })
+  fireEvent.click(line)
+  expect(screen.getByText(/^Me \(you\)/)).toBeTruthy()
+})
+
 it('counts readers it has no room for, and names first those who read it for another reason', () => {
   const many = audience([me, sam, ...['Ana', 'Leo', 'Priya'].map((name): GroupReader => ({ memberId: name, name, why: 'member' })), kim], { bots: [{ botId: 'scout', name: 'Scout' }] })
   expect(readersWords(many, 4)).toBe('you, Kim (Scout’s owner), Sam and 3 others')

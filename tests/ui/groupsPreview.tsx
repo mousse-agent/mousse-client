@@ -13,11 +13,11 @@ import { groupCreationPreview } from './groupCreationPreview'
 
 // `?create=…`: making a Group. `?undated`: the sample conversation without times, as real Groups are.
 // Sam's question in #design has replies to try. `?send=slow` or `?send=fail`: what becomes of a message sent.
-// `?readers=yes` or `?readers=unknown`: whether the Group says who can read a channel.
+// `?readers=told`, `yes` (read once, and not told of changes) or `unknown`: what the Group says of who can read a channel.
 const query = new URLSearchParams(location.search)
 const mode = query.get('create')
 const sample = mode ? undefined : atlasChat({ dated: !query.has('undated'), send: (query.get('send') as SampleSend | null) ?? 'now',
-  readers: (query.get('readers') as 'yes' | 'unknown' | null) ?? undefined })
+  readers: (query.get('readers') as 'yes' | 'told' | 'unknown' | null) ?? undefined })
 const created = mode ? Object.assign(atlasPreview().session, groupCreationPreview(mode).session) : undefined
 const source = sample?.source ?? { session: async () => created, listen: async () => () => {} }
 

@@ -14,7 +14,7 @@ export type Shown = { audience?: GroupAudience; loading: boolean; checked?: stri
  * Who can read a conversation, as the Group itself confirms it for the list on screen. `undefined` where it cannot say
  * it at all: then nothing about readers shows. Saved, late, failed or incomplete answers name nobody.
  */
-export function useReaders(directory: Directory, features: Features, place: { groupId: string; channelId: string; conversationId?: string } | undefined): Shown | undefined {
+export function useReaders(directory: Directory, features: Features, place: { groupId: string; channelId: string; conversationId?: string } | undefined, me: string): Shown | undefined {
   const own = features.has('groups.audience') && !!place && settled(directory, place.groupId)
   const told = !!directory.session.watch
   const read = useRead(directory, own ? JSON.stringify(place) : undefined, async () => {
@@ -23,7 +23,10 @@ export function useReaders(directory: Directory, features: Features, place: { gr
     return { answer, at: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }
   })
   if (features.known && !features.has('groups.audience')) return undefined
-  return { audience: read.value?.answer, loading: read.loading, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
+  // Which reader is this person: the phone's own client names everybody alike.
+  const answer = read.value?.answer
+  const audience = answer && { ...answer, readers: answer.readers.map(reader => (reader.memberId === me ? { ...reader, why: 'you' as const } : reader)) }
+  return { audience, loading: read.loading, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
 }
 
 /** The line over a conversation that names who can read it, and opens the whole list. */

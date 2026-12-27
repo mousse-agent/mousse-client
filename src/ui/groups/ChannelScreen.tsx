@@ -232,7 +232,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
   const features = useFeatures(directory, groupId, confirmed)
-  const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined)
+  const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
