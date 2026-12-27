@@ -3,13 +3,17 @@ import { act, fireEvent, screen, within } from '@testing-library/react'
 import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { ChatItem, QueuedMessage } from '../../src/connection/types'
-import { installMatchMedia, renderApp } from './helpers'
+import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { installMatchMedia, renderApp, savedOnPhone } from './helpers'
 
 beforeEach(() => {
   installMatchMedia()
   vi.useFakeTimers({ shouldAdvanceTime: true })
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  setSendModeWhileReplying('queue')
+  vi.useRealTimers()
+})
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 const workLine = () => screen.getAllByTestId('work-status').at(-1)!
@@ -103,7 +107,7 @@ describe('a thread that works when its computer goes offline', () => {
     await wait(0)
     // Gone for good: not back in the message box either.
     expect(screen.queryByText('Second words')).toBeNull()
-    expect(JSON.stringify({ ...localStorage })).not.toContain('Second words')
+    expect(savedOnPhone()).not.toContain('Second words')
 
     fake.comeBack('node-studio')
     await wait(120_000)
@@ -139,5 +143,121 @@ describe('a thread that works when its computer goes offline', () => {
     const { sent } = fake.lastSession! as unknown as { sent: Array<{ text: string }> }
     expect(sent.map((message) => message.text)).toEqual(['Goes later'])
     expect(screen.getByRole('textbox')).toHaveValue('')
+  })
+})
+
+describe('one line for a thread’s messages while its computer is out of reach', () => {
+  const THREAD = { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-relay' }
+  /** What this phone sent, without the turns the computer started from its queue. */
+  const sentFrom = (fake: FakeMousseConnection) => (fake.lastSession! as unknown as { sent: Array<{ text: string; options?: { clientRequestId?: string } }> }).sent
+    .filter((message) => message.options?.clientRequestId)
+  const open = async (threadId = THREAD.threadId, tickMs = 200) => {
+    const { connection } = renderApp({ signedIn: true, tickMs, routes: [{ name: 'home' }, { ...THREAD, threadId }] })
+    const fake = connection as FakeMousseConnection
+    await screen.findByRole('button', { name: /^Thread settings: / })
+    return { fake, sent: () => sentFrom(fake) }
+  }
+  const write = async (words: string, file?: string) => {
+    if (file) {
+      fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], file, { type: 'application/pdf' })] } })
+      await screen.findByRole('group', { name: file })
+    }
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: words } })
+    fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message|Steer message)$/ }))
+    await wait(100)
+  }
+  const order = (...words: string[]) => {
+    const at = words.map((text) => screen.getByText(text))
+    return at.slice(1).every((row, index) => !!(at[index]!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING))
+  }
+
+  it.each([
+    ['a file first', [['With the file', 'plan.pdf'], ['Then plain'], ['And one more']]],
+    ['a file in the middle', [['Plain first'], ['With the file', 'plan.pdf'], ['Then plain']]],
+    ['a file last', [['Plain first'], ['Plain again'], ['With the file', 'plan.pdf']]],
+  ] as Array<[string, Array<[string, string?]>]>)('shows and sends them as they were written, once each: %s', async (_what, messages) => {
+    const { fake, sent } = await open()
+    const words = messages.map(([text]) => text)
+    act(() => fake.goOffline('node-studio'))
+    for (const message of messages) await write(...message)
+    await wait(60_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(3)
+    expect(order(...words)).toBe(true)
+
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(sent().map((message) => message.text)).toEqual(words)
+    expect(new Set(sent().map((message) => message.options?.clientRequestId)).size).toBe(3)
+    expect(screen.queryByText(/Not sent|already running|Waiting to send/)).toBeNull()
+  })
+
+  it('takes back the message with the file; the ones around it still go', async () => {
+    const { fake, sent } = await open()
+    act(() => fake.goOffline('node-studio'))
+    await write('Plain first')
+    await write('With the file', 'plan.pdf')
+    await write('Then plain')
+    await wait(4_000)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
+    await wait(100)
+    expect(screen.queryByText('With the file')).toBeNull()
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(sent().map((message) => message.text)).toEqual(['Plain first', 'Then plain'])
+    expect(screen.getByRole('textbox')).toHaveValue('')
+  })
+
+  it('makes them wait the same way when Steer is picked: nothing is refused, and no notice stays', async () => {
+    setSendModeWhileReplying('steer')
+    const { fake, sent } = await open()
+    act(() => fake.goOffline('node-studio'))
+    for (const words of ['First words', 'Second words', 'Third words']) await write(words)
+    await wait(60_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(3)
+    expect(screen.queryByText('The computer is not connected.')).toBeNull()
+    expect(screen.getByRole('textbox')).toHaveValue('')
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(sent().map((message) => message.text)).toEqual(['First words', 'Second words', 'Third words'])
+    expect(screen.queryByText(/Not sent|Waiting to send/)).toBeNull()
+  })
+
+  it('keeps a steer that waits for its running reply, with its words on the phone until it goes, and lets it be taken back', async () => {
+    setSendModeWhileReplying('steer')
+    const { fake, sent } = await open('t-redesign', 60_000)
+    act(() => fake.goOffline('node-studio'))
+    await write('Keep it narrow')
+    await write('Never mind')
+    await wait(4_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(2)
+    // An app closed now finds them in the message box again.
+    expect(savedOnPhone()).toContain('Keep it narrow')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
+    await wait(100)
+    expect(savedOnPhone()).not.toContain('Never mind')
+    fake.comeBack('node-studio')
+    await wait(60_000)
+    expect(sent().map((message) => message.text)).toEqual(['Keep it narrow'])
+    expect(savedOnPhone()).not.toContain('Keep it narrow')
+  })
+
+  it('has a message box in a thread opened while the computer is out of reach, and what is written there waits', async () => {
+    const { connection } = renderApp({ signedIn: true, tickMs: 200, routes: [{ name: 'home' }] })
+    const fake = connection as FakeMousseConnection
+    const row = await screen.findByText('Fetch extra Kokoro voices on first use')
+    act(() => fake.goOffline('node-studio'))
+    await wait(10_000)
+    fireEvent.click(row)
+    await wait(1_000)
+    await write('Written while away')
+    await write('And another')
+    await wait(4_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(2)
+    expect(order('Written while away', 'And another')).toBe(true)
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(sentFrom(fake).map((message) => message.text)).toEqual(['Written while away', 'And another'])
+    expect(screen.queryByText(/Not sent|Waiting to send/)).toBeNull()
   })
 })

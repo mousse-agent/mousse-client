@@ -12,7 +12,7 @@ import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
 import { openLink } from '../timeline/actions'
-import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBotFile, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
+import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBotFile, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, viewBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -998,7 +998,7 @@ export function formatFileSize(bytes: number): string {
 type SaveState =
   | { kind: 'idle' }
   | { kind: 'reading'; received: number; size?: number }
-  | { kind: 'done'; stored: StoredBotFile; action: 'open' | 'share' }
+  | { kind: 'done'; stored: StoredBotFile }
   | { kind: 'failed'; reason: string; stored?: StoredBotFile }
 
 /** How far a download has come, as a whole percent; undefined before the first page names the size. */
@@ -1018,11 +1018,12 @@ export const BotFilesComputer = createContext<string | undefined>(undefined)
 export interface BotFilesCache { nodeId: string; messageId: string; clientRequestId?: string }
 
 /**
- * Reads a file of the bot's files folder from its computer and opens or shares it with the phone's app for its type,
- * with how far the read has come. A copy kept on this phone opens with no read. Undefined when the file can't be read
- * from here (no place there, or an older Mousse).
+ * Reads a file of the bot's files folder from its computer, with how far the read has come, then shows it in the app
+ * where it can be (`view`, a tap), opens it with the phone's app for its type (`open`, the menu) or shares it. A copy
+ * kept on this phone opens with no read. Undefined when the file can't be read from here (no place there, or an older
+ * Mousse).
  */
-export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache, info?: BotFileInfo): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
+export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache, info?: BotFileInfo): { state: SaveState; run(action: 'view' | 'open' | 'share'): Promise<void> } | undefined {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
   // Another file stored since lets this one go: the chip stops saying it is downloaded.
   useEffect(() => onBotFileKeptChange(() => setState((now) => {
@@ -1037,7 +1038,7 @@ export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots
     if (seen.current && version && version !== seen.current) setState((now) => (now.kind === 'reading' ? now : { kind: 'idle' }))
     if (version) seen.current = version
   }, [version])
-  async function fetchThen(action: 'open' | 'share') {
+  async function fetchThen(action: 'view' | 'open' | 'share') {
     if (state.kind === 'reading' || !bots || !path) return
     // A file still kept is opened or shared again without reading it from the computer, even after that action failed.
     let stored = (state.kind === 'done' || state.kind === 'failed') && isBotFileKept(state.stored) ? state.stored : undefined
@@ -1054,8 +1055,9 @@ export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots
         stored = (kept && (await keepBotFile(kept, file.name, read))) || (await storeBotFile(file.name, read))
         announce(`Downloaded ${file.name}`)
       }
-      setState({ kind: 'done', stored, action })
-      if (action === 'open') await openBotFile(stored)
+      setState({ kind: 'done', stored })
+      if (action === 'view') await viewBotFile(stored)
+      else if (action === 'open') await openBotFile(stored)
       else await shareBotFile(stored)
     } catch (error) {
       setState({ kind: 'failed', reason: error instanceof Error && error.message ? error.message : 'This file couldn’t be read. Try again.', ...(stored ? { stored } : {}) })
@@ -1082,7 +1084,7 @@ function BotFileChip({ file, path, bots, botId, index, cache, anchor }: { file: 
           className={`bot-file-pill is-button${state.kind === 'failed' ? ' is-failed' : ''}${reading ? ' is-reading' : ''}`}
           aria-label={`Open ${file.name}${note ? `, ${note}` : ''}`}
           aria-busy={reading || undefined}
-          onClick={() => void fetchThen('open')}
+          onClick={() => void fetchThen('view')}
         >
           <HugeiconsIcon icon={attachmentIconOf(file.name)} size={14} strokeWidth={1.6} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
         </button>

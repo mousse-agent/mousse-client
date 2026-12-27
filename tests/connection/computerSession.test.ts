@@ -856,10 +856,6 @@ describe('composer controls', () => {
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
 
-      const steering = session.steer('t1', 'Faster', { spoken: true })
-      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', text: 'Faster' })
-      await steering
-
       const queueing = session.enqueue('t1', 'Next', { spoken: true })
       expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toEqual({ threadId: 't1', content: 'Next', requestId: expect.any(String) })
       await queueing
@@ -869,7 +865,7 @@ describe('composer controls', () => {
     }
   })
 
-  it('steers its own run directly', async () => {
+  it('steers its own run too by queueing the message and moving it in, under the send’s key', async () => {
     const { session, remote } = setup()
     // The send waits out its early-failure window: jump past it instead of sleeping.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -878,9 +874,10 @@ describe('composer controls', () => {
       await remote.next()
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
-      const steering = session.steer('t1', 'Faster')
-      const steer = await remote.answer('orchestrator.steer', { ok: true })
-      expect(steer.params).toEqual({ threadId: 't1', text: 'Faster' })
+      const steering = session.steer('t1', 'Faster', { clientRequestId: 'k1' })
+      const queued = await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })
+      expect(queued).toMatchObject({ idem: 'k1', params: { threadId: 't1', content: 'Faster' } })
+      expect((await remote.answer('queue.promoteToSteer', { ok: true })).params).toEqual({ threadId: 't1', itemId: 'q1' })
       await steering
       session.close()
     } finally {

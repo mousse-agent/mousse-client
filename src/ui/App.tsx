@@ -28,6 +28,7 @@ import { AccountLine } from './components/ProfileAvatar'
 import { suggestUsername } from '../plus/profile'
 import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { FileViewerHost } from './components/FileViewer'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import { listenForPairLinks, usePendingPairLink } from './links/pairLinks'
 import { Capacitor } from '@capacitor/core'
@@ -227,7 +228,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     wasLinked.current = linked
   }, [linked])
 
-  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /><PairLinkOpener /></MousseLinksProvider></RouterProvider>
+  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><FileViewerHost /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /><PairLinkOpener /></MousseLinksProvider></RouterProvider>
   const engine = isEngineConnection(connection)
   const plusApi = plus.status === null ? undefined : plus.api
 

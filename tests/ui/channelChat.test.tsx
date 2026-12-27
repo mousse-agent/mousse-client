@@ -91,24 +91,16 @@ it('treats a receipt without messageId or sequence as unconfirmed', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
 })
 
-// `design` holds only Notes; Build is in the Group but not in this channel.
-it.each([
-  ['a bot of this channel', '@notes, sum this up', ['notes']],
-  ['a bot tagged twice, in any case', '(@NOTES) and @Notes', ['notes']],
-  ['a bot that is not in this channel', '@Build go', []],
-  ['part of a longer word', 'me@notes and @Notes2', []],
-  ['a longer name before a shorter one in it', '@Notes Two please', ['two']],
-  ['a bot that is inactive', '@Old hi', []],
-] as const)('names %s to the server, as bots answer only that', async (_name, text, mentions) => {
-  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValue({ code: 'timeout' })
-  const group = atlas()
-  const bot = { ownerMemberId: 'mina', online: true }
-  group.bots.push({ ...bot, botId: 'two', name: 'Notes Two' }, { ...bot, botId: 'old', name: 'Old', online: false, inactive: true })
-  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'two', 'old'] }} request={request as unknown as Request} writable />)
+it.each(['@Notes, sum this up', '@Build go', '[@Notes](mousse://bot/notes) hi', '@Jo look'])('sends %s as words that name no bot, also on Retry', async text => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' }).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  open(request)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: text } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await screen.findByRole('button', { name: 'Retry' })
-  expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text, mentions })])
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(request.mock.calls.filter(([m]) => m === 'groups.send')).toHaveLength(2))
+  const [first, again] = request.mock.calls.filter(([m]) => m === 'groups.send').map(([, input]) => input)
+  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), text, mentions: [] })
+  expect(again).toEqual(first)
 })
 
 it('keeps an unsent draft when the chat is closed and opened again, and when posting becomes admins only', async () => {
@@ -433,31 +425,26 @@ it('holds Retry while the channel is read-only for now', async () => {
   expect(request).toHaveBeenCalledTimes(2)
 })
 
-it('offers this channel\'s bots for @, puts the pick in as plain words, and names it to the server', async () => {
-  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+it('offers nobody for @, and keeps a draft that names a bot as it was typed', async () => {
+  const request = vi.fn().mockResolvedValue(page([]))
   open(request)
   const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: 'Hi @', selectionStart: 4 } })
-  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
-  // Notes is in this channel; Build is in the Group only.
-  expect(within(list).getByRole('option', { name: 'Tag Notes' })).toBeInTheDocument()
-  expect(within(list).queryByRole('option', { name: 'Tag Build' })).toBeNull()
-  expect(within(list).getByRole('img', { name: 'Offline' })).toBeInTheDocument()
-  fireEvent.click(within(list).getByRole('option', { name: 'Tag Notes' }))
-  expect(box).toHaveValue('Hi @Notes ')
-  fireEvent.change(box, { target: { value: 'Hi @Notes sum up' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text: 'Hi @Notes sum up', mentions: ['notes'] })]))
+  for (const value of ['Hi @', 'Hi @No', '@Build look']) {
+    fireEvent.change(box, { target: { value, selectionStart: value.length } })
+    expect(screen.queryByRole('listbox', { name: 'Suggestions' })).toBeNull()
+  }
+  expect(screen.queryByText(/isn’t in #Design/)).toBeNull()
+  cleanup()
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('@Build look')
+  expect(request.mock.calls.some(([m]) => m === 'groups.send')).toBe(false)
 })
 
-it('says when a named bot is not in the channel, and when the message is too long', async () => {
+it('says when the message is too long', async () => {
   open(vi.fn().mockResolvedValue(page([])))
   const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: '@Build look' } })
-  expect(await screen.findByText('@Build isn’t in #Design.')).toBeInTheDocument()
   fireEvent.change(box, { target: { value: 'x'.repeat(16 * 1024 + 1) } })
   expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
-  expect(screen.queryByText('@Build isn’t in #Design.')).toBeNull()
 })
 
 it('offers dictation and no voice chat', async () => {
@@ -565,19 +552,260 @@ it('keeps a new draft with the same words when the earlier send is confirmed aft
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('OK')
 })
 
-it('puts a picked bot in under its name as the Group has it, so the server is told of it', async () => {
-  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
-  const group = atlas()
-  group.bots.push({ botId: 'qa', name: 'Build [QA]', ownerMemberId: 'jo', online: true }, { botId: 'idle', name: 'Idle', ownerMemberId: 'jo', online: true, active: false })
-  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'qa', 'idle'] }} request={request as unknown as Request} writable />)
-  const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: '@', selectionStart: 1 } })
-  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
-  // A bot reported not active is not offered.
-  expect(within(list).queryByRole('option', { name: 'Tag Idle' })).toBeNull()
-  fireEvent.click(within(list).getByRole('option', { name: 'Tag Build [QA]' }))
-  expect(box).toHaveValue('@Build [QA] ')
-  fireEvent.change(box, { target: { value: '@Build [QA] check @Idle' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ mentions: ['qa'] })]))
+// A chat closed and opened again while its send is on its way. The open chat must learn how it ended: a Retry that stays
+// after the message went would hold every new one. Inputs: each end, a read that has the message first, an end after a
+// removal, sign-out or a newer send, and other channels.
+function slowSend() {
+  const ends: { input: { clientMessageId: string; text: string }; confirm(messageId?: string): void; fail(reason: unknown): void }[] = []
+  let shown = page([])
+  const request = vi.fn((method: string, input: never) => method === 'groups.send'
+    ? new Promise((resolve, reject) => {
+      const sent = input as { groupId: string; channelId: string; clientMessageId: string; text: string }
+      ends.push({ input: sent, fail: reject, confirm: (messageId = 'm3') => resolve({ ...sent, messageId, sequence: messageId.slice(1) }) })
+    })
+    : Promise.resolve(shown))
+  const has = (...texts: string[]) => { shown = page(texts.map((text, index) => ({ messageId: `m${index + 3}`, sequence: String(index + 3), memberId: 'mina', text })), String(texts.length + 2)) }
+  return { request, ends, has, sends: () => request.mock.calls.filter(([method]) => method === 'groups.send').map(([, input]) => input) }
+}
+const write = (text: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: text } })
+const tapSend = () => fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+const bubbles = () => [...document.querySelectorAll('.mg-msg__text')].map(words => words.textContent)
+/** Sends `Hello`, and opens the channel again before it is confirmed. */
+async function reopened(slow: ReturnType<typeof slowSend>) {
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  write('Hello')
+  tapSend()
+  cleanup()
+  open(slow.request)
+  await screen.findByText('Hello', { selector: '.mg-msg__text' })
+  await act(async () => {})
+}
+
+it('shows a send still on its way in a reopened chat, then as sent once confirmed, and lets the next one go', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  // Not known to have failed: nothing to retry, and no second send of it.
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  write('Next')
+  slow.has('Hello')
+  await act(async () => slow.ends[0].confirm())
+  expect(bubbles()).toEqual(['Hello'])
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  // What was being written stays, and goes.
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Next')
+  tapSend()
+  expect(slow.sends().map(send => (send as { text: string }).text)).toEqual(['Hello', 'Next'])
+  slow.has('Hello', 'Next')
+  await act(async () => slow.ends[1].confirm('m4'))
+  expect(bubbles()).toEqual(['Hello', 'Next'])
+})
+
+it('shows a message once when the reopened chat read it before its send was confirmed, also if no read answers after', async () => {
+  const slow = slowSend()
+  slow.has()
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  write('Hello')
+  tapSend()
+  cleanup()
+  slow.has('Hello')
+  open(slow.request)
+  await screen.findByText('Hello', { selector: '[data-message-id="m3"] .mg-msg__text' })
+  slow.request.mockImplementation(() => Promise.reject({ code: 'network' }))
+  await act(async () => slow.ends[0].confirm())
+  expect(bubbles()).toEqual(['Hello'])
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+})
+
+it.each(['timeout', 'unavailable'])('offers Retry in a reopened chat when the send fails (%s), under the same ID, and never sends by itself', async code => {
+  const slow = slowSend()
+  await reopened(slow)
+  write('A newer draft')
+  await act(async () => slow.ends[0].fail({ code }))
+  expect(screen.getByText(/May not have been sent/)).toBeInTheDocument()
+  expect(slow.sends()).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(slow.sends()).toHaveLength(2)
+  expect(slow.sends()[1]).toEqual(slow.sends()[0])
+  // Closed and opened once more during the retry: that one is followed too. The first may have gone all the same.
+  cleanup()
+  open(slow.request)
+  await screen.findByText('Hello', { selector: '.mg-msg__text' })
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  await act(async () => slow.ends[1].fail({ code: 'offline' }))
+  expect(screen.getByText(/May not have been sent/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  slow.has('Hello')
+  await act(async () => slow.ends[2].confirm())
+  expect(new Set(slow.sends().map(send => (send as { clientMessageId: string }).clientMessageId)).size).toBe(1)
+  expect(bubbles()).toEqual(['Hello'])
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('A newer draft')
+})
+
+it.each([
+  ['confirmed', (send: ReturnType<typeof slowSend>['ends'][number]) => send.confirm()],
+  ['not sent', (send: ReturnType<typeof slowSend>['ends'][number]) => send.fail({ code: 'timeout' })],
+])('changes nothing of a newer send when one let go of before is %s late', async (_end, end) => {
+  const { channelAnswered, channelRead, loseChannel, removeKept } = await import('../../src/ui/groups/ChannelChat')
+  for (const letGo of [forgetUnconfirmedSends, () => {
+    // Removed where the channel was refused, then allowed again.
+    loseChannel('atlas', 'd')
+    removeKept('atlas', 'd')
+    channelAnswered('atlas', 'd', channelRead('atlas', 'd'))
+  }]) {
+    const slow = slowSend()
+    open(slow.request)
+    await screen.findByText('No messages yet.')
+    write('Hello')
+    tapSend()
+    cleanup()
+    letGo()
+    open(slow.request)
+    await screen.findByText('No messages yet.')
+    write('Newer')
+    tapSend()
+    await act(async () => end(slow.ends[0]))
+    // Still the newer one alone, on its way.
+    expect(bubbles()).toEqual(['Newer'])
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    await act(async () => slow.ends[1].fail({ code: 'timeout' }))
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    cleanup()
+    forgetUnconfirmedSends()
+  }
+})
+
+it('tells no other channel, nor the same one of another Group, how a send ended', async () => {
+  const slow = slowSend()
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  write('Hello')
+  tapSend()
+  cleanup()
+  for (const [groupId, channelId] of [['atlas', 'g'], ['other', 'd']]) {
+    const other = slowSend()
+    const group = { ...atlas(), groupId }
+    render(<ChannelChat group={group} channel={{ ...design(group), channelId }} request={(async (method: string, input: object) => method === 'groups.open'
+      ? { ...page([]), groupId, channelId } : other.request(method, input as never)) as unknown as Request} writable />)
+    await screen.findByText('No messages yet.')
+    write('Elsewhere')
+    tapSend()
+    await act(async () => {})
+    if (channelId === 'd') await act(async () => slow.ends[0].confirm())
+    expect(bubbles()).toEqual(['Elsewhere'])
+    await act(async () => other.ends[0].confirm())
+    cleanup()
+  }
+})
+
+it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps a failed send’s Retry in sight in a reopened chat %s, also when a notice makes the chat shorter at once or a read brings more', async (_where, top, follows) => {
+  const slow = slowSend()
+  let resized!: () => void
+  vi.stubGlobal('ResizeObserver', class { constructor(done: () => void) { resized = done } observe() {} disconnect() {} })
+  try {
+    await reopened(slow)
+    cleanup()
+    let told!: () => void
+    const group = atlas()
+    render(<ChannelChat group={group} channel={design(group)} request={slow.request as unknown as Request} hear={(_group, _channel, read) => { told = read; return () => {} }} writable />)
+    await screen.findByText('Hello', { selector: '.mg-msg__text' })
+    // jsdom lays nothing out: a chat of 900 in a screen of 300, scrolled no further than its end, as a browser does.
+    const box = document.querySelector<HTMLElement>('.mg-chat__timeline')!, size = { scrollHeight: 900, clientHeight: 300 }
+    let at = 0
+    Object.defineProperties(box, {
+      scrollHeight: { get: () => size.scrollHeight }, clientHeight: { get: () => size.clientHeight },
+      scrollTop: { get: () => at, set: (to: number) => { at = Math.min(to, size.scrollHeight - size.clientHeight) } },
+    })
+    resized()
+    fireEvent.scroll(box)
+    box.scrollTop = top
+    fireEvent.scroll(box)
+    size.scrollHeight = 940
+    await act(async () => slow.ends[0].fail({ code: 'unavailable' }))
+    // The browser says it scrolled only on the next frame, when a notice has already taken some of the height.
+    size.clientHeight = 200
+    fireEvent.scroll(box)
+    resized()
+    expect(box.scrollTop).toBe(follows ? 740 : 100)
+    // The server had it all the same. Read again, it comes above the one with Retry.
+    slow.has('Hello')
+    size.scrollHeight = 980
+    await act(async () => told())
+    expect(bubbles()).toEqual(['Hello', 'Hello'])
+    expect(box.scrollTop).toBe(follows ? 780 : 100)
+  } finally { vi.unstubAllGlobals() }
+})
+
+// Send tapped for a second message while the first is on its way or not sent. What the chat says of the first must go
+// with that state, or it contradicts what the chat shows next. Inputs: each end of the first, Remove, Retry, and a
+// warning about the second message itself, which stays.
+const ON_ITS_WAY = 'Your last message is still on its way.', NOT_SENT = 'Retry or remove the message that wasn’t sent first.'
+const sentTexts = (slow: ReturnType<typeof slowSend>) => slow.sends().map(send => (send as { text: string }).text)
+async function tapEarly(text = 'Second') {
+  write(text)
+  tapSend()
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(text))
+}
+/** Nothing is said of the first any more, the second waits in the box and went nowhere, and goes once when asked. */
+async function goesOnceWhenAsked(slow: ReturnType<typeof slowSend>) {
+  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
+  expect(screen.queryByText(NOT_SENT)).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Second')
+  expect(sentTexts(slow)).not.toContain('Second')
+  tapSend()
+  await act(async () => {})
+  expect(sentTexts(slow).filter(text => text === 'Second')).toHaveLength(1)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+}
+
+it('stops saying the last message is on its way once it went', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  await tapEarly()
+  expect(screen.getByText(ON_ITS_WAY)).toBeInTheDocument()
+  slow.has('Hello')
+  await act(async () => slow.ends[0].confirm())
+  await goesOnceWhenAsked(slow)
+})
+
+it('stops saying the last message is on its way once it failed, and says nothing of it after Remove', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  await tapEarly()
+  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
+  // Asked again, it says what holds the second one now.
+  tapSend()
+  expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await goesOnceWhenAsked(slow)
+})
+
+it('stops asking for Retry or Remove once Retry is on its way, and after it went', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
+  await tapEarly()
+  expect(screen.getByText(NOT_SENT)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(screen.queryByText(NOT_SENT)).toBeNull()
+  slow.has('Hello')
+  await act(async () => slow.ends[1].confirm())
+  expect(sentTexts(slow)).toEqual(['Hello', 'Hello'])
+  await goesOnceWhenAsked(slow)
+})
+
+it('keeps a warning about the second message itself when the first one went', async () => {
+  const slow = slowSend(), long = 'x'.repeat(20_000)
+  await reopened(slow)
+  await tapEarly(long)
+  expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
+  slow.has('Hello')
+  await act(async () => slow.ends[0].confirm())
+  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
+  expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(long)
 })

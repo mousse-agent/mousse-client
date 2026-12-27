@@ -45,7 +45,7 @@ import type {
   ThreadHide,
   ThreadSummary
 } from '../../connection/types'
-import { isUncertain } from '../../connection/types'
+import { isSteerNotReady, isUncertain, replyGone } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
 import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
@@ -716,11 +716,19 @@ export class FakeSession implements ComputerSession {
     this.voiceAnswers.push({ threadId, askId, values })
   }
 
-  async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {
+  /** Words go into the running reply; with files, or once that reply has ended, the message is queued first, like the phone's session does. */
+  async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void | SteerQueued> {
     await sleep(this.opts.latencyMs)
-    if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
-    this.sent.push({ kind: 'steer', threadId, text, ...(options ? { options } : {}) })
-    this.steerIn(threadId, text.trim())
+    if (!options.images?.length && !options.files?.length && this.isActive(threadId) && (!options.runId || this.runIds.get(threadId) === options.runId)) {
+      this.sent.push({ kind: 'steer', threadId, text, options })
+      return this.steerIn(threadId, text.trim())
+    }
+    const itemId = await this.enqueue(threadId, text.trim(), options)
+    try {
+      await this.steerQueued(threadId, itemId, options.runId)
+    } catch (error) {
+      return { itemId, notReady: isSteerNotReady(error), ...(replyGone(error) ? { gone: true as const } : {}) }
+    }
   }
 
   /**

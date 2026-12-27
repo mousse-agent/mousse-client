@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedMessages, chatKey, groupsCache, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedMessages, chatKey, forgetGroups, groupsCache, onGroupAnswered, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
-import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
+import { ChannelChat, forgetUnconfirmedSends, isLost, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
-import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/ui/groups/groupQuestions'
-import { GAP_MS, GAP_SHOW_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
+import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
+import { GAP_MS, GAP_SHOW_MS, joinHistory, READ_MS, SHOWN_MESSAGES } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
@@ -186,14 +186,13 @@ it('settles a bot’s question on a joined list when what became of it comes on 
   c.view()
   await (await c.next('groups.open')).answer(page([ask, message(2)]))
   const card = await screen.findByRole('region', { name: 'Question from Notes' })
-  expect(within(card).getByRole('button', { name: /Red/ })).toBeInTheDocument()
+  expect(within(card).getByText('Red')).toBeInTheDocument()
   c.hear()
   await (await c.next('groups.open')).answer(page([
-    { messageId: 'a1', sequence: '3', memberId: 'jo', mentions: ['notes'], text: groupAnswerText({ question: 'Which colour?', answer: 'Red' }) },
-    { messageId: 's1', sequence: '4', memberId: 'mina', botId: 'notes', text: groupSettlementText({ question: 'Which colour?', by: { name: 'Jo', answer: 'Red' } }) },
+    { messageId: 'a1', sequence: '3', memberId: 'jo', mentions: ['notes'], text: '> Which colour?\n\nRed' },
+    { messageId: 's1', sequence: '4', memberId: 'mina', botId: 'notes', text: '> Which colour?\n\nAnswered by Jo: Red' },
   ]))
   expect(await within(screen.getByRole('region', { name: 'Question from Notes' })).findByText('Answered by Jo: Red')).toBeInTheDocument()
-  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).queryByRole('button', { name: /Red/ })).toBeNull()
   expect(document.querySelector('[data-message-id="s1"]')).toBeNull()
 })
 
@@ -219,7 +218,7 @@ it('keeps a bot’s question, a sent message and one not sent working on a joine
   await (await c.next('groups.open')).answer(page([message(3), { messageId: 'id4', sequence: '4', memberId: 'mina', text: 'Mine' }]))
   await waitFor(() => expect(shownSequences()).toEqual(['q1', 'id2', 'id3', 'id4']))
   expect(screen.getAllByText('Mine', { selector: '.mg-msg__text' })).toHaveLength(1)
-  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).getByRole('button', { name: /Blue/ })).toBeInTheDocument()
+  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).getByText('Blue')).toBeInTheDocument()
   // A send with no answer stays with Retry under the joined list.
   fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Later' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -359,8 +358,7 @@ it('reads the channel again when an older page is refused, and drops everything 
 })
 
 it('keeps the newest page and forgets nothing when older pages cannot be read', async () => {
-  // `unknown_operation` included: no build answers an unknown method with it (native says `unsupported`, Plus
-  // `invalid_request`); for these it only means an unknown operation ID, which says nothing about access.
+  // `unknown_operation` included: it names an unknown operation ID, which says nothing about access.
   for (const code of ['unsupported', 'invalid_request', 'busy', 'offline', 'timeout', 'unknown_operation', 'something_new']) {
     const c = computer()
     await gap(c, range(1, 10), range(30, 35))
@@ -789,4 +787,575 @@ it('keeps filling the same gap when the directory gives the chat a new request a
   expect(last.input.before).toBe('18')
   await last.answer(older(range(6, 17)))
   await waitFor(() => expect(shownSequences()).toEqual(ids(1, 35)))
+}))
+
+// A page of the channel with something in it that is not a message. Drawn, a row without words takes the whole chat down;
+// counted as an answer, it could allow a refused channel again or replace what was saved. It is a failed read instead.
+// Inputs: a row without words, with a field of the wrong kind or null, alone and among good rows, and no list of rows.
+const { text: _words, ...wordless } = message(3)
+const NOT_PAGES: [string, unknown][] = [
+  ['a row without words', page([wordless as Message])],
+  ['words of the wrong kind', page([{ ...message(3), text: 7 } as unknown as Message])],
+  ['a sequence of the wrong kind', page([{ ...message(3), sequence: 3 } as unknown as Message])],
+  ['a null row', { ...page([]), head: '3', messages: [null] }],
+  ['good rows around one without words', { ...page(range(2, 4)), messages: [message(2), wordless, message(4)] }],
+  ['no rows at all', { groupId: 'atlas', channelId: 'd', head: '3' }],
+  ['something else than a list of rows', { groupId: 'atlas', channelId: 'd', head: '3', messages: { 0: message(3) } }],
+]
+const reload = () => fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
+
+it.each(NOT_PAGES)('says a first page with %s could not be read, saves none of it, and shows the next good one', async (_what, bad) => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(bad)
+  expect(screen.getByText('Could not load messages.')).toBeInTheDocument()
+  expect(shownSequences()).toEqual([])
+  expect(saved(c)).toBeUndefined()
+  reload()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  await waitFor(() => expect(saved(c)).toEqual(['id1', 'id2', 'id3']))
+})
+
+it.each(NOT_PAGES)('keeps what is shown, saved and being written when a later page has %s', async (_what, bad) => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  await waitFor(() => expect(saved(c)).toEqual(['id1', 'id2']))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'My draft' } })
+  const answered = vi.fn(), stop = onGroupAnswered(answered)
+  try {
+    c.hear()
+    await (await c.next('groups.open')).answer(bad)
+    expect(shownSequences()).toEqual(['id1', 'id2'])
+    expect(saved(c)).toEqual(['id1', 'id2'])
+    expect(answered).not.toHaveBeenCalled()
+    expect(c.asked.map(a => a.method)).toEqual([])
+    reload()
+    await (await c.next('groups.open')).answer(page(range(2, 4)))
+    expect(shownSequences()).toEqual(['id1', 'id2', 'id3', 'id4'])
+    expect(answered).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('My draft')
+  } finally { stop() }
+})
+
+it.each(NOT_PAGES)('allows a refused channel again only for a good page, not for one with %s', async (_what, bad) => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'My draft' } })
+  c.hear()
+  await (await c.next('groups.open')).refuse('access_denied')
+  c.hear()
+  await (await c.next('groups.open')).answer(bad)
+  expect(isLost('atlas', 'd')).toBe(true)
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('My draft')
+  expect(shownSequences()).toEqual([])
+  expect(saved(c)).toBeUndefined()
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  expect(isLost('atlas', 'd')).toBe(false)
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('My draft')
+})
+
+it('goes on closing a gap when a page read meanwhile has a row without words', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(7, 8)))
+  const older = await c.next('groups.history')
+  c.hear()
+  await (await c.next('groups.open')).answer({ ...page([message(8)]), head: '9', messages: [message(8), { ...wordless, sequence: '9' }] })
+  await older.answer(page(range(3, 6)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 8).map(m => m.messageId)))
+})
+
+it('keeps a message just sent, once and without Retry, when the page read after it has a row without words', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'm3' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const send = await c.next('groups.send')
+  await send.answer({ groupId: 'atlas', channelId: 'd', clientMessageId: send.input.clientMessageId, messageId: 'id3', sequence: '3' })
+  await (await c.next('groups.open')).answer(page([message(2), wordless as Message]))
+  expect(screen.getAllByText('m3', { selector: '.mg-msg__text' })).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  reload()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+})
+
+it('takes an empty page as a good one', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page([]))
+  expect(screen.getByText('No messages yet.')).toBeInTheDocument()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  await waitFor(() => expect(saved(c)).toEqual([]))
+})
+
+// After a restart the saved messages are in the phone's storage, and the computer may answer before they are read.
+const CHAT = chatKey('atlas', 'd')
+
+/** An app just started on a phone that saved `saved`, whose storage gives a chat's messages only when `release` is called. */
+async function restarted(saved: Message[]) {
+  const disk = memoryThreadCacheBackend()
+  const before = groupsCache(disk)
+  before.scope('acct', 'node').write(CHAT, savedChat(saved, 1))
+  await before.settle()
+  const reads: string[] = []
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  // What a read finds is what was there when it was asked, as in IndexedDB.
+  const cache = groupsCache({ ...disk, get: async key => {
+    const found = await disk.get(key)
+    if (key.includes('chat')) {
+      reads.push(key)
+      await held
+    }
+    return found
+  } })
+  const c = computer()
+  const scope = cache.scope('acct', 'node')
+  bindGroupsScope(c.request, scope)
+  return {
+    ...c, scope, cache, disk, reads,
+    release: () => act(async () => {
+      release()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }),
+    savedNow: () => cachedMessages(scope.peek(CHAT))?.map(m => m.messageId),
+    /** What the next start of the app finds in the phone's storage. */
+    afterRestart: async () => {
+      await cache.settle()
+      return cachedMessages(await groupsCache(disk).scope('acct', 'node').read(CHAT))?.map(m => m.messageId)
+    },
+  }
+}
+
+it('shows the live messages at once after a restart, then joins the saved ones that come after them, and keeps both', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  expect(shownSequences()).toEqual(ids(5, 7))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 7))
+  expect(c.savedNow()).toEqual(ids(1, 7))
+  expect(await c.afterRestart()).toEqual(ids(1, 7))
+  expect(c.reads).toHaveLength(1)
+  expect(c.asked).toEqual([])
+})
+
+it('reads the phone’s storage once when the saved messages come first, and keeps both after another restart', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 5))
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 8)))
+  expect(shownSequences()).toEqual(ids(1, 8))
+  expect(await c.afterRestart()).toEqual(ids(1, 8))
+  expect(c.reads).toHaveLength(1)
+})
+
+it('shows the saved messages when the computer could not be reached before they came', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 5))
+  expect(screen.getByRole('button', { name: 'Reload messages' })).toBeInTheDocument()
+})
+
+it('joins the saved messages under a good page when a broken one came first', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer({ ...page([]), messages: [message(6), null] })
+  expect(shownSequences()).toEqual([])
+  fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
+  await (await c.next('groups.open')).answer(page(range(6, 7)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 7))
+})
+
+it('stays open and joins the saved messages when an older read is refused while they are awaited', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  const older = await c.next('groups.open')
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  await older.refuse('access_denied')
+  expect(isLost('atlas', 'd')).toBe(false)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 7))
+  expect(await c.afterRestart()).toEqual(ids(1, 7))
+})
+
+it('brings no saved message back after a newer read is refused while they are awaited, also once allowed again', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  c.hear()
+  await (await c.next('groups.open')).refuse('access_denied')
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(6, 8))
+  expect(await c.afterRestart()).toEqual(ids(6, 8))
+})
+
+it.each([['before', false], ['after', true]])('brings no saved message back when the channel is lost elsewhere %s the live messages', async (_when, answeredFirst) => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  const first = await c.next('groups.open')
+  if (answeredFirst) await first.answer(page(range(5, 7)))
+  act(() => loseChannel('atlas', 'd'))
+  if (!answeredFirst) await first.answer(page(range(5, 7)))
+  expect(shownSequences()).toEqual([])
+  // Allowed again before the saved messages come: they are from before the loss.
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(6, 8))
+})
+
+it('shows no saved message after a sign-out before the computer answered', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  const first = await c.next('groups.open')
+  act(() => forgetUnconfirmedSends())
+  await c.release()
+  await first.answer(page(range(5, 7)))
+  expect(shownSequences()).toEqual([])
+})
+
+it.each([['a sign-out', forgetUnconfirmedSends], ['the channel was lost', () => loseChannel('atlas', 'd')]])('saves nothing for a chat that closed before %s while the saved messages were awaited', async (_what, ends) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  ends()
+  await c.release()
+  expect(c.savedNow()).toEqual(ids(5, 7))
+})
+
+it.each([['the chat is told', false], ['the saved copy is cleared too', true]])('brings no saved message in after a sign-out while they are awaited: %s', async (_how, cleared) => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  await act(async () => {
+    if (cleared) void forgetGroups('acct', c.cache)
+    forgetUnconfirmedSends()
+  })
+  await c.release()
+  expect(shownSequences()).toEqual(ids(5, 7))
+  expect(await c.afterRestart()).toEqual(cleared ? undefined : ids(5, 7))
+  // Nothing of it for the next person on this phone.
+  expect(await c.cache.scope('acct', 'other').read(CHAT)).toBeUndefined()
+  if (cleared) expect(c.disk.index.size).toBe(0)
+})
+
+it('joins the saved messages under all that was read while they were awaited, without what retention removed', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 6)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 7), { floor: '2' }))
+  c.hear()
+  // A page that says less of what was removed brings nothing back.
+  await (await c.next('groups.open')).answer(page(range(8, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(3, 8))
+  expect(await c.afterRestart()).toEqual(ids(3, 8))
+})
+
+it('closes the gap to saved messages that come after live ones they do not connect to', async () => {
+  const c = await restarted(range(1, 3))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(7, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(7, 8))
+  const older = await c.next('groups.history')
+  expect(older.input.before).toBe('7')
+  await older.answer(page(range(4, 6), { head: '8' }))
+  expect(shownSequences()).toEqual(ids(1, 8))
+  expect(await c.afterRestart()).toEqual(ids(1, 8))
+})
+
+it('joins saved messages that come while a gap between live ones is being closed', async () => {
+  const c = await restarted(range(1, 3))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 9)))
+  const older = await c.next('groups.history')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 5))
+  await older.answer(page(range(6, 7), { head: '9' }))
+  expect(shownSequences()).toEqual(ids(1, 9))
+  expect(await c.afterRestart()).toEqual(ids(1, 9))
+})
+
+it('saves the joined messages also when the chat closed before the saved ones came', async () => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  await c.release()
+  expect(await c.afterRestart()).toEqual(ids(1, 7))
+})
+
+it.each([['before', false], ['after', true]])('waits for the same storage read when the chat is opened again, the saved messages coming %s its live ones', async (_when, answeredFirst) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  c.view()
+  expect(shownSequences()).toEqual(ids(5, 7))
+  const again = await c.next('groups.open')
+  if (answeredFirst) await again.answer(page(range(7, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, answeredFirst ? 8 : 7))
+  if (!answeredFirst) await again.answer(page(range(7, 8)))
+  expect(shownSequences()).toEqual(ids(1, 8))
+  expect(await c.afterRestart()).toEqual(ids(1, 8))
+  expect(c.reads).toHaveLength(1)
+})
+
+// What the computer says while the saved messages are awaited also counts for a chat of the channel opened later.
+it.each([
+  ['before the next page', undefined, 7],
+  ['after a page with the same floor', { floor: '3' }, 8],
+  ['after a page that says no floor', {}, 8],
+])('keeps what retention removed away from a chat opened again, the saved messages coming %s', async (_when, extra, last) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(4, 7), { floor: '3' }))
+  view.unmount()
+  c.view()
+  const again = await c.next('groups.open')
+  if (extra) await again.answer(page(range(7, 8), extra))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(4, last))
+  expect(await c.afterRestart()).toEqual(ids(4, last))
+  expect(c.reads).toHaveLength(1)
+})
+
+it('keeps it away also after the app was left and opened again, with one read of the phone’s storage', async () => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7), { floor: '3' }))
+  view.unmount()
+  // The sign-in is checked anew then, which opens the same person's saved Groups again.
+  bindGroupsScope(c.request, c.cache.scope('acct', 'node'))
+  c.view()
+  await (await c.next('groups.open')).refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(4, 7))
+  expect(await c.afterRestart()).toEqual(ids(4, 7))
+  expect(c.reads).toHaveLength(1)
+})
+
+it('takes the floor an older page says for the saved messages too', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 9)))
+  await (await c.next('groups.history')).answer(page(range(6, 7), { head: '9', floor: '2' }))
+  expect(shownSequences()).toEqual(ids(4, 9))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(3, 9))
+  expect(await c.afterRestart()).toEqual(ids(3, 9))
+})
+
+it.each([
+  ['the same chat', false, false], ['the same chat, after new messages', false, true],
+  ['a chat opened again', true, false], ['a chat opened again, after new messages', true, true],
+])('brings no saved message back once the computer said the channel is empty: %s', async (_which, reopened, advanced) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page([], { head: '0' }))
+  if (reopened) {
+    view.unmount()
+    c.view()
+  } else c.hear()
+  const later = await c.next('groups.open')
+  if (advanced) await later.answer(page(range(6, 8)))
+  else await later.refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(advanced ? ids(6, 8) : [])
+  expect(await c.afterRestart()).toEqual(advanced ? ids(6, 8) : [])
+})
+
+it.each([['the same chat', false], ['a chat opened again', true]])('keeps only the saved messages a server restored from a backup still has: %s', async (_which, reopened) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(3, 3)))
+  if (reopened) {
+    view.unmount()
+    c.view()
+  } else c.hear()
+  // New messages took the place of 4 and 5.
+  await (await c.next('groups.open')).answer(page([message(4, 'new 4'), message(5, 'new 5')].map(m => ({ ...m, messageId: `new${m.sequence}` }))))
+  await c.release()
+  expect(shownSequences()).toEqual([...ids(1, 3), 'new4', 'new5'])
+  expect(await c.afterRestart()).toEqual([...ids(1, 3), 'new4', 'new5'])
+})
+
+it('does not join saved messages past a restored server’s head to later ones they only seem to touch', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(3, 3)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  // The gap from 3 to 6 stays open, and the newest messages show alone.
+  await (await c.next('groups.history')).answer(page([], { head: '8' }))
+  expect(shownSequences()).toEqual(ids(6, 8))
+  await c.release()
+  await (await c.next('groups.history')).answer(page([], { head: '8' }))
+  expect(shownSequences()).toEqual(ids(6, 8))
+  expect(await c.afterRestart()).toEqual(ids(6, 8))
+})
+
+it('brings no saved message back when the channel was lost and allowed again with no chat open', async () => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  loseChannel('atlas', 'd')
+  const second = c.view()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  second.unmount()
+  c.view()
+  await (await c.next('groups.open')).refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(6, 8))
+  expect(await c.afterRestart()).toEqual(ids(6, 8))
+})
+
+const opensAsked = (c: ReturnType<typeof computer>) => c.asked.filter(a => a.method === 'groups.open').length
+/** A chat that shows 1 to 2, was told of three messages, and whose read of the first gets no answer. */
+async function stalled(c: ReturnType<typeof computer>) {
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  c.hear()
+  const read = await c.next('groups.open')
+  c.hear()
+  c.hear()
+  return { view, read }
+}
+
+it('reads what came during a read that never answers, once and by itself', () => withFakeTimers(async () => {
+  const c = computer()
+  await stalled(c)
+  await ahead(READ_MS - 1_000)
+  expect(opensAsked(c)).toBe(0)
+  await ahead(1_000)
+  const next = await c.next('groups.open')
+  expect(shownSequences()).toEqual(ids(1, 2))
+  await next.answer(page(range(2, 5)))
+  expect(shownSequences()).toEqual(ids(1, 5))
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  await ahead(READ_MS)
+  expect(opensAsked(c)).toBe(0)
+  // And the queue goes on as before.
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(5, 6)))
+  expect(shownSequences()).toEqual(ids(1, 6))
+}))
+
+it('says when a read never answered, and shows its answer should it come after all', () => withFakeTimers(async () => {
+  const c = computer()
+  c.view()
+  const read = await c.next('groups.open')
+  await ahead(READ_MS)
+  expect(screen.getByText('Could not load messages.')).toBeInTheDocument()
+  await read.answer(page(range(1, 2)))
+  expect(shownSequences()).toEqual(ids(1, 2))
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+}))
+
+it('changes nothing for the late answer or refusal of a read given up on, once a newer read answered', () => withFakeTimers(async () => {
+  for (const end of ['answer', 'refuse'] as const) {
+    const c = computer()
+    const { read } = await stalled(c)
+    await ahead(READ_MS)
+    await (await c.next('groups.open')).answer(page(range(2, 5)))
+    await (end === 'answer' ? read.answer(page(range(1, 3))) : read.refuse('access_denied'))
+    expect(shownSequences()).toEqual(ids(1, 5))
+    expect(isLost('atlas', 'd')).toBe(false)
+    cleanup(); forgetUnconfirmedSends()
+  }
+}))
+
+it('takes the history away on the late refusal of a read given up on, until a read after it allows the channel', () => withFakeTimers(async () => {
+  const c = computer()
+  const { read } = await stalled(c)
+  await ahead(READ_MS)
+  const newer = await c.next('groups.open')
+  await read.refuse('access_denied')
+  expect(shownSequences()).toEqual([])
+  expect(isLost('atlas', 'd')).toBe(true)
+  // Begun before the refusal, so it brings nothing back by itself.
+  await newer.answer(page(range(4, 5)))
+  expect(shownSequences()).toEqual([])
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  expect(shownSequences()).toEqual(ids(4, 5))
+  expect(isLost('atlas', 'd')).toBe(false)
+  // A channel allowed again is read once more, as always, and that is all.
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  await settle()
+  expect(opensAsked(c)).toBe(0)
+}))
+
+it('reads the channel again after a refused older page, also when the read on its way never answers', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const first = await nextPage(c)
+  c.hear()
+  await c.next('groups.open') // never answers
+  await first.refuse('access_denied')
+  await ahead(READ_MS)
+  await (await c.next('groups.open')).refuse('access_denied')
+  expect(shownSequences()).toEqual([])
+  expect(isLost('atlas', 'd')).toBe(true)
+}))
+
+it('closes a gap after a read that never answered', () => withFakeTimers(async () => {
+  const c = computer()
+  await stalled(c)
+  await ahead(READ_MS)
+  await (await c.next('groups.open')).answer(page(range(5, 6)))
+  await (await nextPage(c)).answer(older(range(3, 4)))
+  expect(shownSequences()).toEqual(ids(1, 6))
+}))
+
+it('leaves no read and no timer behind when the chat closes during a read that never answers', () => withFakeTimers(async () => {
+  const c = computer()
+  const { view, read } = await stalled(c)
+  view.unmount()
+  await ahead(READ_MS)
+  expect(opensAsked(c)).toBe(0)
+  expect(vi.getTimerCount()).toBe(0)
+  forgetUnconfirmedSends()
+  await read.answer(page(range(1, 9)))
+  expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(ids(1, 2))
+}))
+
+it('shows nothing of a read given up on that answers after a sign-out', () => withFakeTimers(async () => {
+  const c = computer()
+  const { read } = await stalled(c)
+  await ahead(READ_MS)
+  const newer = await c.next('groups.open')
+  forgetUnconfirmedSends()
+  await read.answer(page(range(3, 4)))
+  await newer.answer(page(range(3, 5)))
+  expect(shownSequences()).toEqual(ids(1, 2))
 }))

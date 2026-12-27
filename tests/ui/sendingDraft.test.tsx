@@ -28,8 +28,8 @@ async function open() {
   return view
 }
 
-/** Sends a message with a PDF whose upload never ends, and leaves the thread. */
-async function sendAndLeave() {
+/** Sends a message with a PDF whose upload never ends. */
+async function sendPdf() {
   vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(new Promise<void>(() => undefined))
   const first = await open()
   fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [pdf()] } })
@@ -38,16 +38,25 @@ async function sendAndLeave() {
   await waitFor(() => expect(store.rows.has(KEY)).toBe(true))
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
-  first.unmount()
+  return first
+}
+
+/** The same, and the app closes. */
+async function sendAndLeave() {
+  const app = await sendPdf()
+  app.unmount()
 }
 
 describe('a message with files on its way', () => {
   it('keeps its saved draft, attachments included, while the computer has not answered', async () => {
-    await sendAndLeave()
+    await sendPdf()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.change(await screen.findByPlaceholderText('Search threads'), { target: { value: 'Kokoro voices' } })
     expect(localStorage.getItem(`mousse.composer.draft.${KEY}`)).toBe('Keep me')
     expect(store.rows.has(KEY)).toBe(true)
     // Opened again before the answer, the box is empty: the message is still on its way.
-    await open()
+    fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
+    await screen.findByLabelText('Message')
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(document.querySelector('.m-composer__attachments')).toBeNull()

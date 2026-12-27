@@ -13,19 +13,6 @@ npm run build
 
 Use `npm run cap:sync` to copy a production build into the Android and iOS projects, then `npm run cap:android` or `npm run cap:ios` to open the platform project. The app ID is `com.ryspa.mousse.client`.
 
-## Groups preview
-
-Groups are hidden until their first release. A build has no Groups tab, no way in from the first screen and no Groups lines in its changelog, and it asks the phone's Groups for nothing. Everything already saved for them stays on the phone and is there again in a build that shows them.
-
-To show them, for the team and the test bench, set `VITE_MOUSSE_GROUPS_PREVIEW=1` when the web bundle is built. Only `1` counts. It is fixed at build time, so build and sync again after changing it:
-
-```bash
-VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dev        # in the browser
-VITE_MOUSSE_GROUPS_PREVIEW=1 npm run cap:sync   # then build the Android or iOS app
-```
-
-For a signed test APK, run the Release workflow with publish off and `groups` on: `gh workflow run release.yml --ref <branch> -f version=0.4.9-rc.3 -f publish=false -f groups=true`. A published release ignores `groups`. The desktop app uses the same variable.
-
 ## Connection and security
 
 The app reaches the user's computers through the embedded mousse-net engine (`native/mousse-phone-net`, Android for now), behind the native `MousseNet` plugin (`docs/mousse-net-bridge-contract.md`):
@@ -44,7 +31,7 @@ See [FEATURE_PARITY.md](FEATURE_PARITY.md). A method a computer doesn't offer sh
 
 `npm test` runs the unit and screen tests.
 
-`npm run screens` walks the key screens against the fake connection (`VITE_FAKE_CONNECTION=1`) and saves light and dark PNGs at phone width to `screens/` (gitignored); pass `--out <dir>` to write elsewhere and `--only <name>` to pick screens. The Groups screen is walked only with `VITE_MOUSSE_GROUPS_PREVIEW=1`. Run `npx playwright install chromium` once first. Pull requests and pushes to `main` run `.github/workflows/ci.yml`.
+`npm run screens` walks the key screens against the fake connection (`VITE_FAKE_CONNECTION=1`) and saves light and dark PNGs at phone width to `screens/` (gitignored); pass `--out <dir>` to write elsewhere and `--only <name>` to pick screens. Run `npx playwright install chromium` once first. Pull requests and pushes to `main` run `.github/workflows/ci.yml`.
 
 ## Accessibility and mobile behavior
 

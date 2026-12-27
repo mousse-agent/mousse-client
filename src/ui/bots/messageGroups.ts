@@ -1,8 +1,11 @@
 // Ported from mousse/src/renderer/components/bots/messageGroups.ts.
 /**
- * How a bot chat's messages sit together. Messages from one sender in a row, each within GROUP_GAP_MS of the
- * one before it and on the same day, form a group: the bot's face and name show once, on the first, and one
- * time shows under the last. A new day starts with a day line ("Today", "Yesterday", "3 Nov").
+ * How the messages of a bot chat or a Group's channel sit together. Messages from one sender in a row, each within
+ * GROUP_GAP_MS of the one before it and on the same day, form a group: the sender's name shows once, on the first, and
+ * one time shows under the last. A new day starts with a day line ("Today", "Yesterday", "3 Nov").
+ *
+ * A message without a time (`at` left out: a Group's, until Spaces sends one) never opens a gap or a day. It stays with
+ * its sender's messages, and the next one's gap is counted from the last time known before it.
  */
 
 /** Ten minutes between two messages from one sender keeps them in one group. */
@@ -52,18 +55,19 @@ export function botMessageLabel(message: { id: string; kind: string; author: str
 }
 
 /** Where each message sits:whether it starts or ends its group, and the day line above it. */
-export function placeMessages(messages: ReadonlyArray<{ author: string; at: string }>, now = new Date()): MessagePlace[] {
+export function placeMessages(messages: ReadonlyArray<{ author: string; at?: string }>, now = new Date()): MessagePlace[] {
   const places: MessagePlace[] = []
   let previous: { author: string; time: number; day: string } | undefined
   for (const message of messages) {
-    const date = new Date(message.at)
+    const undated = message.at === undefined
+    const date = new Date(message.at ?? Number.NaN)
     const time = date.getTime()
     const day = Number.isNaN(time) ? '' : dayOf(date)
     const newDay = day !== '' && day !== previous?.day
-    const starts = !previous || newDay || message.author !== previous.author || !(time - previous.time <= GROUP_GAP_MS)
+    const starts = !previous || newDay || message.author !== previous.author || (!undated && !(time - previous.time <= GROUP_GAP_MS))
     if (starts && places.length) places[places.length - 1]!.ends = true
-    places.push({ starts, ends: false, ...(newDay ? { day: botDayLabel(message.at, now) } : {}) })
-    previous = { author: message.author, time, day: day || (previous?.day ?? '') }
+    places.push({ starts, ends: false, ...(newDay ? { day: botDayLabel(message.at!, now) } : {}) })
+    previous = { author: message.author, time: undated ? (previous?.time ?? time) : time, day: day || (previous?.day ?? '') }
   }
   if (places.length) places[places.length - 1]!.ends = true
   return places

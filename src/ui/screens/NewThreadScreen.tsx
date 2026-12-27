@@ -19,7 +19,7 @@ import { mergedKey } from '../sidebar/model'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { COMPOSER_HANDOVER_EVENT, handoverOf, loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
 import { defaultComputer, defaultProject, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
-import { pictureTiles, startFirstMessage, type StartLink } from '../lib/startThread'
+import { pictureTiles, startFirstMessage } from '../lib/startThread'
 import { sendQuietly } from '../lib/sendQuietly'
 import { Outgoing } from '../timeline/OutgoingMessages'
 import { StartingLine } from '../timeline/StartingLine'
@@ -225,9 +225,6 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
 }) {
   const router = useRouter()
   const { lists, session, link: linkState, error: linkError, store } = useComputer(computer.nodeId)
-  // The computer's session open now, waiting while its link comes back, and a hold that keeps it reconnecting.
-  // The first message waits for it as long as the computer is out of reach.
-  const link: StartLink = useMemo(() => ({ open: () => store.whenOpen(false, undefined, true), keep: () => store.subscribe(() => undefined) }), [store])
   const speech = useSpeech(session?.speech, computer.nodeId)
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
   const [worktreePick, setWorktreePick] = useState<boolean>()
@@ -312,7 +309,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     let created: ThreadSummary | undefined
     let failure: unknown
     const signal = store.threadSendSignal()
-    const unkeep = link.keep()
+    // Keeps the computer's link reconnecting while the thread is asked for, also once this screen went.
+    const unkeep = store.subscribe(() => undefined)
     try {
       await sendQuietly<ComputerSession>(async (_first, current) => {
         // The phone changed hands since the message was sent, maybe while a dropped link waited: no try, also once the
@@ -355,8 +353,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     rememberProjectChoice(computer.nodeId, chosen, { worktree, baseBranch, ...(settings.userPick ? { model: settings.userPick } : {}) })
     // The thread opens now, with the message at its end, and reads from the computer while the message goes.
     startFirstMessage({
-      session,
-      link,
+      store,
       threadId: created.id,
       text,
       options: { ...(extras.mode ? { mode: extras.mode } : {}), ...(extras.images?.length ? { images: extras.images } : {}) },

@@ -6,12 +6,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A bot's question in a Group chat shows its answers to tap, and what became of it.
+- Groups are now a standard part of the app, in every build.
+- Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
+- You can no longer tag your bots in a Group or answer their questions there. Chats with your own bots stay the same.
+- What bots wrote in a Group stays there to read, with each question's choices and what became of it.
 - A Group chat keeps the messages it already showed when it reads new ones, instead of only the newest page.
+- After a restart, a Group chat keeps the messages saved on your phone, also when new ones load first.
+- New Group messages show at once while older ones still load, and a chat recovers when a read gets no answer.
+- A Group chat you scrolled up in stays where you are when messages come in, and what you selected stays selected.
+- When a Group's server does not know a request, the chat stays open to write in, instead of being taken away.
 - Press and hold a Group message to reply, copy, share or hear it read aloud. Swipe left on it to reply.
-- Group chats use the bot chat's message box: type @ to pick a bot of the channel, and dictate with the microphone.
+- Group chats use the bot chat's message box, so you can dictate with the microphone.
 - A Group message you send shows in the chat at once. One that wasn't sent offers Retry and Remove.
+- A Group message you send no longer shows up twice when the connection drops before the server's answer arrives.
+- Leave a Group chat while a message is being sent and come back: it now shows when it went, or Retry if it did not.
 - Group chats show messages as bubbles, with who wrote each one, a bot's face and colour, and the bots a message names.
+- A phone set up for several private servers now shows the Groups from all of them.
 - With messages selected, a narrow phone shows how many in full, instead of cutting it to "1 sel…".
 - Voice chat on your phone uses the words Voice Learning learned on your computer. Dictation stays as it was.
 - When a computer stops a recording because the phone changed hands, the phone says so and never sends it again.
@@ -37,6 +47,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - Messages still go out while several long threads are being read at once.
 - A message sent while the computer is out of reach now waits until it is back; Delete takes it back.
+- Messages to a thread, with files or as a steer too, now go in the order you wrote them, also after a lost connection.
+- A thread you open while its computer is out of reach now has its message box. What you write there waits.
 - A bot chat stays on the message you are reading when older messages load. Before, it jumped far down.
 - Scroll up even a little in a bot chat and it stays there while the bot works and replies.
 - After a long time away, a bot chat stays where you were reading. Before, over 50 new messages replaced it all.

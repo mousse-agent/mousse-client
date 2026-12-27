@@ -182,14 +182,30 @@ it('a refused read of the messages also takes away the saved details', async () 
   expect(scope.peek(details)).toBeUndefined()
 })
 
-it.each(['not_found', 'unknown_operation'])('takes away saved details and history for a refusal that says %s', async code => {
+it('takes away saved details and history when the channel is not found', async () => {
   const { request, scope, answer } = computer()
   seed(scope)
   screenFor(request)
-  await act(async () => answer('groups.info')!.reject({ code }))
+  await act(async () => answer('groups.info')!.reject({ code: 'not_found' }))
   await waitFor(() => expect(screen.queryByText('m1')).toBeNull())
   expect(scope.peek(details)).toBeUndefined()
   expect(scope.peek(chat)).toBeUndefined()
+})
+
+// It names an operation ID the Group does not know, and says nothing about access.
+it.each(['groups.info', 'groups.channels.info', 'groups.open'])('keeps saved details, history and what is typed when %s says unknown_operation', async method => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const { reload } = screenFor(request)
+  typed()
+  await waitFor(() => expect(answer(method)).toBeDefined())
+  await act(async () => answer(method)!.reject({ code: 'unknown_operation' }))
+  expect(await screen.findByText(method === 'groups.open' ? 'Could not load messages.' : 'Could not load this channel.')).toBeTruthy()
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('hello')
+  expect(scope.peek(details)).toBeDefined()
+  expect(scope.peek(chat)).toBeDefined()
+  expect(reload).not.toHaveBeenCalled()
 })
 
 it('takes away what was saved when the refusal comes after the channel was closed', async () => {

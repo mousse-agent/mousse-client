@@ -11,7 +11,6 @@ import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
 vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
-vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
 
 beforeEach(() => {
   installMatchMedia()
@@ -134,7 +133,7 @@ it('makes a Group from the round button, with no New Group row above the list', 
   const { create } = phone()
   renderApp({ signedIn: true, plus: createFakePlus({ linked: true }) })
   // None of its own yet: the computers' Groups come first, then one line and the button.
-  const line = await screen.findByText('A Group is a shared chat for people and their bots.')
+  const line = await screen.findByText('A Group is a shared chat for people.')
   comesAfter(computerGroups(), line)
   comesAfter(line, screen.getByRole('button', { name: 'New Group' }))
   expect(screen.queryByRole('heading', { name: 'Start a Group' })).toBeNull()

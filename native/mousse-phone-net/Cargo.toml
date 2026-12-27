@@ -73,6 +73,11 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 
 [dev-dependencies]
 spaces-core = { path = "../spaces-sources/mousse-spaces/crates/spaces-core" }
+# Real private servers on loopback, for the tests of a profile with several.
+mousse-spaces = { path = "../spaces-sources/mousse-spaces/crates/mousse-spaces" }
+spaces-client = { path = "../spaces-sources/mousse-spaces/crates/spaces-client" }
+spaces-store = { path = "../spaces-sources/mousse-spaces/crates/spaces-store" }
+rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
 mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "c95069fec92f962a5b525dcd243e615b3a1e9da0", features = ["standin", "account-access"] }

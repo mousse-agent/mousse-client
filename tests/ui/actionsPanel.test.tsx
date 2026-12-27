@@ -63,7 +63,7 @@ describe('the Actions panel', () => {
     await waitFor(() => expect(row('Commit and push')).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(row('Commit and push'))
     expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
-    expect(session.sent).toContainEqual({ kind: 'steer', threadId: 't-redesign', text: 'Commit and push your changes feature wise' })
+    expect(session.sent).toContainEqual(expect.objectContaining({ kind: 'steer', threadId: 't-redesign', text: 'Commit and push your changes feature wise' }))
     expect(session.sent.filter((entry) => entry.kind !== 'steer')).toEqual([])
   })
 

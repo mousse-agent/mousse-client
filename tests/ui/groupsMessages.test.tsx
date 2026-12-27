@@ -156,7 +156,7 @@ it('keeps it away when a list from before the refusal ends after it, and brings 
 })
 
 it('takes it away when a read of it is refused, whatever the word for that', async () => {
-  for (const code of ['access_denied', 'not_found', 'unknown_operation']) {
+  for (const code of ['access_denied', 'not_found']) {
     const { next, message, openGeneral } = await mount()
     await openGeneral()
     const refused = () => Promise.reject({ code })
@@ -168,6 +168,34 @@ it('takes it away when a read of it is refused, whatever the word for that', asy
     expect(screen.getByText(gone)).toBeVisible()
     cleanup()
   }
+})
+
+it('takes nothing away when a read, the list or the watch says unknown_operation, and reads on', async () => {
+  const { state, next, message, tell, openGeneral } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'my words' } })
+  const unknown = () => Promise.reject({ code: 'unknown_operation' })
+  const kept = () => {
+    expect(screen.getByText('one')).toBeVisible()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('my words')
+    expect(screen.queryByText(gone)).toBeNull()
+  }
+  next['groups.open'] = [unknown]
+  next['groups.info'] = [unknown]
+  next['groups.list'] = [unknown]
+  await message()
+  kept()
+  next['groups.list'] = [unknown]
+  await tell({ reason: 'ended', error: 'unknown_operation' })
+  kept()
+  // The Group itself listed with it, as one that cannot be read right now.
+  next['groups.list'] = [() => Promise.resolve({ groups: [{ ...state.groups[0], unreachable: 'unknown_operation' }, state.groups[1]] })]
+  await tell({ reason: 'discovery', groupId: '' })
+  kept()
+  state.messages = ['one', 'two']
+  await tell({ reason: 'discovery', groupId: '' })
+  await message()
+  expect(await screen.findByText('two')).toBeVisible()
+  kept()
 })
 
 it('keeps what is shown when the watch ends for a lost connection', async () => {
@@ -520,7 +548,7 @@ it('forgets a draft when the person signs in again or out', async () => {
 })
 
 it('keeps the draft of a channel whose chat is refused on opening, with the chat open to copy or remove it', async () => {
-  for (const code of ['access_denied', 'not_found', 'unknown_operation']) {
+  for (const code of ['access_denied', 'not_found']) {
     const { openGeneral, next } = await mount()
     fireEvent.change(await openGeneral(), { target: { value: 'kept with access gone' } })
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
@@ -537,6 +565,19 @@ it('keeps the draft of a channel whose chat is refused on opening, with the chat
     cleanup()
     forgetUnconfirmedSends()
   }
+})
+
+it('keeps a draft in the message box when the opening of its chat says unknown_operation, also after Try again', async () => {
+  const { openGeneral, next } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'still mine' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  next['groups.channels.info'] = [() => Promise.reject({ code: 'unknown_operation' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('Could not load this channel.')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('one')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('still mine')
 })
 
 it('leaves for the list when a chat with nothing written is refused on opening', async () => {

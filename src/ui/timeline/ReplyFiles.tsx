@@ -1,12 +1,13 @@
 // Files a reply hands the person (Mousse's `files_attach`), as cards under the reply, after the desktop's
 // components/handedFiles/HandedFileChips.tsx: an icon by type, the name, the size, and one action. A tap fetches the
 // file from the thread's computer by the reply and the file's id (`thread.handedFile`, in pieces, with progress) and
-// opens it on the phone: a picture in the viewer, anything else with the app the system picks (an .apk in the package
-// installer), or the share sheet. Each card says when its file changed since, is gone, or can only be had on the
+// opens it: in the app where it can show it (lib/openedFile.ts), anything else with the app the system picks (an .apk in
+// the package installer), or the share sheet. Each card says when its file changed since, is gone, or can only be had on the
 // computer (`thread.handedFileStates`).
 import { useContext, useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import AndroidIcon from '@hugeicons/core-free-icons/AndroidIcon'
+import ArrowRight01Icon from '@hugeicons/core-free-icons/ArrowRight01Icon'
 import Cancel01Icon from '@hugeicons/core-free-icons/Cancel01Icon'
 import Doc01Icon from '@hugeicons/core-free-icons/Doc01Icon'
 import Download04Icon from '@hugeicons/core-free-icons/Download04Icon'
@@ -33,6 +34,7 @@ import {
   useReplyFile,
   type ReplyFileLoad,
 } from '../lib/replyFiles'
+import { showFileHere, shownKindOf } from '../lib/openedFile'
 import { AppletCard } from './AppletCard'
 import { ImageLightbox } from './ImageLightbox'
 import { ThreadPicturesContext, type ThreadPictureSource } from './replyImageSources'
@@ -141,11 +143,12 @@ function ReplyFileCard({ file, source, messageId, state, onView }: {
     live.current = false
   }, [])
 
-  /** A picture opens in the viewer; anything else with the system, or the share sheet. */
+  /** Shown in the app where it can be; anything else opens with the system, or the share sheet. */
   async function open(ready: Extract<ReplyFileLoad, { step: 'ready' }>) {
     setProblem(undefined)
     const picture = file.type === 'image' && ready.mimeType.startsWith('image/') ? shownAddress(ready) : undefined
     if (picture) return onView(picture)
+    if (showFileHere(file.name, ready)) return
     try {
       await openReplyFile(file.name, ready)
     } catch (error) {
@@ -189,7 +192,7 @@ function ReplyFileCard({ file, source, messageId, state, onView }: {
     : `Get ${file.name}, ${size}`
   const action =
     load.step === 'reading' ? Cancel01Icon
-    : load.step === 'ready' ? LinkSquare02Icon
+    : load.step === 'ready' ? (shownKindOf(file.name, load) ? ArrowRight01Icon : LinkSquare02Icon)
     : Download04Icon
   const note = load.step === 'reading' ? `${percent}%` : state === 'changed' ? 'Changed since' : file.caption
   const why = problem ?? (failed && failed !== 'cancelled' ? replyFileFailureLine(failed, computer) : undefined)

@@ -117,8 +117,7 @@ export function routedCall(method: string, params: unknown, options: RpcOptions 
       const { agent, ...rest } = obj(params)
       return { method: 'routed.usage.history', params: agent === undefined ? rest : { ...rest, provider: agent }, routed: true }
     }
-    // v1's `run` names a v1 send the engine owner never saw: the routed steer and Stop act on the current run.
-    case 'orchestrator.steer':
+    // v1's `run` names a v1 send the engine owner never saw: the routed Stop acts on the current run.
     case 'orchestrator.abort': {
       const { run: _run, ...rest } = obj(params)
       return { method: `routed.${method}`, params: rest, routed: true }

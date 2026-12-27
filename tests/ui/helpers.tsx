@@ -40,6 +40,9 @@ export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; p
   return { connection, ...utils }
 }
 
+/** All this phone keeps in its local storage, as an app started now would find it. */
+export const savedOnPhone = (): string => Array.from({ length: localStorage.length }, (_, at) => localStorage.getItem(localStorage.key(at)!)).join('\n')
+
 /**
  * A finger dragging a conversation's `scroller` by `dy` px (down, positive: toward earlier messages) and `dx` across,
  * in steps of 10 px, then lifted. jsdom has no Touch and does not scroll: the scroller moves with each step, as a

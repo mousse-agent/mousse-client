@@ -6,6 +6,7 @@
 // phone may. Each save replaces the entry, so a group, channel or message gone there is gone here too.
 import { Capacitor } from '@capacitor/core'
 import { isMessage, type ChannelInfo, type GroupInfo, type GroupSummary, type Message } from '../ui/groups/contract'
+import { standing } from '../ui/groups/history'
 import { groupsCacheKeyStorage } from '../storage'
 import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
 
@@ -103,6 +104,64 @@ export function savedList(groups: readonly GroupSummary[], savedAt: number): Cac
 export const cachedGroups = (entry: CachedGroups | undefined) => (entry?.kind === 'list' ? entry.groups : undefined)
 /** The saved messages, or undefined when the entry is not a chat. */
 export const cachedMessages = (entry: CachedGroups | undefined) => (entry?.kind === 'chat' ? entry.messages : undefined)
+
+const sequenceOf = (value: unknown) => (typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : undefined)
+
+/**
+ * A channel's messages saved before this app start, on their way from the phone's storage. They are older than every page
+ * the computer gives meanwhile, so each page says which of them still stand, whichever chat of the channel asked for it and
+ * whether or not that chat is still open.
+ */
+export class StoredMessages {
+  /** Settles once the storage was read; never rejects. */
+  readonly ready: Promise<void>
+  /** Retention removed every message up to this one. */
+  floor = 0n
+  head?: bigint
+  readonly ids = new Map<string, string>()
+  private saved?: Message[]
+  private dropped = false
+
+  constructor(read: Promise<Message[] | undefined>) {
+    this.ready = read.then(saved => { this.saved = saved }, () => undefined)
+  }
+
+  /** Access was lost meanwhile: none of them comes back, also once the channel is allowed again. */
+  drop() { this.dropped = true }
+
+  /** The computer gave this page. A lower head than an earlier one means a server restored from a backup. */
+  accept(page: { head?: unknown; floor?: unknown; messages: readonly unknown[] }) {
+    const head = sequenceOf(page.head), floor = sequenceOf(page.floor)
+    if (head !== undefined && (this.head === undefined || head < this.head)) this.head = head
+    if (floor !== undefined && floor > this.floor) this.floor = floor
+    // Above the lowest head nothing saved stands, so the IDs there are not needed.
+    for (const message of page.messages) if (isMessage(message)) {
+      const at = sequenceOf(message.sequence)
+      if (at !== undefined && (this.head === undefined || at <= this.head)) this.ids.set(message.sequence, message.messageId)
+    }
+  }
+
+  /** The saved messages that still stand by all pages so far; undefined when none do. Only once `ready`. */
+  standing(): Message[] | undefined {
+    return this.dropped || !this.saved ? undefined : standing(this.saved, this)
+  }
+}
+
+// The reads on their way, for each sign-in: a chat closed and opened again meanwhile waits for the same one.
+const storedReads = new WeakMap<GroupsCacheScope, Map<string, StoredMessages>>()
+/**
+ * The messages saved before this app start, when they are not in memory yet. Live ones saved while they are read do not
+ * take their place, so the chat can join the two.
+ */
+export function storedMessages(scope: GroupsCacheScope, key: string): StoredMessages | undefined {
+  const reads = storedReads.get(scope) ?? new Map<string, StoredMessages>()
+  storedReads.set(scope, reads)
+  if (reads.has(key) || scope.peek(key)) return reads.get(key)
+  const read = new StoredMessages(scope.stored(key).then(cachedMessages))
+  reads.set(key, read)
+  void read.ready.then(() => reads.delete(key))
+  return read
+}
 
 /** The saved details, or undefined when the entry holds none. */
 export const cachedDetails = (entry: CachedGroups | undefined) =>

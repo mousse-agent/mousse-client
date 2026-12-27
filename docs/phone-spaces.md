@@ -4,9 +4,6 @@ The phone uses its own native Spaces client. A linked phone opens the hosted
 profile for its Plus origin and endpoint. An unlinked phone can open its
 enrolled private server. Neither uses a paired computer.
 
-The app opens neither unless it was built with `VITE_MOUSSE_GROUPS_PREVIEW=1`
-("Groups preview" in the [README](../README.md)).
-
 ## Hosted Groups
 
 Call `hostedSession()` on the phone engine for the profile, session and any
@@ -83,8 +80,12 @@ Keep these inputs outside the WebView.
 - Use an existing absolute private directory dedicated to this profile and
   excluded from backup. On Unix, give it mode `0700`. The client holds an
   exclusive SQLite database for read positions and pending sends.
-- Supply a stable 16-byte profile ID and zero to sixteen unique enrollments.
+- Supply a stable 16-byte profile ID and any number of unique enrollments.
   Each has a 16-byte Group ID and its enrolled device public key.
+- For Groups on more private servers fill `servers`. Each has its own address,
+  trust and enrollments and is named once. A device key belongs to one server.
+  Each Group is reached at its own server only. When a server is removed its
+  Groups leave the list but stay saved, and they come back with it.
 - The pinned client accepts a numeric loopback socket address with a nonzero
   port. Supply a DER trust anchor, the 32-byte SHA-256 digest of the server
   certificate's SPKI and the server signing public key. Both server and
@@ -96,10 +97,31 @@ Keep these inputs outside the WebView.
   a DER signature. Fail on a missing or changed key. Keep private keys in
   platform storage. Never log signing inputs or expose the callback to JS.
 
+Android and iOS read this from `profile.json` in the app's private
+`mousse-groups` folder. The app never writes that file. Its first server is at
+the top level. `servers` is optional, so a file from before still opens.
+
+```json
+{
+  "profileId": "HEX", "address": "192.0.2.5:8443", "caDer": "BASE64",
+  "spkiSha256": "BASE64", "serverPublicKey": "BASE64",
+  "enrollments": [{ "groupId": "HEX", "devicePublicKey": "BASE64", "keyAlias": "NAME" }],
+  "servers": [{
+    "address": "192.0.2.7:8443", "caDer": "BASE64",
+    "spkiSha256": "BASE64", "serverPublicKey": "BASE64",
+    "enrollments": []
+  }]
+}
+```
+
+If any part of the file is wrong the profile does not open and Groups are
+unavailable. A server that is down or fails its pin only marks its own Groups.
+
 ## Requests
 
 On a serial native worker outside a Tokio runtime, call
-`request(method, inputJson)` with one JSON object. The result is the
+`request(method, inputJson, waitedMs)` with one JSON object. `waitedMs` is how
+long the call waited for its worker. The result is the
 client's JSON text. Pass it through without converting decimal counters to
 floating-point numbers. Use the profile-scoped `groupId` from the list.
 
@@ -117,7 +139,55 @@ Joins and Group commands are journaled by their operation ID: after any outcome 
 and unchanged content. Surface the returned failure code without logging
 message data.
 
+A chat asks about its send with no answer yet in `clientMessageIds` of `groups.open` and `groups.history`. The client
+compares each message it reads with its own record of that send, on the phone. Only a message that comes back with that
+`clientMessageId` is the send: the chat then shows it once, as sent, however the send itself still ends. A send that is
+not on the page may still have arrived, so it keeps Retry, under the same ID. The same words from this person's other
+device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page.
+
+### Order of requests
+
+Requests run one at a time, in the order asked. Older pages of a chat
+(`groups.history`) are the exception, as they may take long and a new message
+must not wait for them:
+
+- Ask for them from a worker of their own. They run only while nothing else
+  waits. When any other request comes, the read stops and starts anew by itself
+  after it. Nothing is lost, as it changes nothing.
+- A newer `groups.history` ends the one before it with `cancelled`. That is not
+  a refusal: the channel stays.
+- A read answers `timeout` after 30 seconds, with the wait for its turn. On a
+  private server these are `groups.list`, `groups.info`, `groups.channels.info`,
+  `groups.open` and `groups.history`; with Mousse Plus `groups.open` and
+  `groups.history`. A read the app gave up on while it waited is not made.
+- A send, or any other request that changes something, is never stopped.
+
+Mousse Plus Groups follow the same order inside the library, so the app may
+call from any thread there. A sign-out does not wait for older pages either.
+
+The chat lets its next read go after 35 seconds without an answer, should a call
+never come back at all. A late answer or refusal still counts in its order.
+
+## Personal bots
+
+Personal bots do not work in Groups. The phone sends every message with empty
+`mentions`, and a bot hears only of a message that carries its ID, so a typed
+`@Name` is only words. The box offers no bots, and a bot's question shows its
+words, choices and outcome with nothing to answer. Past messages keep their
+authors, mentions and answers.
+
+A new channel is saved with no bots. Editing one keeps the bots it has as last
+read, less those the person switched off, so a bot removed elsewhere meanwhile
+is not added back.
+
+The phone cannot remove a bot today. Hosted and private sessions both say
+`writable: false`, and the requests allowed on the phone hold no bot removal
+and no `groups.channels.update`. The controls that remove a bot work only in a
+session that is `writable`. Until then, remove a bot on the desktop.
+
+## Profile switches
+
 On a profile switch, stop accepting requests, discard late results from the
-old profile and call `shutdown()` after its current request finishes.
-Overlapping calls return `busy`. Shutdown is idempotent and subsequent
+old profile and call `shutdown()` after its current request finishes. A read of
+older pages ends for it. Other overlapping calls return `busy`. Shutdown is idempotent and subsequent
 requests return `closed`. Drop the old object before opening a replacement.

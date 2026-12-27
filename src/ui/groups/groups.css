@@ -144,10 +144,18 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-chat__timeline > :first-child { margin-top: auto; }
 /* A channel's messages, as the desktop's Group chat (groups.css there): one's own on the right in the accent, everyone
    else's on the left in a bubble with the sender's face or initial at the foot of their run, a bot's tinted with its colour. */
-.mg-messages { list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
+.mg-messages { --bot-meta: 12.5px; list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
 .mg-msg { display: flex; align-items: flex-end; gap: 8px; min-width: 0; max-width: 86%; margin-top: 3px; --mg-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
 .mg-msg.is-group-start { margin-top: 14px; }
 .mg-messages > .mg-msg:first-child { margin-top: 0; }
+/* The day lines and times of a bot's chat (bots.css). Under someone else's message the time lines up with its words. */
+.mg-messages > .mg-day:first-child > .bot-day { margin-top: 4px; }
+.mg-msg.has-foot { row-gap: 0; }
+.mg-msg.has-foot:not(.is-own) { flex-wrap: wrap; }
+.mg-msg.has-foot:not(.is-own) > .mg-msg__bubble { max-width: calc(100% - 36px); }
+.mg-msg:not(.is-own) > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
+.mg-msg.is-own > .bot-group-time { padding-right: 6px; }
+.mg-msg:not(.is-own) > .mg-msg__under { flex-basis: 100%; padding-left: 36px; }
 .mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
 .mg-msg__face, .mg-avatar { flex: none; margin-bottom: 2px; }
@@ -169,15 +177,13 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg__name { display: block; margin-bottom: 1px; font-size: 12.5px; font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour, var(--accent)) 62%, var(--text-primary)); }
 .mg-msg__name.is-person { color: var(--text-secondary); }
 .mg-msg__text { white-space: pre-wrap; }
-/* A bot's question in its message (desktop .group-question): its words, the answers to tap, and what became of it. */
-.mg-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
-.mg-question__words { margin: 0; font-weight: 600; white-space: pre-wrap; }
-.mg-question .bot-question-settled { margin: 0; }
-.mg-question__own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
-.mg-question__own textarea {
-  flex: 1; min-width: 0; min-height: 40px; max-height: 120px; padding: 8px 12px; resize: none;
-  border: 1px solid var(--ui-line-strong); border-radius: 12px; background: var(--ui-raised); color: var(--text-primary); font: inherit;
-}
+/* A bot's question in its message: its words, the choices it gave, and what became of it. */
+.mg-question { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
+.mg-question p { margin: 0; }
+.mg-question__words { font-weight: 600; white-space: pre-wrap; }
+.mg-question ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; list-style: disc; }
+.mg-question small { display: block; font-size: 13px; color: var(--text-secondary); }
+.mg-question__settled { font-size: 13px; color: var(--text-secondary); }
 .mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
 .mg-tag {
   display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;

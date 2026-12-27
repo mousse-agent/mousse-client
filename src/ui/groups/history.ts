@@ -10,6 +10,11 @@ export const GAP_PAGES = 4
 /** How long a chat reads older pages at most, so a server that does not answer never holds the newest messages back. */
 export const GAP_MS = 10_000
 /**
+ * How long a read of a chat's newest messages holds the next one back. The phone's own code gives a read up after 30
+ * seconds; this is for a call that never comes back at all.
+ */
+export const READ_MS = 35_000
+/**
  * How long what the person reads stays on screen while a gap fills. Each older page goes over the network here (on the
  * desktop it is local), so after this the newest page shows alone until the pages connect.
  */
@@ -62,4 +67,38 @@ export function isRun(messages: readonly unknown[]): messages is Message[] {
 export function above(history: History, floor: bigint): History {
   if (!floor || (history.floor && canonical(history.floor) && BigInt(history.floor) >= floor)) return history
   return { ...history, floor: String(floor), messages: history.messages.filter(m => !canonical(m.sequence) || BigInt(m.sequence) > floor) }
+}
+
+/** What pages from the computer say of messages it gave before. */
+export interface Given {
+  /** Retention removed every message up to this one. */
+  floor?: bigint
+  /** The newest it has. Lower than a message it gave before means a server restored from a backup. */
+  head?: bigint
+  /** The message at each sequence given. */
+  ids: ReadonlyMap<string, string>
+}
+
+/** What one page says of them. */
+export function givenBy(page: Pick<Page, 'messages'> & { head?: string; floor?: string }): Given {
+  const sequence = (value?: string) => (typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : undefined)
+  return { head: sequence(page.head), floor: sequence(page.floor), ids: new Map(page.messages.filter(isMessage).map(m => [m.sequence, m.messageId])) }
+}
+
+/** The messages that still stand by what was given since; undefined when none do. */
+export function standing(messages: Message[], { floor = 0n, head, ids }: Given): Message[] | undefined {
+  if (head === undefined && !floor && !ids.size) return messages
+  const kept = messages.filter(message => {
+    const at = /^\d+$/.test(message.sequence) ? BigInt(message.sequence) : undefined
+    return at !== undefined && at > floor && (head === undefined || at <= head)
+  })
+  // Another message where one was is another history from there on, or from before: what agrees below it stands.
+  const given = new Set(ids.values())
+  let agreed = 0
+  for (const [i, { sequence, messageId }] of kept.entries()) {
+    const id = ids.get(sequence)
+    if (id === messageId) agreed = i + 1
+    else if (id !== undefined || given.has(messageId)) return agreed ? kept.slice(0, agreed) : undefined
+  }
+  return kept.length === messages.length ? messages : kept.length ? kept : undefined
 }

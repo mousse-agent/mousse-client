@@ -540,7 +540,7 @@ export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: Co
 
 /**
  * A PDF as a card: its first page (drawn once on the phone with pdf.js and kept) and its name, page count and size. A
- * tap opens it as the chip does (the phone's app on Android, the share sheet on iOS, a new tab on the web).
+ * tap shows its pages in the app.
  */
 export function BotPdfCard({ bots, botId, file, anchor, cache, index }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }) {
   const [rootRef, near] = useNearScreen()
@@ -565,7 +565,7 @@ export function BotPdfCard({ bots, botId, file, anchor, cache, index }: { bots: 
   const meta = ['PDF', thumb?.pages ? `${thumb.pages} ${thumb.pages === 1 ? 'page' : 'pages'}` : undefined, info?.size !== undefined ? fileSizeText(info.size) : undefined, reading ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`) : undefined].filter(Boolean).join(' · ')
   return (
     <FileHold name={file.name} actions={openShareActions(file.name, open?.run)} className="bot-pdf" rootRef={rootRef} anchor={anchor}>
-      <button type="button" className="bot-pdf__card" aria-label={`Open ${file.name}, ${meta}`} aria-busy={reading || undefined} disabled={!open} onClick={() => void open?.run('open')}>
+      <button type="button" className="bot-pdf__card" aria-label={`Open ${file.name}, ${meta}`} aria-busy={reading || undefined} disabled={!open} onClick={() => void open?.run('view')}>
         <span className="bot-pdf__page">
           {thumb?.src ? <img src={thumb.src} alt="" decoding="async" draggable={false} /> : <HugeiconsIcon icon={attachmentIconOf(file.name)} size={28} strokeWidth={1.5} aria-hidden />}
           {reading && <UploadMark phase={{ kind: 'sending', ...(percent !== undefined ? { percent } : {}) }} name={file.name} />}

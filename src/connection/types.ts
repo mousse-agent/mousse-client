@@ -578,6 +578,16 @@ export interface ImageAttachment {
   data: string
 }
 
+/** One of a message's pictures, videos or files, as it shows on this phone until the computer's copy does. */
+export interface SentTile {
+  kind: 'picture' | 'video' | 'file'
+  name: string
+  /** A picture's thumbnail or a video's poster frame. */
+  src?: string
+  durationMs?: number
+  size?: number
+}
+
 export interface SendOptions {
   mode?: ChatMode
   /** The mode a fork's first message chooses for it (`ThreadDetails.firstSendPending`). */
@@ -604,23 +614,27 @@ export interface SendOptions {
    * computer already holds, and is never taken twice. A fresh one when absent.
    */
   clientRequestId?: string
+  /** What its pictures and files show as here while the message waits for the computer; never sent. */
+  tiles?: readonly SentTile[]
   /** On a routed link, wait until the computer admits the send so the outbox can retry a lost answer. */
   waitForAcceptance?: boolean
 }
 
-/** How a steer is sent: `spoken` as in {@link SendOptions}. */
-export interface SteerOptions {
-  spoken?: boolean
+/** How a steer is sent. `runId`: only into that reply; once it has ended the message stays in the thread's queue. */
+export interface SteerOptions extends SendOptions {
+  runId?: string
 }
 
 /**
  * A steer the computer queued but could not move into the reply yet: the message waits in the thread's queue as
  * `itemId`. `notReady`: the reply has not started its turn yet (it is starting, or between a watch's wake-ups), so the
- * phone tries again quietly; otherwise it simply goes after the reply.
+ * phone tries again quietly; otherwise it simply goes after the reply. `gone`: that reply had ended, or the message had
+ * already left the queue.
  */
 export interface SteerQueued {
   itemId: string
   notReady: boolean
+  gone?: true
 }
 
 /** Codes a computer gives for a steer that came before the reply's turn started: worth trying again in a moment. */
@@ -640,6 +654,12 @@ export class SteerNotReadyError extends Error {
 
 export function isSteerNotReady(error: unknown): boolean {
   return error instanceof SteerNotReadyError
+}
+
+/** The reply ended or paused, or the message already left the queue: nothing to say about the steer. */
+export function replyGone(error: unknown): boolean {
+  const code = (error as { code?: unknown } | undefined)?.code
+  return code === 'run_not_active' || code === 'run_paused' || code === 'queue_item_not_found'
 }
 
 /**

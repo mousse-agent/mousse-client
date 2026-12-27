@@ -71,10 +71,10 @@ export interface ThreadQueue {
    */
   steersOnTheWay: SteerOnTheWay[]
   /**
-   * A steer typed in the composer is on its way: drawn in the reply at once, when the reply takes steers now. Returns
-   * its key for `endSteer`, or undefined when it is not drawn.
+   * A steer typed in the composer is on its way, as the send `key`: drawn in the reply at once, when the reply takes
+   * steers now. Returns whether it is drawn, for `endSteer`.
    */
-  beginSteer(text: string): string | undefined
+  beginSteer(text: string, key: string): boolean
   /** The steer's send answered: `taken` keeps it drawn until its copy arrives; otherwise it goes at once. */
   endSteer(key: string, taken: boolean): void
   /** Send now on the steers the reply waits to take (`MousseSession.sendSteersNow`); a failure shows as the queue's. */
@@ -380,10 +380,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   /** The same function always: the thread's rows take it, and only a change of theirs should draw them again. */
   const sendSteersNow = useCallback((wait: SteerWaitRef) => sendWaiting.current(wait), [])
 
-  const beginSteer = (text: string): string | undefined => {
-    const key = `composer:${crypto.randomUUID()}`
-    return drawSteer(key, text) ? key : undefined
-  }
+  const beginSteer = (text: string, key: string): boolean => drawSteer(key, text)
 
   const remove = (itemId: string) => {
     if (busyIds.has(itemId)) return

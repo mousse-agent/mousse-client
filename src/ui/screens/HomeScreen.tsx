@@ -14,7 +14,6 @@ import { usePlus } from '../hooks/plus'
 import { AccountLine } from '../components/ProfileAvatar'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import { AccountComputerList } from './AccountComputersScreen'
-import { UnsentMessages } from '../timeline/OutgoingMessages'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
@@ -24,7 +23,7 @@ import { useGroups } from '../groups/useGroups'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
-import { dockTabOf, dockTabs, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
+import { DOCK_TABS, dockTabOf, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
 import { TAB_MS, TAB_SHIFT_PX, useEnterOnChange } from '../lib/transitions'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
@@ -93,7 +92,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const [tab, setTab] = useState<SidebarTab>(savedTab)
   // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
   const listView = useRef<HTMLDivElement>(null)
-  useEnterOnChange(listView, tab, (from, to) => Math.sign(dockTabs().indexOf(dockTabOf(to)) - dockTabs().indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
+  useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
   const [newBotOpen, setNewBotOpen] = useState(false)
   const [addGroup, setAddGroup] = useState(0)
   // The computer New project was opened for: the sheet stays with it, also while that computer is out of reach.
@@ -555,13 +554,12 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
   const connection = useConnection()
-  const liveThread = useRef<{ store: typeof store; threadId: string; session: ComputerSession; grant?: number }>()
-  if (session) liveThread.current = { store, threadId, session, grant: computer.grant }
-  else if (!computer.unreachable) liveThread.current = undefined
-  const held = liveThread.current
   // The saved copy, the live thread and one that opens anew are one chat to the reader: each goes on where they were.
   const place = useRef<ReadingPlace>()
-  const threadSession = session ?? (held?.store === store && held.threadId === threadId && held.grant === computer.grant ? held.session : undefined)
+  // While the link is down the thread goes on from the last one, and what is written waits for the computer, as in a
+  // bot's chat. A computer not reached since the app opened has not said yet what this phone may do there: its threads
+  // only show.
+  const threadSession = store.latestSession()
   const connecting = link === 'idle' || link === 'connecting'
   const saved = useSavedThread(connection, nodeId, threadId, !threadSession && (connecting || !!computer.unreachable))
   const connectionNotice = <ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} />
@@ -689,7 +687,6 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     />
   ) : null
 
-  const unsent = <UnsentMessages store={store} threadId={threadId} />
   let body: ReactNode
   if (link === 'removed') {
     body = (
@@ -706,11 +703,10 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (saved?.length) {
-    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} below={unsent} />
+    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} />
   } else {
     body = (
       <div className="m-scroll"><div className="m-content">
-        {unsent}
         {connecting && <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
       </div></div>
     )
