@@ -228,7 +228,8 @@ const leave = async () => {
   await screen.findByPlaceholderText('Search threads')
 }
 const returnToThread = async () => {
-  fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'Kokoro voices' } })
+  // Once access ended the app connects again, and says so in place of the list until a computer's lists are back.
+  fireEvent.change(await screen.findByPlaceholderText('Search threads'), { target: { value: 'Kokoro voices' } })
   fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
   return screen.findByLabelText('Message')
 }
