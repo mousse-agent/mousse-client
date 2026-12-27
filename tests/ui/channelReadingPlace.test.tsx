@@ -37,6 +37,12 @@ beforeEach(() => {
       return new DOMRect(0, rows().indexOf(row) * ROW - Math.min(at, most()), 100, ROW)
     } }),
   ]
+  // Select text measures the words it starts with: they are where their row is.
+  Object.assign(Range.prototype, {
+    getBoundingClientRect(this: Range) { return this.startContainer.parentElement!.getBoundingClientRect() },
+    getClientRects: () => [],
+  })
+  undo.push(() => { for (const name of ['getBoundingClientRect', 'getClientRects'] as const) delete (Range.prototype as Partial<Range>)[name] })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true })
 })
 afterEach(() => {
@@ -191,10 +197,11 @@ it('keeps what is selected, by a long press or for its words, until the person l
   expect(rows()[17]!.className).toMatch(/selected/)
   const before = place(18)
   fireEvent.click(screen.getByRole('button', { name: /select text/i }))
+  await waitFor(() => expect(String(getSelection())).toBe('m18'))
   await first.answer(older(18, 59))
   await waitFor(() => expect(shown()).toEqual(ids(1, 66)))
   expect(place(18)).toBe(before)
-  expect(rows()[17]!.className).toMatch(/picking|text/)
+  expect(String(getSelection())).toBe('m18')
 })
 
 it('goes to the end once a selection made there ends with the pages still missing', async () => {
