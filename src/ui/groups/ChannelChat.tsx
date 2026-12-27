@@ -339,6 +339,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         endFill()
         setMessages(undefined)
         setRefusedNow(true)
+        // The answer of a newer read already on its way shows nothing now: one that begins after the refusal decides.
+        if (read < ownReads.current) readSoon()
       }
       if (read === ownReads.current) setLoadFailed(true)
     }

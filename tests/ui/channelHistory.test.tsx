@@ -1296,7 +1296,7 @@ it('changes nothing for the late answer or refusal of a read given up on, once a
   }
 }))
 
-it('takes the history away on the late refusal of a read given up on, until the newer read allows the channel', () => withFakeTimers(async () => {
+it('takes the history away on the late refusal of a read given up on, until a read after it allows the channel', () => withFakeTimers(async () => {
   const c = computer()
   const { read } = await stalled(c)
   await ahead(READ_MS)
@@ -1304,9 +1304,16 @@ it('takes the history away on the late refusal of a read given up on, until the 
   await read.refuse('access_denied')
   expect(shownSequences()).toEqual([])
   expect(isLost('atlas', 'd')).toBe(true)
+  // Begun before the refusal, so it brings nothing back by itself.
   await newer.answer(page(range(4, 5)))
+  expect(shownSequences()).toEqual([])
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
   expect(shownSequences()).toEqual(ids(4, 5))
   expect(isLost('atlas', 'd')).toBe(false)
+  // A channel allowed again is read once more, as always, and that is all.
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  await settle()
+  expect(opensAsked(c)).toBe(0)
 }))
 
 it('reads the channel again after a refused older page, also when the read on its way never answers', () => withFakeTimers(async () => {
