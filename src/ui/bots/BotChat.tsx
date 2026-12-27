@@ -138,6 +138,7 @@ import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from './look'
 import { botFullTime, botGroupTime, botMessageLabel, placeMessages } from './messageGroups'
 import { useMotionScale } from './motion'
 import { botFindText, useBotChatFind } from './useBotChatFind'
+import { DayLine } from './DayLine'
 import './bots.css'
 import { Collapse } from '../components/Collapse'
 import { dismissToast, showToast } from '../toast/toastStore'
@@ -2015,7 +2016,7 @@ export function BotChat({
               )}
               {shown.map((row, index) => {
                 const place = places[index]!
-                const day = place.day && <div className="bot-day" role="separator" aria-label={place.day}><span>{place.day}</span></div>
+                const day = place.day && <DayLine day={place.day} />
                 if (row.kind === 'system') {
                   return (
                     <Fragment key={row.id}>

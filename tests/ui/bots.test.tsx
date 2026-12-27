@@ -229,6 +229,10 @@ describe('bots', () => {
       expect(places[0].day).toBe('Today')
       expect(places[1].day).toBeUndefined()
     })
+    it('gives a message whose time cannot be read a group of its own, and no day', () => {
+      const places = placeMessages([{ author: 'bot', at: at(0) }, { author: 'bot', at: '' }, { author: 'bot', at: 'soon' }], new Date(at(40)))
+      expect(places.map((place) => [place.starts, place.day])).toEqual([[true, 'Today'], [true, undefined], [true, undefined]])
+    })
     it('labels reminders and work reports', () => {
       expect(botMessageLabel({ id: 'bm_rem_1', kind: 'run_report', author: 'bot' })).toBe('Reminder')
       expect(botMessageLabel({ id: 'bm_x', kind: 'run_report', author: 'bot' })).toBe('Work report')
