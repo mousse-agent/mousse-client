@@ -24,7 +24,7 @@ export const UnderMessage = createContext<((message: Message) => ReactNode) | un
  * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
  * message ID, so it never posts twice.
  */
-export type Outgoing = { id: string; messageId?: string; text: string; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
+export type Outgoing = { id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
 
 /** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
@@ -205,7 +205,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
     ...messages.filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message })),
     ...local.map(entry => ({
       outgoing: entry,
-      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text },
+      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
     })),
   ]
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender.

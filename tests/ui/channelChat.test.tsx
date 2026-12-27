@@ -425,19 +425,83 @@ it('holds Retry while the channel is read-only for now', async () => {
   expect(request).toHaveBeenCalledTimes(2)
 })
 
-it('offers nobody for @, and keeps a draft that names a bot as it was typed', async () => {
-  const request = vi.fn().mockResolvedValue(page([]))
-  open(request)
+/** Picks a bot from the list that `@` opens at the end of what is typed. */
+async function pick(typed: string, option: string | RegExp) {
   const box = await screen.findByRole('textbox', { name: 'Message' })
-  for (const value of ['Hi @', 'Hi @No', '@Build look']) {
-    fireEvent.change(box, { target: { value, selectionStart: value.length } })
-    expect(screen.queryByRole('listbox', { name: 'Suggestions' })).toBeNull()
-  }
-  expect(screen.queryByText(/isn’t in #Design/)).toBeNull()
+  fireEvent.change(box, { target: { value: typed, selectionStart: typed.length } })
+  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
+  fireEvent.click(within(list).getByRole('option', { name: option }))
+  return box
+}
+const sends = (request: ReturnType<typeof vi.fn>) => request.mock.calls.filter(([m]) => m === 'groups.send').map(([, input]) => input)
+
+it('names a picked bot by its ID, once, and the same again on Retry', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' }).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  open(request)
+  const box = await pick('Hi @No', /^Tag Notes/)
+  expect(box).toHaveValue('Hi @Notes ')
+  fireEvent.change(box, { target: { value: 'Hi @Notes sum up' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(sends(request)).toHaveLength(2))
+  expect(sends(request)[0]).toMatchObject({ text: 'Hi @Notes sum up', mentions: ['notes'] })
+  expect(sends(request)[1]).toEqual(sends(request)[0])
+})
+
+it('forgets a pick once its name is changed, also when the name is typed again', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  open(request)
+  const box = await pick('@', /^Tag Notes/)
+  fireEvent.change(box, { target: { value: '@Note' } })
+  fireEvent.change(box, { target: { value: '@Notes hi' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(sends(request)).toHaveLength(1))
+  expect(sends(request)[0]).toMatchObject({ text: '@Notes hi', mentions: [] })
+})
+
+it('keeps the pick with the draft when the chat is closed and opened again, and none after a sign-out', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([])).mockRejectedValue({ code: 'timeout' })
+  open(request)
+  await pick('@', /^Tag Notes/)
   cleanup()
   open(request)
-  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('@Build look')
-  expect(request.mock.calls.some(([m]) => m === 'groups.send')).toBe(false)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('@Notes ')
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(sends(request)[0]).toMatchObject({ mentions: ['notes'] }))
+  cleanup()
+  forgetUnconfirmedSends()
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: '@Notes' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(sends(request)[1]).toMatchObject({ mentions: [] }))
+})
+
+it('sends nothing when a picked bot left the channel meanwhile, and keeps the words', async () => {
+  const request = vi.fn().mockResolvedValue(page([]))
+  const group = atlas()
+  const chat = (botIds: string[]) => <ChannelChat group={group} channel={{ ...design(group), botIds }} request={request as unknown as Request} writable />
+  const view = render(chat(['notes']))
+  await pick('@', /^Tag Notes/)
+  view.rerender(chat([]))
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText('Notes is no longer in #Design. Nothing was sent.')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('@Notes ')
+  expect(sends(request)).toHaveLength(0)
+})
+
+it('offers only the active bots of this channel, and tells namesakes apart', async () => {
+  const group = atlas()
+  const bot = { name: 'Notes', online: true }
+  group.bots.push({ ...bot, botId: 'jos', ownerMemberId: 'jo' }, { ...bot, botId: 'twin', ownerMemberId: 'jo' },
+    { ...bot, botId: 'old', name: 'Old', ownerMemberId: 'jo', inactive: true }, { ...bot, botId: 'idle', name: 'Idle', ownerMemberId: 'jo', active: false })
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'jos', 'twin', 'old', 'idle'] }} request={request as unknown as Request} writable />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: '@', selectionStart: 1 } })
+  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
+  expect(within(list).getAllByRole('option').map(option => option.getAttribute('aria-label') ?? option.textContent)).toEqual(['Tag Notes, Mina', 'Tag Notes, Jo · jos', 'Tag Notes, Jo · twin'])
+  fireEvent.click(within(list).getByRole('option', { name: 'Tag Notes, Jo · twin' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(sends(request)[0]).toMatchObject({ mentions: ['twin'] }))
 })
 
 it('says when the message is too long', async () => {

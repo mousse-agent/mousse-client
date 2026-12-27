@@ -9,7 +9,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
 - Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
-- You can no longer tag your bots in a Group or answer their questions there. Chats with your own bots stay the same.
+- Type @ in a Group channel and pick a bot to ask it. Its answer shows to everyone in the channel.
+- Your own bots no longer answer in Groups, and their questions there are only to read. Chats with them stay the same.
 - What bots wrote in a Group stays there to read, with each question's choices and what became of it.
 - A Group chat keeps the messages it already showed when it reads new ones, instead of only the newest page.
 - After a restart, a Group chat keeps the messages saved on your phone, also when new ones load first.
