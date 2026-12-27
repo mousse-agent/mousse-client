@@ -196,6 +196,7 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
   /** The channel's bots' questions; a bot's word on one shows in its question, not as a message of its own. */
   questions?: GroupQuestions
 }) {
+  const under = useContext(UnderMessage)
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
   const shown: { message: TimedMessage; outgoing?: Outgoing }[] = [
@@ -206,7 +207,6 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
     })),
   ]
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender.
-  const under = useContext(UnderMessage)
   const places = placeMessages(shown.map(({ message }) => ({ author: senderKey(message), at: sentAt(message) })))
   return (
     <ol className="mg-messages" aria-label="Messages">
