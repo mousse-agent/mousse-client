@@ -1,4 +1,6 @@
 import type { CreationSession } from './creation'
+import type { GroupPermissionCalls, GroupPermissionEvent } from './groupPermissions'
+export * from './groupPermissions'
 
 export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number; maxRead?: string }
 export type GroupSummary = {
@@ -44,7 +46,7 @@ type Revision = { revision: string }
  */
 type AskSent = { clientMessageIds?: string[] }
 type Saved = Revision & { channelId: string }
-type Methods = {
+type Methods = GroupPermissionCalls & {
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
@@ -139,6 +141,9 @@ export type Changed = Group & {
   unread?: number
   channelId?: string
   reason?: string
+  /** Permission events invalidate a view. They never carry the content of the change. */
+  what?: GroupPermissionEvent['what']
+  conversationId?: string
   /** With `ended`: why the live watch stopped (a code). */
   error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
