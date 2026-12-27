@@ -1,0 +1,43 @@
+import { useState } from 'react'
+import { ChevronRight } from '../components/icons'
+import { Button, Notice } from '../components/primitives'
+import { AddBotSheet, BotSheet } from './BotSheet'
+import type { GroupInfo } from './contract'
+import { settled, useFeatures, useRead } from './permissionCalls'
+import { Roles } from './Roles'
+import { Portrait } from './Roster'
+import type { Directory } from './useGroups'
+
+/** Roles, and one sheet for each bot, in Group info. Only the parts this Group has. */
+export function RolesAndBots({ directory, group }: { directory: Directory; group: GroupInfo }) {
+  const { groupId } = group
+  const features = useFeatures(directory, groupId, true)
+  const read = useRead(directory, features.has('groups.roles.list') ? groupId : undefined, () => directory.session.request('groups.roles.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
+  const [botId, setBotId] = useState<string>()
+  const [adding, setAdding] = useState(false)
+  const roles = read.value
+  const canAdd = features.has('groups.personal.list') && features.has('groups.personal.add')
+  const sheets = features.has('groups.rights.read')
+  const bots = group.bots.filter(bot => !bot.inactive && bot.active !== false)
+  return (
+    <>
+      {read.failed && !roles && <><Notice>Could not load the roles.</Notice><Button onClick={() => void read.again()}>Try again</Button></>}
+      {roles && <Roles directory={directory} group={group} put={read.put} again={() => void read.again()}
+        roles={{ ...roles, canEdit: roles.canEdit && features.has('groups.roles.save') && features.has('groups.roles.remove') }} />}
+      {(sheets && bots.length > 0 || canAdd) && (
+        <section aria-label="What bots can do">
+          <h3>What bots can do</h3>
+          {sheets && bots.length > 0 && <div className="mg-card">{bots.map(bot => (
+            <button key={bot.botId} type="button" className="mg-row" onClick={() => setBotId(bot.botId)}>
+              <Portrait name={bot.name} /><span className="mg-name">{bot.name}<small className="mg-plain">{group.members.find(m => m.memberId === bot.ownerMemberId)?.name}</small></span><ChevronRight size={18} aria-hidden />
+            </button>
+          ))}</div>}
+          {canAdd && <div className="mg-actions mg-after"><Button onClick={() => setAdding(true)}>Add your bot</Button></div>}
+        </section>
+      )}
+      {botId && <BotSheet directory={directory} features={features} group={group} roles={roles?.roles ?? []} botId={botId} onClose={() => setBotId(undefined)} />}
+      {adding && <AddBotSheet directory={directory} group={group} roles={roles?.roles ?? []} channels={group.channels} onClose={() => setAdding(false)}
+        done={() => { setAdding(false); if (directory.reread) directory.reread(); else directory.refresh() }} />}
+    </>
+  )
+}

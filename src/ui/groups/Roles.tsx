@@ -1,0 +1,82 @@
+import { useState } from 'react'
+import { ChevronRight } from '../components/icons'
+import { Button, Field, Notice } from '../components/primitives'
+import { Sheet } from '../components/Sheet'
+import { joinNames } from './audience'
+import { validName, type GroupInfo, type GroupRole, type GroupRoles } from './contract'
+import { useChange } from './permissionCalls'
+import { Roster, roster } from './Roster'
+import type { Directory } from './useGroups'
+
+/** The Group's roles: named sets of people. A role is also a name to mention, and gives nothing by itself. */
+export function Roles({ directory, group, roles, put, again }: {
+  directory: Directory; group: GroupInfo; roles: GroupRoles; put(roles: GroupRoles): void; again(): void
+}) {
+  const [editing, setEditing] = useState<GroupRole | 'new'>()
+  const names = (role: GroupRole) => joinNames(role.memberIds.map(id => group.members.find(m => m.memberId === id)?.name ?? 'Former member')) || 'Nobody yet'
+  return (
+    <section aria-label="Roles">
+      <h3>{`Roles · ${roles.roles.length}`}</h3>
+      <div className="mg-card">
+        {roles.roles.length === 0 && <p>A role is a name for a few people, such as Design. Use it to say who may use a bot.</p>}
+        {roles.roles.map(role => (roles.canEdit ? (
+          <button key={role.roleId} type="button" className="mg-row" onClick={() => setEditing(role)}>
+            <span className="mg-name">@{role.name}<small className="mg-plain">{names(role)}</small></span><ChevronRight size={18} aria-hidden />
+          </button>
+        ) : <div key={role.roleId} className="mg-row"><span className="mg-name">@{role.name}<small className="mg-plain">{names(role)}</small></span></div>))}
+      </div>
+      {roles.canEdit && <div className="mg-actions mg-after"><Button onClick={() => setEditing('new')}>Add role</Button></div>}
+      {editing && <RoleSheet directory={directory} group={group} roles={roles} role={editing === 'new' ? undefined : editing}
+        done={next => { put(next); setEditing(undefined) }} again={again} onClose={() => setEditing(undefined)} />}
+    </section>
+  )
+}
+
+function RoleSheet({ directory, group, roles, role, done, again, onClose }: {
+  directory: Directory; group: GroupInfo; roles: GroupRoles; role?: GroupRole; done(roles: GroupRoles): void; again(): void; onClose(): void
+}) {
+  // Saved for the version it was opened at: a change by somebody else meanwhile is never written over.
+  const [expectedVersion] = useState(roles.version)
+  const [name, setName] = useState(role?.name ?? '')
+  const [memberIds, setMemberIds] = useState(role?.memberIds ?? [])
+  const [removing, setRemoving] = useState(false)
+  const { busy, trouble, held, run } = useChange()
+  const { groupId } = group
+  const { request } = directory.session
+  const good = validName(name.replace(/^@/, ''))
+  const taken = roles.roles.some(other => other.roleId !== role?.roleId && other.name.toLowerCase() === good?.toLowerCase())
+  const stale = roles.version !== expectedVersion
+  const save = async () => {
+    const answer = await run('save', opId => request('groups.roles.save', { groupId, opId, expectedVersion, ...(role ? { roleId: role.roleId } : {}), name: good!, memberIds: [...memberIds].sort() }))
+    if (answer) done(answer)
+    else again()
+  }
+  const remove = async () => {
+    const answer = await run('remove', opId => request('groups.roles.remove', { groupId, opId, expectedVersion, roleId: role!.roleId }))
+    if (answer) done(answer)
+    else again()
+  }
+  const people = roster(group).people.map(person => ({ ...person, self: false }))
+  return (
+    <Sheet open title={role ? `@${role.name}` : 'New role'} onClose={onClose} dismissible={!busy}
+      footer={<div className="mg-actions"><Button variant="primary" busy={busy} disabled={!good || taken || stale || (!!held && held !== 'save')} onClick={() => void save()}>Save</Button></div>}>
+      <div className="mg-sheet mg-stack">
+        {(trouble || stale) && <Notice>{stale ? 'Someone else changed this. Nothing was saved. Close it to see the new version.' : trouble}</Notice>}
+        <fieldset className="mg-lock" disabled={busy || !!held}>
+          <Field label="Name"><input className="m-input" value={name} placeholder="Design" onChange={event => setName(event.target.value)} /></Field>
+          {taken && <p role="alert">There is a role with that name.</p>}
+          <Roster title="People" entries={people} selection={{ ids: memberIds, set: setMemberIds }} />
+          <p>For Group bots, a change here counts at once. For somebody’s own bot, a person you add waits for its owner’s yes.</p>
+        </fieldset>
+        {role && !removing && <Button variant="ghost" disabled={busy || (!!held && held !== 'remove')} onClick={() => setRemoving(true)}>Remove role</Button>}
+        {role && removing && (
+          <div className="mg-stack">
+            <p>People keep the Group, and lose what only @{role.name} could use.</p>
+            <Button variant="danger" disabled={busy || stale} onClick={() => void remove()}>Remove @{role.name}</Button>
+            {!held && <Button onClick={() => setRemoving(false)}>Cancel</Button>}
+          </div>
+        )}
+      </div>
+    </Sheet>
+  )
+}

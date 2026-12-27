@@ -6,6 +6,7 @@ import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter }
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
+import { RolesAndBots } from './RolesAndBots'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
@@ -293,6 +294,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
+        {!channel && !editing && <RolesAndBots directory={directory} group={group} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
           <>
             <div className="mg-card">
