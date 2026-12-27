@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
 - You can no longer tag your bots in a Group or answer their questions there. Chats with your own bots stay the same.
 - What bots wrote in a Group stays there to read, with each question's choices and what became of it.
 - A Group chat keeps the messages it already showed when it reads new ones, instead of only the newest page.

@@ -1,0 +1,13 @@
+/* An attached file open over the app (FileViewer.tsx): the Files panel's file view, full screen (both classes, since
+   .m-files is `relative`). */
+.m-file-viewer.m-files { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--app-window-bg); color: var(--text-primary); outline: none; animation: m-fade 160ms ease-out; }
+.m-file-viewer__audio { width: 100%; max-width: 480px; }
+@media (prefers-reduced-motion: reduce) { .m-file-viewer.m-files { animation: none; } }
+
+/* A PDF (PdfPages.tsx). Every gap is a share of the width, so a pinch scales the whole column evenly. */
+.m-pdf { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; outline: none; padding-bottom: var(--safe-bottom); }
+.m-pdf__pages { margin: 0 auto; }
+.m-pdf__page { margin: 0 2% 2%; background: #fff; }
+.m-pdf__page:first-child { margin-top: 2%; }
+.m-pdf__page > canvas { display: block; width: 100%; height: 100%; }
+@media (min-width: 900px) { .m-pdf { padding-inline: calc((100% - 860px) / 2); } }

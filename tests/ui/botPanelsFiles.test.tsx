@@ -10,11 +10,11 @@ const opened = vi.hoisted(() => ({ names: [] as string[], replies: [] as string[
 vi.mock('../../src/ui/bots/saveBotFile', async (actual) => ({
   ...(await actual<typeof import('../../src/ui/bots/saveBotFile')>()),
   storeBotFile: vi.fn(async (name: string) => ({ name })),
-  openBotFile: vi.fn(async (stored: { name: string }) => { opened.names.push(stored.name) }),
+  viewBotFile: vi.fn(async (stored: { name: string }) => { opened.names.push(stored.name) }),
 }))
-vi.mock('../../src/ui/lib/replyFiles', async (actual) => ({
-  ...(await actual<typeof import('../../src/ui/lib/replyFiles')>()),
-  openReplyFile: vi.fn(async (name: string) => { opened.replies.push(name) }),
+vi.mock('../../src/ui/lib/openedFile', async (actual) => ({
+  ...(await actual<typeof import('../../src/ui/lib/openedFile')>()),
+  showFileHere: vi.fn((name: string) => { opened.replies.push(name); return true }),
 }))
 
 const bot = { id: 'bot-chat', name: 'Chat', state: 'idle' } as ListBot

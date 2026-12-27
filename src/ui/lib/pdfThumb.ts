@@ -15,7 +15,7 @@ type PdfJs = typeof import('pdfjs-dist/legacy/build/pdf.mjs')
 let pdfjs: Promise<PdfJs> | undefined
 
 /** pdf.js, loaded once. The legacy build runs on older Android WebViews too. */
-function loadPdfJs(): Promise<PdfJs> {
+export function loadPdfJs(): Promise<PdfJs> {
   pdfjs ??= (async () => {
     const [lib, worker] = await Promise.all([
       import('pdfjs-dist/legacy/build/pdf.mjs'),
@@ -28,6 +28,9 @@ function loadPdfJs(): Promise<PdfJs> {
   return pdfjs
 }
 
+/** Scripts in a PDF never run, and no fonts or files are fetched from anywhere. */
+export const PDF_OPTIONS = { useSystemFonts: true, disableAutoFetch: true, disableStream: true, enableXfa: false }
+
 let queue: Promise<unknown> = Promise.resolve()
 
 /** Draws the first page of the PDF `bytes`, after any PDF being drawn now. */
@@ -39,8 +42,7 @@ export function pdfFirstPage(bytes: Uint8Array): Promise<PdfThumb> {
 
 async function draw(bytes: Uint8Array): Promise<PdfThumb> {
   const lib = await loadPdfJs()
-  // Scripts in the PDF never run, and no fonts or files are fetched from anywhere.
-  const task = lib.getDocument({ data: bytes, useSystemFonts: true, disableAutoFetch: true, disableStream: true, enableXfa: false })
+  const task = lib.getDocument({ data: bytes, ...PDF_OPTIONS })
   try {
     const doc = await task.promise
     const page = await doc.getPage(1)
