@@ -6,6 +6,7 @@
 // phone may. Each save replaces the entry, so a group, channel or message gone there is gone here too.
 import { Capacitor } from '@capacitor/core'
 import { isMessage, type ChannelInfo, type GroupInfo, type GroupSummary, type Message } from '../ui/groups/contract'
+import { standing } from '../ui/groups/history'
 import { groupsCacheKeyStorage } from '../storage'
 import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
 
@@ -116,8 +117,8 @@ export class StoredMessages {
   readonly ready: Promise<void>
   /** Retention removed every message up to this one. */
   floor = 0n
-  private head?: bigint
-  private readonly ids = new Map<string, string>()
+  head?: bigint
+  readonly ids = new Map<string, string>()
   private saved?: Message[]
   private dropped = false
 
@@ -142,21 +143,7 @@ export class StoredMessages {
 
   /** The saved messages that still stand by all pages so far; undefined when none do. Only once `ready`. */
   standing(): Message[] | undefined {
-    if (this.dropped || !this.saved) return undefined
-    if (this.head === undefined && !this.floor && !this.ids.size) return this.saved
-    const kept = this.saved.filter(message => {
-      const at = sequenceOf(message.sequence)
-      return at !== undefined && at > this.floor && (this.head === undefined || at <= this.head)
-    })
-    // Another message where one was saved is another history from there on, or from before: what agrees below it stands.
-    const given = new Set(this.ids.values())
-    let agreed = 0
-    for (const [i, { sequence, messageId }] of kept.entries()) {
-      const id = this.ids.get(sequence)
-      if (id === messageId) agreed = i + 1
-      else if (id !== undefined || given.has(messageId)) return agreed ? kept.slice(0, agreed) : undefined
-    }
-    return kept.length ? kept : undefined
+    return this.dropped || !this.saved ? undefined : standing(this.saved, this)
   }
 }
 
