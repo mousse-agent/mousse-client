@@ -1,7 +1,7 @@
 // The sample replies in the Groups preview, on the app's own pages. A reply in the wrong place or there twice, or a
 // draft that turns up in another conversation, would make the sample a wrong example. Inputs: a reply with and without
-// "Also send to #design", one not sent and tried again, Back by button, Escape and the phone, a second opening, #general,
-// and an early morning.
+// "Also send to #design", one not sent and tried again, one that reaches the channel after Back, Back by button, Escape
+// and the phone, a second opening, #general, and an early morning.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
@@ -100,6 +100,31 @@ it.each([
   expect(box(channel())).toHaveValue('For the channel')
   await openReplies()
   expect(box(replies())).toHaveValue('For the replies')
+})
+
+it.each([
+  ['where it is read', 700, 700],
+  ['where it was scrolled to since', 400, 400],
+  ['at its end, which it follows', 1500, 2000],
+])('keeps the channel %s when a reply also sent there lands after Back', async (_where, top, after) => {
+  await start({ send: 'slow' })
+  // jsdom lays nothing out: a channel of 2000 in a screen of 500.
+  const timeline = channel().querySelector<HTMLElement>('.mg-chat__timeline')!
+  Object.defineProperties(timeline, { scrollHeight: { value: 2000 }, clientHeight: { value: 500 } })
+  timeline.scrollTop = 700
+  await openReplies()
+  fireEvent.click(also())
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  type(replies(), 'In both')
+  fireEvent.click(within(replies()).getByRole('button', { name: 'Send' }))
+  fireEvent.click(within(replies()).getByRole('button', { name: 'Back' }))
+  timeline.scrollTop = top
+  expect(times(channel(), 'In both')).toBe(0)
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  vi.useRealTimers()
+  await waitFor(() => expect(times(channel(), 'In both')).toBe(1))
+  expect(timeline.scrollTop).toBe(after)
+  expect(count()).toHaveTextContent('4 replies')
 })
 
 it('sends a reply that did not go again to where it was asked to go, once', async () => {

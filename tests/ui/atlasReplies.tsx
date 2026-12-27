@@ -19,17 +19,38 @@ import './atlasReplies.css'
 type Sample = ReturnType<typeof atlasChat>
 const counted = (count: number) => (count === 1 ? '1 reply' : `${count} replies`)
 const channelTimeline = () => document.querySelector<HTMLElement>('.mg-chat__timeline')
+/** Where the channel is being read; at its end it follows new messages. */
+function readingPlace() {
+  const box = channelTimeline()
+  return box ? { top: box.scrollTop, atEnd: box.scrollHeight - box.scrollTop - box.clientHeight < 24 } : undefined
+}
+
+/**
+ * Comes with a reply's copy in the channel. The app's chat goes to any new message, so one that lands late would take the
+ * reader away from where they are: this puts them back.
+ */
+function KeepPlace() {
+  // Read while rendering: the copy is not on the page yet.
+  const [place] = useState(readingPlace)
+  const [landed, setLanded] = useState(false)
+  // The second time comes after the chat went to its end, and before the screen is drawn.
+  useLayoutEffect(() => {
+    const box = channelTimeline()
+    if (!landed) setLanded(true)
+    else if (box && place && !place.atEnd) box.scrollTop = place.top
+  }, [landed])
+  return null
+}
 
 /** The app's own list and channels, with the replies opening over the channel. */
 export function GroupsWithReplies({ directory, sample: { group, replies } }: { directory: Directory; sample: Sample }) {
   const { count, people, also } = useSyncExternalStore(replies.watch, replies.state)
   const [open, setOpen] = useState(false)
   const nameOf = (memberId: string) => group.members.find(member => member.memberId === memberId)?.name ?? 'Former member'
-  // Where the channel was being read: a reply also sent there moves it to its newest message while it is out of sight.
-  const reading = useRef<{ top: number; atEnd: boolean }>()
+  // Where the channel was being read when the replies opened over it.
+  const reading = useRef<ReturnType<typeof readingPlace>>()
   function show(from: HTMLElement) {
-    const box = channelTimeline()
-    if (box) reading.current = { top: box.scrollTop, atEnd: box.scrollHeight - box.scrollTop - box.clientHeight < 24 }
+    reading.current = readingPlace()
     // Some phones do not focus a tapped button. The page gives the focus back to what had it.
     from.focus({ preventScroll: true })
     setOpen(true)
@@ -47,7 +68,7 @@ export function GroupsWithReplies({ directory, sample: { group, replies } }: { d
     return (
       <button type="button" className="sample-replies-link" aria-haspopup="dialog" onClick={event => show(event.currentTarget)}>
         {reply
-          ? <><Reply size={14} aria-hidden /><span>Reply to {nameOf(replies.parent.memberId)}: {replies.parent.text}</span></>
+          ? <><KeepPlace /><Reply size={14} aria-hidden /><span>Reply to {nameOf(replies.parent.memberId)}: {replies.parent.text}</span></>
           : <><span className="sample-replies-people">{people.slice(-3).map(id => <Portrait key={id} name={nameOf(id)} />)}</span><span>{counted(count)}</span></>}
       </button>
     )
