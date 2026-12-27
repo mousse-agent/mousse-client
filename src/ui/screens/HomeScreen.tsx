@@ -699,11 +699,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: <>{botBanner}{connectionNotice}</>, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, notice: connectionNotice, ...(runStatus ? { status: runStatus } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (saved?.length) {
-    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} />
+    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} notice={connectionNotice} />
   } else {
     body = (
       <div className="m-scroll"><div className="m-content">
@@ -712,7 +712,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     )
   }
 
-  const bar = threadSession && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}{connectionNotice}</>
+  const bar = threadSession && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}{link !== 'removed' && saved?.length ? null : connectionNotice}</>
   // While the page is open the thread under it is out of reach: no taps, focus or screen reader. A page that can't show
   // (the computer's connection dropped) leaves the thread and its connection notice in reach.
   const threadLayer = <div className="thread-screen__chat" {...(panel && page ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
