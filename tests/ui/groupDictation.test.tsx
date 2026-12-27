@@ -10,6 +10,7 @@ import { LinkDownError, type AccessListener } from '../../src/connection/types'
 import { COMPOSER_HANDOVER_EVENT, handOverComposers, resetHandovers } from '../../src/ui/lib/composerPrefs'
 import { ChannelChat, channelAnswered, channelRead, forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { ChannelInfo, Request, Session } from '../../src/ui/groups/contract'
+import { bindUnsent, UnsentMessages } from '../../src/ui/groups/unsent'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { Directory } from '../../src/ui/groups/useGroups'
 import { atlas, design } from './atlas'
@@ -273,6 +274,31 @@ describe('when the voice computer\'s phone changes hands', () => {
     fireEvent.change(box(), { target: { value: 'My typed replacement' } })
     await linkBack('node-studio', true)
     expect(box()).toHaveValue('')
+  })
+
+  it('neither sends nor keeps dictated words that are being saved while the computer changes hands', async () => {
+    let saved!: () => void
+    const disk = new Map<string, string>()
+    const storage = {
+      ids: async () => [...disk.keys()], get: async (_: string, id: string) => disk.get(id) ?? null,
+      set: (_: string, id: string, words: string) => new Promise<void>(resolve => { saved = () => { disk.set(id, words); resolve() } }),
+      remove: async (_: string, id: string) => { disk.delete(id) },
+    }
+    const own = vi.fn(request)
+    bindUnsent(own, new UnsentMessages('one', storage))
+    render(<ConnectionProvider connection={createFakeConnection({ latencyMs: 0, signedIn: true })} listsCache={memoryListsCache()}>
+      <Computers /><ChannelChat group={group} channel={design(group)} request={own as unknown as Request} writable />
+    </ConnectionProvider>)
+    await dictateHeard(recordings(async () => 'the logging'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(saved).toBeDefined())
+    await linkBack('node-studio', true)
+    await act(async () => saved())
+    await waitFor(() => expect(disk.size).toBe(0))
+    expect(own).not.toHaveBeenCalledWith('groups.send', expect.anything())
+    expect(box()).toHaveValue('')
+    expect(screen.queryByText('the logging')).toBeNull()
   })
 
   it('keeps a typed-only draft on the speech computer\'s handover: it is the Groups account\'s', async () => {

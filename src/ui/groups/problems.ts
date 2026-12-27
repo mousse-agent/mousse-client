@@ -15,6 +15,16 @@ export function isRefusal(code: string): boolean {
   return code === 'access_denied' || code === 'not_found'
 }
 
+/**
+ * Answers to a send that say nothing of the message itself: it may go again by itself after a restart. Any other one is a
+ * refusal, and only its writer sends it again.
+ */
+const PASSING = new Set([
+  'unknown', 'offline', 'timeout', 'cancelled', 'closed', 'signed_out', 'busy', 'rate_limited', 'unavailable', 'uncertain',
+  'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid', 'no_capacity', 'conflict', 'issuer_not_ready', 'internal',
+])
+export const isPassing = (code: string) => PASSING.has(code)
+
 const SERVER = 'The server does not answer right now. Try again in a few minutes.'
 const LATER = 'The server is not ready right now. Try again in a few minutes.'
 

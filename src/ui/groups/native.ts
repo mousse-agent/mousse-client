@@ -20,12 +20,12 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
 
 const hosted: GroupsSource = {
   async session() {
-    const { profileId, sessionId, pending } = await hostedEngine().hostedSession()
+    const { profileId, sessionId, owner, pending } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
     return {
-      profileId, sessionId, chat: true, manage: true, writable: false,
+      profileId, sessionId, owner: `hosted-${owner}`, chat: true, manage: true, writable: false,
       request: (method, input) => send(method, input),
       watch: (groupId, channelIds) => inOrder(async () => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })),
       unwatch: groupId => inOrder(async () => hostedEngine().hostedUnwatch?.({ sessionId, groupId })),
@@ -106,7 +106,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         'groups.create': (input: GroupCreateRequest) => send<CreationResult>('groups.create', input),
       }
       return {
-        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true,
+        profileId, sessionId, owner: `private-${profileId}`, creation: { port }, chat: chatV1 === true, manage: manageV1 === true,
         writable: writable === true, request: (method, input) => request(sessionId, method, input),
       }
     },

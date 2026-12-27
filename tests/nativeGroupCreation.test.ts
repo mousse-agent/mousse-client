@@ -25,3 +25,10 @@ it('keeps setup codes out of connection requests', async () => {
   await port.review('setup link')
   expect(plugin.request).toHaveBeenLastCalledWith({sessionId:'local',method:'groups.connect',input:{intent:'create', locator:'server_link',codeHandle:'ticket'}})
 })
+
+it('names whose Groups they are: an account the same at each sign-in, and a private profile by itself', async () => {
+  plugin.hostedSession.mockResolvedValueOnce({ profileId: 'this sign-in', sessionId: 'login', owner: 'account', pending: null })
+  plugin.session.mockResolvedValueOnce({ profileId: 'account', sessionId: 'login', channelsV1: true, writable: true })
+  expect((await nativeGroups(true)!.session())!.owner).toBe('hosted-account')
+  expect((await nativeGroups()!.session())!.owner).toBe('private-account')
+})

@@ -3,13 +3,14 @@ import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
-import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request, type Send } from './contract'
+import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Message, type Page, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
-import { codeOf, isRefusal, UNSEEN } from './problems'
+import { codeOf, isPassing, isRefusal, UNSEEN } from './problems'
+import { placeOf, unsentOf, type Unsent, type UnsentMessages } from './unsent'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
@@ -34,8 +35,11 @@ type Fill = {
   owner: { order: number; save(list: Message[]): void }
 }
 
-/** `found`: a page had it before this attempt ended. */
-type Pending = { input: Send; busy: boolean; maybe?: boolean; found?: true }
+/**
+ * `kept`: where it is saved until it is confirmed, if anywhere. `restored`: it is from before a restart or a sign-in, and
+ * goes on by itself once the Groups were listed. `found`: a page had it before this attempt ended.
+ */
+type Pending = Omit<Unsent, 'order'> & { busy: boolean; kept?: UnsentMessages; restored?: true; found?: true }
 /** The desktop's reply quote: `> Sender: ` on the first line, `> ` on the rest, then a blank line. */
 export function replyQuote(sender: string, text: string): string {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
@@ -76,6 +80,7 @@ function pageMessages(slot: string, { messages }: Pick<Page, 'messages'>): Messa
   const attempt = unconfirmed.get(slot), found = named[0]
   if (attempt && found && named.length === 1 && !found.message.botId && found.clientMessageId === attempt.input.clientMessageId) {
     attempt.found = true
+    attempt.kept?.confirmed(attempt.input.clientMessageId)
     setUnconfirmed(slot, undefined, { input: attempt.input, messageId: found.message.messageId, copy: found.message })
   }
   return named.length ? messages.map(({ clientMessageId: _, ...message }) => message) : messages
@@ -85,18 +90,13 @@ const drafts = new Map<string, string>()
 // The computers words of a draft were dictated on. Once one changes hands the draft goes, as a thread's box of that
 // computer does: the words were the last person's. A draft only typed is the Groups account's, and stays.
 const dictatedOn = new Map<string, DictationMark[]>()
-// The marks of a draft Send could not take (one on its way, too long): back with the words it puts back in the box,
-// gone with any other.
-const sending = new Map<string, { text: string; marks: DictationMark[] }>()
 // How many times each channel's draft went with its dictation computer's handover, for every screen showing it.
 const handedOverDrafts = new Map<string, number>()
 /** Drops a channel's draft, and its marks, once it holds words dictated on a computer whose phone changed hands since. */
 function dropHandedOver(slot: string) {
-  const marks = [...(dictatedOn.get(slot) ?? []), ...(sending.get(slot)?.marks ?? [])]
-  if (!marks.some(handedOverSince)) return
+  if (!dictatedOn.get(slot)?.some(handedOverSince)) return
   drafts.delete(slot)
   dictatedOn.delete(slot)
-  sending.delete(slot)
   handedOverDrafts.set(slot, (handedOverDrafts.get(slot) ?? 0) + 1)
 }
 /** A channel's draft, dropped first when it holds words dictated on a computer whose phone changed hands since. */
@@ -171,7 +171,10 @@ export function loseChannelAfter(groupId: string, channelId: string, read: numbe
   markLost(slot)
   return true
 }
-/** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
+/**
+ * Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. A send that is
+ * saved stays so, for when its account is back.
+ */
 // Open chats end what they were doing for the person who signed out.
 const signOutListeners = new Set<() => void>()
 export function forgetUnconfirmedSends() {
@@ -179,7 +182,6 @@ export function forgetUnconfirmedSends() {
   for (const slot of [...unconfirmed.keys()]) setUnconfirmed(slot)
   drafts.clear()
   dictatedOn.clear()
-  sending.clear()
   lost.clear()
   answered.clear()
   readFloor = readCount
@@ -213,19 +215,150 @@ export function hasText(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
   return !!(draftOf(slot) || unconfirmed.get(slot)?.input.text)
 }
-/** The person removed what they wrote in a channel they may no longer read. The channel stays refused. */
-export function removeKept(groupId: string, channelId: string) {
-  const slot = slotOf(groupId, channelId)
-  drafts.delete(slot)
-  dictatedOn.delete(slot)
-  sending.delete(slot)
-  setUnconfirmed(slot)
+/** The person takes back a send of a channel. False when it is still saved on this phone: it stays shown, as it could go. */
+function removeSend(slot: string): boolean | Promise<boolean> {
+  const send = unconfirmed.get(slot)
+  if (!send?.kept) {
+    setUnconfirmed(slot)
+    return true
+  }
+  return removeUnsent(send.kept, send)
 }
+/** The same for any that is saved, also in a channel that is not listed any more. */
+export async function removeUnsent(kept: UnsentMessages, { input }: Pick<Unsent, 'input'>): Promise<boolean> {
+  const slot = slotOf(input.groupId, input.channelId)
+  try {
+    await kept.remove(input.clientMessageId)
+  } catch {
+    return false
+  }
+  if (unconfirmed.get(slot)?.input.clientMessageId === input.clientMessageId) setUnconfirmed(slot)
+  return true
+}
+/** The person removed what they wrote in a channel they may no longer read. The channel stays refused. */
+export function removeKept(groupId: string, channelId: string): boolean | Promise<boolean> {
+  const slot = slotOf(groupId, channelId)
+  const draft = () => {
+    drafts.delete(slot)
+    dictatedOn.delete(slot)
+    return true
+  }
+  const gone = removeSend(slot)
+  return typeof gone === 'boolean' ? draft() : gone.then(ok => ok && draft())
+}
+
+/**
+ * Sends a message, the first time or again, and sees to what becomes of it, whichever chat is open by then. Every attempt
+ * is the same request, so it never posts twice. Whether the server took it.
+ */
+async function deliver(request: Request, { found: _found, restored, ...message }: Pending): Promise<boolean> {
+  const { input, kept } = message, { groupId, channelId, clientMessageId } = input
+  const slot = slotOf(groupId, channelId)
+  const attempt: Pending = { ...message, held: undefined, busy: true }
+  const began = channelRead(groupId, channelId)
+  setUnconfirmed(slot, attempt)
+  // Its writer asked again. Should this not get saved, a restart asks them once more.
+  if (message.held) void kept?.mark(clientMessageId, false, message.maybe)
+  try {
+    const receipt = await request('groups.send', input)
+    if (receipt.clientMessageId !== clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
+      || typeof receipt.messageId !== 'string' || !receipt.messageId
+      || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
+    kept?.confirmed(clientMessageId)
+    // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing here.
+    // Sent, it is sent, also after a refusal or once the chat closed.
+    // The box emptied when it went: a draft there now was written after it, also one with the same words.
+    if (unconfirmed.get(slot) === attempt) setUnconfirmed(slot, undefined, { input, messageId: receipt.messageId })
+    return true
+  } catch (reason) {
+    const code = codeOf(reason)
+    // No answer may still mean it went, and a conflict says nothing of an earlier attempt.
+    const maybe = message.maybe || ['timeout', 'unavailable', 'unknown', 'uncertain', 'id_conflict'].includes(code) || undefined
+    const held = isPassing(code) ? undefined : true as const
+    if (unconfirmed.get(slot) !== attempt) {
+      if (held && !attempt.found) void kept?.mark(clientMessageId, true, maybe)
+      // Delivered all the same. Whether the channel may still be read is for a read of it to say, by the chat open now.
+      if (attempt.found && began > readFloor && refused(code)) readAnew(slot)
+      return false
+    }
+    // Refused: the text stays, with a warning that it may not have been sent, and posting stops.
+    if (refused(code)) {
+      // As a read refused now: what was saved of the channel goes, and no read on its way brings the history back.
+      loseChannelAfter(groupId, channelId, channelRead(groupId, channelId))
+      forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
+    }
+    // Before its writer hears of it: from then on nothing but their Retry sends it, also after a restart.
+    if (held && kept) await kept.mark(clientMessageId, true, maybe)
+    // Not one found on a page, removed or left behind with its account meanwhile.
+    // One from before goes on with the next list, unless it was refused.
+    if (unconfirmed.get(slot) === attempt) setUnconfirmed(slot, { ...message, busy: false, held, maybe, ...(restored && !held ? { restored } : {}) })
+    return false
+  }
+}
+
+/**
+ * The messages saved before a restart, or before this account signed out, are back in their channels, the oldest first.
+ * Not those of a membership that ended, as far as `groups` tell: they would hold back what is written under the new one.
+ */
+export function restoreUnsent(kept: UnsentMessages, groups: readonly Pick<GroupSummary, 'groupId' | 'myMemberId' | 'unreachable' | 'discovered'>[] = []) {
+  const past = ({ input, myMemberId }: Omit<Unsent, 'order'>) => groups.some(group => group.groupId === input.groupId
+    && !group.unreachable && !group.discovered && group.myMemberId !== myMemberId)
+  for (const [slot, message] of [...unconfirmed]) if (message.kept && !message.busy && past(message)) setUnconfirmed(slot)
+  for (const message of kept.messages) {
+    if (past(message)) continue
+    const slot = slotOf(message.input.groupId, message.input.channelId)
+    // How far the last attempt of one that was not refused came, nobody knows.
+    if (!unconfirmed.has(slot)) setUnconfirmed(slot, { ...message, kept, busy: false, restored: true, maybe: message.held ? message.maybe : true })
+  }
+}
+
+/**
+ * Goes on with those messages once the account's Groups were listed. Each goes only to the channel and under the
+ * membership it was written for, once the channel was read anew and still lets this person post. One that was refused
+ * before waits for its writer. `current`: whether this is still that sign-in.
+ */
+export async function resumeUnsent(request: Request, groups: readonly GroupSummary[], current: () => boolean): Promise<void> {
+  const kept = unsentOf(request)
+  if (!kept) return
+  await kept.load()
+  if (!current()) return
+  restoreUnsent(kept, groups)
+  const places = new Map(kept.messages.flatMap(message => {
+    const group = placeOf(message, groups)
+    return group ? [[slotOf(message.input.groupId, message.input.channelId), group] as const] : []
+  }))
+  await Promise.all([...places].map(async ([slot, group]) => {
+    for (;;) {
+      const message = unconfirmed.get(slot)
+      if (!message?.restored || message.held || message.myMemberId !== group.myMemberId) return
+      const { groupId, channelId } = message.input
+      const read = channelRead(groupId, channelId), before = lost.has(slot)
+      try {
+        const channel = await request('groups.channels.info', { groupId, channelId })
+        if (channel.groupId !== groupId || channel.channelId !== channelId || (channel.adminsOnly !== false && group.role === 'member')) return
+      } catch (reason) {
+        if (current() && isRefusal(codeOf(reason))) {
+          loseChannelAfter(groupId, channelId, read)
+          forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
+        }
+        return
+      }
+      // Signed out, sent by hand, removed or refused while it was read.
+      if (!current() || unconfirmed.get(slot) !== message || (lost.has(slot) && !before)) return
+      if (!channelAnswered(groupId, channelId, read) && lost.has(slot)) return
+      if (!await deliver(request, message) || !current()) return
+      // The next one of this channel.
+      restoreUnsent(kept, groups)
+    }
+  }))
+}
+
+export const NOT_REMOVED = 'Couldn’t remove the message from this phone. Try again.'
 
 /** What the person wrote in a channel they may no longer read, with Copy and an explicit Remove. */
 export function KeptText({ groupId, channelId, removed }: { groupId: string; channelId: string; removed?(): void }) {
   // Read anew each time it is shown: the channel may be marked lost after this first showed.
-  const [gone, setGone] = useState(false)
+  const [gone, setGone] = useState<boolean>()
   const kept = gone ? undefined : keptText(groupId, channelId)
   const [copied, setCopied] = useState(false)
   if (!kept) return <p className="mg-chat__composer">You can’t post here any more.</p>
@@ -240,10 +373,15 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
       <Button type="button" onClick={() => {
         void navigator.clipboard?.writeText(all).then(() => setCopied(true), () => setCopied(false))
       }}>{copied ? 'Copied' : 'Copy'}</Button>
+      {gone === false && <Notice tone="error">{NOT_REMOVED}</Notice>}
       <Button type="button" variant="ghost" onClick={() => {
-        removeKept(groupId, channelId)
-        setGone(true)
-        removed?.()
+        const done = (ok: boolean) => {
+          setGone(ok)
+          if (ok) removed?.()
+        }
+        const ok = removeKept(groupId, channelId)
+        if (typeof ok === 'boolean') done(ok)
+        else void ok.then(done)
       }}>Remove</Button>
     </div>
   )
@@ -269,21 +407,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const slot = slotOf(groupId, channelId)
   const [refusedNow, setRefusedNow] = useState(() => lost.has(slot))
   const [text, setTextState] = useState(() => draftOf(slot) ?? '')
-  // Send refused the words it took out of the box, and puts them back (`composerSend` runs before the box says it is empty).
-  const sendRefused = useRef(false)
   function setText(next: string) {
-    const refusedSend = sendRefused.current
-    sendRefused.current = false
-    if (next) {
-      drafts.set(slot, next)
-      const away = sending.get(slot)
-      sending.delete(slot)
-      if (away?.text === next && !dictatedOn.has(slot)) dictatedOn.set(slot, away.marks)
-    } else {
-      // Emptied by a send refused, which puts the words back: their marks wait for them. Emptied by a send that went,
-      // or by the person, nothing dictated is left.
-      const marks = dictatedOn.get(slot)
-      if (marks && refusedSend) sending.set(slot, { text: drafts.get(slot) ?? '', marks })
+    if (next) drafts.set(slot, next)
+    else {
+      // By a message that went, or by the person: nothing dictated is left.
       drafts.delete(slot)
       dictatedOn.delete(slot)
     }
@@ -300,8 +427,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     setTextState('')
     setHandedOver(count => count + 1)
   })
-  // A send not confirmed, also one an earlier chat of this channel began.
-  const pending = useSyncExternalStore(onSend, () => unconfirmed.get(slot))
+  // A send not confirmed, also one an earlier chat of this channel began. Not one of another membership.
+  const unsent = useSyncExternalStore(onSend, () => unconfirmed.get(slot))
+  const pending = unsent?.myMemberId === group.myMemberId ? unsent : undefined
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
   const me = useRef(group.myMemberId)
@@ -641,44 +769,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   soon.current = readSoon
   useEffect(() => hear?.(groupId, channelId, () => soon.current()), [hear, groupId, channelId])
 
-  async function send(input: Send) {
-    // An earlier attempt with no answer may have gone, whatever this one says.
-    const attempt: Pending = { input, busy: true, maybe: unconfirmed.get(slot)?.maybe }
-    const began = channelRead(groupId, channelId)
-    setUnconfirmed(slot, attempt)
-    try {
-      const receipt = await request('groups.send', input)
-      // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing.
-      if (unconfirmed.get(slot) !== attempt) return
-      if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
-        || typeof receipt.messageId !== 'string' || !receipt.messageId
-        || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
-      // Sent, it is sent, also after a refusal or once the chat closed.
-      // The box emptied when it went: a draft there now was written after it, also one with the same words.
-      setUnconfirmed(slot, undefined, { input, messageId: receipt.messageId })
-    } catch (reason) {
-      if (unconfirmed.get(slot) !== attempt) {
-        // Delivered all the same. Whether the channel may still be read is for a read of it to say, by the chat open now.
-        if (attempt.found && began > readFloor && refused(codeOf(reason))) readAnew(slot)
-        return
-      }
-      // Refused: the text stays, with a warning that it may not have been sent, and posting stops.
-      const refusal = refused(codeOf(reason))
-      if (refusal) {
-        // As a read refused now: what was saved of the channel goes, and no read on its way brings the history back.
-        loseChannelAfter(groupId, channelId, channelRead(groupId, channelId))
-        forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
-      }
-      if (refusal && live.current) {
-        shown.current = ++ownReads.current
-        takeAway()
-      }
-      // No answer may still mean it went: Retry sends it under the same ID, so it never posts twice.
-      const code = codeOf(reason)
-      setUnconfirmed(slot, { input, busy: false, maybe: attempt.maybe || ['timeout', 'unavailable', 'unknown'].includes(code) })
-    }
-  }
-
   // Which rows are messages written here. Not one drawn already as the page's: it stays the row it is.
   const [writtenAs] = useState(() => new Map<string, string>())
   const drawn = useRef(messages)
@@ -704,29 +794,63 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
-  function composerSend(typed: string): SendResult {
-    const sent = sendNow(typed)
-    sendRefused.current = sent !== true
-    if (sent === true) sending.delete(slot)
-    return sent
+  const waitsFor = (earlier: Pending) =>
+    (earlier.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.')
+  function say(typed: string, words: string, about?: Pending) {
+    setSaidFor({ text: typed, about, words })
+    return false
   }
-  function sendNow(typed: string): SendResult {
-    if (pending) {
-      setSaidFor({ text: typed, about: pending, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
-      return false
-    }
-    if (!writable) {
-      setSaidFor({ text: typed, words: 'Messages can’t be sent right now. What you wrote stays here.' })
-      return false
-    }
+  const canPost = !channel.adminsOnly || group.role !== 'member'
+  const mayPost = useRef(false)
+  mayPost.current = writable && canPost
+  /** The box empties once this says so: when the message is saved on this phone, where it can be. */
+  function composerSend(typed: string): Promise<SendResult> | SendResult {
+    if (pending) return say(typed, waitsFor(pending), pending)
+    if (!writable) return say(typed, 'Messages can’t be sent right now. What you wrote stays here.')
     if (!messageText(typed)) return false
     setSaidFor(undefined)
-    // Never names a bot, whatever is typed: a bot hears only of a message that carries its ID, so `@Name` is only words.
-    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions: [] })
+    const message = {
+      // Never names a bot, whatever is typed: a bot hears only of a message that carries its ID, so `@Name` is only words.
+      input: { groupId, channelId, clientMessageId: operationId(), createdAt: Date.now(), text: typed, mentions: [] },
+      myMemberId: group.myMemberId, groupName: group.name, channelName: channel.name,
+    }
+    const kept = unsentOf(request)
+    if (kept) return keepAndSend(kept, message, typed)
+    void deliver(request, { ...message, busy: true })
+    return true
+  }
+  async function keepAndSend(kept: UnsentMessages, message: Omit<Unsent, 'order'>, typed: string): Promise<SendResult> {
+    const began = channelRead(groupId, channelId), handovers = handedOverDrafts.get(slot)
+    try {
+      await kept.load()
+      if (began > readFloor) restoreUnsent(kept, [group])
+      const earlier = unconfirmed.get(slot)
+      if (earlier) return say(typed, waitsFor(earlier), earlier)
+      await kept.save(message)
+    } catch {
+      return say(typed, 'Couldn’t save this message on your phone, so it wasn’t sent. Try again.')
+    }
+    // Signed out meanwhile: it waits for its account.
+    if (began <= readFloor) return true
+    dropHandedOver(slot)
+    if (handedOverDrafts.get(slot) !== handovers) {
+      // Dictated by the last person who had that computer: it goes, as their draft did.
+      await removeUnsent(kept, message)
+      return true
+    }
+    // Also when this chat closed meanwhile, before the box could empty.
+    if (drafts.get(slot)?.trim() === typed) {
+      drafts.delete(slot)
+      dictatedOn.delete(slot)
+    }
+    if (lost.has(slot)) {
+      void kept.mark(message.input.clientMessageId, true)
+      setUnconfirmed(slot, { ...message, kept, busy: false, held: true })
+    } else if (!mayPost.current) setUnconfirmed(slot, { ...message, kept, busy: false, restored: true })
+    else void deliver(request, { ...message, kept, busy: true })
     return true
   }
 
-  const canPost = !channel.adminsOnly || group.role !== 'member'
   // A long press selects messages, as in a bot's chat: Reply (where one may post), Copy, Share, Read aloud (someone
   // else's) and Select text. Only messages the channel's page has; not one on its way.
   // The questions the channel's bots asked, and what the bots said became of them.
@@ -802,9 +926,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
         {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing} writtenAs={writtenAs}
-          writable={writable && canPost}
-          onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
-          onRemove={() => setUnconfirmed(slot)}
+          writable={writable && canPost} canPost={canPost}
+          onRetry={() => { if (pending && !pending.busy && writable && canPost) void deliver(request, pending) }}
+          onRemove={() => removeSend(slot)}
           questions={questions} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
@@ -833,6 +957,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
             {...(speechComputer ? { dictationComputer: speechComputer } : {})}
             onDictated={dictated}
             onSend={composerSend}
+            keepsWords
             onStop={noop}
             oneRow
           />

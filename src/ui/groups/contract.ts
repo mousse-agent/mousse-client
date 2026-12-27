@@ -101,7 +101,11 @@ export type Message = { messageId: string; sequence: string; memberId: string; t
 // `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
-export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
+/**
+ * `createdAt`: when it was first sent (Unix ms). With it the Groups client knows a send again that is repeated unchanged,
+ * also once its own record of it is lost.
+ */
+export type Send = Channel & { clientMessageId: string; createdAt: number; text: string; mentions: string[] }
 
 /** A message with every field the chat reads without a guard (`botId` and `mentions` are read with one). */
 export function isMessage(value: unknown): value is Message {
@@ -126,6 +130,8 @@ export type Availability = { sessionId: string; writable: boolean }
 // `chat`: the profile can open channels and send (`chatV1` from native).
 export type Session = Availability & {
   profileId: string
+  /** Whose Groups these are, the same after signing out and in: what was not sent is kept for them (unsent.ts). */
+  owner?: string
   request: Request
   creation?: CreationSession
   chat?: boolean

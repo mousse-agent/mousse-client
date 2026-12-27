@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MousseSelectionPlugin.class);
         registerPlugin(MousseNetPlugin.class);
         registerPlugin(MousseGroupsPlugin.class);
+        registerPlugin(MousseStoragePlugin.class);
         registerPlugin(MousseFilesPlugin.class);
         registerPlugin(MoussePrivacyPlugin.class);
         registerPlugin(MousseWindowPlugin.class);

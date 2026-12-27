@@ -88,6 +88,10 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-hero > .mg-stack { align-self: stretch; align-items: center; }
 .mg-sheet :is(small, p), .mg-save > [role="status"] { color: var(--text-secondary); font-size: 14px; font-weight: 400; }
 .mg-sheet .m-input { margin-top: 6px; }
+.mg-unsent ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.mg-unsent li { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border-radius: var(--ui-card-radius); background: var(--ui-hover); }
+.mg-unsent li > :is(small, p) { flex: 1 0 100%; margin: 0; }
+.mg-unsent li > small + p { color: var(--text-primary); white-space: pre-wrap; }
 .mg-card { border-radius: var(--ui-card-radius); background: var(--ui-hover); }
 .mg-card > p { padding: 12px; }
 .mg-card.mg-server { padding: 16px; }

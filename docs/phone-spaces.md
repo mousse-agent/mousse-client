@@ -6,8 +6,9 @@ enrolled private server. Neither uses a paired computer.
 
 ## Hosted Groups
 
-Call `hostedSession()` on the phone engine for the profile, session and any
-unfinished creation. Pass that session ID to `hostedRequest`. The engine
+Call `hostedSession()` on the phone engine for the profile, session, owner and any
+unfinished creation. `owner` stands for the Plus server and account, and is the same
+at each sign-in, while the profile is new. Pass that session ID to `hostedRequest`. The engine
 checks the current link before dispatch and before returning the result.
 It posts authenticated CBOR to Plus. The embedded profile stores device keys
 in its private database and validates signed passes before opening WSS.
@@ -144,6 +145,44 @@ compares each message it reads with its own record of that send, on the phone. O
 `clientMessageId` is the send: the chat then shows it once, as sent, however the send itself still ends. A send that is
 not on the page may still have arrived, so it keeps Retry, under the same ID. The same words from this person's other
 device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page.
+
+### Messages not confirmed yet
+
+The phone saves each message before its first attempt, and deletes it only when the
+server's receipt or a match in the history (above) confirms it, or its writer presses
+**Remove** (`src/ui/groups/unsent.ts`). When the app ends in between, however that
+happens, the message goes out by itself once Groups are open after the next start.
+Nothing sends it while the app is closed.
+
+- **What is saved.** The whole request, which never changes: client message ID, the
+  time of the first attempt (`createdAt`), text, mentions, Group and channel. With it
+  the member ID, the names of the Group and channel, its place in the order, and whether
+  it was refused. With the ID and the time, the Groups client answers a repeat with the
+  first receipt, even after it lost its own record. So no message is posted twice.
+- **Where.** In secure storage, one entry for each message: sealed with a key of the
+  Android Keystore, or in the iPhone's Keychain. The box empties only once it is on the
+  disk; on Android `MousseStorage.settle` waits for that. If it can't be saved, the app
+  says so, sends nothing and leaves the words in the box. It is never written elsewhere.
+- **Whose.** Entries are kept apart by owner: `hosted-<owner>`, or `private-<profileId>`
+  for the phone's own servers while signed out. Another account is told nothing of them.
+  The `groupId` in the request stands for the server, the Group and this device's key.
+  A new enrollment has another one, so an old message never goes under it.
+- **When it is sent again.** After the Groups were listed, and only to the same Group,
+  membership and channel. The channel is read first; a refusal, or a channel where only
+  admins may post now, sends nothing. Messages of a channel go one after the other, the
+  oldest first. One that gets no answer then is tried again with the next list. While the
+  app stays open, a send that failed shows **Retry** and does not go by itself.
+- **Refused.** `id_conflict`, `access_denied` and other refusals confirm nothing. The
+  message is marked before the screen says so, and only **Retry** sends it again, also
+  after a restart. If the phone can't write that mark, it tries again with the next
+  list; if the app ends first, the message goes out once more under its ID.
+- **No longer listed.** After the person left or lost the Group or channel, or signed in
+  again, their messages are under **Unsent messages** below the Groups, to copy or
+  remove. Signing out of Plus deletes the device's key, so what was still waiting then
+  can't be sent. A message that does not open stays there until it is removed.
+
+A channel has one such message at a time; the next waits in the box. Words not sent
+yet (drafts) are only in memory.
 
 ### Order of requests
 

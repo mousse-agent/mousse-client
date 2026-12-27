@@ -6,6 +6,7 @@ import { Button, IconButton, Notice } from '../components/primitives'
 import { useHeldFor } from '../hooks/useHeldFor'
 import { JoinGroupSheet } from './JoinGroupSheet'
 import { UnfinishedDepartures } from './LeaveGroup'
+import { UnsentMessages } from './UnsentMessages'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { hasText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
@@ -369,6 +370,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           )
         })}
       </div>
+      <UnsentMessages directory={directory} />
       {!empty && children}
       {creation && !creation.retry && (creation.version !== directory.version || creation.saved) ? (
         <Sheet open title="Create channel" onClose={() => show()}>

@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, type CSSProperties, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, useState, type CSSProperties, type ReactNode } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
@@ -103,12 +103,15 @@ function MentionChips({ ids, people }: { ids: readonly string[]; people: People 
 }
 
 /** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
-function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; writable: boolean; onRetry(): void; onRemove(): void }) {
+function NotSentLine({ text, maybe, writable, canPost, onRetry, onRemove }: { text: string; maybe?: boolean; onRetry(): void } & Pick<RowProps, 'writable' | 'canPost'> & Required<Pick<RowProps, 'onRemove'>>) {
+  const [stuck, setStuck] = useState(false)
   return (
     <p className="mg-not-sent" role="alert">
-      {maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
-      <button type="button" disabled={!writable} onClick={onRetry}>Retry</button> ·{' '}
-      <button type="button" onClick={onRemove}>Remove</button>
+      {stuck ? 'Couldn’t remove it' : maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
+      {/* Where only admins may post now, the words can still be taken elsewhere. */}
+      {canPost ? <button type="button" disabled={!writable} onClick={onRetry}>Retry</button>
+        : <button type="button" onClick={() => void navigator.clipboard?.writeText(text).catch(() => undefined)}>Copy</button>} ·{' '}
+      <button type="button" onClick={() => void Promise.resolve(onRemove()).then(gone => setStuck(gone === false))}>Remove</button>
     </p>
   )
 }
@@ -119,9 +122,9 @@ function GroupTime({ at }: { at: string }) {
 }
 
 /** `at`: the time shown under it. `under`: what goes below that. */
-type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; at?: string; under?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; at?: string; under?: ReactNode; outgoing?: Outgoing; writable: boolean; canPost: boolean; onRetry?(): void; onRemove?(): void | boolean | Promise<boolean>; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, ends, at, under, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+function MessageRow({ message, people, starts, ends, at, under, outgoing, writable, canPost, onRetry, onRemove, questions }: RowProps) {
   const botId = botOf(message)
   const mentions = mentionsOf(message)
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
@@ -143,7 +146,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
         </div>
         {at && <GroupTime at={at} />}
         {under && <div className="mg-msg__under">{under}</div>}
-        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
+        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine text={outgoing.text} maybe={outgoing.maybe} writable={writable} canPost={canPost} onRetry={onRetry} onRemove={onRemove} />}
       </li>
     )
   }
@@ -185,7 +188,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
  * top, and the bots a message names under its words. Messages that have a time are grouped by it, with day lines and the
  * time under each group, as in a bot's chat; the others by who wrote them.
  */
-export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
+export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, canPost = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
   messages: readonly TimedMessage[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
@@ -193,8 +196,11 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   /** The client message IDs of messages written here, by message ID: the page's copy stays the same row. */
   writtenAs?: ReadonlyMap<string, string>
   writable?: boolean
+  /** False where only admins post: Copy takes Retry's place. */
+  canPost?: boolean
   onRetry?(id: string): void
-  onRemove?(id: string): void
+  /** False when it could not be removed from this phone. */
+  onRemove?(id: string): void | boolean | Promise<boolean>
   /** The channel's bots' questions; a bot's word on one shows in its question, not as a message of its own. */
   questions?: GroupQuestions
 }) {
@@ -231,6 +237,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
               under={own ? undefined : under?.(message)}
               outgoing={own}
               writable={writable}
+              canPost={canPost}
               onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
               onRemove={own && onRemove ? () => onRemove(own.id) : undefined}
               questions={questions}

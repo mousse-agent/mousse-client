@@ -337,6 +337,8 @@ pub(crate) struct Hosted {
     endpoint: Id,
     root: std::path::PathBuf,
     session: String,
+    /// Whose Groups these are (`owner_of`).
+    owner: String,
     generation: u64,
     profile: Arc<Turns<Profile>>,
     watches: Mutex<std::collections::HashMap<String, Watched>>,
@@ -1000,6 +1002,23 @@ impl PhoneNetEngine {
     }
 }
 
+/// The account behind `endpoint`, as a short hash that names it nowhere: the
+/// same again after a sign-out and a new sign-in, which makes a new endpoint.
+/// An account Plus gave no name is known by its endpoint alone.
+fn owner_of(link: &mousse_plus_client::Plus, endpoint: Id) -> Result<String, SpacesError> {
+    use sha2::{Digest, Sha256};
+    let status = link.status();
+    // The status is of this very link: an endpoint is never used for another.
+    if link.endpoint_id() != Some(endpoint) {
+        return Err(failure("closed"));
+    }
+    let named = match status["linked_account"].as_str() {
+        Some(account) => serde_json::json!([status["url"], account]),
+        None => serde_json::json!([status["url"], null, endpoint]),
+    };
+    Ok(mousse_net_io::store::hex(&Sha256::digest(named.to_string())[..16]))
+}
+
 /// Tell the app of the account's Groups: `discovery`, they changed, or
 /// `connected`, Plus can be reached again.
 fn tell(listener: &Option<Arc<dyn GroupsEvents>>, reason: &str) {
@@ -1091,7 +1110,9 @@ impl PhoneNetEngine {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
             let discovery = Discovery::at(&root);
+            let owner = owner_of(&link, endpoint)?;
             let made = Arc::new(Hosted {
+                owner,
                 profile: Arc::new(Turns::new(profile)),
                 link,
                 endpoint,
@@ -1121,6 +1142,7 @@ impl PhoneNetEngine {
         Ok(serde_json::json!({
             "sessionId": hosted.session,
             "profileId": mousse_net_io::store::hex(&endpoint),
+            "owner": hosted.owner,
             "pending": pending
         })
         .to_string())

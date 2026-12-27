@@ -37,7 +37,8 @@ export type {
 } from './contract'
 
 type PhoneEngine = MousseNetPluginInterface & {
-  hostedSession(): Promise<{ profileId: string; sessionId: string; pending: import('../../ui/groups/creation').GroupCreateRequest | null }>
+  /** `owner`: whose Groups these are, the same after signing out and in. */
+  hostedSession(): Promise<{ profileId: string; sessionId: string; owner: string; pending: import('../../ui/groups/creation').GroupCreateRequest | null }>
   hostedRequest<T>(args: { sessionId: string; method: string; inputJson: string }): Promise<T>
   hostedWatch?(args: { sessionId: string; groupId: string; channelIds: string[] }): Promise<unknown>
   hostedUnwatch?(args: { sessionId: string; groupId: string }): Promise<void>

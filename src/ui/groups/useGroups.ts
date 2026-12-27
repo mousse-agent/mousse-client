@@ -2,9 +2,10 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
-import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
+import { forgetUnconfirmedSends, loseChannel, restoreUnsent, resumeUnsent } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
+import { bindUnsent, openUnsent, type UnsentMessages } from './unsent'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
 export const UNNAMED = 'Unnamed Group'
@@ -167,6 +168,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let screen = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
+    /** What was written here and is not confirmed yet, of the session's account. */
+    let unsent: UnsentMessages | undefined
     /** The saved Groups of the session's sign-in. */
     let cache: GroupsCacheScope | undefined
     /** Groups a list page refused, already taken away for this sign-in check. */
@@ -443,6 +446,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           },
         }
         if (saved) bindGroupsScope(scoped.request, saved)
+        if (unsent) bindUnsent(scoped.request, unsent)
         return scoped
       }
       const directory = {
@@ -501,6 +505,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         listed = ready
         setDirectory(ready)
         void nameDiscovered()
+        // Only now is it known what this person may still open.
+        void resumeUnsent(ready.session.request, groups, () => live && session?.sessionId === sourceSession.sessionId)
+          .catch(() => console.warn('[groups] the unsent messages can not be read now'))
         return ready
       } catch (error) {
         // Refused as a whole: nothing saved for this sign-in shows again, unless saved from a later answer, and what is on
@@ -570,6 +577,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...next, creation: { ...next.creation, pending: next.creation.pending ?? (same ? prior.session.creation?.pending : undefined) },
         } : next
         previous.current = session ? { provider, session } : undefined
+        const kept = unsent = openUnsent(session?.owner)
+        // They show in their channels while the list is read, also without a connection.
+        void kept?.load().then(() => { if (live && session && session.sessionId === next?.sessionId) restoreUnsent(kept) }, () => {})
         if (session && cacheAccount) {
           cache = openGroupsScope(cacheAccount, session.profileId)
           checking = undefined
@@ -584,6 +594,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!live || version !== generation) return
         previous.current = undefined
         forgetUnconfirmedSends()
+        unsent = openUnsent()
         // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
         const signedOut = codeOf(error) === 'closed'
         if (signedOut) forget()

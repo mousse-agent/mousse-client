@@ -1,7 +1,7 @@
 // Values kept on this phone between starts: secrets in secure storage (the Android Keystore through
 // @aparajita/capacitor-secure-storage), public ones in the app's preferences.
 import { Preferences } from '@capacitor/preferences'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { SecureStorage } from '@aparajita/capacitor-secure-storage'
 
 async function secureGet(key: string): Promise<string | null> {
@@ -128,4 +128,34 @@ export const reportAttemptStorage = {
 export const groupsCacheKeyStorage = {
   get: () => secureGet('groupsCacheKey'),
   set: (value: string) => secureSet('groupsCacheKey', value),
+}
+
+const UNSENT = 'mousse.groups.unsent.v1.'
+const unsentKey = (owner: string, id: string) => `${UNSENT}${owner}.${id}`
+const settling = registerPlugin<{ settle(args: { key: string }): Promise<void> }>('MousseStorage')
+/** Secure storage itself, with no other place to fall back on. */
+async function sealed() {
+  if (!Capacitor.isNativePlatform()) throw new Error('Secure storage is unavailable.')
+  // Not the plugin alone: a promise can't settle with it, as it answers to `then` too.
+  return { storage: SecureStorage }
+}
+
+/**
+ * The Group messages no server confirmed yet (`src/ui/groups/unsent.ts`), each whole under its account and ID. They are
+ * in secure storage or nowhere.
+ */
+export const unsentStorage = {
+  async ids(owner: string): Promise<string[]> {
+    const prefix = unsentKey(owner, '')
+    const keys = await (await sealed()).storage.keys()
+    return keys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))
+  },
+  get: async (owner: string, id: string): Promise<string | null> => (await sealed()).storage.getItem(unsentKey(owner, id)),
+  /** On the disk when this settles. The iPhone's Keychain answers only then; on Android that is asked for. */
+  async set(owner: string, id: string, text: string): Promise<void> {
+    const { storage } = await sealed(), key = unsentKey(owner, id)
+    await storage.setItem(key, text)
+    if (Capacitor.getPlatform() === 'android') await settling.settle({ key: await storage.getKeyPrefix() + key })
+  },
+  remove: async (owner: string, id: string): Promise<void> => (await sealed()).storage.removeItem(unsentKey(owner, id)),
 }

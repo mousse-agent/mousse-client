@@ -195,6 +195,8 @@ export interface ComposerProps {
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
   onSend(text: string, extras: SendExtras): Promise<SendResult> | SendResult
+  /** The box keeps its words until `onSend` took them, for a message that is saved first, and does not empty before. */
+  keepsWords?: boolean
   /** Starts voice chat: shown in send's place while the composer is empty and no reply runs, as on the desktop. */
   onVoiceChat?(): void
   onStop(): void
@@ -309,7 +311,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, keepsWords = false, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -326,6 +328,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
   // kept with the draft, so a tag survives leaving the chat.
   const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey && !startEmpty ? loadBotTokens(draftKey, text) : [] }))
+  // A message is being handed over while the box still has its words (`keepsWords`).
+  const handing = useRef(false)
   // An input method is composing a word: its keys and the list's picks wait until it ends.
   const composing = useRef(false)
   const latestText = useRef(text)
@@ -832,6 +836,19 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
     if (threadFiles && files.length && draftKey) {
       sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, steer)
+      return
+    }
+    if (keepsWords) {
+      if (handing.current) return
+      handing.current = true
+      try {
+        if (await onSend(draft.trim(), extras()) !== true) return
+      } finally {
+        handing.current = false
+      }
+      // What was typed meanwhile stays.
+      setText((now) => (now.startsWith(typed) ? now.slice(typed.length).trimStart() : now))
+      setQuotes([])
       return
     }
     const sentImages = images

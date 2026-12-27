@@ -256,6 +256,9 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     let groups: serde_json::Value =
         serde_json::from_str(&engine.hosted_session().unwrap()).unwrap();
     let session = groups["sessionId"].as_str().unwrap().to_string();
+    // Whose Groups these are, without a name in it.
+    let owner = groups["owner"].as_str().unwrap().to_string();
+    assert_eq!(owner.len(), 32);
     {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -412,6 +415,22 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
             .iter()
             .any(|e| e.kind == "link" && e.state.as_deref() == Some("unlinked"))
     });
+
+    // The next sign-in is a new endpoint. The owner says whether it is the
+    // same person.
+    for (email, same) in [("ana@example.com", true), ("bo@example.com", false)] {
+        standin.set_account_email(email);
+        let link = engine.plus_link_start(None).unwrap();
+        standin.approve(&link.browser_url.unwrap()).unwrap();
+        let code = standin.handoff_code(&link.user_code).unwrap();
+        engine.plus_link_code(code, None).unwrap();
+        wait_for("signed in again", || engine.plus_status().linked());
+        let next: serde_json::Value =
+            serde_json::from_str(&engine.hosted_session().unwrap()).unwrap();
+        assert_ne!(next["profileId"], groups["profileId"], "{email}");
+        assert_eq!(next["owner"] == groups["owner"], same, "{email}");
+        engine.plus_unlink(None).unwrap();
+    }
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }

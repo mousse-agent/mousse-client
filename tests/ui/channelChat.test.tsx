@@ -38,7 +38,7 @@ it('retries a failed send with the same client message ID and text', async () =>
   const retry = await screen.findByRole('button', { name: 'Retry' })
   const first = request.mock.calls[1]
   expect(first[0]).toBe('groups.send')
-  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Ship it', mentions: [] })
+  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), createdAt: expect.any(Number), text: 'Ship it', mentions: [] })
   fireEvent.click(retry)
   await waitFor(() => expect(request.mock.calls[2]).toEqual(first))
   expect(await screen.findByText('Ship it', { selector: '.mg-msg__text' })).toBeInTheDocument()
@@ -99,7 +99,7 @@ it.each(['@Notes, sum this up', '@Build go', '[@Notes](mousse://bot/notes) hi', 
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(request.mock.calls.filter(([m]) => m === 'groups.send')).toHaveLength(2))
   const [first, again] = request.mock.calls.filter(([m]) => m === 'groups.send').map(([, input]) => input)
-  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), text, mentions: [] })
+  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), createdAt: expect.any(Number), text, mentions: [] })
   expect(again).toEqual(first)
 })
 
@@ -387,7 +387,7 @@ it('empties the box on send, shows the message with a clock, and once only when 
   const box = await screen.findByRole('textbox', { name: 'Message' })
   fireEvent.change(box, { target: { value: 'On its way' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  expect(box).toHaveValue('')
+  await waitFor(() => expect(box).toHaveValue(''))
   const own = await screen.findByText('On its way', { selector: '.mg-msg__text' })
   expect(own.closest('li')).toHaveClass('is-own')
   expect(within(own.closest('li')!).getByRole('img', { name: 'Sending' })).toBeInTheDocument()
@@ -521,7 +521,7 @@ it('shows a send and its Retry while the history could not be read', async () =>
   expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()
 })
 
-it('holds Retry once posting becomes admins only, and gives it back when it is open again', async () => {
+it('offers Copy for Retry once posting becomes admins only, and Retry again when it is open again', async () => {
   const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
   const group = { ...atlas(), role: 'member' as const }
   const channel = design(group)
@@ -530,8 +530,8 @@ it('holds Retry once posting becomes admins only, and gives it back when it is o
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled()
   view.rerender(<ChannelChat group={group} channel={{ ...channel, adminsOnly: true }} request={request as unknown as Request} writable />)
-  expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
   expect(request).toHaveBeenCalledTimes(2)
   view.rerender(<ChannelChat group={group} channel={channel} request={request as unknown as Request} writable />)
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
