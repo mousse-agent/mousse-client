@@ -127,7 +127,7 @@ function MessageRow({ message, people, starts, ends, at, outgoing, writable, onR
   const rowClass = row.className ? ' ' + row.className : ''
   if (isOwn(message, people.myMemberId)) {
     return (
-      <li ref={row.ref} style={row.style} className={'mg-msg is-own' + (starts ? ' is-group-start' : '') + rowClass} data-message-id={message.messageId}>
+      <li ref={row.ref} style={row.style} className={'mg-msg is-own' + (starts ? ' is-group-start' : '') + (at ? ' has-time' : '') + rowClass} data-message-id={message.messageId}>
         <SwipeReplyMark />
         {/* For a keyboard or screen reader, which have no long press. */}
         <SelectMessageButton id={message.messageId} className="m-sr-only" />

@@ -150,9 +150,10 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-messages > .mg-msg:first-child { margin-top: 0; }
 /* The day lines and times of a bot's chat (bots.css). Under someone else's message the time lines up with its words. */
 .mg-messages > .mg-day:first-child > .bot-day { margin-top: 4px; }
-.mg-msg.has-time { flex-wrap: wrap; row-gap: 0; }
-.mg-msg.has-time > .mg-msg__bubble { max-width: calc(100% - 36px); }
-.mg-msg.has-time > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
+.mg-msg.has-time { row-gap: 0; }
+.mg-msg.has-time:not(.is-own) { flex-wrap: wrap; }
+.mg-msg.has-time:not(.is-own) > .mg-msg__bubble { max-width: calc(100% - 36px); }
+.mg-msg:not(.is-own) > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
 .mg-msg.is-own > .bot-group-time { padding-right: 6px; }
 .mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
