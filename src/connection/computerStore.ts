@@ -306,7 +306,6 @@ export const STABLE_OPEN_MS = 30_000
 const RECORDING_LINK_WAIT_MS = 5_000
 /** Speech reads that wait for the link, as other reads do; actions act only on a link open now. */
 const SPEECH_READS: ReadonlySet<string> = new Set(['speech.options', VOICE_LEARNING_READ])
-/** What a recording's calls get from a computer that removed this phone: no access there any more. */
 /** Why the engine can't use a computer that is there, in words that follow "Lost the connection to Studio: ". */
 const WHY_OFFLINE: Partial<Record<EngineComputerReason, string>> = {
   update_needed: 'Update Mousse on this computer to connect.',
@@ -314,6 +313,7 @@ const WHY_OFFLINE: Partial<Record<EngineComputerReason, string>> = {
 }
 /** It keeps this phone out for a reason that waiting does not mend. Another route or network can mend a refused route. */
 const turnedAway = (peer: PeerConnectionState | undefined): boolean => !!peer?.reason && peer.reason !== 'route_not_allowed'
+/** What a recording's calls get from a computer that removed this phone: no access there any more. */
 const removedFromComputer = (): NetError => new NetError('revoked', 'This computer removed this phone.')
 const SAVE_DELAY_MS = 500
 /** Routine saves are at least this far apart: a busy computer changes its lists every second. */
