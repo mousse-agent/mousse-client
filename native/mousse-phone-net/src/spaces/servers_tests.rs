@@ -275,6 +275,41 @@ fn a_profile_with_one_server_takes_a_second_and_keeps_each_group_on_its_own() {
 }
 
 #[test]
+fn a_page_names_the_send_it_was_asked_about_and_no_other_with_the_same_words() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let root = Folder::new();
+    let phone = open(&root, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&phone), "Atlas");
+    let receipt = send(&phone, (&atlas, &a), "t-1", "On my way").unwrap();
+    send(&phone, (&atlas, &a), "t-2", "On my way").unwrap();
+    phone.shutdown().unwrap();
+
+    // By the record on the phone, so also once the app has ended.
+    let phone = open(&root, a.server(), vec![], &[&a]).unwrap();
+    listed(&phone);
+    let read = |method: &str, ids: Value| {
+        let mut input = json!({"groupId": atlas, "channelId": a.general, "clientMessageIds": ids});
+        if method == "groups.history" {
+            input["before"] = json!("3");
+        }
+        ask(&phone, method, input)
+    };
+    for method in ["groups.open", "groups.history"] {
+        let page = read(method, json!(["t-1", "never-sent"])).unwrap();
+        let rows = page["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{method}");
+        assert_eq!(rows[0]["clientMessageId"], "t-1", "{method}");
+        assert_eq!(rows[0]["messageId"], receipt["messageId"], "{method}");
+        assert!(rows[1].get("clientMessageId").is_none(), "{method}");
+        let ids: Vec<_> = (0..65).map(|n| format!("t-{n}")).collect();
+        assert_eq!(read(method, json!(ids[..64])).unwrap()["messages"][1]["clientMessageId"], "t-2");
+        assert_eq!(read(method, json!(ids)), Err(failure("invalid_request")), "{method}");
+    }
+    phone.shutdown().unwrap();
+}
+
+#[test]
 fn a_wrong_further_server_opens_nothing_or_fails_only_its_own_group() {
     let runtime = Runtime::new().unwrap();
     let a = Private::start(&runtime, 11, 21, "Atlas");

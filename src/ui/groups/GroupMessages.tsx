@@ -185,11 +185,13 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
  * top, and the bots a message names under its words. Messages that have a time are grouped by it, with day lines and the
  * time under each group, as in a bot's chat; the others by who wrote them.
  */
-export function GroupMessages({ messages, people, outgoing = [], writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
+export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
   messages: readonly TimedMessage[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
   outgoing?: readonly Outgoing[]
+  /** The client message IDs of messages written here, by message ID: the page's copy stays the same row. */
+  writtenAs?: ReadonlyMap<string, string>
   writable?: boolean
   onRetry?(id: string): void
   onRemove?(id: string): void
@@ -216,8 +218,9 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
         const at = sentAt(message)
         // Under the last of its group whose time is known: one just sent, below it, has none.
         const last = ends || !sentAt(shown[index + 1]!.message)
+        const written = own?.id ?? writtenAs?.get(message.messageId)
         return (
-          <Fragment key={own ? 'local:' + own.id : message.messageId}>
+          <Fragment key={written ? 'local:' + written : message.messageId}>
             {day && <li className="mg-day"><DayLine day={day} /></li>}
             <MessageRow
               message={message}

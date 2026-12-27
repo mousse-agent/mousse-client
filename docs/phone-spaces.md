@@ -139,6 +139,12 @@ Joins and Group commands are journaled by their operation ID: after any outcome 
 and unchanged content. Surface the returned failure code without logging
 message data.
 
+A chat asks about its send with no answer yet in `clientMessageIds` of `groups.open` and `groups.history`. The client
+compares each message it reads with its own record of that send, on the phone. Only a message that comes back with that
+`clientMessageId` is the send: the chat then shows it once, as sent, however the send itself still ends. A send that is
+not on the page may still have arrived, so it keeps Retry, under the same ID. The same words from this person's other
+device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page.
+
 ### Order of requests
 
 Requests run one at a time, in the order asked. Older pages of a chat
