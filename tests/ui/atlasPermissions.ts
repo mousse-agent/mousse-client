@@ -1,0 +1,77 @@
+import type { ApprovalCard, BotRights, GroupPermissionMethod, GroupRoles, Input, Method, Request } from '../../src/ui/groups/contract'
+import type { atlasPrivate } from './atlasPrivate'
+
+export const PERMISSIONS: GroupPermissionMethod[] = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
+  'groups.personal.list', 'groups.personal.add', 'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end']
+
+/** Roles, rights and approvals for the Atlas sample, in memory. `fail` ends the next change with that code. */
+export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
+  const { session, group, calls } = sample
+  const before = sample.request
+  const groupId = group.groupId
+  const roles: GroupRoles = { groupId, version: 3, canEdit: true, roles: [{ roleId: 'design', name: 'Design', memberIds: ['jo', 'sam'] }] }
+  const rights = (botId: string, personal: boolean): BotRights => ({
+    groupId, botId, version: 5, personal, about: personal ? 'Knows my calendar and the print shop.' : 'Answers questions about the workshop.',
+    skills: personal ? [{ id: 'print', name: 'Print prices', on: true }, { id: 'travel', name: 'Travel plans', on: false }] : [],
+    abilities: [
+      { abilityId: 'answer', name: 'Answer questions', about: 'It answers from what it reads here.', kind: 'answer', version: 1, to: [{ kind: 'everyone' }] },
+      { abilityId: 'free', name: 'See when I’m free', about: 'Start, end, free or busy. Never what it is.', kind: 'read', version: 1, to: [{ kind: 'role', roleId: 'design' }], scope: [{ id: 'work', name: 'Work', on: true }, { id: 'home', name: 'Home', on: false }] },
+      { abilityId: 'event', name: 'Create events', about: 'Title, time and invited people.', kind: 'act', version: 1, to: [], alone: false },
+    ],
+    ...(personal ? { privateAnswers: [] } : {}), groupOwner: 'lee', agreements: [], canEdit: true,
+  })
+  const bots = new Map([['scout', rights('scout', false)], ['notes', rights('notes', true)]])
+  const card: ApprovalCard = {
+    groupId, channelId: 'd', approvalId: 'a1', botId: 'notes', messageId: 'd-9', askerId: 'lee', askerName: 'Lee', question: 'Are you around on Thursday?', state: 'open',
+    text: 'Yes, from 3 to 5. I’m at the clinic before that.', files: [{ name: 'map.png', bytes: 84_000 }], digest: 'digest-1', expires: Date.now() + 8.64e7, canToday: true,
+    audience: { version: 1, everyone: false, laterReadEarlier: false, bots: [{ botId: 'notes', name: 'Notes' }], readers: [
+      { memberId: 'jo', name: 'Jo', why: 'you' }, { memberId: 'lee', name: 'Lee', why: 'started' }, { memberId: 'sam', name: 'Sam', why: 'group_owner' }] },
+  }
+  // Notes is Jo's own bot here.
+  group.bots.find(bot => bot.botId === 'notes')!.ownerMemberId = 'jo'
+  const cards: ApprovalCard[] = []
+  const state = { fail: undefined as string | undefined }
+  const change = <T>(answer: () => T) => { if (state.fail) throw { code: state.fail }; return structuredClone(answer()) }
+  const request = (async (method: Method, input: Input<Method>) => {
+    if (method === 'groups.features') { const { methods } = await before(method, input as Input<'groups.features'>); return { methods: [...methods, ...PERMISSIONS] } }
+    if (!PERMISSIONS.includes(method as GroupPermissionMethod)) return before(method, input as never)
+    calls.push({ method, input })
+    switch (method) {
+      case 'groups.roles.list': return structuredClone(roles)
+      case 'groups.roles.save': return change(() => {
+        const { roleId = 'new', name, memberIds, expectedVersion } = input as Input<'groups.roles.save'>
+        if (expectedVersion !== roles.version) throw { code: 'stale_revision' }
+        roles.roles = [...roles.roles.filter(one => one.roleId !== roleId), { roleId, name, memberIds }]
+        roles.version++
+        return roles
+      })
+      case 'groups.roles.remove': return change(() => { roles.roles = roles.roles.filter(one => one.roleId !== (input as Input<'groups.roles.remove'>).roleId); roles.version++; return roles })
+      case 'groups.rights.read': return structuredClone(bots.get((input as Input<'groups.rights.read'>).botId))
+      case 'groups.rights.save': return change(() => {
+        const next = input as Input<'groups.rights.save'>, now = bots.get(next.botId)!
+        if (next.expectedVersion !== now.version) throw { code: 'stale_revision' }
+        now.about = next.about
+        for (const one of now.abilities) one.to = next.abilities.find(a => a.abilityId === one.abilityId)!.to
+        if (next.privateAnswers) now.privateAnswers = next.privateAnswers
+        now.version++
+        return now
+      })
+      case 'groups.rights.agree': return change(() => { const now = bots.get((input as Input<'groups.rights.agree'>).botId)!; now.agreements = []; now.version++; return now })
+      case 'groups.personal.list': { const { botId: _, version: __, ...template } = rights('mine', true); return { bots: [{ mousseBotId: 'm1', name: 'Pip', about: 'Helps with my week.', joined: false }, { mousseBotId: 'm2', name: 'Notes', about: '', joined: true }],
+        template: { ...template, abilities: template.abilities.map(one => ({ ...one, to: [] })) } } }
+      case 'groups.personal.add': return change(() => ({ botId: 'pip' }))
+      case 'groups.approvals.list': return structuredClone({ cards, agreements: [] })
+      case 'groups.approvals.decide': return change(() => {
+        const { approvalId, digest, decision } = input as Input<'groups.approvals.decide'>, one = cards.find(c => c.approvalId === approvalId)!
+        if (digest !== one.digest) throw { code: 'approval_void' }
+        Object.assign(one, decision === 'reject' ? { state: 'rejected' } : decision === 'once' ? { state: 'sent' } : { state: 'today', until: Date.now() + 3.6e6 })
+        return one
+      })
+      case 'groups.approvals.revise': return change(() => { const { approvalId, text } = input as Input<'groups.approvals.revise'>, one = cards.find(c => c.approvalId === approvalId)!; Object.assign(one, { text: text ?? one.text, digest: 'digest-2' }); return one })
+      case 'groups.approvals.end': return change(() => { const one = cards.find(c => c.approvalId === (input as Input<'groups.approvals.end'>).approvalId)!; one.state = 'ended'; return one })
+      default: throw { code: 'unsupported' }
+    }
+  }) as Request
+  session.request = request
+  return { ...sample, request, roles, bots, cards, card, change: state }
+}

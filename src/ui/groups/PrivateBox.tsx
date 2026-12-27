@@ -14,7 +14,10 @@ import type { Directory } from './useGroups'
 export { forgetPrivate }
 
 /** What a channel's chat needs to write privately. Without it, or where the Group lacks a part of it, there is no lock. */
-export type Privacy = { directory: Directory; features: Features; open(conversation: Pick<PrivateConversation, 'conversationId'>): void }
+export type Privacy = { directory: Directory; features: Features; open(conversation: Pick<PrivateConversation, 'conversationId'>): void
+  /** Approval cards whose question is not among these messages. */
+  loose?(shown: ReadonlySet<string>): ReactNode[]
+}
 
 const NEEDED = ['groups.private.preview', 'groups.private.start', 'groups.private.list', 'groups.private.open', 'groups.private.send'] as const
 export const canWritePrivately = (features?: Features) => !!features && NEEDED.every(method => features.has(method))

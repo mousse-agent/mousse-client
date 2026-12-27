@@ -9,6 +9,7 @@ import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasChat, type SampleSend } from './atlasChat'
 import { atlasPreview } from './atlasPreview'
 import { asked, atlasPrivate } from './atlasPrivate'
+import { atlasPermissions } from './atlasPermissions'
 import { GroupsWithReplies } from './atlasReplies'
 import { groupCreationPreview } from './groupCreationPreview'
 
@@ -21,7 +22,15 @@ const sample = mode ? undefined : atlasChat({ dated: !query.has('undated'), send
   readers: (query.get('readers') as 'yes' | 'told' | 'unknown' | null) ?? undefined })
 // `?private`: private conversations and where requests stand, by made-up answers. `?private=<notice>`: that one alone.
 if (sample && query.has('private')) {
-  const { requests } = atlasPrivate(sample)
+  const secret = atlasPrivate(sample)
+  const { requests } = secret
+  // `&permissions`: roles, rights and an approval too (`=changed`, `=today`).
+  if (query.has('permissions')) {
+    const { cards, card, bots } = atlasPermissions(secret)
+    const how = query.get('permissions')
+    if (how === 'joined') bots.get('notes')!.agreements = [{ agreementId: 'g', kind: 'joined_role', memberId: 'kim', roleId: 'design', abilityIds: ['free'] }]
+    else if (how) cards.push({ ...card, ...(how === 'changed' ? { changed: ['readers'] } : how === 'today' ? { state: 'today', until: Date.now() + 3.6e6 } : {}) })
+  }
   const one = query.get('private')
   const confirm = (as: 'asker' | 'resource_owner', ability: string, input: { label: string; value: string }[]) => ({
     digest: 'x', ability, input, receivers: [{ memberId: 'sam', name: 'Sam', why: 'bot_owner' as const }, { memberId: 'lee', name: 'Lee', why: 'group_owner' as const }], toBotId: 'notes', expires: Date.now() + 1e6, as })

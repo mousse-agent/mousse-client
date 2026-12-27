@@ -7,6 +7,7 @@ import type { Features } from './permissionCalls'
 import type { Privacy } from './PrivateBox'
 import { PrivateListSheet, PrivateRow, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
 import { RequestLine } from './RequestLine'
+import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 
 type Ask = { current?: (messageId: string, memberIds?: string[]) => void }
@@ -27,6 +28,10 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const list = usePrivateList(directory, features, groupId, channelId)
   const requests = useRequests(directory, features, { groupId, channelId })
   const conversations = list.value
+  // Also one whose question is not among the messages read: it waits over the box, never out of sight.
+  const approvals = useApprovals(directory, features, groupId)
+  const cards = approvals.value?.cards.filter(card => card.groupId === groupId && card.channelId === channelId && !card.conversationId) ?? []
+  const cardOf = (card: (typeof cards)[number]) => <ApprovalCard key={card.approvalId} card={card} group={group!} directory={directory} features={features} changed={() => void approvals.again()} />
   const { again } = list
   const open = useCallback((conversationId: string) => {
     setListing(false)
@@ -40,12 +45,14 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     const mine = conversations?.filter(one => one.under === message.messageId) ?? []
     const asked = requests.value?.filter(one => one.messageId === message.messageId) ?? []
     const more = outer?.(message)
-    if (!mine.length && !asked.length) return more
+    const waiting = cards.filter(card => (card.sentAs ?? card.messageId) === message.messageId)
+    if (!mine.length && !asked.length && !waiting.length) return more
     return (
       <>
         {more}
         {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} changed={() => void requests.again()} open={open}
           {...(asking.current ? { ask: (memberIds: string[]) => asking.current?.(message.messageId, memberIds) } : {})} />)}
+        {waiting.map(cardOf)}
         {mine.map(one => <PrivateRow key={one.conversationId} conversation={one} group={group!} open={() => open(one.conversationId)} />)}
       </>
     )
@@ -61,5 +68,6 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
         conversation={conversations?.find(one => one.conversationId === opened)} listing={checking || list.loading || !!list.failed} onBack={() => { setOpened(undefined); void list.again() }} />}
     </>
   )
-  return { privacy, asking, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}>{children}</UnderMessage.Provider> }
+  const loose = (shown: ReadonlySet<string>) => cards.filter(card => card.state === 'open' && !shown.has(card.sentAs ?? card.messageId)).map(cardOf)
+  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), asking, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}>{children}</UnderMessage.Provider> }
 }

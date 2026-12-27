@@ -46,6 +46,10 @@ export function replyQuote(sender: string, text: string): string {
   return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
 }
 const noop = () => {}
+function loose(cards: NonNullable<Privacy['loose']>, messages: readonly Message[]) {
+  const waiting = cards(new Set(messages.map(message => message.messageId)))
+  return waiting.length > 0 && <div className="mg-loose">{waiting}</div>
+}
 // Unconfirmed sends by Group and channel, on their way or not sent. Module scope keeps the client message ID across
 // sheet remounts, so a retry can never post twice. Each attempt is an object of its own: one no longer here was let go
 // of, and its end changes nothing.
@@ -853,6 +857,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
+          {privacy?.loose && messages && loose(privacy.loose, messages)}
           {secret.bar && <div className="mg-chat__notices">{secret.bar}</div>}
           {(said || tooLong) && (
             <div className="mg-chat__notices">

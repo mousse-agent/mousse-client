@@ -272,3 +272,15 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-msg.is-own > .mg-msg__under { display: flex; flex-direction: column; align-items: flex-end; max-width: 100%; }
 .m-icon-button:has(> .mg-dot) { position: relative; }
 .mg-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.mg-after { margin-top: 8px; }
+.mg-sheet textarea.m-input { width: 100%; height: auto; padding-block: 10px; line-height: 1.4; resize: vertical; }
+/* An answer that waits for the bot's owner: the whole text, whatever its length, and nothing folded away. */
+.mg-approval { color: var(--text-primary); }
+.mg-approval blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ui-line-strong); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.mg-approval__text { padding: 10px 12px; border-radius: 10px; background: var(--ui-hover); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 22px; }
+.mg-approval__files { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.mg-approval__files small { display: block; color: var(--text-secondary); }
+.mg-approval .is-changed { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.mg-approval .mg-actions { justify-content: flex-end; }
+.mg-loose { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; padding: 0 8px; }
+.mg-sheet .mg-mark { margin: 2px 0 0; font-size: 12.5px; line-height: 18px; color: var(--text-secondary); }

@@ -102,6 +102,14 @@ function MentionChips({ ids, people }: { ids: readonly string[]; people: People 
   )
 }
 
+/** What Mousse says of a bot's message: it went with its owner's OK. The bot can write none of this. */
+function MarkLine({ message, people }: { message: Message; people: People }) {
+  const okBy = message.mark?.okBy
+  if (!okBy || !botOf(message)) return null
+  const name = okBy === people.myMemberId ? 'your' : `${people.members.find(m => m.memberId === okBy)?.name ?? 'its owner'}’s`
+  return <p className="mg-mark" data-not-words>Sent with {name} OK</p>
+}
+
 /** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
 function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; writable: boolean; onRetry(): void; onRemove(): void }) {
   return (
@@ -162,6 +170,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
         : <span className="mg-msg__gutter" aria-hidden="true" />}
       <div className="mg-msg__bubble">
         {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')} data-not-words>{sender}</strong> : <span className="m-sr-only" data-not-words>{sender}: </span>}
+        {message.mark?.earlierTo && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {asked ? asked.lead && <div className="mg-msg__text" dir="auto">{asked.lead}</div> : <div className="mg-msg__text" dir="auto">{message.text}</div>}
         {asked && (
@@ -172,6 +181,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
           />
         )}
         <MentionChips ids={mentions} people={people} />
+        <MarkLine message={message} people={people} />
       </div>
       {at && <GroupTime at={at} />}
       {under && <div className="mg-msg__under">{under}</div>}
