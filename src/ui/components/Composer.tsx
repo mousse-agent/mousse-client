@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
 import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X } from './icons'
 import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
@@ -250,6 +250,8 @@ export interface ComposerProps {
   away?: boolean
   /** While `away`, the box was given something to show: words or a file from elsewhere in the app, a note, or a quote to reply to. */
   onWanted?(why: 'reply' | 'shown'): void
+  /** A button of the screen's own in the row, before attach and the microphone (a Group channel's lock). */
+  accessory?: ReactNode
   /** Kept true while taking the box away would interrupt the person: recording, choosing emoji or files, or a note to read. */
   inUse?: { current: boolean }
   /** "Looks like a key." under the box when the draft holds a key or token (a thread's and a bot chat's). */
@@ -316,7 +318,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -1716,6 +1718,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
               <div className="m-composer__row">
                 <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                 {input}
+                {!dictating && accessory}
                 {(controls || fileOptions) && !dictating && (
                   <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={attachLabel} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={20} />
