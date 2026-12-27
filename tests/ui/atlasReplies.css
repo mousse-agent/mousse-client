@@ -1,0 +1,20 @@
+/* The sample's own parts of the replies (atlasReplies.tsx). Everything else on the page is the app's. */
+.sample-replies-link {
+  display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 36px; margin-top: 2px; padding: 0 10px 0 4px;
+  border: 0; border-radius: 10px; background: none; font: inherit; font-size: 13px; font-weight: 500; color: var(--accent-text); text-align: left;
+}
+.sample-replies-link:active { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.sample-replies-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sample-replies-link > svg { flex: none; }
+.sample-replies-link > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-msg.is-own > .mg-msg__under { max-width: 100%; }
+.mg-msg.is-own .sample-replies-link { color: var(--text-secondary); font-weight: 400; }
+.sample-replies-people { display: inline-flex; gap: 3px; }
+.sample-replies-people .m-chat-avatar { width: 20px; height: 20px; border-radius: 6px; font-size: 11px; }
+/* The message the replies are under stays at the top, and its count sets it apart from them. */
+.sample-replies > .mg-chat__timeline > :first-child { margin-top: 0; }
+.sample-replies-count { margin: 12px 0 0 -36px; font-size: 12.5px; line-height: 18px; color: var(--text-secondary); }
+/* Under the box, which leaves the phone's bottom inset to this row. */
+.sample-replies > .mg-chat__dock { padding-bottom: 0; }
+.sample-replies-also { padding-bottom: max(4px, var(--safe-bottom, 0px)); margin-top: -8px; }
+.sample-replies-also .mg-row { min-height: 44px; padding: 0 4px; font-size: 14px; color: var(--text-secondary); }

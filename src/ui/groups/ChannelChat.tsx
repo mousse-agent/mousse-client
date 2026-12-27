@@ -214,8 +214,8 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable }: {
-  group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean
+export function ChannelChat({ group, channel, request, hear, recount, writable, placeholder = `Message #${channel.name}` }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
 }) {
   const { groupId } = group, { channelId } = channel
   // The messages saved on this phone show at once; each read joins its page to what is shown. Not for a channel refused
@@ -725,7 +725,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
             key={`${slot}.${handedOver}`}
             active={false}
             sendable={writable}
-            placeholder={`Message #${channel.name}`}
+            placeholder={placeholder}
             initialText={text}
             {...(prefill ? { prefill } : {})}
             onTextChange={setText}
