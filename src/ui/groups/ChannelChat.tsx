@@ -12,7 +12,7 @@ import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, type History } from './history'
 import type { Directory } from './useGroups'
-import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
+import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
@@ -237,6 +237,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     lost.has(slotOf(groupId, channelId)) ? undefined : cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   // What is shown, at once: a read that answers before the screen draws joins to it.
   const shownMessages = useRef(messages)
+  // After a restart the saved messages are in the phone's storage, not yet in memory. They are read once each time the
+  // chat opens; null once they came, or once the person signed out before they did.
+  const stored = useRef<StoredMessages | null>()
   const setMessages = useCallback((next: Message[] | undefined) => {
     shownMessages.current = next
     setShown(next)
@@ -293,13 +296,20 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const [, lostTick] = useState(0)
   // A gap being filled with older pages. One at a time: a newer read moves its newest end instead of starting another.
   const fill = useRef<Fill>()
+  // The newest messages the computer gave, as last saved: what was saved before a restart joins these when it comes after
+  // them.
+  const newestRun = useRef<{ head: string; messages: Message[]; owner: Fill['owner'] }>()
   const endFill = () => {
     clearTimeout(fill.current?.timer)
     fill.current = undefined
   }
   useEffect(() => {
-    signOutListeners.add(endFill)
-    return () => { signOutListeners.delete(endFill) }
+    const signedOut = () => {
+      endFill()
+      stored.current = null
+    }
+    signOutListeners.add(signedOut)
+    return () => { signOutListeners.delete(signedOut) }
   }, [])
   // Reads of the channel on their way. No older page is asked for meanwhile: native answers one call at a time.
   const openings = useRef(new Set<Promise<unknown>>())
@@ -391,6 +401,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         }
         if (!current()) return
         if (older?.groupId !== opened || older.channelId !== channelId || !Array.isArray(older.messages)) break
+        stored.current?.accept(older)
         // Retention that moved up removes what it covers everywhere, also when the page has no messages.
         retain(f, counter(older.floor))
         // A newer read replaced the newest end meanwhile: go on below it.
@@ -403,6 +414,69 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         if (settle(f, false)) return
       }
       if (current()) settle(f, true)
+    }
+    /** Shows and saves `known` joined to the newest messages when the two connect, else reads older pages to close the gap. */
+    const join = (known: Message[], page: History, owner: Fill['owner'], first: boolean) => {
+      const joined = joinHistory(known, page)
+      if (joined) {
+        setMessages(joined.messages)
+        owner.save(joined.messages)
+        return
+      }
+      // A gap is never hidden: what the person reads stays until older pages reach it, or the newest page shows alone. A
+      // chat that just opened shows the newest page at once, as the desktop.
+      const f: Fill = { base: known, newest: page, run: page, pages: 0, deadline: Date.now() + GAP_MS, showing: first, floor: 0n, owner }
+      fill.current = f
+      if (first) setMessages(page.messages)
+      owner.save(page.messages)
+      retain(f, counter(page.floor))
+      // What the person reads stays only a moment: older pages go over the network, so after that the newest page shows
+      // alone, as when the pages do not connect, and the fill goes on. Pages that connect within it show joined at once.
+      if (!first) f.timer = setTimeout(() => {
+        if (fill.current !== f || f.showing || !live.current || f.owner.order <= readFloor) return
+        f.showing = true
+        setMessages(f.newest.messages)
+      }, GAP_SHOW_MS)
+      // Whatever goes wrong ends the fill with the newest messages alone.
+      void fillGap(f, groupId).catch(() => {
+        if (fill.current !== f) return
+        endFill()
+        if (live.current) setMessages(f.newest.messages)
+      })
+    }
+    /** The messages saved before the restart came. The live ones, when they were first, are shown and saved already. */
+    const joinStored = (saved: Message[], floor: string) => {
+      const known = shownMessages.current, newest = newestRun.current
+      if (!newest) {
+        // Nothing from the computer yet: what an earlier chat of this channel saved since may show.
+        return setMessages(known?.length ? joinHistory(saved, { head: known.at(-1)!.sequence, messages: known })?.messages ?? known : saved)
+      }
+      if (newest.owner.order <= readFloor) return
+      const f = fill.current
+      if (f) {
+        // A gap above the first live messages is being closed: these go under them, to show and be saved with them.
+        const longer = joinHistory(saved, { head: f.base.at(-1)?.sequence ?? '0', floor, messages: f.base })
+        if (!longer) return
+        f.base = longer.messages
+        if (!f.showing) setMessages(f.base)
+        return
+      }
+      join(saved, { head: newest.head, floor, messages: newest.messages }, newest.owner, true)
+    }
+    // Asked for before the computer is, and never waited for: its answer shows and counts at once.
+    if (cache && stored.current === undefined) {
+      const reading = lost.has(slot) ? undefined : storedMessages(cache, key)
+      stored.current = reading ?? null
+      // Lost before they came, also with no chat of the channel open: they are from before the loss.
+      const gone = (where: string, lostNow: boolean) => { if (where === slot && lostNow) reading?.drop() }
+      if (reading) lostListeners.add(gone)
+      void reading?.ready.then(() => {
+        lostListeners.delete(gone)
+        if (stored.current !== reading) return
+        stored.current = null
+        const saved = reading.standing()
+        if (saved) joinStored(saved, String(reading.floor))
+      })
     }
     try {
       const opening = request('groups.open', { groupId, channelId, includeMeta: true })
@@ -426,7 +500,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       }
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
-      const owner = { order, save }
+      stored.current?.accept(page)
+      const owner: Fill['owner'] = {
+        order,
+        save(list) {
+          newestRun.current = { head: page.head, messages: list, owner }
+          save(list)
+        },
+      }
       const pending = fill.current && fill.current.owner.order > readFloor ? fill.current : undefined
       if (pending) {
         // A gap is being filled: this page moves its newest end. A message newer than what that end had shows at once,
@@ -439,38 +520,11 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         retain(pending, counter(page.floor))
         if (settle(pending, false)) return
         if (pending.showing) setMessages(pending.newest.messages)
-        save(pending.newest.messages)
+        owner.save(pending.newest.messages)
         return
       }
       endFill()
-      // Joined to what is shown when the two connect.
-      const known = shownMessages.current ?? []
-      const joined = joinHistory(known, page)
-      if (joined) {
-        setMessages(joined.messages)
-        save(joined.messages)
-        return
-      }
-      // Else older pages are read to close the gap, and a gap is never hidden: what the person reads stays until they
-      // reach it, or the newest page shows alone. A chat that just opened shows the newest page at once, as the desktop.
-      const f: Fill = { base: known, newest: page, run: page, pages: 0, deadline: Date.now() + GAP_MS, showing: first, floor: 0n, owner }
-      fill.current = f
-      if (first) setMessages(page.messages)
-      save(page.messages)
-      retain(f, counter(page.floor))
-      // What the person reads stays only a moment: older pages go over the network, so after that the newest page shows
-      // alone, as when the pages do not connect, and the fill goes on. Pages that connect within it show joined at once.
-      if (!first) f.timer = setTimeout(() => {
-        if (fill.current !== f || f.showing || !live.current || f.owner.order <= readFloor) return
-        f.showing = true
-        setMessages(f.newest.messages)
-      }, GAP_SHOW_MS)
-      // Whatever goes wrong ends the fill with the newest messages alone.
-      void fillGap(f, page.groupId).catch(() => {
-        if (fill.current !== f) return
-        endFill()
-        if (live.current) setMessages(f.newest.messages)
-      })
+      join(shownMessages.current ?? [], page, owner, first)
     } catch (reason) {
       fail(reason)
     }
@@ -502,16 +556,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     if (groupsScopeOf(request)?.peek(chatKey(groupId, channelId))) return
     setMessages(undefined)
   }), [request, groupId, channelId])
-  // After a restart the saved messages are on disk, not yet in memory: they show unless a read came first.
-  useEffect(() => {
-    const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
-    if (!cache || cache.peek(key)) return
-    void cache.read(key).then(entry => {
-      const saved = cachedMessages(entry)
-      if (saved && live.current && shown.current === 0 && !lost.has(slot) && !shownMessages.current) setMessages(saved)
-    }, () => {})
-  }, [request, groupId, channelId])
-
   // A message told of is read at once, without the list. What comes during that read is one more after it, unless the
   // person left the app meanwhile: reading marks as read, and the return reads everything anew.
   // Each read is followed by the counts, also one that failed, while more messages come, or when the sheet closed.
