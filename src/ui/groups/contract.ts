@@ -1,5 +1,5 @@
 import type { CreationSession } from './creation'
-import type { GroupPermissionCalls, GroupPermissionEvent } from './groupPermissions'
+import type { GroupMessageMark, GroupPermissionCalls, GroupPermissionEvent } from './groupPermissions'
 export * from './groupPermissions'
 
 export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number; maxRead?: string }
@@ -99,7 +99,7 @@ export type JoinState = { operationId: string } & (
 export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
 
 // `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
-export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[] }
+export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[]; mark?: GroupMessageMark }
 // `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
