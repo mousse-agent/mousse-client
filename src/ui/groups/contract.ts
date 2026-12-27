@@ -38,6 +38,11 @@ type Channel = Group & { channelId: string }
 type Edit = Group & { opId: string; expectedRevision: string }
 type Access = Edit & { name: string; memberIds: string[]; botIds: string[] }
 type Revision = { revision: string }
+/**
+ * Sends of this phone that may have arrived, at most 64. The Groups client alone compares them with the messages it reads,
+ * on the phone. A message without a name says nothing about them.
+ */
+type AskSent = { clientMessageIds?: string[] }
 type Saved = Revision & { channelId: string }
 type Methods = {
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
@@ -77,9 +82,9 @@ type Methods = {
   'groups.leave': [Edit, Revision]
   'groups.delete': [Edit, Revision]
   'groups.commands.status': [Group & { opId: string }, { opId: string; state: string; result?: unknown }]
-  'groups.open': [Channel & { after?: string; includeMeta?: true }, Page]
+  'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, Page]
   // Up to 12 messages just below `before`, oldest first. Read marks do not move.
-  'groups.history': [Channel & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
+  'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
   'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string }]
 }
 
@@ -93,8 +98,9 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
 
 // `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
 export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[] }
-// `floor`: retention removed every message up to it.
-export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: Message[] }
+// `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
+// of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
+export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
 export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
 
 /** A message with every field the chat reads without a guard (`botId` and `mentions` are read with one). */

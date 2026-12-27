@@ -3,7 +3,7 @@ import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
-import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Reply, type Request, type Send } from './contract'
+import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
@@ -34,7 +34,8 @@ type Fill = {
   owner: { order: number; save(list: Message[]): void }
 }
 
-type Pending = { input: Send; busy: boolean; maybe?: boolean }
+/** `found`: a page had it before this attempt ended. */
+type Pending = { input: Send; busy: boolean; maybe?: boolean; found?: true }
 /** The desktop's reply quote: `> Sender: ` on the first line, `> ` on the rest, then a blank line. */
 export function replyQuote(sender: string, text: string): string {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
@@ -45,7 +46,8 @@ const noop = () => {}
 // sheet remounts, so a retry can never post twice. Each attempt is an object of its own: one no longer here was let go
 // of, and its end changes nothing.
 const unconfirmed = new Map<string, Pending>()
-type Taken = { input: Send; messageId: string }
+/** `read`: a page says so, instead of a receipt. */
+type Taken = { input: Send; messageId: string; read?: true }
 // Open chats are told of every change, also how a send ended that began in a chat closed since. `taken`: it went.
 const sendListeners = new Set<(slot: string, taken?: Taken) => void>()
 function setUnconfirmed(slot: string, next?: Pending, taken?: Taken) {
@@ -56,6 +58,27 @@ function setUnconfirmed(slot: string, next?: Pending, taken?: Taken) {
 function onSend(listener: (slot: string, taken?: Taken) => void) {
   sendListeners.add(listener)
   return () => { sendListeners.delete(listener) }
+}
+/**
+ * Asks the Group's client, with a page, whether the send of this channel with no answer yet is on it. The client compares
+ * the signed message with its own record of the send: the same words, also from another device of this person, never count.
+ */
+function askSent(slot: string): { clientMessageIds?: string[] } {
+  const id = unconfirmed.get(slot)?.input.clientMessageId
+  return id ? { clientMessageIds: [id] } : {}
+}
+/**
+ * The messages of a page the server gave for this channel. The send its client found on it is delivered: that is final,
+ * as a receipt is, however the attempt still ends. One not found may still arrive. What the client said is kept nowhere.
+ */
+function pageMessages(slot: string, { messages }: Pick<Page, 'messages'>): Message[] {
+  const named = messages.filter(message => message.clientMessageId !== undefined)
+  const attempt = unconfirmed.get(slot), found = named[0]
+  if (attempt && found && named.length === 1 && !found.botId && found.clientMessageId === attempt.input.clientMessageId) {
+    attempt.found = true
+    setUnconfirmed(slot, undefined, { input: attempt.input, messageId: found.messageId, read: true })
+  }
+  return named.length ? messages.map(({ clientMessageId: _, ...message }) => message) : messages
 }
 // Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
 const drafts = new Map<string, string>()
@@ -277,6 +300,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const pending = useSyncExternalStore(onSend, () => unconfirmed.get(slot))
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
+  const me = useRef(group.myMemberId)
+  me.current = group.myMemberId
 
   // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
   // as messages keep coming.
@@ -382,7 +407,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         if (!lowest || !/^\d+$/.test(lowest) || BigInt(lowest) <= counter(f.run.floor) + 1n || left <= 0) break
         f.pages++
         let older: Reply<'groups.history'>
-        const asked = request('groups.history', { groupId: opened, channelId, before: String(BigInt(lowest)), includeMeta: true })
+        const asked = request('groups.history', { groupId: opened, channelId, before: String(BigInt(lowest)), includeMeta: true, ...askSent(slot) })
         // A refusal has the channel read anew, also one that comes once the fill ended (out of time or otherwise).
         asked.catch(reason => { if (refused(codeOf(reason))) recheck(f) })
         try {
@@ -394,6 +419,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         }
         if (!current()) return
         if (older?.groupId !== opened || older.channelId !== channelId || !Array.isArray(older.messages)) break
+        if (older.messages.every(isMessage)) older = { ...older, messages: pageMessages(slot, older) }
         stored.current?.accept(older)
         // Its head may be from before a message read since.
         accept(givenBy({ ...older, head: undefined }))
@@ -473,7 +499,21 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         if (saved) joinStored(saved, String(reading.floor))
       })
     }
-    const opening = (async () => request('groups.open', { groupId, channelId, includeMeta: true }))()
+    let asked: { clientMessageIds?: string[] }
+    // A send that began after this read was asked for may be on its page with no name: a message of one's own not shown yet.
+    const missed = (page: Reply<'groups.open'>) => {
+      const [id] = askSent(slot).clientMessageIds ?? []
+      return !!id && !asked.clientMessageIds?.includes(id) && Array.isArray(page?.messages) && page.messages.some(message =>
+        isMessage(message) && isOwn(message, me.current) && !shownMessages.current?.some(known => known.messageId === message.messageId))
+    }
+    const opening = (async () => {
+      for (;;) {
+        asked = askSent(slot)
+        const page = await request('groups.open', { groupId, channelId, includeMeta: true, ...asked })
+        // Read again before it shows, or that send would be there twice. Not while it is on its way, which can take long.
+        if (stale() || unconfirmed.get(slot)?.busy || !missed(page)) return page
+      }
+    })()
     const over = () => openings.current.delete(opening)
     openings.current.add(opening)
     void opening.finally(over).catch(noop)
@@ -497,6 +537,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       }
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
+      page = { ...page, messages: pageMessages(slot, page) }
       stored.current?.accept(page)
       accept(givenBy(page))
       const owner: Fill['owner'] = {
@@ -526,7 +567,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     }
     // A read that never answers holds back neither the next one nor older pages. Should its answer or its refusal come
     // after all, it counts in its order, as any.
-    await within(opening.then(take).catch(fail), READ_MS).catch(() => {
+    const show = (page: Reply<'groups.open'>) => {
+      const again = missed(page)
+      take(page)
+      if (again && !stale()) readSoon()
+    }
+    await within(opening.then(show).catch(fail), READ_MS).catch(() => {
       over()
       if (live.current && read === ownReads.current) setLoadFailed(true)
     })
@@ -601,7 +647,11 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // The box emptied when it went: a draft there now was written after it, also one with the same words.
       setUnconfirmed(slot, undefined, { input, messageId: receipt.messageId })
     } catch (reason) {
-      if (unconfirmed.get(slot) !== attempt) return
+      if (unconfirmed.get(slot) !== attempt) {
+        // Delivered all the same. Whether the channel may still be read is for a read of it to say.
+        if (attempt.found && live.current && refused(codeOf(reason))) readSoon()
+        return
+      }
       // Refused: the text stays, with a warning that it may not have been sent, and posting stops.
       const refusal = refused(codeOf(reason))
       if (refusal) {
@@ -622,11 +672,16 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
 
   // Sent here and taken, until the channel's page shows them.
   const [sent, setSent] = useState<Taken[]>([])
+  // Which rows are messages written here. Not one drawn already as the page's: it stays the row it is.
+  const [writtenAs] = useState(() => new Map<string, string>())
+  const drawn = useRef(messages)
+  drawn.current = messages
   useEffect(() => onSend((where, taken) => {
     if (where !== slot || !taken) return
+    if (!drawn.current?.some(message => message.messageId === taken.messageId)) writtenAs.set(taken.messageId, taken.input.clientMessageId)
     setSent(list => [...list, taken])
-    void load()
-  }), [slot, load])
+    if (!taken.read) void load()
+  }), [slot, load, writtenAs])
   useEffect(() => {
     const onPage = new Set(messages?.map(message => message.messageId))
     setSent(list => (list.some(entry => onPage.has(entry.messageId)) ? list.filter(entry => !onPage.has(entry.messageId)) : list))
@@ -739,7 +794,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
-        {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing}
+        {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing} writtenAs={writtenAs}
           writable={writable && canPost}
           onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
           onRemove={() => setUnconfirmed(slot)}
