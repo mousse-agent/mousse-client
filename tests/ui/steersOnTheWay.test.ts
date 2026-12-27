@@ -120,19 +120,17 @@ describe('steers drawn by the queue hook', () => {
     const session = { nodeId: 'node', listQueue: vi.fn(async () => []), state: () => 'open' } as unknown as ComputerSession
     const hook = renderHook(({ items }) => useThreadQueue(session, 't', true, null, { items, takesSteer: true }), { initialProps: { items: thread } })
     await act(async () => { await Promise.resolve() })
-    let first: string | undefined
-    let second: string | undefined
-    act(() => { first = hook.result.current.beginSteer('Go on') })
-    act(() => { second = hook.result.current.beginSteer('Go on') })
-    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual([first, second])
+    act(() => { hook.result.current.beginSteer('Go on', 'first') })
+    act(() => { hook.result.current.beginSteer('Go on', 'second') })
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['first', 'second'])
 
     // The first copy settles one steer, and only one, on every pass.
     hook.rerender({ items: [...thread, copy('c1', at + 6000)] })
     await act(async () => { await Promise.resolve() })
-    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual([second])
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['second'])
     hook.rerender({ items: [...thread, copy('c1', at + 6000)] })
     await act(async () => { await Promise.resolve() })
-    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual([second])
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['second'])
     expect(withSteersOnTheWay([...thread, copy('c1', at + 6000)], hook.result.current.steersOnTheWay ?? []).filter((item) => item.steering)).toHaveLength(1)
 
     hook.rerender({ items: [...thread, copy('c1', at + 6000), copy('c2', at + 7000)] })
@@ -202,10 +200,10 @@ describe('a steer the reply has and has not read yet, which the computer still l
   it('shows once, in the reply, when it was typed here', async () => {
     const { hook, lists, waiting, inReply } = open([])
     await settle()
-    let key: string | undefined
-    act(() => { key = hook.result.current.beginSteer('Bruh') })
+    const key = 'k'
+    act(() => { hook.result.current.beginSteer('Bruh', key) })
     await lists([steer('q1', 'Bruh', 'claimed')])
-    act(() => hook.result.current.endSteer(key!, true))
+    act(() => hook.result.current.endSteer(key, true))
     expect(inReply()).toEqual(['Bruh'])
     expect(waiting()).toEqual([])
 
@@ -225,10 +223,10 @@ describe('a steer the reply has and has not read yet, which the computer still l
     try {
       const { hook, lists, waiting, inReply } = open([])
       await settle()
-      let key: string | undefined
-      act(() => { key = hook.result.current.beginSteer('Bruh') })
+      const key = 'k'
+      act(() => { hook.result.current.beginSteer('Bruh', key) })
       await lists([steer('q1', 'Bruh', 'claimed')])
-      act(() => hook.result.current.endSteer(key!, true))
+      act(() => hook.result.current.endSteer(key, true))
       await act(async () => { await vi.advanceTimersByTimeAsync(STEER_SETTLE_MS + 1000) })
       expect(inReply()).toEqual(['Bruh'])
       expect(waiting()).toEqual([])
@@ -328,10 +326,10 @@ describe('a steer the reply has and has not read yet, which the computer still l
 
   /** Types a steer; the computer answers that the reply took it once it lists `listed`. */
   const typed = async ({ hook, lists }: ReturnType<typeof open>, text: string, listed: QueuedMessage[]) => {
-    let key: string | undefined
-    act(() => { key = hook.result.current.beginSteer(text) })
+    const key = 'k'
+    act(() => { hook.result.current.beginSteer(text, key) })
     await lists(listed)
-    act(() => hook.result.current.endSteer(key!, true))
+    act(() => hook.result.current.endSteer(key, true))
     // The composer reads the queue once more after each send.
     await act(async () => { hook.result.current.refresh(); await Promise.resolve(); await Promise.resolve() })
   }
@@ -356,13 +354,12 @@ describe('a steer the reply has and has not read yet, which the computer still l
   it('shows two with the same words sent before the computer lists either', async () => {
     const view = open([])
     await settle()
-    let keys: Array<string | undefined> = []
-    act(() => { keys = [view.hook.result.current.beginSteer('continue')] })
-    act(() => { keys.push(view.hook.result.current.beginSteer('continue')) })
-    act(() => view.hook.result.current.endSteer(keys[0]!, true))
+    act(() => { view.hook.result.current.beginSteer('continue', 'k1') })
+    act(() => { view.hook.result.current.beginSteer('continue', 'k2') })
+    act(() => view.hook.result.current.endSteer('k1', true))
     await view.lists([steer('q1', 'continue', 'claimed')])
     expect([view.inReply(), view.waiting()]).toEqual([['continue', 'continue'], []])
-    act(() => view.hook.result.current.endSteer(keys[1]!, true))
+    act(() => view.hook.result.current.endSteer('k2', true))
     await view.lists([steer('q1', 'continue', 'claimed'), steer('q2', 'continue', 'claimed')])
     expect([view.inReply(), view.waiting()]).toEqual([['continue', 'continue'], []])
   })
@@ -479,9 +476,9 @@ describe('a steer the reply has and has not read yet, which the computer still l
       const view = open([], { listQueue })
       await settle()
       listQueue.mockRejectedValue(new Error('offline'))
-      let key: string | undefined
-      act(() => { key = view.hook.result.current.beginSteer('Bruh') })
-      act(() => view.hook.result.current.endSteer(key!, true))
+      const key = 'k'
+      act(() => { view.hook.result.current.beginSteer('Bruh', key) })
+      act(() => view.hook.result.current.endSteer(key, true))
       await act(async () => { await vi.advanceTimersByTimeAsync(STEER_SETTLE_MS * 2) })
       expect(view.inReply()).toEqual(['Bruh'])
       // The view is back, and it is gone from the queue with no copy in the thread: it goes after a while.

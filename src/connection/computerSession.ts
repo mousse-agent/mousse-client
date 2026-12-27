@@ -59,7 +59,7 @@ import type {
   ThreadSummary,
 } from './types'
 import type { AppletSubmission } from './types'
-import { canReorderQueued, isPermissionMode, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
+import { canReorderQueued, isPermissionMode, isSteerNotReady, refusesNotReady, replyGone, SteerNotReadyError } from './types'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
@@ -80,13 +80,11 @@ export const IMAGE_MAX_CHARS = 3 * 1024 * 1024
 
 /**
  * The routed version from which each call takes `spoken` (mousse/src/shared/bridge/routed.ts): `orchestrator.send`
- * since 13 (`ROUTED_SEND_STEER_SINCE`), `queue.enqueue` since 6 (`ROUTED_QUEUE_SPOKEN_SINCE`), `orchestrator.steer`
- * since 4. A computer below it refuses keys it does not know, so it is sent the message as typed.
+ * since 13 (`ROUTED_SEND_STEER_SINCE`), `queue.enqueue` since 6 (`ROUTED_QUEUE_SPOKEN_SINCE`). A computer below it refuses keys it does not know, so it is sent the message as typed.
  */
-export const SPOKEN_SINCE: Readonly<Record<'orchestrator.send' | 'queue.enqueue' | 'orchestrator.steer', number>> = {
+export const SPOKEN_SINCE: Readonly<Record<'orchestrator.send' | 'queue.enqueue', number>> = {
   'orchestrator.send': 13,
   'queue.enqueue': 6,
-  'orchestrator.steer': 4,
 }
 
 /** The longest close message shown to the user. */
@@ -370,7 +368,7 @@ export class RealComputerSession implements ComputerSession {
   private filesInfo?: Promise<ThreadFilesSupport>
   /** Whether the computer lists `thread.prepare` among its phone methods (`net.info`); a failed read is not kept. */
   private prepareOffered?: Promise<boolean>
-  /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
+  /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
   private readonly runs = new Map<string, string>()
   /** {@link RealSessionOptions.routedStop}. */
   private readonly routedStop: boolean
@@ -790,22 +788,16 @@ export class RealComputerSession implements ComputerSession {
 
   async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void | SteerQueued> {
     const content = text.trim()
-    if (!content) throw new Error('Write the guidance first.')
-    const run = this.runs.get(threadId)
-    if (run) {
-      const spoken = options.spoken && (await this.takesSpoken('orchestrator.steer')) ? { spoken: true } : {}
-      const value = await this.leaf.rpc('orchestrator.steer', { threadId, run, text: content, ...spoken }, { idem: crypto.randomUUID() })
-      if (isObject(value) && value.ok === true) return
-    }
-    // A turn this phone did not start: queue the text, then move it into that turn. A spoken steer stays spoken.
-    const item = await this.enqueueItem(threadId, content, options.spoken ? { spoken: true } : {})
+    if (!content && !options.files?.length) throw new Error('Write the guidance first.')
+    // Queued, then moved into the turn: tried again after a lost answer, its key finds the message already queued.
+    const item = await this.enqueueItem(threadId, content, options)
     if (!item) return
     try {
-      await this.steerQueued(threadId, item)
+      await this.steerQueued(threadId, item, options.runId, options.signal)
     } catch (error) {
       // The message is queued either way: a reply that has not started its turn yet takes it once it runs (the phone
       // tries again quietly), and any other refusal leaves it to go after the reply. It is never also failed back.
-      return { itemId: item, notReady: isSteerNotReady(error) }
+      return { itemId: item, notReady: isSteerNotReady(error), ...(replyGone(error) ? { gone: true as const } : {}) }
     }
   }
 

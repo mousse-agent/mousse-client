@@ -85,7 +85,9 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice. An action fails at once
   while the link is down; a send goes through the outbox.
 - **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
-  their order and tries a send that could not reach the computer again with the same key. While the computer is out of
+  their order and tries a send that could not reach the computer again with the same key. All a person sends to one
+  thread (words, pictures and files, steers, a new thread's first message) goes through `store.sendToThread` as one
+  line of its own, so it arrives in the order it was written, and a large file in one thread holds up no other. While the computer is out of
   reach a message waits, however long that takes, and goes once the link is back. It fails only when the computer
   refuses it, when the link will not come back by itself (the computer needs an update), or when the computer was
   connected for a minute without an answer. Only time with the link up counts toward that minute, never time the phone
@@ -99,7 +101,9 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   (a chat read shows its key) settles it with `confirm`, so what is queued behind it goes on without waiting for a lost
   answer. A failed item stays in the outbox, with its key and everything it carried, until the person sends it again
   (`retry`) or deletes it. Screens read `outbox.items()` to show what is waiting and what failed, also after they are
-  opened again; a failed message shows where it was sent, and never replaces what the person is writing. When a
+  opened again. A thread opened while its computer is out of reach has its message box, as a bot's chat has. After an
+  app start with the computer not reached yet it has none: the phone does not know yet what it may do there. A failed
+  message shows where it was sent, and never replaces what the person is writing. When a
   computer removes this phone, or its owner gives the phone to somebody else, its outbox is emptied before the link
   opens again, so nothing that waited goes.
 - **Voice chat.** Words said while the computer is out of reach wait in the chat like typed ones. Voice chat stops
@@ -164,7 +168,6 @@ Settings › Devices says why, with Retry (`ConnectionNotice`). With nothing sav
 
 Bot chats follow this. These screens still key on `view.session` or show their own error and move over next:
 
-- Threads (`ThreadPane` and `ThreadView`): sends and steers need the outbox.
 - Files, the Files panel and downloads, terminals and the Browser panel.
 - Read aloud: it holds `store.speech()`, but a drop still ends what it reads with its own error.
 - Settings screens that read from a computer.

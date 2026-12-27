@@ -412,6 +412,37 @@ describe('outbox', () => {
     expect(outbox.items().map((item) => item.key)).toEqual(['a', 'c'])
   })
 
+  it('keeps each line in its own order: a slow upload in one holds up only what is behind it there', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    const order: string[] = []
+    let uploaded!: () => void
+    const send = (key: string, line: string, work: Promise<void> = Promise.resolve()) => outbox.enqueue('send', key, {}, async () => { await work; order.push(key) }, line)
+    const all = [send('film', 'thread 1', new Promise((resolve) => { uploaded = resolve })), send('words', 'thread 1'), send('elsewhere', 'thread 2')]
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(order).toEqual(['elsewhere'])
+    uploaded()
+    await Promise.all(all)
+    expect(order).toEqual(['elsewhere', 'film', 'words'])
+  })
+
+  it('sends a failed item again at the end of its own line', async () => {
+    const link = gate()
+    const outbox = new Outbox(link)
+    const order: string[] = []
+    const send = (key: string) => outbox.enqueue('send', key, {}, async () => { order.push(key) }, 'thread 1').catch(() => undefined)
+    const lost = send('a')
+    await vi.advanceTimersByTimeAsync(0)
+    link.fail()
+    await lost
+    const behind = send('b')
+    const again = outbox.retry('send', 'a')
+    link.open()
+    await Promise.all([behind, again])
+    expect(order).toEqual(['b', 'a'])
+  })
+
   it('keeps every failed item until it is sent again or deleted, however many fail', async () => {
     const link = gate()
     const outbox = new Outbox(link)

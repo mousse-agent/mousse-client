@@ -23,7 +23,6 @@ describe('routedCall', () => {
     expect(routedCall('projects.list', {})).toMatchObject({ method: 'routed.projects.list', routed: true })
     expect(routedCall('threads.get', { threadId: 't' })).toMatchObject({ method: 'routed.threads.get', params: { threadId: 't' } })
     expect(routedCall('orchestrator.abort', { threadId: 't', run: 'r' }).params).toEqual({ threadId: 't' })
-    expect(routedCall('orchestrator.steer', { threadId: 't', run: 'r', text: 'x' }).params).toEqual({ threadId: 't', text: 'x' })
     expect(routedCall('usage.history', { range: 'week', agent: 'claude' }).params).toEqual({ range: 'week', provider: 'claude' })
     expect(routedCall('orchestrator.send', { threadId: 't', content: 'hi' }, { id: 'rq' }).params).toEqual({ threadId: 't', content: 'hi', clientRequestId: 'rq' })
     for (const method of ['queue.list', 'composer.options', 'pty.create', 'files.read', 'applets.get'])

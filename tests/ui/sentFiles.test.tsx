@@ -269,7 +269,7 @@ describe('queued messages with files', () => {
       enqueue: async () => true, has: () => false,
       steer: noop,
       steersOnTheWay: [],
-      beginSteer: noop,
+      beginSteer: () => false,
       endSteer: noop, sendSteersNow: async () => false,
       remove: noop,
       move: noop,

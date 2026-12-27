@@ -1640,9 +1640,9 @@ describe('voice chat on the phone', () => {
     }
     await speak('What is in the boxes?')
     await screen.findByRole('button', { name: 'Speaking. Tap to stop the voice' }, { timeout: 8000 })
-    // The link is dead, and the phone does not know yet: the steer goes out and never gets an answer.
+    // The computer takes its time, and then refuses the steer.
     const lost: Array<() => void> = []
-    const steer = vi.spyOn(session, 'steer').mockImplementation(() => new Promise((_, reject) => { lost.push(() => reject(new LinkDownError())) }))
+    const steer = vi.spyOn(session, 'steer').mockImplementation(() => new Promise((_, reject) => { lost.push(() => reject(new Error('The computer refused it.'))) }))
     await speak('And who brings them?')
     await waitFor(() => expect(steer).toHaveBeenCalledTimes(1), { timeout: 4000 })
     act(() => lost[0]!())
@@ -1657,7 +1657,7 @@ describe('voice chat on the phone', () => {
     fireEvent.change(box(), { target: { value: 'And who brings them? Today?' } })
     act(() => lost[1]!())
     await waitFor(() => expect(box()).toHaveValue('And who brings them? Today?\n\nPlease lock them again.'))
-    // Never again by themselves: the first try may have arrived.
+    // Never again by themselves.
     expect(steer).toHaveBeenCalledTimes(2)
     expect(session.sent.map((entry) => entry.text)).toEqual(['What is in the boxes?'])
   }, 40_000)
@@ -1684,7 +1684,7 @@ describe('voice chat on the phone', () => {
     await speak('What is in the boxes?')
     await screen.findByRole('button', { name: 'Speaking. Tap to stop the voice' }, { timeout: 8000 })
     let lose!: () => void
-    const steer = vi.spyOn(session, 'steer').mockImplementation(() => new Promise((_, reject) => { lose = () => reject(new LinkDownError()) }))
+    const steer = vi.spyOn(session, 'steer').mockImplementation(() => new Promise((_, reject) => { lose = () => reject(new Error('The computer refused it.')) }))
     await speak('And who brings them?')
     await waitFor(() => expect(steer).toHaveBeenCalledTimes(1), { timeout: 4000 })
     act(() => handOverComposers('node-studio', []))
@@ -1725,7 +1725,7 @@ describe('voice chat on the phone', () => {
     let noted!: () => void
     session.noteHeard = vi.fn(() => new Promise<void>((resolve) => { noted = resolve }))
     // Any session's steer, the next person's too.
-    const steer = vi.spyOn(FakeSession.prototype, 'steer').mockRejectedValue(new LinkDownError())
+    const steer = vi.spyOn(FakeSession.prototype, 'steer').mockRejectedValue(new Error('The computer refused it.'))
     await speak('And who brings them?')
     await waitFor(() => expect(session.noteHeard).toHaveBeenCalledOnce(), { timeout: 4000 })
     expect(steer).not.toHaveBeenCalled()

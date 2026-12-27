@@ -8,11 +8,11 @@ import { NetError } from '../../src/net/errors'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { ensureDraftOrigin, handOverComposers, holdUnsent, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill } from '../../src/ui/lib/composerPrefs'
+import { ensureDraftOrigin, handOverComposers, holdUnsent, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
 import { fakeIndexedDb } from './fakeIndexedDb'
-import { installMatchMedia, renderApp } from './helpers'
+import { installMatchMedia, renderApp, savedOnPhone } from './helpers'
 
 /** Pictures picked are read as they are, unless a test holds them back until `read`. */
 const pictureReads = vi.hoisted(() => ({ waiting: undefined as Promise<void> | undefined }))
@@ -41,6 +41,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   delete phone.onComputerAccessChange
+  setSendModeWhileReplying('queue')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   resetSendingDrafts()
@@ -657,7 +658,7 @@ async function waitingMessage(routes: Parameters<typeof open>[0], words: string,
   await prepare()
   act(() => app.connection.goOffline('node-studio'))
   fireEvent.change(field, { target: { value: words } })
-  fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+  fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message|Steer message)$/ }))
   // It waits, and the person can take it back.
   await screen.findByRole('button', { name: 'Delete' }, { timeout: 6_000 })
   expect(screen.getByText(words)).toBeInTheDocument()
@@ -677,6 +678,7 @@ const withFile = async () => {
 const WAITING = [
   ['in a thread', THREAD, undefined],
   ['in a thread whose reply runs, for its queue', { ...THREAD, threadId: 't-redesign' }, undefined],
+  ['in a thread whose reply runs, to steer it', { ...THREAD, threadId: 't-redesign' }, async () => act(() => setSendModeWhileReplying('steer'))],
   ['with a file in a thread', THREAD, withFile],
   ['in a bot chat', { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }, undefined],
 ] as const
@@ -689,7 +691,7 @@ it.each(WAITING)('never sends the last person’s message that waited %s, and ke
   expect(sent).toEqual([])
   expect(await box()).toHaveValue('')
   expect(document.body).not.toHaveTextContent(words)
-  expect(JSON.stringify({ ...localStorage })).not.toContain(words)
+  expect(savedOnPhone()).not.toContain(words)
   expect([...files.rows.keys()]).toEqual([])
 }, 40_000)
 
@@ -707,7 +709,7 @@ it('drops a bot message that waited when the app was closed, also once nothing l
   const { handOver } = open([{ name: 'home' }])
   await screen.findAllByText('Studio Mac')
   await handOver()
-  expect(JSON.stringify({ ...localStorage })).not.toContain('waiting words')
+  expect(savedOnPhone()).not.toContain('waiting words')
 })
 
 it.each([['drops', true], ['sends once', false]] as const)('%s a new thread’s first message that waited, as the phone changed hands or not', async (_what, changedHands) => {
@@ -722,24 +724,36 @@ it.each([['drops', true], ['sends once', false]] as const)('%s a new thread’s 
     // The computer goes out of reach as the message is on its way to it.
     if (tries++ === 0) {
       connection.goOffline('node-studio')
-      throw new LinkDownError()
+      throw new NetError('peer_offline')
     }
-    taken.push(args[1])
+    // The computer starting the queued one itself carries no key of the phone's.
+    if (args[2]?.clientRequestId) taken.push(args[1])
     return real.apply(this, args)
+  })
+  const queued = FakeSession.prototype.enqueue
+  vi.spyOn(FakeSession.prototype, 'enqueue').mockImplementation(function (this: FakeSession, ...args) {
+    taken.push(args[1])
+    return queued.apply(this, args)
   })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
   await made()
   const { id } = await create.mock.results[0]!.value as { id: string }
   await screen.findByText('Waiting to send', undefined, { timeout: 6_000 })
+  // One written after it waits behind it.
+  await write('And bump the version')
+  fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(2), { timeout: 6_000 })
   if (changedHands) await handOver()
   connection.comeBack('node-studio')
   await waitFor(() => expect(connection.lastSession?.state()).toBe('open'), { timeout: 15_000 })
   await act(() => new Promise((resolve) => setTimeout(resolve, 2_500)))
-  expect(taken).toEqual(changedHands ? [] : [words])
+  expect(taken).toEqual(changedHands ? [] : [words, 'And bump the version'])
   expect(screen.queryByText('Waiting to send')).toBeNull()
   if (!changedHands) return
   expect(outgoingMessages(`node-studio.${id}`)).toEqual([])
-  expect(document.body).not.toHaveTextContent(words)
-  expect(JSON.stringify({ ...localStorage })).not.toContain(words)
+  for (const gone of [words, 'And bump the version']) {
+    expect(document.body).not.toHaveTextContent(gone)
+    expect(savedOnPhone()).not.toContain(gone)
+  }
 }, 40_000)

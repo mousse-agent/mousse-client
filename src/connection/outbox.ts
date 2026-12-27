@@ -1,9 +1,10 @@
 // One computer's outbox: messages and actions sent while its link is down wait here and go, in the order they were
-// queued, once it is back. Each item carries an idempotency key that every attempt reuses, so a send tried again after
-// a dropped answer is the same send to the computer, never a second one. While the link is down an item waits, however
-// long that takes. It fails only on a real failure: the computer refused it, or was connected for the whole window
-// without an answer (see docs/connection.md). A failed item stays here, with what it carried, until the person sends it
-// again (`retry`, with the same key) or gives it up (`forget`), so closing a screen never loses it.
+// queued, once it is back. Each thread's messages are a line of their own, so a large file on its way to one holds up
+// no other. Each item carries an idempotency key that every attempt reuses, so a send tried again after a dropped
+// answer is the same send to the computer, never a second one. While the link is down an item waits, however long that
+// takes. It fails only on a real failure: the computer refused it, or was connected for the whole window without an
+// answer (see docs/connection.md). A failed item stays here, with what it carried, until the person sends it again
+// (`retry`, with the same key) or gives it up (`forget`), so closing a screen never loses it.
 import { isLinkDown, isUnreachable, LinkDownError } from './types'
 import { subscribeUploads, uploadProgress } from './uploadProgress'
 
@@ -112,6 +113,8 @@ const OUTBOX_ANSWERS_KEPT = 64
 
 interface Entry {
   item: OutboxItem
+  /** Only items of one line wait for each other. */
+  line: string
   run: (key: string) => Promise<unknown>
   resolve(value: unknown): void
   reject(error: unknown): void
@@ -123,6 +126,7 @@ interface Entry {
 
 interface Failed {
   item: OutboxItem
+  line: string
   run: (key: string) => Promise<unknown>
 }
 
@@ -133,16 +137,16 @@ export class Outbox {
   private readonly answered = new Map<string, unknown>()
   private readonly listeners = new Set<() => void>()
   private snapshot: readonly OutboxItem[] = []
-  private draining = false
+  private readonly draining = new Set<string>()
 
   constructor(private readonly gate: OutboxGate, private readonly options: OutboxOptions = {}) {}
 
   /**
-   * Queues `run`, called with the item's key on each attempt, behind everything queued before. Settles with the first
-   * attempt that the computer answered, or with the real failure. A key already queued joins that item instead; a key
-   * that failed before is queued again.
+   * Queues `run`, called with the item's key on each attempt, behind everything queued before in its `line`. Settles
+   * with the first attempt that the computer answered, or with the real failure. A key already queued joins that item
+   * instead; a key that failed before is queued again.
    */
-  enqueue<T>(kind: string, key: string, meta: unknown, run: (key: string) => Promise<T>): Promise<T> {
+  enqueue<T>(kind: string, key: string, meta: unknown, run: (key: string) => Promise<T>, line = ''): Promise<T> {
     this.dropFailed(kind, key)
     const same = this.queue.find((entry) => entry.item.key === key && entry.item.kind === kind)
     if (same) {
@@ -153,9 +157,9 @@ export class Outbox {
       })
     }
     return new Promise<T>((resolve, reject) => {
-      this.queue.push({ item: { key, kind, meta, state: 'waiting', queuedAt: Date.now() }, run, resolve: resolve as (value: unknown) => void, reject })
+      this.queue.push({ item: { key, kind, meta, state: 'waiting', queuedAt: Date.now() }, line, run, resolve: resolve as (value: unknown) => void, reject })
       this.changed()
-      void this.drain()
+      void this.drain(line)
     })
   }
 
@@ -208,26 +212,30 @@ export class Outbox {
     return true
   }
 
-  /** Gives a failed item up, or takes back one that still waits: it settles with a `TakenBackError`. */
-  forget(kind: string, key: string): void {
-    if (this.dropFailed(kind, key)) return this.changed()
+  /** Gives a failed item up, or takes back one that still waits: it settles with a `TakenBackError`. False for any other. */
+  forget(kind: string, key: string): boolean {
+    if (this.dropFailed(kind, key)) {
+      this.changed()
+      return true
+    }
     const entry = this.queue.find(({ item }) => item.kind === kind && item.key === key && item.state === 'waiting')
-    if (!entry) return
+    if (!entry) return false
     this.queue.splice(this.queue.indexOf(entry), 1)
     this.changed()
     entry.reject(new TakenBackError('Not sent.'))
-    // First in line, it had the queue waiting on its attempt.
+    // First in line, it had the line waiting on its attempt.
     entry.settle?.(undefined)
+    return true
   }
 
   /**
-   * Sends a failed item again, at the end of the queue, with its key and everything it carried. The promise settles
+   * Sends a failed item again, at the end of its line, with its key and everything it carried. The promise settles
    * like `enqueue`'s; the item shows as failed again if this attempt fails too. False when no such item failed.
    */
   retry(kind: string, key: string): Promise<unknown> | false {
     const failed = this.failed.find((entry) => entry.item.kind === kind && entry.item.key === key)
     if (!failed) return false
-    return this.enqueue(kind, key, failed.item.meta, failed.run)
+    return this.enqueue(kind, key, failed.item.meta, failed.run, failed.line)
   }
 
   subscribe(listener: () => void): () => void {
@@ -243,12 +251,18 @@ export class Outbox {
     return this.failed.length !== before
   }
 
-  private async drain(): Promise<void> {
-    if (this.draining) return
-    this.draining = true
+  /** The item of a line that goes next. */
+  private next(line: string): Entry | undefined {
+    return this.queue.find((entry) => entry.line === line)
+  }
+
+  private async drain(line: string): Promise<void> {
+    if (this.draining.has(line)) return
+    this.draining.add(line)
     try {
-      while (this.queue.length) {
-        const entry = this.queue[0]!
+      for (;;) {
+        const entry = this.next(line)
+        if (!entry) break
         // Settled through `entry` after the attempt: an enqueue of the same key meanwhile joined it.
         let outcome: { value: unknown } | { error: unknown }
         try {
@@ -259,23 +273,25 @@ export class Outbox {
         }
         entry.settle = undefined
         // Cleared meanwhile (the computer removed this phone): the item was settled there.
-        if (this.queue[0] !== entry) continue
-        this.queue.shift()
+        if (this.next(line) !== entry) continue
+        this.queue.splice(this.queue.indexOf(entry), 1)
         if ('value' in outcome) {
           this.keepAnswer(entry, outcome.value)
           entry.resolve(outcome.value)
           this.changed()
           continue
         }
-        // Everything still waiting waited on the same link: a link that is down for real fails them all together,
-        // instead of each starting the wait (and a fresh quiet window) again.
-        const together = isLinkDown(outcome.error) ? [entry, ...this.queue.splice(0)] : [entry]
+        // Everything still waiting in line waited on the same link: a link that is down for real fails them all
+        // together, instead of each starting the wait (and a fresh quiet window) again.
+        const behind = isLinkDown(outcome.error) ? this.queue.filter((other) => other.line === line) : []
+        for (const other of behind) this.queue.splice(this.queue.indexOf(other), 1)
+        const together = [entry, ...behind]
         for (const failed of together) this.keepFailed(failed, outcome.error)
         this.changed()
         for (const failed of together) failed.reject(outcome.error)
       }
     } finally {
-      this.draining = false
+      this.draining.delete(line)
     }
   }
 
@@ -289,7 +305,7 @@ export class Outbox {
     const message = error instanceof Error && error.message ? error.message : 'Not sent.'
     const item: OutboxItem = { ...entry.item, state: 'failed', error: message, cause: error }
     // Never trimmed: each is something the person sent, kept until they send it again or delete it.
-    this.failed = [...this.failed, { item, run: entry.run }]
+    this.failed = [...this.failed, { item, line: entry.line, run: entry.run }]
   }
 
   private async attempt(entry: Entry): Promise<unknown> {
@@ -306,15 +322,16 @@ export class Outbox {
     const seen = (): { value: unknown } | undefined => entry.confirmed
     const files = carriesFiles(entry.item.meta)
     const stall = this.options.uploadStallMs ?? OUTBOX_UPLOAD_STALL_MS
-    for (let tries = 0; this.queue[0] === entry; tries++) {
+    const next = () => this.next(entry.line) === entry
+    for (let tries = 0; next(); tries++) {
       this.mark(entry, 'waiting')
       // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is.
       if (!this.gate.openNow?.()) await this.gate.whenOpen(tries === 0)
       const held = seen()
       if (held) return held.value
-      if (this.queue[0] !== entry) return
+      if (!next()) return
       this.mark(entry, 'sending')
-      if (this.queue[0] !== entry) return
+      if (!next()) return
       let ran = 0
       let moved = false
       // How long none of its files' bytes reached the computer: an upload that keeps moving may run past the window.
