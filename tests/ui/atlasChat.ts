@@ -43,17 +43,22 @@ export function atlasChat({ dated = true, send = 'now', now = new Date() }: { da
   }
   for (const channel of channels) Object.assign(channel, { memberIds: channel.isGeneral ? [] : ['jo', 'lee', 'sam'], botIds: [] })
 
-  const messages: SampleMessage[] = TALK.map(([memberId, day, time, text], index) => {
+  const talk: SampleMessage[] = TALK.map(([memberId, day, time, text], index) => {
     const [hours, minutes] = time.split(':').map(Number)
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hours, minutes)
-    return { messageId: `design-${index + 1}`, sequence: String(index + 1), memberId, text, ...(dated ? { at: at.toISOString() } : {}) }
+    return { messageId: `d-${index + 1}`, sequence: String(index + 1), memberId, text, ...(dated ? { at: at.toISOString() } : {}) }
   })
-  const receipts = new Map<string, SampleMessage>()
+  // Each channel's messages, and those written here by their client message ID.
+  const logs = new Map([['d', { messages: talk, receipts: new Map<string, SampleMessage>() }]])
+  const logOf = (channelId: string) => {
+    if (!logs.has(channelId)) logs.set(channelId, { messages: [], receipts: new Map() })
+    return logs.get(channelId)!
+  }
 
   const request = async (method: Method, input: Input<Method>) => {
     if (method === 'groups.open' || method === 'groups.history') {
       const { groupId, channelId, before } = input as Input<'groups.history'>
-      const known = channelId === 'd' ? messages : []
+      const known = logOf(channelId).messages
       const page = before ? known.filter(message => BigInt(message.sequence) < BigInt(before)).slice(-12) : known
       return structuredClone({ groupId, channelId, head: known.at(-1)?.sequence ?? '0', messages: page })
     }
@@ -61,10 +66,11 @@ export function atlasChat({ dated = true, send = 'now', now = new Date() }: { da
       const { groupId, channelId, clientMessageId, text } = input as Input<'groups.send'>
       if (send === 'fail') throw { code: 'timeout' }
       if (send === 'slow') await new Promise(resolve => setTimeout(resolve, 5000))
+      const { messages, receipts } = logOf(channelId)
       let message = receipts.get(clientMessageId)
       if (!message) {
         const sequence = String(messages.length + 1)
-        message = { messageId: `design-${sequence}`, sequence, memberId: 'jo', text, ...(dated ? { at: new Date().toISOString() } : {}) }
+        message = { messageId: `${channelId}-${sequence}`, sequence, memberId: 'jo', text, ...(dated ? { at: new Date().toISOString() } : {}) }
         messages.push(message)
         receipts.set(clientMessageId, message)
       }
@@ -73,5 +79,5 @@ export function atlasChat({ dated = true, send = 'now', now = new Date() }: { da
     return preview.session.request(method, input)
   }
   const session: Session = { ...preview.session, chat: true, request: request as Request }
-  return { session, group, messages }
+  return { session, group }
 }

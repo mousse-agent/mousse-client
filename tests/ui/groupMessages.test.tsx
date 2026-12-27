@@ -182,7 +182,34 @@ it.each([[true, 'now'], [false, 'now'], [false, 'fail']] as [boolean, SampleSend
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'The paper boats it is.' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   if (send === 'fail') return void await screen.findByText(/May not have been sent/)
-  await waitFor(() => expect(document.querySelector('[data-message-id="design-10"]')).toHaveTextContent('The paper boats it is.'))
+  await waitFor(() => expect(document.querySelector('[data-message-id="d-10"]')).toHaveTextContent('The paper boats it is.'))
   expect(messages()).toHaveLength(10)
   expect(document.querySelectorAll('.mg-messages time')).toHaveLength(dated ? times + 1 : 0)
+})
+
+it('keeps a message of the sample in the channel it was written in', async () => {
+  const { session } = atlasChat()
+  const source = { session: async () => session, listen: async () => () => {} }
+  function Chats() {
+    const directory = useGroups(true, source)
+    return directory ? <GroupsTree directory={directory} /> : null
+  }
+  render(<Chats />)
+  const texts = () => [...document.querySelectorAll('.mg-msg__text')].map(text => text.textContent)
+  const open = async (channel: string) => fireEvent.click(await screen.findByLabelText('Open #' + channel, {}, { timeout: 4000 }))
+  const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await open('general')
+  await screen.findByText('No messages yet.', {}, { timeout: 4000 })
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Checking general only' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByText('Checking general only', { selector: '.mg-msg__text' })
+  back()
+  await open('design')
+  await screen.findByText('Which poster should we use for Saturday?')
+  expect(texts()).toHaveLength(9)
+  expect(texts()).not.toContain('Checking general only')
+  back()
+  await open('general')
+  await screen.findByText('Checking general only')
+  expect(texts()).toEqual(['Checking general only'])
 })
