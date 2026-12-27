@@ -358,8 +358,7 @@ it('reads the channel again when an older page is refused, and drops everything 
 })
 
 it('keeps the newest page and forgets nothing when older pages cannot be read', async () => {
-  // `unknown_operation` included: no build answers an unknown method with it (native says `unsupported`, Plus
-  // `invalid_request`); for these it only means an unknown operation ID, which says nothing about access.
+  // `unknown_operation` included: it names an unknown operation ID, which says nothing about access.
   for (const code of ['unsupported', 'invalid_request', 'busy', 'offline', 'timeout', 'unknown_operation', 'something_new']) {
     const c = computer()
     await gap(c, range(1, 10), range(30, 35))

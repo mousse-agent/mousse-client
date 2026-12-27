@@ -7,9 +7,12 @@ export function codeOf(error: unknown): string {
 /** Messages were not read, since nobody would see them. */
 export const UNSEEN = 'unseen'
 
-/** This device may no longer read the Group, or it is gone. Anything else is about the connection or the server. */
+/**
+ * This device may no longer read the Group, or it is gone. Anything else is about the connection or the server.
+ * `unknown_operation` too says nothing of access: it names an operation ID the Group does not know (a command, a join).
+ */
 export function isRefusal(code: string): boolean {
-  return ['access_denied', 'not_found', 'unknown_operation'].includes(code)
+  return code === 'access_denied' || code === 'not_found'
 }
 
 const SERVER = 'The server does not answer right now. Try again in a few minutes.'
