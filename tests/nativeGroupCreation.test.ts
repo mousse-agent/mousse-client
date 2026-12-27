@@ -6,7 +6,6 @@ vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true },
   registerPlugin: () => plugin,
 }))
-vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
 
 it('recovers the native submission and scopes cancellation to that login', async () => {
   const pending = { opId: 'op', name: 'Team', displayName: 'Mina', target: 'hosted' }

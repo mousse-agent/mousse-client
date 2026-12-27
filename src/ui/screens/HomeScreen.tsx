@@ -23,7 +23,7 @@ import { useGroups } from '../groups/useGroups'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
-import { dockTabOf, dockTabs, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
+import { DOCK_TABS, dockTabOf, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
 import { TAB_MS, TAB_SHIFT_PX, useEnterOnChange } from '../lib/transitions'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
@@ -92,7 +92,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const [tab, setTab] = useState<SidebarTab>(savedTab)
   // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
   const listView = useRef<HTMLDivElement>(null)
-  useEnterOnChange(listView, tab, (from, to) => Math.sign(dockTabs().indexOf(dockTabOf(to)) - dockTabs().indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
+  useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
   const [newBotOpen, setNewBotOpen] = useState(false)
   const [addGroup, setAddGroup] = useState(0)
   // The computer New project was opened for: the sheet stays with it, also while that computer is out of reach.

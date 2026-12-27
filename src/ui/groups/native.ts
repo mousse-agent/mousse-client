@@ -2,7 +2,6 @@ import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { operationId, type Availability, type Changed, type GroupsSource, type Input, type Method, type Reply } from './contract'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
-import { groupsPreview } from './preview'
 
 function hostedEngine() {
   const engine = nativeMousseNet()
@@ -72,7 +71,7 @@ let source: GroupsSource | undefined
 
 /** The phone's own Groups, the only way to them: with none, no session, listener or live watch starts. */
 export function nativeGroups(linked = false): GroupsSource | undefined {
-  if (!groupsPreview() || !Capacitor.isNativePlatform()) return
+  if (!Capacitor.isNativePlatform()) return
   if (linked) return Capacitor.isPluginAvailable('MousseNet') ? hosted : undefined
   if (!Capacitor.isPluginAvailable?.('MousseGroups')) return
   if (source) return source

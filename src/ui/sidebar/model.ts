@@ -2,7 +2,6 @@
 // the desktop sidebar computes it (mousse/src/renderer/components/ThreadsSidebar.tsx, ChatsSidebar.tsx).
 import { isThreadUserHidden } from '../../connection/lists'
 import type { ComputerLists, ListChat, ListThread, RunState } from '../../connection/types'
-import { groupsPreview } from '../groups/preview'
 
 export const SIDEBAR_TABS = ['projects', 'threads', 'chats', 'groups'] as const
 export type SidebarTab = (typeof SIDEBAR_TABS)[number]
@@ -266,8 +265,6 @@ const TAB_KEY = 'mousse.sidebar.tab'
 export function savedTab(): SidebarTab {
   try {
     const value = localStorage.getItem(TAB_KEY)
-    // Kept as saved while Groups are hidden, for a build that shows them.
-    if (value === 'groups' && !groupsPreview()) return 'threads'
     return (SIDEBAR_TABS as readonly string[]).includes(value ?? '') ? (value as SidebarTab) : 'threads'
   } catch {
     return 'threads'
@@ -283,12 +280,11 @@ export function saveTab(tab: SidebarTab): void {
 }
 
 /**
- * The bottom bar's tabs: Threads, Bots (the `chats` list) and, in a build that shows them, Groups. Projects is not a
- * tab of its own: it is the Threads tab grouped by project, switched from the search row as on the desktop
- * (ThreadFilterBar's swap button).
+ * The bottom bar's tabs: Threads, Bots (the `chats` list) and Groups. Projects is not a tab of its own: it is the
+ * Threads tab grouped by project, switched from the search row as on the desktop (ThreadFilterBar's swap button).
  */
-export type DockTab = 'threads' | 'chats' | 'groups'
-export const dockTabs = (): readonly DockTab[] => (groupsPreview() ? ['threads', 'chats', 'groups'] : ['threads', 'chats'])
+export const DOCK_TABS = ['threads', 'chats', 'groups'] as const
+export type DockTab = (typeof DOCK_TABS)[number]
 
 /** The bar's tab a list belongs to: the Projects view is the Threads tab. */
 export const dockTabOf = (tab: SidebarTab): DockTab => (tab === 'projects' ? 'threads' : tab)
