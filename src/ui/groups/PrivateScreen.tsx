@@ -14,20 +14,21 @@ import { attempt, isGone, NotAvailable, SendingCard } from './PrivateBox'
 import { sendingOf, type PrivateSending } from './privateStore'
 import { ReadersLine, useReaders } from './Readers'
 import { RequestLine } from './RequestLine'
+import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 import { codeOf } from './problems'
 
 /** The private conversations of a channel this person can open. Of any other, nothing at all is known here. */
 export function usePrivateList(directory: Directory, features: Features, groupId: string, channelId: string) {
-  return useRead(directory, features.has('groups.private.list') && settled(directory, groupId) ? JSON.stringify([groupId, channelId]) : undefined, async () => {
+  return useRead(directory, features.has('groups.private.list') ? JSON.stringify([groupId, channelId]) : undefined, async () => {
     const { conversations } = await directory.session.request('groups.private.list', { groupId, channelId })
     return conversations.filter(one => one.groupId === groupId && one.channelId === channelId)
-  }, true)
+  }, { keep: true, ready: settled(directory, groupId) })
 }
 /** Where requests stand, by the message that asked. */
 export function useRequests(directory: Directory, features: Features, place: { groupId: string; channelId: string; conversationId?: string }) {
-  return useRead(directory, features.has('groups.requests.list') && settled(directory, place.groupId) ? JSON.stringify(place) : undefined,
-    async () => (await directory.session.request('groups.requests.list', place)).requests.filter(one => one.conversationId === place.conversationId))
+  return useRead(directory, features.has('groups.requests.list') ? JSON.stringify(place) : undefined,
+    async () => (await directory.session.request('groups.requests.list', place)).requests.filter(one => one.conversationId === place.conversationId), { keep: true, ready: settled(directory, place.groupId) })
 }
 
 /** The row that opens a private conversation: under its message, or in the channel's list of them. */
@@ -74,11 +75,11 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const slot = `${groupId}/${channelId}/private/${conversationId}`
   const place = { groupId, channelId, conversationId }
   const ready = settled(directory, groupId)
-  const read = useRead(directory, ready && features.has('groups.private.open') ? slot : undefined, async () => {
+  const read = useRead(directory, features.has('groups.private.open') ? slot : undefined, async () => {
     const page = await request('groups.private.open', { groupId, conversationId })
     if (!Array.isArray(page.messages) || !page.messages.every(isMessage)) throw { code: 'cannot_check' }
     return page
-  }, true)
+  }, { keep: true, ready })
   const [older, setOlder] = useState<Message[]>([])
   const [reading, setReading] = useState(false)
   const [oldFailed, setOldFailed] = useState(false)
@@ -89,6 +90,8 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const messages = history?.messages ?? []
   const readers = useReaders(directory, features, gone ? undefined : place, group.myMemberId)
   const requests = useRequests(directory, features, place)
+  const approvals = useApprovals(directory, features, groupId)
+  const cards = approvals.value?.cards.filter(card => card.conversationId === conversationId && card.groupId === groupId) ?? []
   const audience = readers?.audience
   const [text, setText] = useState('')
   const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
@@ -139,7 +142,14 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
               {page && (
                 <UnderMessage.Provider value={message => {
                   const asked = requests.value?.filter(one => one.messageId === message.messageId) ?? []
-                  return asked.length ? asked.map(one => <RequestLine key={one.requestId} request={one} group={group} directory={directory} changed={() => void requests.again()} open={() => {}} />) : undefined
+                  const waiting = cards.filter(card => (card.sentAs ?? card.messageId) === message.messageId)
+                  if (!asked.length && !waiting.length) return undefined
+                  return (
+                    <>
+                      {asked.map(one => <RequestLine key={one.requestId} request={one} group={group} directory={directory} changed={() => void requests.again()} open={() => {}} />)}
+                      {waiting.map(card => <ApprovalCard key={card.approvalId} card={card} group={group} directory={directory} features={features} changed={() => { void approvals.again(); void read.again() }} />)}
+                    </>
+                  )
                 }}>
                   <GroupMessages messages={messages} people={group} />
                 </UnderMessage.Provider>

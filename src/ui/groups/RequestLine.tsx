@@ -1,8 +1,7 @@
-import { useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { joinNames } from './audience'
-import { operationId, type GroupInfo, type GroupRequest, type RequestNotice } from './contract'
-import { permissionTrouble } from './permissionCalls'
+import type { GroupInfo, GroupRequest, RequestNotice } from './contract'
+import { useChange } from './permissionCalls'
 import type { Directory } from './useGroups'
 
 /** The fixed lines. Only Mousse's own words and the names it knows: nothing here comes from a bot. */
@@ -34,10 +33,7 @@ export function RequestLine({ request, group, directory, changed, open, ask }: {
   /** Starts a private message about the question, to these people. */
   ask?(memberIds: string[]): void
 }) {
-  const [busy, setBusy] = useState(false)
-  const [trouble, setTrouble] = useState('')
-  // One ID for each press: the same one again after a lost answer.
-  const [opIds] = useState(() => new Map<string, string>())
+  const { busy, trouble, held, run } = useChange()
   const { groupId, requestId, notice, confirm } = request
   const bot = group.bots.find(b => b.botId === request.botId)?.name ?? 'The bot'
   const nameOf = (id?: string) => group.members.find(m => m.memberId === id)?.name
@@ -45,21 +41,7 @@ export function RequestLine({ request, group, directory, changed, open, ask }: {
   const mine = request.askerId === group.myMemberId
   const can = new Set(request.can)
 
-  async function act(key: string, send: (opId: string) => Promise<unknown>) {
-    const opId = opIds.get(key) ?? operationId()
-    opIds.set(key, opId)
-    setBusy(true)
-    setTrouble('')
-    try {
-      await send(opId)
-      opIds.delete(key)
-    } catch (reason) {
-      setTrouble(permissionTrouble(reason))
-    } finally {
-      setBusy(false)
-      changed()
-    }
-  }
+  const act = (key: string, send: (opId: string) => Promise<unknown>) => run(key, send).then(changed)
   const call = directory.session.request
   const cancel = can.has('cancel') && <Button variant="ghost" disabled={busy} onClick={() => void act('cancel', opId => call('groups.requests.cancel', { groupId, requestId, opId }))}>Cancel</Button>
   const said = trouble && <Notice>{trouble}</Notice>
@@ -82,8 +64,8 @@ export function RequestLine({ request, group, directory, changed, open, ask }: {
         {confirm.receivers.length > 0 && <p>These people will see it: {joinNames(confirm.receivers.map(reader => reader.name))}.</p>}
         {can.has('confirm') && (
           <div className="mg-actions">
-            <Button variant="primary" disabled={busy} onClick={() => decide(true)}>{passing ? 'Ask' : owned ? 'Allow Once' : 'Confirm'}</Button>
-            <Button disabled={busy} onClick={() => decide(false)}>{passing ? 'Don’t ask' : owned ? 'Reject' : 'Don’t do it'}</Button>
+            <Button variant="primary" disabled={busy || held === `${confirm.digest}:false`} onClick={() => decide(true)}>{passing ? 'Ask' : owned ? 'Allow Once' : 'Confirm'}</Button>
+            <Button disabled={busy || held === `${confirm.digest}:true`} onClick={() => decide(false)}>{passing ? 'Don’t ask' : owned ? 'Reject' : 'Don’t do it'}</Button>
           </div>
         )}
         {said}

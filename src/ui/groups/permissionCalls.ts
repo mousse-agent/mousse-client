@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { operationId } from './contract'
 import type { GroupPermissionMethod } from './groupPermissions'
 import { codeOf, isRefusal } from './problems'
 import type { Directory } from './useGroups'
@@ -15,20 +16,21 @@ export const settled = (directory: Directory & { permissionsPending?: ReadonlySe
 
 /**
  * What `read` answers for `subject`, read anew with every new list of Groups. Only the newest read counts, so a late
- * answer never brings back what a newer one replaced. Nothing shows of another subject, nor once a read failed. What was
- * read under an older list is gone too, unless `keep`: words already on screen, which only their readers were given.
- * Those go once a read is refused, not when the connection fails.
+ * answer never brings back what a newer one replaced. Nothing shows of another subject or sign-in, nor once a read failed.
+ * What was read under an older list is gone too, unless `keep`: what the person has open and may be changing stays while
+ * it is read again, or while that has to wait (`ready` false), and goes only once a read is refused.
  */
-export function useRead<T>(directory: Directory | undefined, subject: string | undefined, read: () => Promise<T>, keep = false) {
-  const stamp = stampOf(directory)
+export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true }: { keep?: boolean; ready?: boolean } = {}) {
+  const stamp = stampOf(directory) + ready
+  const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${about}`
   const [held, setHeld] = useState<Held<T>>({})
   const reads = useRef(0)
-  const latest = useRef({ subject, stamp, read })
-  latest.current = { subject, stamp, read }
+  const latest = useRef({ subject, stamp, read, ready })
+  latest.current = { subject, stamp, read, ready }
   const again = useCallback(async () => {
-    const { subject, stamp, read } = latest.current
+    const { subject, stamp, read, ready } = latest.current
     const mine = ++reads.current
-    if (subject === undefined) return
+    if (subject === undefined || !ready) return
     const current = () => reads.current === mine && latest.current.subject === subject && latest.current.stamp === stamp
     try {
       const value = await read()
@@ -48,7 +50,7 @@ export function useRead<T>(directory: Directory | undefined, subject: string | u
   useEffect(() => { void again() }, [subject, stamp, again])
   useEffect(() => () => { ++reads.current }, [])
   const shows = subject !== undefined && held.subject === subject && (keep || held.stamp === stamp)
-  const result: Read<T> = shows ? { value: held.value, failed: held.failed, loading: held.stamp !== stamp } : { loading: subject !== undefined }
+  const result: Read<T> = shows ? { value: held.value, failed: held.failed, loading: ready && held.stamp !== stamp } : { loading: ready && subject !== undefined }
   return { ...result, again, put }
 }
 
@@ -57,11 +59,11 @@ const UNKNOWN: Features = { known: false, has: () => false }
 
 /** What works in this Group now, for this person. A client that knows nothing of these has none of them. */
 export function useFeatures(directory: Directory, groupId: string, ready: boolean): Features {
-  const { value } = useRead(directory, ready && settled(directory, groupId) ? groupId : undefined,
+  const { value } = useRead(directory, groupId || undefined,
     () => directory.session.request('groups.features', { groupId }).then(({ methods }) => new Set<string>(methods), reason => {
       if (codeOf(reason) === 'unsupported') return new Set<string>()
       throw reason
-    }))
+    }), { keep: true, ready: ready && settled(directory, groupId) })
   return value ? { known: true, has: method => value.has(method) } : UNKNOWN
 }
 
@@ -79,4 +81,43 @@ export function permissionTrouble(reason: unknown): string {
     case 'unsupported': return 'This isn’t available.'
     default: return 'No confirmation yet. Try again to finish it.'
   }
+}
+
+/** The server may have done it all the same: only the same change may be tried again. */
+const unanswered = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
+
+/**
+ * One change at a time. `key` names exactly what is changed: tried again after a lost answer it goes under the same ID,
+ * and until then nothing else may be changed (`held`).
+ */
+export function useChange() {
+  const [busy, setBusy] = useState(false)
+  const [trouble, setTrouble] = useState('')
+  const [held, setHeld] = useState<{ key: string; opId: string }>()
+  const running = useRef(false)
+  const live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  /** What it answered; undefined when it was not made, or not known to be. */
+  async function run<T>(key: string, send: (opId: string) => Promise<T>): Promise<T | undefined> {
+    if (running.current || (held && held.key !== key)) return undefined
+    const opId = held?.opId ?? operationId()
+    running.current = true
+    setBusy(true)
+    setTrouble('')
+    try {
+      const answer = await send(opId)
+      if (live.current) setHeld(undefined)
+      return answer
+    } catch (reason) {
+      if (live.current) {
+        setHeld(unanswered(codeOf(reason)) ? { key, opId } : undefined)
+        setTrouble(permissionTrouble(reason))
+      }
+      return undefined
+    } finally {
+      running.current = false
+      if (live.current) setBusy(false)
+    }
+  }
+  return { busy, trouble, held: held?.key, run }
 }
