@@ -69,6 +69,34 @@ describe('groups cache', () => {
     expect(await scope.read(chat)).toBeUndefined()
   })
 
+  it('gives what was saved before a write that landed while it was read, only to who asks for that', async () => {
+    const disk = memoryThreadCacheBackend()
+    const seed = groupsCache(disk)
+    seed.scope('acct', 'node').write('chat', savedChat([message(1)], 1))
+    await seed.settle()
+    const scope = groupsCache(disk).scope('acct', 'node')
+    const plain = scope.read('chat'), older = scope.stored('chat')
+    scope.write('chat', savedChat([message(2)], 2))
+    expect(cachedMessages(await plain)?.map(m => m.messageId)).toEqual(['id2'])
+    expect(cachedMessages(await older)?.map(m => m.messageId)).toEqual(['id1'])
+    // The newer one stays the saved one.
+    expect(cachedMessages(scope.peek('chat'))?.map(m => m.messageId)).toEqual(['id2'])
+  })
+
+  it('keeps an entry written while a broken older one was read', async () => {
+    const disk = memoryThreadCacheBackend()
+    const seed = groupsCache(disk)
+    seed.scope('acct', 'node').write('chat', savedChat([message(1)], 1))
+    await seed.settle()
+    for (const key of disk.data.keys()) disk.data.set(key, '{')
+    const cache = groupsCache(disk), scope = cache.scope('acct', 'node')
+    const older = scope.stored('chat')
+    scope.write('chat', savedChat([message(2)], 2))
+    expect(await older).toBeUndefined()
+    await cache.settle()
+    expect(cachedMessages(await groupsCache(disk).scope('acct', 'node').read('chat'))?.map(m => m.messageId)).toEqual(['id2'])
+  })
+
   it('replaces the saved chat with the newest page, so deleted messages go and none repeat', () => {
     const scope = groupsCache(memoryThreadCacheBackend()).scope('acct', 'node')
     scope.write(chat, savedChat([message(1), message(2), message(3)], 1))

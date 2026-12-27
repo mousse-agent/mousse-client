@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedMessages, chatKey, groupsCache, onGroupAnswered, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedMessages, chatKey, forgetGroups, groupsCache, onGroupAnswered, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
-import { ChannelChat, forgetUnconfirmedSends, isLost } from '../../src/ui/groups/ChannelChat'
+import { ChannelChat, forgetUnconfirmedSends, isLost, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
 import { GAP_MS, GAP_SHOW_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
@@ -897,4 +897,234 @@ it('takes an empty page as a good one', async () => {
   expect(screen.getByText('No messages yet.')).toBeInTheDocument()
   expect(screen.queryByText('Could not load messages.')).toBeNull()
   await waitFor(() => expect(saved(c)).toEqual([]))
+})
+
+// After a restart the saved messages are in the phone's storage, and the computer may answer before they are read.
+const CHAT = chatKey('atlas', 'd')
+
+/** An app just started on a phone that saved `saved`, whose storage gives a chat's messages only when `release` is called. */
+async function restarted(saved: Message[]) {
+  const disk = memoryThreadCacheBackend()
+  const before = groupsCache(disk)
+  before.scope('acct', 'node').write(CHAT, savedChat(saved, 1))
+  await before.settle()
+  const reads: string[] = []
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  // What a read finds is what was there when it was asked, as in IndexedDB.
+  const cache = groupsCache({ ...disk, get: async key => {
+    const found = await disk.get(key)
+    if (key.includes('chat')) {
+      reads.push(key)
+      await held
+    }
+    return found
+  } })
+  const c = computer()
+  const scope = cache.scope('acct', 'node')
+  bindGroupsScope(c.request, scope)
+  return {
+    ...c, scope, cache, disk, reads,
+    release: () => act(async () => {
+      release()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }),
+    savedNow: () => cachedMessages(scope.peek(CHAT))?.map(m => m.messageId),
+    /** What the next start of the app finds in the phone's storage. */
+    afterRestart: async () => {
+      await cache.settle()
+      return cachedMessages(await groupsCache(disk).scope('acct', 'node').read(CHAT))?.map(m => m.messageId)
+    },
+  }
+}
+
+it('shows the live messages at once after a restart, then joins the saved ones that come after them, and keeps both', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  expect(shownSequences()).toEqual(ids(5, 7))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 7))
+  expect(c.savedNow()).toEqual(ids(1, 7))
+  expect(await c.afterRestart()).toEqual(ids(1, 7))
+  expect(c.reads).toHaveLength(1)
+  expect(c.asked).toEqual([])
+})
+
+it('reads the phone’s storage once when the saved messages come first, and keeps both after another restart', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 5))
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 8)))
+  expect(shownSequences()).toEqual(ids(1, 8))
+  expect(await c.afterRestart()).toEqual(ids(1, 8))
+  expect(c.reads).toHaveLength(1)
+})
+
+it('shows the saved messages when the computer could not be reached before they came', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).refuse('timeout')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 5))
+  expect(screen.getByRole('button', { name: 'Reload messages' })).toBeInTheDocument()
+})
+
+it('joins the saved messages under a good page when a broken one came first', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer({ ...page([]), messages: [message(6), null] })
+  expect(shownSequences()).toEqual([])
+  fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
+  await (await c.next('groups.open')).answer(page(range(6, 7)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 7))
+})
+
+it('stays open and joins the saved messages when an older read is refused while they are awaited', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  const older = await c.next('groups.open')
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  await older.refuse('access_denied')
+  expect(isLost('atlas', 'd')).toBe(false)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 7))
+  expect(await c.afterRestart()).toEqual(ids(1, 7))
+})
+
+it('brings no saved message back after a newer read is refused while they are awaited, also once allowed again', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  c.hear()
+  await (await c.next('groups.open')).refuse('access_denied')
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(6, 8))
+  expect(await c.afterRestart()).toEqual(ids(6, 8))
+})
+
+it.each([['before', false], ['after', true]])('brings no saved message back when the channel is lost elsewhere %s the live messages', async (_when, answeredFirst) => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  const first = await c.next('groups.open')
+  if (answeredFirst) await first.answer(page(range(5, 7)))
+  act(() => loseChannel('atlas', 'd'))
+  if (!answeredFirst) await first.answer(page(range(5, 7)))
+  expect(shownSequences()).toEqual([])
+  // Allowed again before the saved messages come: they are from before the loss.
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(6, 8))
+})
+
+it('shows no saved message after a sign-out before the computer answered', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  const first = await c.next('groups.open')
+  act(() => forgetUnconfirmedSends())
+  await c.release()
+  await first.answer(page(range(5, 7)))
+  expect(shownSequences()).toEqual([])
+})
+
+it.each([['a sign-out', forgetUnconfirmedSends], ['the channel was lost', () => loseChannel('atlas', 'd')]])('saves nothing for a chat that closed before %s while the saved messages were awaited', async (_what, ends) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  ends()
+  await c.release()
+  expect(c.savedNow()).toEqual(ids(5, 7))
+})
+
+it.each([['the chat is told', false], ['the saved copy is cleared too', true]])('brings no saved message in after a sign-out while they are awaited: %s', async (_how, cleared) => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  await act(async () => {
+    if (cleared) void forgetGroups('acct', c.cache)
+    forgetUnconfirmedSends()
+  })
+  await c.release()
+  expect(shownSequences()).toEqual(ids(5, 7))
+  expect(await c.afterRestart()).toEqual(cleared ? undefined : ids(5, 7))
+  // Nothing of it for the next person on this phone.
+  expect(await c.cache.scope('acct', 'other').read(CHAT)).toBeUndefined()
+  if (cleared) expect(c.disk.index.size).toBe(0)
+})
+
+it('joins the saved messages under all that was read while they were awaited, without what retention removed', async () => {
+  const c = await restarted(range(1, 5))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 6)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(6, 7), { floor: '2' }))
+  c.hear()
+  // A page that says less of what was removed brings nothing back.
+  await (await c.next('groups.open')).answer(page(range(8, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(3, 8))
+  expect(await c.afterRestart()).toEqual(ids(3, 8))
+})
+
+it('closes the gap to saved messages that come after live ones they do not connect to', async () => {
+  const c = await restarted(range(1, 3))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(7, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(7, 8))
+  const older = await c.next('groups.history')
+  expect(older.input.before).toBe('7')
+  await older.answer(page(range(4, 6), { head: '8' }))
+  expect(shownSequences()).toEqual(ids(1, 8))
+  expect(await c.afterRestart()).toEqual(ids(1, 8))
+})
+
+it('joins saved messages that come while a gap between live ones is being closed', async () => {
+  const c = await restarted(range(1, 3))
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(4, 5)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(8, 9)))
+  const older = await c.next('groups.history')
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, 5))
+  await older.answer(page(range(6, 7), { head: '9' }))
+  expect(shownSequences()).toEqual(ids(1, 9))
+  expect(await c.afterRestart()).toEqual(ids(1, 9))
+})
+
+it('saves the joined messages also when the chat closed before the saved ones came', async () => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  await c.release()
+  expect(await c.afterRestart()).toEqual(ids(1, 7))
+})
+
+it.each([['before', false], ['after', true]])('waits for the same storage read when the chat is opened again, the saved messages coming %s its live ones', async (_when, answeredFirst) => {
+  const c = await restarted(range(1, 5))
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(5, 7)))
+  view.unmount()
+  c.view()
+  expect(shownSequences()).toEqual(ids(5, 7))
+  const again = await c.next('groups.open')
+  if (answeredFirst) await again.answer(page(range(7, 8)))
+  await c.release()
+  expect(shownSequences()).toEqual(ids(1, answeredFirst ? 8 : 7))
+  if (!answeredFirst) await again.answer(page(range(7, 8)))
+  expect(shownSequences()).toEqual(ids(1, 8))
+  expect(await c.afterRestart()).toEqual(ids(1, 8))
+  expect(c.reads).toHaveLength(1)
 })

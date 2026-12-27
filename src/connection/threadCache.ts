@@ -57,6 +57,11 @@ export interface ThreadCacheScope<T = CachedThread> {
   /** The thread from memory or from the phone's storage. */
   read(threadId: string): Promise<T | undefined>
   /**
+   * As `read`, but for a caller that joins what was saved to what it writes meanwhile: an entry written while the phone's
+   * storage is read leaves the older one the answer. A removal or clear still brings nothing back.
+   */
+  stored(threadId: string): Promise<T | undefined>
+  /**
    * Saves the entry, unless `since` (from `mark`) says a removal or clear came after the work that made it. `under` is the
    * request (from `begin`) whose answer the entry holds, so a refusal to an older request leaves it.
    */
@@ -165,6 +170,7 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     return {
       peek: (threadId) => (current() ? this.peek(keyOf(accountId, nodeId, threadId)) : undefined),
       read: async (threadId) => (current() ? this.read(keyOf(accountId, nodeId, threadId), current) : undefined),
+      stored: async (threadId) => (current() ? this.read(keyOf(accountId, nodeId, threadId), current, true) : undefined),
       write: (threadId, entry, since, under) => {
         if (!current() || (since && !since())) return
         if (under !== undefined && outdated(under, threadId)) return
@@ -278,7 +284,7 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     return entry
   }
 
-  private async read(key: string, current: () => boolean): Promise<T | undefined> {
+  private async read(key: string, current: () => boolean, older = false): Promise<T | undefined> {
     const held = this.peek(key)
     if (held || !this.backend) return held
     // Being deleted: its old row must not come back into memory before the deletion runs.
@@ -291,13 +297,14 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       const text = await this.backend.get(key)
       const entry = text === undefined ? undefined : this.parse(text)
       if (!entry) {
-        this.remove([key])
+        // The one written meanwhile replaces a broken one.
+        if (!older || !this.memory.has(key)) this.remove([key])
         return undefined
       }
       if (!current() || stale()) return undefined
       // A write that landed while reading is newer.
       const newer = this.memory.get(key)
-      if (newer) return newer
+      if (newer) return older ? entry : newer
       this.remember(key, entry)
       void this.touch(key)
       return entry

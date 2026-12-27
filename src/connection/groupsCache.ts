@@ -104,6 +104,22 @@ export const cachedGroups = (entry: CachedGroups | undefined) => (entry?.kind ==
 /** The saved messages, or undefined when the entry is not a chat. */
 export const cachedMessages = (entry: CachedGroups | undefined) => (entry?.kind === 'chat' ? entry.messages : undefined)
 
+// Reads of a channel's saved messages from the phone's storage that are on their way, for each sign-in: a chat closed and
+// opened again meanwhile waits for the same one.
+const storedReads = new WeakMap<GroupsCacheScope, Map<string, Promise<Message[] | undefined>>>()
+/**
+ * The messages saved before this app start, when they are not in memory yet. Live ones saved while they are read do not
+ * take their place, so the chat can join the two.
+ */
+export function storedMessages(scope: GroupsCacheScope, key: string): Promise<Message[] | undefined> | undefined {
+  const reads = storedReads.get(scope) ?? new Map<string, Promise<Message[] | undefined>>()
+  storedReads.set(scope, reads)
+  if (reads.has(key) || scope.peek(key)) return reads.get(key)
+  const read = scope.stored(key).then(cachedMessages).finally(() => reads.delete(key))
+  reads.set(key, read)
+  return read
+}
+
 /** The saved details, or undefined when the entry holds none. */
 export const cachedDetails = (entry: CachedGroups | undefined) =>
   (entry?.kind === 'details' ? { group: entry.group, channel: entry.channel } : undefined)
