@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import type { ChatItem, MousseConnection, ThreadDisplayState } from '../../connection/types'
 import { markThreadOpen } from '../../perf/threadOpen'
 import { useFollowEnd } from '../hooks/useFollowEnd'
+import { useTopRoom } from '../hooks/useTopRoom'
 import { useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
 import { Timeline } from '../timeline/Timeline'
 import { Spinner } from '../components/primitives'
@@ -28,11 +29,13 @@ export function useSavedThread(connection: MousseConnection, nodeId: string, thr
 /**
  * A thread's saved copy, read-only, while its computer connects; the live thread replaces it in place. It opens on the
  * end and stays there while the turns near it are drawn at their real heights, until the reader moves. The live thread
- * then goes on where they are (`place`).
+ * then goes on where they are (`place`). `notice` floats over its top, as over the live thread's.
  */
-export function SavedThreadPreview({ threadId, items, computerName, connecting = true, place }: { threadId: string; items: ChatItem[]; computerName: string; connecting?: boolean; place?: MutableRefObject<ReadingPlace | undefined> }) {
+export function SavedThreadPreview({ threadId, items, computerName, connecting = true, place, notice }: { threadId: string; items: ChatItem[]; computerName: string; connecting?: boolean; place?: MutableRefObject<ReadingPlace | undefined>; notice?: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
+  const top = useRef<HTMLDivElement>(null)
+  useTopRoom(top, scroller)
   const { following, land, toEnd } = useFollowEnd(scroller, transcript)
   useKeptPlace(place, scroller, threadId, following)
   // Another thread's copy (a wide screen keeps this view) opens on its end too, wherever the last one was read.
@@ -44,6 +47,7 @@ export function SavedThreadPreview({ threadId, items, computerName, connecting =
   useLayoutEffect(() => { land() }, [items, land])
   return (
     <div className="m-thread m-thread--timeline" data-saved-copy="">
+      <div ref={top} className="m-thread-top"><div className="m-thread-notice">{notice}</div></div>
       <div ref={scroller} className="m-thread__scroll" data-overscroll="">
         <div ref={transcript} className="m-transcript" role="log">
           <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} />

@@ -48,6 +48,25 @@ describe('a thread that works when its computer goes offline', () => {
     expect(screen.getByTestId('turn-progress')).toBeInTheDocument()
   })
 
+  it('leaves the room of what it was doing, so the text above it stays where it is', async () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.className === 'm-tl-live__lines' ? 28 : 0 })
+    const { connection, container } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const fake = connection as FakeMousseConnection
+    await screen.findByTestId('turn-progress')
+    const live = () => container.querySelector<HTMLElement>('.m-tl-live')!
+
+    act(() => fake.goOffline('node-studio'))
+    await wait(QUIET_RECONNECT_MS * 1.5)
+    expect(live()).toBeEmptyDOMElement()
+    expect(live().style.height).toBe('28px')
+
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(live()).toHaveTextContent(/\w/)
+    expect(live().style.height).toBe('')
+    height.mockRestore()
+  })
+
   it('says the queue is held by a compaction only when a person started it, and not once offline', async () => {
     const threadId = 't-redesign'
     const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }] })

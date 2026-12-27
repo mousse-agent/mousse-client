@@ -496,7 +496,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
-      {header && <ThreadTitleBar header={header} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
+      {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"
