@@ -258,6 +258,7 @@ impl PhoneSpacesProfile {
             Operation::List
                 | Operation::Info
                 | Operation::ChannelInfo
+                | Operation::Audience
                 | Operation::Open
                 | Operation::History
                 | Operation::Send
@@ -287,7 +288,11 @@ impl PhoneSpacesProfile {
         } else {
             let request = async { ask(&mut *self.profile.lock().await, op, &input_json).await };
             match op {
-                Operation::List | Operation::Info | Operation::ChannelInfo | Operation::Open => {
+                Operation::List
+                | Operation::Info
+                | Operation::ChannelInfo
+                | Operation::Audience
+                | Operation::Open => {
                     runtime.block_on(within(left, request))?
                 }
                 _ => runtime.block_on(request)?,
@@ -1121,7 +1126,9 @@ impl PhoneNetEngine {
         Ok(serde_json::json!({
             "sessionId": hosted.session,
             "profileId": mousse_net_io::store::hex(&endpoint),
-            "pending": pending
+            "pending": pending,
+            // `groups.audience` is answered on this session.
+            "audienceV1": true
         })
         .to_string())
     }

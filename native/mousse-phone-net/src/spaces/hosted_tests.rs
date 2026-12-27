@@ -242,6 +242,19 @@ fn no_capacity() -> SpacesError {
 }
 
 #[test]
+fn a_hosted_session_offers_the_audience_and_asks_the_group_for_it() {
+    let phone = Phone::start();
+    let session: serde_json::Value = serde_json::from_str(&phone.engine.hosted_session().unwrap()).unwrap();
+    assert_eq!(session["audienceV1"], true);
+    // It gets as far as the Group, like any read, instead of being refused here.
+    let target = json!({"groupId": phone.group, "channelId": "06".repeat(16)});
+    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.audience", target.clone())), Err(no_capacity()));
+    // An operation the phone does not offer is still refused before that.
+    let refused = ask(&phone.engine, &phone.session, "groups.bots.reply", target);
+    assert!(matches!(&refused, Err(e) if *e != no_capacity()), "{refused:?}");
+}
+
+#[test]
 fn a_hosted_chat_is_read_at_once_while_older_pages_get_no_answer() {
     let phone = Phone::start();
     let older = phone.front.held(phone.older());
