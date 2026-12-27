@@ -156,17 +156,17 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
     let cursor = serde_json::json!({"cursor": handle(&config, &key)}).to_string();
     let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
     assert_eq!(
-        profile.request("groups.list".into(), cursor).unwrap(),
+        profile.request("groups.list".into(), cursor, 0).unwrap(),
         r#"{"groups":[]}"#
     );
     // A server that fails the pin marks its Group. The list still answers.
-    let page = profile.request("groups.list".into(), "{}".into()).unwrap();
+    let page = profile.request("groups.list".into(), "{}".into(), 0).unwrap();
     let page: serde_json::Value = serde_json::from_str(&page).unwrap();
     assert_eq!(page["groups"][0]["unreachable"], "trust_failed");
     let channel = "01010101010101010101010101010101";
     let check = |operation, input: serde_json::Value, code| {
         assert_eq!(
-            profile.request(operation, input.to_string()),
+            profile.request(operation, input.to_string(), 0),
             Err(failure(code))
         );
     };
@@ -230,14 +230,15 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
     assert_eq!(
         profile.request(
             "groups.list".into(),
-            " ".repeat(mousse_spaces_client::LIMIT)
+            " ".repeat(mousse_spaces_client::LIMIT),
+            0
         ),
         Err(failure("limit"))
     );
 }
 
 #[test]
-fn history_is_refused_busy_and_closed_exactly_like_open() {
+fn history_is_refused_and_closed_exactly_like_open() {
     let root = Root::new();
     let key = Key::new();
     let config = root.config(&key);
@@ -248,10 +249,12 @@ fn history_is_refused_busy_and_closed_exactly_like_open() {
         let open = profile.request(
             "groups.open".into(),
             serde_json::json!({"groupId":group,"channelId":channel}).to_string(),
+            0,
         );
         let history = profile.request(
             "groups.history".into(),
             serde_json::json!({"groupId":group,"channelId":channel,"before":"1"}).to_string(),
+            0,
         );
         (open, history)
     };
@@ -264,8 +267,9 @@ fn history_is_refused_busy_and_closed_exactly_like_open() {
         assert_eq!(ask(group), (Err(failure(code)), Err(failure(code))));
     }
     {
-        let _held = super::acquire(&profile.profile).unwrap();
-        assert_eq!(ask(&group), (Err(failure("busy")), Err(failure("busy"))));
+        // Older pages have a worker of their own, next to one other request.
+        let _held = super::acquire(&profile.busy).unwrap();
+        assert_eq!(ask(&group), (Err(failure("busy")), Err(failure("trust_failed"))));
     }
     profile.shutdown().unwrap();
     assert_eq!(
@@ -291,9 +295,9 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     let profile = root.open().unwrap();
     assert!(root.open().is_err());
     {
-        let _held = super::acquire(&profile.profile).unwrap();
+        let _held = super::acquire(&profile.busy).unwrap();
         assert_eq!(
-            profile.request("groups.list".into(), "{}".into()),
+            profile.request("groups.list".into(), "{}".into(), 0),
             Err(failure("busy"))
         );
         assert_eq!(profile.shutdown(), Err(failure("busy")));
@@ -301,7 +305,7 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     profile.shutdown().unwrap();
     profile.shutdown().unwrap();
     assert_eq!(
-        profile.request("groups.list".into(), "{}".into()),
+        profile.request("groups.list".into(), "{}".into(), 0),
         Err(failure("closed"))
     );
     root.open().unwrap().shutdown().unwrap();
@@ -317,7 +321,8 @@ fn a_fresh_phone_opens_without_any_group_to_join_its_first() {
     assert_eq!(
         profile.request(
             "groups.join.status".into(),
-            r#"{"operationId":"never-started"}"#.into()
+            r#"{"operationId":"never-started"}"#.into(),
+            0
         ),
         Err(failure("unknown_operation"))
     );
@@ -615,7 +620,7 @@ fn spaces_page(spaces: &[Id], enrollment: bool) -> Option<(u16, Vec<u8>)> {
     Some((200, encode(&Value::Map(fields))))
 }
 
-async fn listed(profile: &tokio::sync::Mutex<Profile>) -> usize {
+async fn listed(profile: &Turns<Profile>) -> usize {
     let mut profile = profile.lock().await;
     let page = profile.request(Operation::List, "{}").await.unwrap();
     page["groups"].as_array().unwrap().len()
@@ -624,7 +629,7 @@ async fn listed(profile: &tokio::sync::Mutex<Profile>) -> usize {
 #[tokio::test]
 async fn discovery_tells_of_a_group_made_elsewhere_once() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::default();
     let told = |answer: Option<(u16, Vec<u8>)>, current: bool| {
         let post = move |_| std::future::ready(answer.clone());
@@ -680,7 +685,7 @@ async fn a_slow_old_answer_never_replaces_a_newer_one() {
         (spaces_page(&[GROUP], true), spaces_page(&[GROUP], false), 0),
     ] {
         let root = Root::new();
-        let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+        let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
         let discovery = Discovery::default();
         let empty = |_| std::future::ready(spaces_page(&[], false));
         discovery.sync(&profile, empty, || true, false).await;
@@ -715,7 +720,7 @@ struct Followed {
     up: Arc<std::sync::atomic::AtomicUsize>,
     plus: Arc<Plus>,
     discovery: Arc<Discovery>,
-    profile: Arc<tokio::sync::Mutex<Profile>>,
+    profile: Arc<Turns<Profile>>,
     connected: Arc<std::sync::atomic::AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
     _root: Root,
@@ -766,7 +771,7 @@ impl Drop for Up {
 impl Followed {
     fn start(spaces: &[Id]) -> Self {
         let root = Root::new();
-        let profile = Arc::new(tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap()));
+        let profile = Arc::new(Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap()));
         let plus = Arc::new(Plus::default());
         plus.has(spaces);
         let discovery = Arc::new(Discovery::default());
@@ -1055,7 +1060,7 @@ async fn group_sync_turned_off_during_a_read_wins_over_its_answer() {
 #[tokio::test]
 async fn a_read_stops_when_the_app_closes_under_it() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::default();
     let open = tokio::sync::watch::Sender::new(true);
     let step = || {
@@ -1146,7 +1151,7 @@ fn plus_page(rows: &[([u8; 16], &str)], next: Option<[u8; 16]>, enrollment: bool
 /// Plus answers each read with these pages in turn; `None` is a read that fails.
 fn read_with(
     discovery: &Discovery,
-    profile: &tokio::sync::Mutex<Profile>,
+    profile: &Turns<Profile>,
     pages: Vec<Option<Vec<u8>>>,
 ) {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1190,7 +1195,7 @@ const DELETED: [u8; 16] = [0x42; 16];
 #[test]
 fn a_group_plus_no_longer_lists_whole_leaves_the_list_and_nothing_else_does() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
     // No whole list yet (first start, offline): nothing is dropped.
     assert_eq!(listed_ids(&discovery), None);
@@ -1212,7 +1217,7 @@ fn a_group_plus_no_longer_lists_whole_leaves_the_list_and_nothing_else_does() {
 #[test]
 fn a_list_that_is_not_whole_or_failed_or_says_nothing_drops_nothing() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
     read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "active")], None, true))]);
     let both = Some({
@@ -1240,7 +1245,7 @@ fn a_list_that_is_not_whole_or_failed_or_says_nothing_drops_nothing() {
 #[test]
 fn what_plus_listed_whole_outlives_a_relaunch_but_not_the_sign_in() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
     read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
     assert!(root.0.join(LISTED_FILE).exists());
@@ -1264,7 +1269,7 @@ fn what_plus_listed_whole_outlives_a_relaunch_but_not_the_sign_in() {
 #[test]
 fn a_group_joined_again_or_made_anew_shows_again() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
     read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
     assert!(shown(&discovery, vec![discovered(DELETED)]).is_empty());
@@ -1282,7 +1287,7 @@ fn a_group_joined_again_or_made_anew_shows_again() {
 #[test]
 fn the_first_whole_list_that_drops_a_group_tells_the_open_list() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     // Started offline: nothing is left out, and nothing told.
     let discovery = Discovery::at(&root.0);
     // Back online, the account left its only Group: Plus lists none. The core keeps the row of a Group
@@ -1299,7 +1304,7 @@ fn the_first_whole_list_that_drops_a_group_tells_the_open_list() {
 #[test]
 fn a_partial_list_adds_the_groups_it_has_and_takes_none_away() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
     read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
     let _ = discovery.take_untold();
@@ -1317,7 +1322,7 @@ fn a_partial_list_adds_the_groups_it_has_and_takes_none_away() {
 #[test]
 fn a_list_that_could_not_be_kept_on_disk_is_kept_with_the_next_read() {
     let root = Root::new();
-    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
     // Something in the way of the file: the list holds in memory but not on disk.
     std::fs::create_dir(root.0.join(LISTED_FILE)).unwrap();

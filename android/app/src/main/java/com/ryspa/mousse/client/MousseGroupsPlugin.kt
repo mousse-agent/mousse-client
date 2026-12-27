@@ -9,6 +9,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * An enrolled Spaces profile on this phone (`PhoneSpacesProfile`, docs/phone-spaces.md). The implementation,
@@ -16,8 +17,8 @@ import java.util.concurrent.Executors
  * Rust library still compile and report Groups as unavailable.
  */
 internal interface MousseGroupsBackend {
-    /** The client's JSON reply to [operation] . Throws [MousseGroupsFailure]. */
-    fun request(operation: String, inputJson: String): String
+    /** The client's JSON reply to [operation], asked for [waitedMs] ago. Throws [MousseGroupsFailure]. */
+    fun request(operation: String, inputJson: String, waitedMs: Long): String
     fun shutdown()
 }
 
@@ -33,18 +34,34 @@ internal object MousseGroupsStore {
 }
 
 /**
+ * Runs each call of the profile off the main thread, one after the other. Only older pages (`groups.history`) run beside
+ * them, as they may take long and nobody waits for them: the profile itself lets every other call go first.
+ */
+internal class MousseGroupsCalls {
+    // PhoneSpacesProfile wants one caller at a time but for older pages, outside any Tokio runtime.
+    private val worker = Executors.newSingleThreadExecutor()
+    private val older = Executors.newCachedThreadPool()
+
+    /** [call] is told how long it waited for its turn, so a read the app gave up on meanwhile is not made. */
+    fun run(operation: String = "", call: (waitedMs: Long) -> Unit) {
+        val asked = System.nanoTime()
+        val lane = if (operation == "groups.history") older else worker
+        lane.execute { call(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - asked)) }
+    }
+}
+
+/**
  * The process-wide open profile. The client holds an exclusive SQLite lock, so a recreated Activity (and its new
  * plugin instance) reuses this profile rather than racing the old one for the lock.
  */
 internal object MousseGroupsHolder {
-    // PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
-    val worker: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor()
-    var backend: MousseGroupsBackend? = null
-    var profileId = ""
-    var sessionId = ""
+    val calls = MousseGroupsCalls()
+    @Volatile var backend: MousseGroupsBackend? = null
+    @Volatile var profileId = ""
+    @Volatile var sessionId = ""
     private var tried = false
 
-    /** Opens the enrolled profile once per process, if there is one. Runs on [worker]. */
+    /** Opens the enrolled profile once per process, if there is one. Runs in [calls]. */
     fun open(context: Context) {
         if (tried) return
         tried = true
@@ -72,11 +89,11 @@ class MousseGroupsPlugin : Plugin() {
 
     override fun load() {
         val context = context.applicationContext
-        holder.worker.execute { holder.open(context) }
+        holder.calls.run { holder.open(context) }
     }
 
     @PluginMethod
-    fun session(call: PluginCall) = holder.worker.execute {
+    fun session(call: PluginCall) = holder.calls.run {
         call.resolve(JSObject().apply {
             put("sessionId", holder.sessionId)
             put("profileId", holder.profileId)
@@ -89,18 +106,19 @@ class MousseGroupsPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun request(call: PluginCall) = holder.worker.execute {
-        val current = holder.backend
-        if (current == null || call.getString("sessionId") != holder.sessionId) return@execute call.reject("closed", "closed")
-        val operation = call.getString("method")
-            ?: return@execute call.reject("unsupported", "unsupported")
-        val input = call.getObject("input") ?: JSObject()
-        try {
-            call.resolve(JSObject(current.request(operation, input.toString())))
-        } catch (failure: MousseGroupsFailure) {
-            call.reject(failure.code, failure.code)
-        } catch (_: Exception) {
-            call.reject("unavailable", "unavailable")
+    fun request(call: PluginCall) {
+        val operation = call.getString("method") ?: return call.reject("unsupported", "unsupported")
+        holder.calls.run(operation) { waitedMs ->
+            val current = holder.backend
+            if (current == null || call.getString("sessionId") != holder.sessionId) return@run call.reject("closed", "closed")
+            val input = call.getObject("input") ?: JSObject()
+            try {
+                call.resolve(JSObject(current.request(operation, input.toString(), waitedMs)))
+            } catch (failure: MousseGroupsFailure) {
+                call.reject(failure.code, failure.code)
+            } catch (_: Exception) {
+                call.reject("unavailable", "unavailable")
+            }
         }
     }
 }

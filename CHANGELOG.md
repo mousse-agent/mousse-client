@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - What bots wrote in a Group stays there to read, with each question's choices and what became of it.
 - A Group chat keeps the messages it already showed when it reads new ones, instead of only the newest page.
 - After a restart, a Group chat keeps the messages saved on your phone, also when new ones load first.
+- New Group messages show at once while older ones still load, and a chat recovers when a read gets no answer.
 - Press and hold a Group message to reply, copy, share or hear it read aloud. Swipe left on it to reply.
 - Group chats use the bot chat's message box, so you can dictate with the microphone.
 - A Group message you send shows in the chat at once. One that wasn't sent offers Retry and Remove.

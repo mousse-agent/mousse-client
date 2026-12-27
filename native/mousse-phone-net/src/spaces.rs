@@ -11,7 +11,9 @@ use std::{
     path::Path,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, TryLockError},
+    time::Duration,
 };
+use turns::Turns;
 
 #[derive(uniffi::Record)]
 pub struct SpacesEnrollment {
@@ -159,7 +161,26 @@ fn private_server(
 
 #[derive(uniffi::Object)]
 pub struct PhoneSpacesProfile {
-    profile: Mutex<Option<Profile>>,
+    profile: Turns<Option<Profile>>,
+    /// Held by the one request other than for older pages.
+    busy: Mutex<()>,
+}
+
+/// How long a read may take, with the wait for its turn. The app gives up then too, and may ask anew: a read that went
+/// on would only hold up the next one.
+const READ_LIMIT: Duration = Duration::from_secs(30);
+
+/// The answer to a read, or `timeout` once `left` is over. Never for a write, whose outcome counts.
+async fn within<T>(
+    left: Duration,
+    read: impl Future<Output = Result<T, SpacesError>>,
+) -> Result<T, SpacesError> {
+    if left.is_zero() {
+        return Err(failure("timeout"));
+    }
+    tokio::time::timeout(left, read)
+        .await
+        .unwrap_or_else(|_| Err(failure("timeout")))
 }
 
 fn acquire<T>(slot: &Mutex<T>) -> Result<MutexGuard<'_, T>, SpacesError> {
@@ -207,18 +228,28 @@ impl PhoneSpacesProfile {
             servers,
         )?;
         Ok(Arc::new(Self {
-            profile: Mutex::new(Some(profile)),
+            profile: Turns::new(Some(profile)),
+            busy: Mutex::new(()),
         }))
     }
 
     /// Call from a native worker. A concurrent or reentrant call fails fast.
+    /// Only `groups.history` may be asked for next to another request, from a
+    /// worker of its own: it gives way to that request, and ends with
+    /// `cancelled` once a newer one was asked for. `waited_ms` is how long the
+    /// call waited for its worker: a read the app gave up on does not run.
     /// Only the embedded library parses the original JSON object.
-    pub fn request(&self, operation: String, input_json: String) -> Result<String, SpacesError> {
-        let mut guard = acquire(&self.profile)?;
-        let profile = guard.as_mut().ok_or_else(|| failure("closed"))?;
+    pub fn request(
+        &self,
+        operation: String,
+        input_json: String,
+        waited_ms: u64,
+    ) -> Result<String, SpacesError> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
+        let older = operation == "groups.history";
+        let _busy = if older { None } else { Some(acquire(&self.busy)?) };
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
             .map_err(|_| failure("unsupported"))?;
@@ -246,26 +277,60 @@ impl PhoneSpacesProfile {
         ) {
             return Err(failure("unsupported"));
         }
-        let result = runtime.block_on(profile.request(op, &input_json))?;
+        let left = READ_LIMIT.saturating_sub(Duration::from_millis(waited_ms));
+        let result = if older {
+            let read = async |profile: &mut _| ask(profile, op, &input_json).await;
+            runtime.block_on(within(left, async {
+                let done = self.profile.aside(read).await;
+                done.unwrap_or_else(|| Err(failure("cancelled")))
+            }))?
+        } else {
+            let request = async { ask(&mut *self.profile.lock().await, op, &input_json).await };
+            match op {
+                Operation::List | Operation::Info | Operation::ChannelInfo | Operation::Open => {
+                    runtime.block_on(within(left, request))?
+                }
+                _ => runtime.block_on(request)?,
+            }
+        };
         serde_json::to_string(&result).map_err(|_| failure("unavailable"))
     }
 
-    /// Release the exclusive database and callback. Retry after any active call.
+    /// Release the exclusive database and callback. Retry after any active
+    /// call. A read of older pages ends for it.
     pub fn shutdown(&self) -> Result<(), SpacesError> {
-        let profile = acquire(&self.profile)?.take();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(failure("busy"));
+        }
+        let _busy = acquire(&self.busy)?;
+        let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+        let profile = runtime.block_on(self.profile.lock()).take();
         drop(profile);
         Ok(())
     }
 }
 
+/// One request on a profile that is still open.
+async fn ask(
+    profile: &mut Option<Profile>,
+    op: Operation,
+    input: &str,
+) -> Result<serde_json::Value, SpacesError> {
+    let profile = profile.as_mut().ok_or_else(|| failure("closed"))?;
+    Ok(profile.request(op, input).await?)
+}
+
 mod follow;
 mod live;
+#[cfg(test)]
+mod hosted_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod servers_tests;
 #[cfg(test)]
 mod tests;
+mod turns;
 
 pub(crate) struct Hosted {
     link: Arc<mousse_plus_client::Plus>,
@@ -273,7 +338,7 @@ pub(crate) struct Hosted {
     root: std::path::PathBuf,
     session: String,
     generation: u64,
-    profile: Arc<tokio::sync::Mutex<Profile>>,
+    profile: Arc<Turns<Profile>>,
     watches: Mutex<std::collections::HashMap<String, Watched>>,
     /// What the app has read: the newest message of each channel, by Group
     /// and channel, and the revision of each Group, under an empty channel.
@@ -660,7 +725,7 @@ impl Discovery {
     /// answer too. A failed read changes nothing.
     async fn sync<F, Fut>(
         &self,
-        profile: &tokio::sync::Mutex<Profile>,
+        profile: &Turns<Profile>,
         post: F,
         still_current: impl Fn() -> bool,
         always: bool,
@@ -745,7 +810,7 @@ fn is_first_list_page(input_json: &str) -> bool {
         .is_some_and(|map| map.get("cursor").is_none_or(|v| v.is_null()))
 }
 
-fn run_local_clear(profile: Arc<tokio::sync::Mutex<Profile>>) {
+fn run_local_clear(profile: Arc<Turns<Profile>>) {
     let clear = async move {
         let mut guard = profile.lock().await;
         let _ = guard.request(Operation::HostedClear, "{}").await;
@@ -1027,7 +1092,7 @@ impl PhoneNetEngine {
                 + 1;
             let discovery = Discovery::at(&root);
             let made = Arc::new(Hosted {
-                profile: Arc::new(tokio::sync::Mutex::new(profile)),
+                profile: Arc::new(Turns::new(profile)),
                 link,
                 endpoint,
                 root,
@@ -1137,41 +1202,34 @@ impl PhoneNetEngine {
 }
 
 impl PhoneNetEngine {
-    /// The request itself. On the heap and made here: it is large, and the
-    /// threads that the app calls from have a small stack.
-    #[inline(never)]
+    /// The request itself, a read of a channel within the time the app waits.
     fn ask_hosted<'a>(
         &'a self,
         hosted: &'a Hosted,
         method: &'a str,
         input: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, SpacesError>> + 'a>> {
-        let current = || hosted.is_current(self);
-        let link = &hosted.link;
-        let request = Box::pin(async move {
+        let current = move || hosted.is_current(self);
+        if method == "groups.history" {
+            return Box::pin(within(READ_LIMIT, async move {
+                let read = async |profile: &mut Profile| {
+                    ask_as(profile, hosted, method, input, current).await
+                };
+                let done = hosted.profile.aside(read).await;
+                done.unwrap_or_else(|| Err(failure("cancelled")))
+            }));
+        }
+        let request = async move {
             let mut profile = hosted.profile.lock().await;
-            if !current() {
-                return Err(failure("closed"));
-            }
-            let answer = profile
-                .plus_request(method, input, |path, body| async move {
-                    if !current() {
-                        return None;
-                    }
-                    ask_plus(link, path, body).await
-                })
-                .await?;
-            // Under the profile lock, so a watch starts either before this
-            // was read or from it on.
-            hosted.note_opened(method, &answer);
-            Ok(answer)
-        });
+            ask_as(&mut profile, hosted, method, input, current).await
+        };
         if method != "groups.open" {
-            return request;
+            return Box::pin(request);
         }
         // To open a channel marks its messages as read, up to the newest at
         // that time. One that still waits when the person leaves is given up.
-        Box::pin(while_in_front(self.app_foreground.subscribe(), request))
+        let front = self.app_foreground.subscribe();
+        Box::pin(within(READ_LIMIT, while_in_front(front, request)))
     }
 
     fn keep_watch(
@@ -1229,6 +1287,37 @@ impl PhoneNetEngine {
         };
         live::keep(group, signals, start, renew, tell)
     }
+}
+
+/// One request on the profile of `hosted`, as the account it is linked to. On
+/// the heap and made here: it is large, and the threads that the app calls from
+/// have a small stack.
+#[inline(never)]
+fn ask_as<'a>(
+    profile: &'a mut Profile,
+    hosted: &'a Hosted,
+    method: &'a str,
+    input: &'a str,
+    current: impl Fn() -> bool + Copy + 'a,
+) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, SpacesError>> + 'a>> {
+    let link = &hosted.link;
+    Box::pin(async move {
+        if !current() {
+            return Err(failure("closed"));
+        }
+        let answer = profile
+            .plus_request(method, input, |path, body| async move {
+                if !current() {
+                    return None;
+                }
+                ask_plus(link, path, body).await
+            })
+            .await?;
+        // Under the profile lock, so a watch starts either before this was
+        // read or from it on.
+        hosted.note_opened(method, &answer);
+        Ok(answer)
+    })
 }
 
 /// Do `work` only while the app is in front. The app opens everything anew when

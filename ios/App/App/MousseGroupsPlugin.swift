@@ -13,22 +13,28 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
     private let worker = DispatchQueue(label: "com.ryspa.mousse.groups")
-    private var backend: MousseGroupsBackend?
-    private var channelsV1: Bool { backend != nil }
-    private var profileId = ""
-    private var sessionId = ""
+    /// Only older pages (`groups.history`) run beside `worker`, as they may take long and nobody waits for them: the
+    /// profile itself lets every other call go first.
+    private let older = DispatchQueue(label: "com.ryspa.mousse.groups.older", attributes: .concurrent)
+    private struct Opened {
+        var backend: MousseGroupsBackend?
+        var profileId = ""
+        var sessionId = ""
+    }
+    /// Written once, on `worker`; read on both queues.
+    private let opened = Locked(Opened())
 
     override public func load() {
         worker.async {
             self.open()
             #if DEBUG && targetEnvironment(simulator)
-            NSLog("MousseGroups channelsV1=%@", self.channelsV1 ? "true" : "false")
+            NSLog("MousseGroups channelsV1=%@", self.opened.value.backend != nil ? "true" : "false")
             #endif
         }
     }
 
     deinit {
-        let backend = self.backend
+        let backend = opened.value.backend
         worker.async { backend?.shutdown() }
     }
 
@@ -38,20 +44,20 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
               let data = try? Data(contentsOf: root.appendingPathComponent("profile.json")),
               let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = record["profileId"] as? String,
-              let opened = MousseGroupsBackend.open(root: root, record: record) else { return }
-        backend = opened
-        profileId = id
-        sessionId = UUID().uuidString
+              let backend = MousseGroupsBackend.open(root: root, record: record) else { return }
+        opened.value = Opened(backend: backend, profileId: id, sessionId: UUID().uuidString)
     }
 
     @objc func session(_ call: CAPPluginCall) {
         worker.async {
+            let opened = self.opened.value
+            let ready = opened.backend != nil
             call.resolve([
-                "sessionId": self.sessionId,
-                "profileId": self.profileId,
-                "channelsV1": self.channelsV1,
-                "chatV1": self.channelsV1,
-                "manageV1": self.channelsV1,
+                "sessionId": opened.sessionId,
+                "profileId": opened.profileId,
+                "channelsV1": ready,
+                "chatV1": ready,
+                "manageV1": ready,
                 // Group edits are not mapped yet; chatV1 gates sending on its own.
                 "writable": false,
             ])
@@ -62,11 +68,15 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         let sessionId = call.getString("sessionId")
         let method = call.getString("method") ?? ""
         let input = call.getObject("input") ?? [:]
-        worker.async {
-            guard let backend = self.backend, sessionId == self.sessionId else { return call.reject("closed", "closed") }
+        let asked = DispatchTime.now().uptimeNanoseconds
+        (method == "groups.history" ? older : worker).async {
+            let opened = self.opened.value
+            guard let backend = opened.backend, sessionId == opened.sessionId else { return call.reject("closed", "closed") }
+            // How long it waited for its turn, so a read the app gave up on meanwhile is not made.
+            let waitedMs = (DispatchTime.now().uptimeNanoseconds - asked) / 1_000_000
             do {
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
-                let reply = try backend.request(method, json)
+                let reply = try backend.request(method, json, waitedMs)
                 guard let object = try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any] else {
                     return call.reject("unavailable", "unavailable")
                 }
@@ -76,6 +86,27 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 call.reject("unavailable", "unavailable")
             }
+        }
+    }
+}
+
+/// A value read and written from any queue.
+private final class Locked<Value> {
+    private let lock = NSLock()
+    private var held: Value
+
+    init(_ value: Value) { held = value }
+
+    var value: Value {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return held
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            held = newValue
         }
     }
 }
@@ -168,9 +199,9 @@ final class MousseGroupsBackend {
         }
     }
 
-    func request(_ operation: String, _ inputJson: String) throws -> String {
+    func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String {
         do {
-            return try profile.request(operation: operation, inputJson: inputJson)
+            return try profile.request(operation: operation, inputJson: inputJson, waitedMs: waitedMs)
         } catch SpacesError.Failed(let code) {
             throw MousseGroupsFailure(code: code)
         }
@@ -255,7 +286,7 @@ final class MousseGroupsKeys: PlatformSpacesSigner {
 /// Builds without the Rust bindings: Groups stay unavailable.
 final class MousseGroupsBackend {
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? { nil }
-    func request(_ operation: String, _ inputJson: String) throws -> String { throw MousseGroupsFailure(code: "unavailable") }
+    func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String { throw MousseGroupsFailure(code: "unavailable") }
     func shutdown() {}
 }
 #endif

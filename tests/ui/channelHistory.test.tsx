@@ -5,7 +5,7 @@ import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends, isLost, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
-import { GAP_MS, GAP_SHOW_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
+import { GAP_MS, GAP_SHOW_MS, joinHistory, READ_MS, SHOWN_MESSAGES } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
@@ -1240,3 +1240,116 @@ it('brings no saved message back when the channel was lost and allowed again wit
   expect(shownSequences()).toEqual(ids(6, 8))
   expect(await c.afterRestart()).toEqual(ids(6, 8))
 })
+
+const opensAsked = (c: ReturnType<typeof computer>) => c.asked.filter(a => a.method === 'groups.open').length
+/** A chat that shows 1 to 2, was told of three messages, and whose read of the first gets no answer. */
+async function stalled(c: ReturnType<typeof computer>) {
+  const view = c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  c.hear()
+  const read = await c.next('groups.open')
+  c.hear()
+  c.hear()
+  return { view, read }
+}
+
+it('reads what came during a read that never answers, once and by itself', () => withFakeTimers(async () => {
+  const c = computer()
+  await stalled(c)
+  await ahead(READ_MS - 1_000)
+  expect(opensAsked(c)).toBe(0)
+  await ahead(1_000)
+  const next = await c.next('groups.open')
+  expect(shownSequences()).toEqual(ids(1, 2))
+  await next.answer(page(range(2, 5)))
+  expect(shownSequences()).toEqual(ids(1, 5))
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  await ahead(READ_MS)
+  expect(opensAsked(c)).toBe(0)
+  // And the queue goes on as before.
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(5, 6)))
+  expect(shownSequences()).toEqual(ids(1, 6))
+}))
+
+it('says when a read never answered, and shows its answer should it come after all', () => withFakeTimers(async () => {
+  const c = computer()
+  c.view()
+  const read = await c.next('groups.open')
+  await ahead(READ_MS)
+  expect(screen.getByText('Could not load messages.')).toBeInTheDocument()
+  await read.answer(page(range(1, 2)))
+  expect(shownSequences()).toEqual(ids(1, 2))
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+}))
+
+it('changes nothing for the late answer or refusal of a read given up on, once a newer read answered', () => withFakeTimers(async () => {
+  for (const end of ['answer', 'refuse'] as const) {
+    const c = computer()
+    const { read } = await stalled(c)
+    await ahead(READ_MS)
+    await (await c.next('groups.open')).answer(page(range(2, 5)))
+    await (end === 'answer' ? read.answer(page(range(1, 3))) : read.refuse('access_denied'))
+    expect(shownSequences()).toEqual(ids(1, 5))
+    expect(isLost('atlas', 'd')).toBe(false)
+    cleanup(); forgetUnconfirmedSends()
+  }
+}))
+
+it('takes the history away on the late refusal of a read given up on, until the newer read allows the channel', () => withFakeTimers(async () => {
+  const c = computer()
+  const { read } = await stalled(c)
+  await ahead(READ_MS)
+  const newer = await c.next('groups.open')
+  await read.refuse('access_denied')
+  expect(shownSequences()).toEqual([])
+  expect(isLost('atlas', 'd')).toBe(true)
+  await newer.answer(page(range(4, 5)))
+  expect(shownSequences()).toEqual(ids(4, 5))
+  expect(isLost('atlas', 'd')).toBe(false)
+}))
+
+it('reads the channel again after a refused older page, also when the read on its way never answers', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const first = await nextPage(c)
+  c.hear()
+  await c.next('groups.open') // never answers
+  await first.refuse('access_denied')
+  await ahead(READ_MS)
+  await (await c.next('groups.open')).refuse('access_denied')
+  expect(shownSequences()).toEqual([])
+  expect(isLost('atlas', 'd')).toBe(true)
+}))
+
+it('closes a gap after a read that never answered', () => withFakeTimers(async () => {
+  const c = computer()
+  await stalled(c)
+  await ahead(READ_MS)
+  await (await c.next('groups.open')).answer(page(range(5, 6)))
+  await (await nextPage(c)).answer(older(range(3, 4)))
+  expect(shownSequences()).toEqual(ids(1, 6))
+}))
+
+it('leaves no read and no timer behind when the chat closes during a read that never answers', () => withFakeTimers(async () => {
+  const c = computer()
+  const { view, read } = await stalled(c)
+  view.unmount()
+  await ahead(READ_MS)
+  expect(opensAsked(c)).toBe(0)
+  expect(vi.getTimerCount()).toBe(0)
+  forgetUnconfirmedSends()
+  await read.answer(page(range(1, 9)))
+  expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(ids(1, 2))
+}))
+
+it('shows nothing of a read given up on that answers after a sign-out', () => withFakeTimers(async () => {
+  const c = computer()
+  const { read } = await stalled(c)
+  await ahead(READ_MS)
+  const newer = await c.next('groups.open')
+  forgetUnconfirmedSends()
+  await read.answer(page(range(3, 4)))
+  await newer.answer(page(range(3, 5)))
+  expect(shownSequences()).toEqual(ids(1, 2))
+}))
