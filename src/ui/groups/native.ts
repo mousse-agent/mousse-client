@@ -1,7 +1,60 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { operationId, type Availability, type Changed, type GroupsSource, type Input, type Method, type Reply } from './contract'
+import { GROUP_PERMISSION_METHODS, operationId, type Availability, type Changed, type GroupAudience, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
+
+const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
+const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
+/** Only the embedded client knows the readers. Reject the whole answer if even one name or reason is missing. */
+function channelAudience({ groupId, channelId }: Input<'groups.audience'>, answer: unknown): GroupAudience {
+  const invalid = { code: 'cannot_check' }
+  if (!record(answer) || answer.groupId !== groupId || answer.channelId !== channelId || 'conversationId' in answer
+    || 'unconfirmed' in answer || typeof answer.open !== 'boolean'
+    || typeof answer.revision !== 'string' || !/^(0|[1-9]\d*)$/.test(answer.revision)
+    || !Array.isArray(answer.readers) || !answer.readers.length || !Array.isArray(answer.bots)) throw invalid
+  const version = Number(answer.revision)
+  if (!Number.isSafeInteger(version)) throw invalid
+  const owners = new Map<string, string>()
+  const botIds = new Set<string>()
+  const bots = answer.bots.map(bot => {
+    if (!record(bot) || !text(bot.botId) || !text(bot.name) || !text(bot.ownerMemberId) || botIds.has(bot.botId)) throw invalid
+    botIds.add(bot.botId)
+    if (!owners.has(bot.ownerMemberId)) owners.set(bot.ownerMemberId, bot.botId)
+    return { botId: bot.botId, name: bot.name }
+  })
+  const seen = new Set<string>()
+  const readers = answer.readers.map((reader): GroupAudience['readers'][number] => {
+    if (!record(reader)) throw invalid
+    const { memberId, name, because } = reader
+    if (!text(memberId) || seen.has(memberId) || !text(name) || !Array.isArray(because)
+      || because.some(reason => reason !== 'member' && reason !== 'botOwner')) throw invalid
+    seen.add(memberId)
+    const botId = owners.get(memberId)
+    if (because.includes('botOwner') && !botId) throw invalid
+    if (because.includes('member')) return { memberId, name, why: 'member' }
+    if (!botId || !because.includes('botOwner')) throw invalid
+    return { memberId, name, why: 'bot_owner', botId }
+  })
+  for (const owner of owners.keys()) if (!seen.has(owner)) throw invalid
+  return { version, everyone: answer.open, laterReadEarlier: true, readers, bots }
+}
+
+/** Both native routes carry arbitrary operation names. Only channel audiences are supported here.
+ * In particular, owner-only calls must never be routed to a Group. */
+function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, audienceV1: boolean): Request {
+  return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
+    if (!permissionMethods.has(method)) return send(method, input)
+    if (method === 'groups.features') return { methods: audienceV1 ? ['groups.audience'] : [] } as Reply<M>
+    if (method !== 'groups.audience' || !audienceV1 || 'conversationId' in input || 'proposed' in input
+      || !('groupId' in input) || !text(input.groupId) || !('channelId' in input) || !text(input.channelId)) {
+      throw { code: 'not_available' }
+    }
+    const channel = { groupId: input.groupId, channelId: input.channelId }
+    return channelAudience(channel, await send('groups.audience', channel)) as Reply<M>
+  }
+}
 
 function hostedEngine() {
   const engine = nativeMousseNet()
@@ -20,13 +73,13 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
 
 const hosted: GroupsSource = {
   async session() {
-    const { profileId, sessionId, pending } = await hostedEngine().hostedSession()
+    const { profileId, sessionId, pending, audienceV1 } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
     return {
       profileId, sessionId, chat: true, manage: true, writable: false,
-      request: (method, input) => send(method, input),
+      request: phoneRequests(send, audienceV1 === true),
       watch: (groupId, channelIds) => inOrder(async () => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })),
       unwatch: groupId => inOrder(async () => hostedEngine().hostedUnwatch?.({ sessionId, groupId })),
       creation: {
@@ -60,7 +113,7 @@ const hosted: GroupsSource = {
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean }>
   request<T>(args: { sessionId: string; method: string; input: object }): Promise<T>
   addListener(event: 'groups.changed', callback: (event: Changed) => void): Promise<PluginListenerHandle>
   addListener(event: 'groups.availability', callback: (event: Availability) => void): Promise<PluginListenerHandle>
@@ -76,11 +129,11 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
   if (!Capacitor.isPluginAvailable?.('MousseGroups')) return
   if (source) return source
   const plugin = registerPlugin<PhoneGroups>('MousseGroups')
-  async function request<M extends Method>(sessionId: string, method: M, input: Input<M>): Promise<Reply<M>> {
+  async function request<T>(sessionId: string, method: string, input: object): Promise<T> {
     let timer: number | undefined
     try {
       return await Promise.race([
-        plugin.request<Reply<M>>({ sessionId, method, input }),
+        plugin.request<T>({ sessionId, method, input }),
         new Promise<never>((_, reject) => {
           timer = window.setTimeout(() => reject({ code: 'timeout' }), 30_000)
         }),
@@ -91,7 +144,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1, chatV1, manageV1, writable } = await plugin.session()
+      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, writable } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
       function send<T>(method: string, input: object) {
         return plugin.request<T>({ sessionId, method, input })
@@ -107,7 +160,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       }
       return {
         profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true,
-        writable: writable === true, request: (method, input) => request(sessionId, method, input),
+        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), audienceV1 === true),
       }
     },
     async listen(change, reset, availability) {

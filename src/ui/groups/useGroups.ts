@@ -34,6 +34,8 @@ export type Directory = {
   version: number
   readVersion?: number
   groups: GroupSummary[]
+  /** A watch changed while we still have an older list. No readers are current until the list catches up. */
+  permissionsPending?: ReadonlySet<string>
   /** By Group: the channels whose messages do not show by themselves until its server is updated. */
   notLive?: ReadonlyMap<string, readonly string[]>
   status: 'loading' | 'ready' | 'failed'
@@ -161,6 +163,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     /** By Group: channels its live watch said are gone, the revision that took them, and the last list that had begun
      * then. That list, and those before it, may still have them. */
     const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
+    const permissionsPending = new Map<string, number>()
+    // A list and an audience at the same revision may both be older than a change this sign-in already saw.
+    const revisions = new Map<string, bigint>()
     let sessionVersion = 0
     let signInCheck = 0
     /** Counts each time what is on screen is about to be replaced, before React does it. */
@@ -362,6 +367,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     function onChanged(event?: Changed) {
       if (!live) return
+      if (event?.groupId && ['revision', 'reset', 'permissions', 'ended', 'resumed'].includes(event.reason ?? '')) {
+        // A quiet reload leaves the conversation on screen. Invalidate its readers immediately, even if the
+        // reload fails or the answer to an older list is already on the way.
+        const previous = revisions.get(event.groupId) ?? 0n
+        const revision = event.revision && /^\d+$/.test(event.revision) ? BigInt(event.revision) : 0n
+        if (revision > previous) revisions.set(event.groupId, revision)
+        permissionsPending.set(event.groupId, started)
+        const pending = new Set(permissionsPending.keys())
+        setDirectory(shown => shown && { ...shown, permissionsPending: pending })
+      }
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
       // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the
       // app reads everything anew.
@@ -405,7 +420,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // The live watch of a Group says what changed (a bot or person added, a setting saved elsewhere, old messages
       // gone): it is read behind what is on screen, so the open channel and what is being written stay. A channel
       // this device may no longer read goes at once; losing the Group itself ends the watch (`ended`).
-      if (event?.reason === 'revision' || event?.reason === 'reset') {
+      if (event?.reason === 'revision' || event?.reason === 'reset' || event?.reason === 'permissions') {
         return silentRefresh()
       }
       // A change that says nothing of what it was may have taken access away: what was read goes at once.
@@ -429,11 +444,28 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const canWrite = () => current() && session?.writable === true
       // Bind even a captured request function to this list generation. Only a
       // completed list gets a writable session, never a loading or failed view.
-      function scopedSession(ready: boolean): Session {
+      function scopedSession(groups?: GroupSummary[]): Session {
+        const ready = !!groups
         const scoped: Session = {
           ...sourceSession,
           writable: ready && canWrite(),
           request(method, input) {
+            if (method === 'groups.audience' || method === 'groups.features') {
+              const groupId = 'groupId' in input ? input.groupId : undefined
+              const group = groups?.find(item => item.groupId === groupId)
+              const valid = () => current() && !!group && !group.unreachable && !group.discovered
+                && !refused.has(group.groupId) && !permissionsPending.has(group.groupId)
+              const stale = { code: 'stale_revision' }
+              if (!valid() || !group) return Promise.reject(stale)
+              if (method === 'groups.audience' && !group.channels.some(c => 'channelId' in input && c.channelId === input.channelId)) {
+                return Promise.reject({ code: 'access_denied' })
+              }
+              return sourceSession.request(method, input).then(answer => {
+                if (!valid() || (method === 'groups.audience' && (!('version' in answer)
+                  || String(answer.version) !== group.revision))) throw stale
+                return answer
+              })
+            }
             // Join requests, leave, delete, devices and their status run through manageV1, not the edit flag.
             const managed = sourceSession.manage === true && MANAGED.has(method)
             if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
@@ -446,7 +478,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return scoped
       }
       const directory = {
-        session: scopedSession(false), sessionVersion, signInCheck, version, readVersion, groups: [], current,
+        session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current,
         canWrite: () => false,
         hear,
         // Not for another sign-in than the one that read.
@@ -481,6 +513,15 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         // Readable again: a later refusal of it counts anew.
         for (const group of groups) if (!group.unreachable) refusedOnPage.delete(group.groupId)
         for (const [groupId, gone] of removed) if (gone.at < version) removed.delete(groupId)
+        const present = new Set(groups.map(group => group.groupId))
+        for (const [id, at] of permissionsPending) if (at < version) permissionsPending.delete(id)
+        for (const id of revisions.keys()) if (!present.has(id) && !permissionsPending.has(id)) revisions.delete(id)
+        for (const group of groups) {
+          if (group.unreachable || group.discovered) continue
+          const revision = BigInt(group.revision)
+          if (revision < (revisions.get(group.groupId) ?? 0n)) permissionsPending.set(group.groupId, version)
+          else revisions.set(group.groupId, revision)
+        }
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
           saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
           // A Group or channel gone from the whole list takes its saved messages along. Checked when the set differs
@@ -493,11 +534,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         }
         // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
         const ready: Directory = {
-          ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready',
+          ...directory, session: scopedSession(groups), canWrite, groups, notLive, status: 'ready',
+          permissionsPending: new Set(permissionsPending.keys()),
           reread: () => { if (current()) silentRefresh() },
         }
         // An older one that works after it does not pay for the newest.
-        if (version === started) owed = false
+        if (version === started) owed = permissionsPending.size > 0
         listed = ready
         setDirectory(ready)
         void nameDiscovered()
@@ -563,6 +605,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!signedIn || prior.provider !== provider || !sessionVersion) {
           sessionVersion = version
           notLive = new Map()
+          permissionsPending.clear()
+          revisions.clear()
         }
         const same = prior?.provider === provider && next && next.profileId === prior.session.profileId
           && next.sessionId === prior.session.sessionId && next.creation?.port.kind === prior.session.creation?.port.kind
