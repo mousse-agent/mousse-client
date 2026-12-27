@@ -699,3 +699,30 @@ it('tells no other channel, nor the same one of another Group, how a send ended'
     cleanup()
   }
 })
+
+it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps a failed send’s Retry in sight in a reopened chat %s, also when a notice above makes the chat shorter at once', async (_where, top, follows) => {
+  const slow = slowSend()
+  let resized!: () => void
+  vi.stubGlobal('ResizeObserver', class { constructor(done: () => void) { resized = done } observe() {} disconnect() {} })
+  try {
+    await reopened(slow)
+    // jsdom lays nothing out: a chat of 900 in a screen of 300, scrolled no further than its end, as a browser does.
+    const box = document.querySelector<HTMLElement>('.mg-chat__timeline')!, size = { scrollHeight: 900, clientHeight: 300 }
+    let at = 0
+    Object.defineProperties(box, {
+      scrollHeight: { get: () => size.scrollHeight }, clientHeight: { get: () => size.clientHeight },
+      scrollTop: { get: () => at, set: (to: number) => { at = Math.min(to, size.scrollHeight - size.clientHeight) } },
+    })
+    resized()
+    fireEvent.scroll(box)
+    box.scrollTop = top
+    fireEvent.scroll(box)
+    size.scrollHeight = 940
+    await act(async () => slow.ends[0].fail({ code: 'unavailable' }))
+    // The browser says it scrolled only on the next frame, when a notice has already taken some of the height.
+    size.clientHeight = 200
+    fireEvent.scroll(box)
+    resized()
+    expect(box.scrollTop).toBe(follows ? 740 : 100)
+  } finally { vi.unstubAllGlobals() }
+})

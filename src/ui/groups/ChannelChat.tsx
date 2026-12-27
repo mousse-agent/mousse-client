@@ -665,14 +665,24 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const newestState = outgoing.at(-1)?.state
   // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
   const pinned = useRef(true)
+  const scrolledTo = useRef(0)
+  const toEnd = (box: HTMLElement) => {
+    box.scrollTop = box.scrollHeight
+    scrolledTo.current = box.scrollTop
+  }
   useEffect(() => {
     const box = timeline.current
     if (!box) return
-    const follow = () => { pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }
+    // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
+    const follow = () => {
+      if (box.scrollHeight - box.scrollTop - box.clientHeight < 24) pinned.current = true
+      else if (box.scrollTop < scrolledTo.current) pinned.current = false
+      scrolledTo.current = box.scrollTop
+    }
     box.addEventListener('scroll', follow, { passive: true })
     const resized = typeof ResizeObserver === 'undefined' ? undefined
       : new ResizeObserver(() => {
-        if (pinned.current) box.scrollTop = box.scrollHeight
+        if (pinned.current) toEnd(box)
         else if (repliedTo.current && Date.now() < repliedTo.current.until) {
           const id = repliedTo.current.id
           ;[...box.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset.messageId === id)?.scrollIntoView({ block: 'nearest' })
@@ -686,12 +696,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }, [])
   useEffect(() => {
     const box = timeline.current
-    if (box) box.scrollTop = box.scrollHeight
+    if (box) toEnd(box)
     pinned.current = true
   }, [newest])
   useEffect(() => {
     const box = timeline.current
-    if (box && pinned.current) box.scrollTop = box.scrollHeight
+    if (box && pinned.current) toEnd(box)
   }, [newestState])
   // A channel no longer readable stops what is read aloud of it.
   useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
