@@ -7,7 +7,18 @@
  * `opId`, and the version it was made for: sent again after a lost answer it is the same change, and an old version is
  * refused (`stale_revision`). Browser-safe.
  *
- * A copy of the desktop's `src/shared/groupPermissions.ts`, the same from `// ——— Who can read ———
+ * A copy of the desktop's `src/shared/groupPermissions.ts`, the same from `// ——— Who can read ———` on. Change it there first.
+ */
+import type { Page, Reply } from './contract'
+
+type GroupPage = Omit<Page, 'maxRead'> & { maxRead?: string }
+type GroupReceipt = Reply<'groups.send'>
+
+type Group = { groupId: string }
+type Channel = Group & { channelId: string }
+type Change = { opId: string; expectedVersion: number }
+
+// ——— Who can read ———
 
 /** Why somebody is among the readers. The first that holds is given, in this order. */
 export type ReaderReason = 'you' | 'started' | 'chosen' | 'member' | 'bot_owner' | 'runs_computer' | 'group_owner'
