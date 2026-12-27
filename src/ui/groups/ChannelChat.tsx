@@ -661,7 +661,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }, [messages, group.myMemberId, groupId, channelId])
   // One's own message just written is followed to the end too, as on the desktop.
   const newest = outgoing.at(-1)?.id ?? messages?.at(-1)?.messageId
-  // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile.
+  // A send that fails later shows its Retry line in sight, also when a read brings messages above it, unless the person
+  // scrolled up to read meanwhile.
   const newestState = outgoing.at(-1)?.state
   // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
   const pinned = useRef(true)
@@ -702,7 +703,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   useEffect(() => {
     const box = timeline.current
     if (box && pinned.current) toEnd(box)
-  }, [newestState])
+  }, [newestState, messages])
   // A channel no longer readable stops what is read aloud of it.
   useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
   return (

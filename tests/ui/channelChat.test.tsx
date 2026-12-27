@@ -700,12 +700,17 @@ it('tells no other channel, nor the same one of another Group, how a send ended'
   }
 })
 
-it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps a failed send’s Retry in sight in a reopened chat %s, also when a notice above makes the chat shorter at once', async (_where, top, follows) => {
+it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps a failed send’s Retry in sight in a reopened chat %s, also when a notice makes the chat shorter at once or a read brings more', async (_where, top, follows) => {
   const slow = slowSend()
   let resized!: () => void
   vi.stubGlobal('ResizeObserver', class { constructor(done: () => void) { resized = done } observe() {} disconnect() {} })
   try {
     await reopened(slow)
+    cleanup()
+    let told!: () => void
+    const group = atlas()
+    render(<ChannelChat group={group} channel={design(group)} request={slow.request as unknown as Request} hear={(_group, _channel, read) => { told = read; return () => {} }} writable />)
+    await screen.findByText('Hello', { selector: '.mg-msg__text' })
     // jsdom lays nothing out: a chat of 900 in a screen of 300, scrolled no further than its end, as a browser does.
     const box = document.querySelector<HTMLElement>('.mg-chat__timeline')!, size = { scrollHeight: 900, clientHeight: 300 }
     let at = 0
@@ -724,5 +729,11 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
     fireEvent.scroll(box)
     resized()
     expect(box.scrollTop).toBe(follows ? 740 : 100)
+    // The server had it all the same. Read again, it comes above the one with Retry.
+    slow.has('Hello')
+    size.scrollHeight = 980
+    await act(async () => told())
+    expect(bubbles()).toEqual(['Hello', 'Hello'])
+    expect(box.scrollTop).toBe(follows ? 780 : 100)
   } finally { vi.unstubAllGlobals() }
 })
