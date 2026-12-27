@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedMessages, chatKey, groupsCache, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedMessages, chatKey, groupsCache, onGroupAnswered, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
-import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
+import { ChannelChat, forgetUnconfirmedSends, isLost } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
 import { GAP_MS, GAP_SHOW_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
@@ -789,3 +789,112 @@ it('keeps filling the same gap when the directory gives the chat a new request a
   await last.answer(older(range(6, 17)))
   await waitFor(() => expect(shownSequences()).toEqual(ids(1, 35)))
 }))
+
+// A page of the channel with something in it that is not a message. Drawn, a row without words takes the whole chat down;
+// counted as an answer, it could allow a refused channel again or replace what was saved. It is a failed read instead.
+// Inputs: a row without words, with a field of the wrong kind or null, alone and among good rows, and no list of rows.
+const { text: _words, ...wordless } = message(3)
+const NOT_PAGES: [string, unknown][] = [
+  ['a row without words', page([wordless as Message])],
+  ['words of the wrong kind', page([{ ...message(3), text: 7 } as unknown as Message])],
+  ['a sequence of the wrong kind', page([{ ...message(3), sequence: 3 } as unknown as Message])],
+  ['a null row', { ...page([]), head: '3', messages: [null] }],
+  ['good rows around one without words', { ...page(range(2, 4)), messages: [message(2), wordless, message(4)] }],
+  ['no rows at all', { groupId: 'atlas', channelId: 'd', head: '3' }],
+  ['something else than a list of rows', { groupId: 'atlas', channelId: 'd', head: '3', messages: { 0: message(3) } }],
+]
+const reload = () => fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
+
+it.each(NOT_PAGES)('says a first page with %s could not be read, saves none of it, and shows the next good one', async (_what, bad) => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(bad)
+  expect(screen.getByText('Could not load messages.')).toBeInTheDocument()
+  expect(shownSequences()).toEqual([])
+  expect(saved(c)).toBeUndefined()
+  reload()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  await waitFor(() => expect(saved(c)).toEqual(['id1', 'id2', 'id3']))
+})
+
+it.each(NOT_PAGES)('keeps what is shown, saved and being written when a later page has %s', async (_what, bad) => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  await waitFor(() => expect(saved(c)).toEqual(['id1', 'id2']))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'My draft' } })
+  const answered = vi.fn(), stop = onGroupAnswered(answered)
+  try {
+    c.hear()
+    await (await c.next('groups.open')).answer(bad)
+    expect(shownSequences()).toEqual(['id1', 'id2'])
+    expect(saved(c)).toEqual(['id1', 'id2'])
+    expect(answered).not.toHaveBeenCalled()
+    expect(c.asked.map(a => a.method)).toEqual([])
+    reload()
+    await (await c.next('groups.open')).answer(page(range(2, 4)))
+    expect(shownSequences()).toEqual(['id1', 'id2', 'id3', 'id4'])
+    expect(answered).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('My draft')
+  } finally { stop() }
+})
+
+it.each(NOT_PAGES)('allows a refused channel again only for a good page, not for one with %s', async (_what, bad) => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'My draft' } })
+  c.hear()
+  await (await c.next('groups.open')).refuse('access_denied')
+  c.hear()
+  await (await c.next('groups.open')).answer(bad)
+  expect(isLost('atlas', 'd')).toBe(true)
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('My draft')
+  expect(shownSequences()).toEqual([])
+  expect(saved(c)).toBeUndefined()
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  expect(isLost('atlas', 'd')).toBe(false)
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('My draft')
+})
+
+it('goes on closing a gap when a page read meanwhile has a row without words', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(7, 8)))
+  const older = await c.next('groups.history')
+  c.hear()
+  await (await c.next('groups.open')).answer({ ...page([message(8)]), head: '9', messages: [message(8), { ...wordless, sequence: '9' }] })
+  await older.answer(page(range(3, 6)))
+  await waitFor(() => expect(shownSequences()).toEqual(range(1, 8).map(m => m.messageId)))
+})
+
+it('keeps a message just sent, once and without Retry, when the page read after it has a row without words', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'm3' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const send = await c.next('groups.send')
+  await send.answer({ groupId: 'atlas', channelId: 'd', clientMessageId: send.input.clientMessageId, messageId: 'id3', sequence: '3' })
+  await (await c.next('groups.open')).answer(page([message(2), wordless as Message]))
+  expect(screen.getAllByText('m3', { selector: '.mg-msg__text' })).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  reload()
+  await (await c.next('groups.open')).answer(page(range(1, 3)))
+  expect(shownSequences()).toEqual(['id1', 'id2', 'id3'])
+})
+
+it('takes an empty page as a good one', async () => {
+  const c = computer()
+  c.view()
+  await (await c.next('groups.open')).answer(page([]))
+  expect(screen.getByText('No messages yet.')).toBeInTheDocument()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  await waitFor(() => expect(saved(c)).toEqual([]))
+})
