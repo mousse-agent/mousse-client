@@ -7,7 +7,8 @@ import { isAudience, readersWords, reasonWords } from './audience'
 import { Portrait } from './Roster'
 import type { Directory } from './useGroups'
 
-export type Shown = { audience?: GroupAudience; loading: boolean }
+/** `checked`: when this was read, for a Group that does not tell this phone of changes at once. */
+export type Shown = { audience?: GroupAudience; loading: boolean; checked?: string; again?(): void }
 
 /**
  * Who can read a conversation, as the Group itself confirms it for the list on screen. `undefined` where it cannot say
@@ -15,17 +16,18 @@ export type Shown = { audience?: GroupAudience; loading: boolean }
  */
 export function useReaders(directory: Directory, features: Features, place: { groupId: string; channelId: string; conversationId?: string } | undefined): Shown | undefined {
   const own = features.has('groups.audience') && !!place && settled(directory, place.groupId)
+  const told = !!directory.session.watch
   const read = useRead(directory, own ? JSON.stringify(place) : undefined, async () => {
     const answer: unknown = await directory.session.request('groups.audience', place!)
     if (!isAudience(answer) || answer.unconfirmed) throw { code: 'cannot_check' }
-    return answer
+    return { answer, at: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }
   })
   if (features.known && !features.has('groups.audience')) return undefined
-  return { audience: read.value, loading: read.loading }
+  return { audience: read.value?.answer, loading: read.loading, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
 }
 
 /** The line over a conversation that names who can read it, and opens the whole list. */
-export function ReadersLine({ shown: { audience, loading }, place, isPrivate = false }: { shown: Shown; place: string; isPrivate?: boolean }) {
+export function ReadersLine({ shown: { audience, loading, checked, again }, place, isPrivate = false }: { shown: Shown; place: string; isPrivate?: boolean }) {
   const [open, setOpen] = useState(false)
   if (!audience) {
     return (
@@ -36,24 +38,25 @@ export function ReadersLine({ shown: { audience, loading }, place, isPrivate = f
   }
   return (
     <>
-      <button type="button" className="mg-readers" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <button type="button" className="mg-readers" aria-haspopup="dialog" onClick={() => { again?.(); setOpen(true) }}>
         {isPrivate ? <Lock size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
-        <span className="mg-readers__words">Can read:{' '}
+        <span className="mg-readers__words">{checked ? `Could read at ${checked}: ` : 'Can read: '}
           {audience.everyone ? `everyone in ${place}` : readersWords(audience, 4)}{audience.laterReadEarlier && ', and people added later'}
         </span>
         <ChevronRight size={16} aria-hidden />
       </button>
-      {open && <ReadersSheet audience={audience} place={place} onClose={() => setOpen(false)} />}
+      {open && <ReadersSheet audience={audience} checked={checked} place={place} onClose={() => setOpen(false)} />}
     </>
   )
 }
 
-export function ReadersSheet({ audience, place, onClose }: { audience: GroupAudience; place: string; onClose(): void }) {
+export function ReadersSheet({ audience, checked, place, onClose }: { audience: GroupAudience; checked?: string; place: string; onClose(): void }) {
   return (
     <Sheet open title="Who can read" onClose={onClose}>
       <div className="mg-sheet mg-stack">
         <p>{audience.everyone ? `Everyone in ${place} can read this.` : `Only these people${audience.bots.length ? ' and bots' : ''} can read this.`}{' '}
           {audience.laterReadEarlier ? 'People added later can read what is here now, too.' : 'People added later read only what comes after.'}</p>
+        {checked && <p>Checked at {checked}. Later changes may not show here yet.</p>}
         <ReaderList audience={audience} />
       </div>
     </Sheet>

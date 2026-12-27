@@ -24,7 +24,7 @@ const audience = (readers = [me, sam], more: Partial<GroupAudience> = {}): Group
 
 type Pending = { resolve(value: unknown): void; reject(reason: unknown): void }
 /** The audience is answered by hand; everything else at once. */
-function setup(methods: string[] | { code: string } = ['groups.audience']) {
+function setup(methods: string[] | { code: string } = ['groups.audience'], watched = true) {
   const asked: Pending[] = []
   const request = vi.fn((method: string) => {
     if (method === 'groups.audience') return new Promise((resolve, reject) => { asked.push({ resolve, reject }) })
@@ -34,7 +34,7 @@ function setup(methods: string[] | { code: string } = ['groups.audience']) {
     return Promise.resolve({ groupId: 'g1', channelId: 'd', head: '0', messages: [] })
   }) as unknown as Session['request']
   const directory = (more: object = {}): Directory => ({
-    session: { profileId: 'me', sessionId: 's', writable: true, request }, sessionVersion: 1, signInCheck: 1, version: 1,
+    session: { profileId: 'me', sessionId: 's', writable: true, request, ...(watched ? { watch: async () => undefined } : {}) }, sessionVersion: 1, signInCheck: 1, version: 1,
     groups: [summary], status: 'ready', current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined, ...more,
   } as Directory)
   const element = (more?: object) => <ChannelScreen directory={directory(more)} summary={summary} target={{ groupId: 'g1', channelId: 'd' }} show={() => {}} reload={() => {}} />
@@ -96,6 +96,19 @@ describe('who can read a channel', () => {
     await flush()
     await act(async () => asked.at(-1)!.resolve(audience([me])))
     expect(screen.getByRole('button', { name: /Can read/ }).textContent).toContain('Can read: you, and people added later')
+  })
+
+  it('says when it checked where the Group does not tell of changes, and checks again on a tap', async () => {
+    const { asked } = setup(undefined, false)
+    await flush()
+    await act(async () => asked[0]!.resolve(audience()))
+    const line = screen.getByRole('button', { name: /^Could read at .+: you and Sam/ })
+    fireEvent.click(line)
+    expect(screen.getByText(/^Checked at .+ Later changes may not show here yet\.$/)).toBeTruthy()
+    expect(asked).toHaveLength(2)
+    await act(async () => asked[1]!.reject({ code: 'access_denied' }))
+    expect(screen.getByText(unknown)).toBeTruthy()
+    expect(screen.queryByText(/you and Sam/)).toBeNull()
   })
 
   it('shows nothing about readers where the Group cannot say it', async () => {
