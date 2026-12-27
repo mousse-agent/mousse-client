@@ -218,6 +218,8 @@ it('keeps the message replied to in sight as the keyboard comes up and the box g
     const box = document.querySelector<HTMLElement>('.mg-chat__timeline')!
     Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 900 })
     Object.defineProperty(box, 'clientHeight', { configurable: true, value: 300 })
+    box.scrollTop = 600
+    fireEvent.scroll(box)
     box.scrollTop = 0
     fireEvent.scroll(box)
     longPress(words)

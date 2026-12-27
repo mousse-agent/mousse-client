@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Press and hold a Group message to reply, copy, share or hear it read aloud. Swipe left on it to reply.
 - Group chats use the bot chat's message box, so you can dictate with the microphone.
 - A Group message you send shows in the chat at once. One that wasn't sent offers Retry and Remove.
+- Leave a Group chat while a message is being sent and come back: it now shows when it went, or Retry if it did not.
 - Group chats show messages as bubbles, with who wrote each one, a bot's face and colour, and the bots a message names.
 - A phone set up for several private servers now shows the Groups from all of them.
 - With messages selected, a narrow phone shows how many in full, instead of cutting it to "1 sel…".

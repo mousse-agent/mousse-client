@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
@@ -44,9 +44,22 @@ export function replyQuote(sender: string, text: string): string {
   return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
 }
 const noop = () => {}
-// Unconfirmed sends by Group and channel. Module scope keeps the client
-// message ID across sheet remounts, so a retry can never post twice.
-const unconfirmed = new Map<string, Send>()
+// Unconfirmed sends by Group and channel, on their way or not sent. Module scope keeps the client message ID across
+// sheet remounts, so a retry can never post twice. Each attempt is an object of its own: one no longer here was let go
+// of, and its end changes nothing.
+const unconfirmed = new Map<string, Pending>()
+type Taken = { input: Send; messageId: string }
+// Open chats are told of every change, also how a send ended that began in a chat closed since. `taken`: it went.
+const sendListeners = new Set<(slot: string, taken?: Taken) => void>()
+function setUnconfirmed(slot: string, next?: Pending, taken?: Taken) {
+  if (next) unconfirmed.set(slot, next)
+  else unconfirmed.delete(slot)
+  for (const listener of [...sendListeners]) listener(slot, taken)
+}
+function onSend(listener: (slot: string, taken?: Taken) => void) {
+  sendListeners.add(listener)
+  return () => { sendListeners.delete(listener) }
+}
 // Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
 const drafts = new Map<string, string>()
 // The computers words of a draft were dictated on. Once one changes hands the draft goes, as a thread's box of that
@@ -139,7 +152,7 @@ export function loseChannelAfter(groupId: string, channelId: string, read: numbe
 const signOutListeners = new Set<() => void>()
 export function forgetUnconfirmedSends() {
   for (const listener of [...signOutListeners]) listener()
-  unconfirmed.clear()
+  for (const slot of [...unconfirmed.keys()]) setUnconfirmed(slot)
   drafts.clear()
   dictatedOn.clear()
   sending.clear()
@@ -162,7 +175,7 @@ export function loseChannel(groupId: string, channelId?: string) {
 export function keptText(groupId: string, channelId: string): { text: string; uncertain: boolean; draft?: string } | undefined {
   const slot = slotOf(groupId, channelId)
   if (!lost.has(slot)) return undefined
-  const send = unconfirmed.get(slot)?.text
+  const send = unconfirmed.get(slot)?.input.text
   const draft = draftOf(slot)
   if (send) return draft ? { text: send, uncertain: true, draft } : { text: send, uncertain: true }
   return draft ? { text: draft, uncertain: false } : undefined
@@ -174,7 +187,7 @@ export function isLost(groupId: string, channelId: string) {
 /** Whether the person wrote something in a channel that is not sent yet: a draft, or a send that may not have gone. */
 export function hasText(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
-  return !!(draftOf(slot) || unconfirmed.get(slot)?.text)
+  return !!(draftOf(slot) || unconfirmed.get(slot)?.input.text)
 }
 /** The person removed what they wrote in a channel they may no longer read. The channel stays refused. */
 export function removeKept(groupId: string, channelId: string) {
@@ -182,7 +195,7 @@ export function removeKept(groupId: string, channelId: string) {
   drafts.delete(slot)
   dictatedOn.delete(slot)
   sending.delete(slot)
-  unconfirmed.delete(slot)
+  setUnconfirmed(slot)
 }
 
 /** What the person wrote in a channel they may no longer read, with Copy and an explicit Remove. */
@@ -264,16 +277,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     setTextState('')
     setHandedOver(count => count + 1)
   })
-  // A send not confirmed. Found again on opening the chat, it may have gone before the chat closed.
-  const [pending, setPendingState] = useState<Pending | undefined>(() => {
-    const input = unconfirmed.get(slot)
-    return input && { input, busy: false, maybe: true }
-  })
-  function setPending(next?: Pending) {
-    if (next) unconfirmed.set(slot, next.input)
-    else unconfirmed.delete(slot)
-    setPendingState(next)
-  }
+  // A send not confirmed, also one an earlier chat of this channel began.
+  const pending = useSyncExternalStore(onSend, () => unconfirmed.get(slot))
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
   // The newest message stays in sight, as in any chat.
@@ -534,26 +539,21 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   useEffect(() => hear?.(groupId, channelId, () => soon.current()), [hear, groupId, channelId])
 
   async function send(input: Send) {
-    setPending({ input, busy: true })
+    // An earlier attempt with no answer may have gone, whatever this one says.
+    const attempt: Pending = { input, busy: true, maybe: unconfirmed.get(slot)?.maybe }
+    setUnconfirmed(slot, attempt)
     try {
       const receipt = await request('groups.send', input)
       // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing.
-      if (unconfirmed.get(slot) !== input) return
+      if (unconfirmed.get(slot) !== attempt) return
       if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
         || typeof receipt.messageId !== 'string' || !receipt.messageId
         || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
       // Sent, it is sent, also after a refusal or once the chat closed.
       // The box emptied when it went: a draft there now was written after it, also one with the same words.
-      if (!live.current) {
-        unconfirmed.delete(slot)
-        return
-      }
-      setPending(undefined)
-      // Shown as sent until the channel's page has it.
-      setSent(list => [...list, { input, messageId: receipt.messageId }])
-      void load()
+      setUnconfirmed(slot, undefined, { input, messageId: receipt.messageId })
     } catch (reason) {
-      if (unconfirmed.get(slot) !== input) return
+      if (unconfirmed.get(slot) !== attempt) return
       // Refused: the text stays, with a warning that it may not have been sent, and posting stops.
       const refusal = refused(codeOf(reason))
       if (refusal) {
@@ -561,20 +561,24 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         loseChannelAfter(groupId, channelId, channelRead(groupId, channelId))
         forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
       }
-      if (!live.current) return
-      if (refusal) {
+      if (refusal && live.current) {
         shown.current = ++ownReads.current
         setMessages(undefined)
         setRefusedNow(true)
       }
       // No answer may still mean it went: Retry sends it under the same ID, so it never posts twice.
       const code = codeOf(reason)
-      setPending({ input, busy: false, maybe: code === 'timeout' || code === 'unknown' })
+      setUnconfirmed(slot, { input, busy: false, maybe: attempt.maybe || ['timeout', 'unavailable', 'unknown'].includes(code) })
     }
   }
 
   // Sent here and taken, until the channel's page shows them.
-  const [sent, setSent] = useState<{ input: Send; messageId: string }[]>([])
+  const [sent, setSent] = useState<Taken[]>([])
+  useEffect(() => onSend((where, taken) => {
+    if (where !== slot || !taken) return
+    setSent(list => [...list, taken])
+    void load()
+  }), [slot, load])
   useEffect(() => {
     const onPage = new Set(messages?.map(message => message.messageId))
     setSent(list => (list.some(entry => onPage.has(entry.messageId)) ? list.filter(entry => !onPage.has(entry.messageId)) : list))
@@ -584,8 +588,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
   ]
   // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
-  const [saidFor, setSaidFor] = useState<{ text: string; words: string }>()
-  const said = saidFor && saidFor.text === text.trim() ? saidFor.words : undefined
+  // `about`: the earlier send that held it back, in the state it was in. The words go with that state too.
+  const [saidFor, setSaidFor] = useState<{ text: string; words: string; about?: Pending }>()
+  const said = saidFor && saidFor.text === text.trim() && (!saidFor.about || saidFor.about === pending) ? saidFor.words : undefined
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
@@ -597,7 +602,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   }
   function sendNow(typed: string): SendResult {
     if (pending) {
-      setSaidFor({ text: typed, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
+      setSaidFor({ text: typed, about: pending, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
       return false
     }
     if (!writable) {
@@ -657,18 +662,29 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   }, [messages, group.myMemberId, groupId, channelId])
   // One's own message just written is followed to the end too, as on the desktop.
   const newest = outgoing.at(-1)?.id ?? messages?.at(-1)?.messageId
-  // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile.
+  // A send that fails later shows its Retry line in sight, also when a read brings messages above it, unless the person
+  // scrolled up to read meanwhile.
   const newestState = outgoing.at(-1)?.state
   // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
   const pinned = useRef(true)
+  const scrolledTo = useRef(0)
+  const toEnd = (box: HTMLElement) => {
+    box.scrollTop = box.scrollHeight
+    scrolledTo.current = box.scrollTop
+  }
   useEffect(() => {
     const box = timeline.current
     if (!box) return
-    const follow = () => { pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }
+    // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
+    const follow = () => {
+      if (box.scrollHeight - box.scrollTop - box.clientHeight < 24) pinned.current = true
+      else if (box.scrollTop < scrolledTo.current) pinned.current = false
+      scrolledTo.current = box.scrollTop
+    }
     box.addEventListener('scroll', follow, { passive: true })
     const resized = typeof ResizeObserver === 'undefined' ? undefined
       : new ResizeObserver(() => {
-        if (pinned.current) box.scrollTop = box.scrollHeight
+        if (pinned.current) toEnd(box)
         else if (repliedTo.current && Date.now() < repliedTo.current.until) {
           const id = repliedTo.current.id
           ;[...box.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset.messageId === id)?.scrollIntoView({ block: 'nearest' })
@@ -682,13 +698,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   }, [])
   useEffect(() => {
     const box = timeline.current
-    if (box) box.scrollTop = box.scrollHeight
+    if (box) toEnd(box)
     pinned.current = true
   }, [newest])
   useEffect(() => {
     const box = timeline.current
-    if (box && pinned.current) box.scrollTop = box.scrollHeight
-  }, [newestState])
+    if (box && pinned.current) toEnd(box)
+  }, [newestState, messages])
   // A channel no longer readable stops what is read aloud of it.
   useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
   return (
@@ -701,17 +717,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing}
           writable={writable && canPost}
           onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
-          onRemove={() => setPending(undefined)}
+          onRemove={() => setUnconfirmed(slot)}
           questions={questions} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
       {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}
       {!refusedNow && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
-      {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => {
-        setTextState('')
-        setPendingState(undefined)
-      }} />
+      {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
           {(said || tooLong) && (
