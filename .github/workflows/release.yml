@@ -24,9 +24,9 @@ on:
         type: boolean
         default: true
       groups:
-        description: Show Groups, which are hidden until their first release. For the team's test builds; only with publish off.
+        description: Show Groups in this build.
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -181,8 +181,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           MOUSSE_VERSION_NAME: ${{ steps.version.outputs.version }}
           MOUSSE_CHANGELOG_STRICT: '1'
-          # A published build never shows Groups, whatever was picked (src/ui/groups/preview.ts).
-          VITE_MOUSSE_GROUPS_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.groups && '1' || '' }}
+          VITE_MOUSSE_GROUPS_PREVIEW: ${{ (github.event_name != 'workflow_dispatch' || inputs.groups) && '1' || '' }}
         run: |
           npm run build
           mkdir -p out
