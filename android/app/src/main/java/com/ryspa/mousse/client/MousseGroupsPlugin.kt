@@ -100,6 +100,7 @@ class MousseGroupsPlugin : Plugin() {
             put("channelsV1", holder.backend != null)
             put("manageV1", holder.backend != null)
             put("chatV1", holder.backend != null)
+            put("audienceV1", holder.backend != null)
             // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)
         })

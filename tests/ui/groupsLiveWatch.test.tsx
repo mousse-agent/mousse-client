@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
@@ -17,6 +17,51 @@ vi.mock('@capacitor/core', async original => ({
 afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks() })
 
 const channel = (channelId: string) => ({ channelId, name: channelId, isGeneral: false, unread: 0 })
+
+it('drops pending readers on a change and waits for a current list after a failed reload', async () => {
+  const place = { groupId: 'atlas', channelId: 'g' }
+  let notify!: (event: Changed) => void
+  let reset!: () => void
+  let finish!: (reply: unknown) => void
+  const audience = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const list = vi.fn().mockResolvedValueOnce({ groups: [{ ...atlas(), revision: '2' }] })
+    .mockRejectedValueOnce({ code: 'offline' })
+    .mockResolvedValueOnce({ groups: [{ ...atlas(), revision: '2' }] })
+    .mockResolvedValue({ groups: [{ ...atlas(), revision: '3' }] })
+  const source: GroupsSource = {
+    session: async () => ({
+      profileId: 'p', sessionId: 's', writable: false,
+      request: ((method: string) => method === 'groups.list' ? list() : audience()) as Request,
+    }),
+    listen: async (change, switched) => { notify = change; reset = switched; return () => {} },
+  }
+  const { result } = renderHook(() => useGroups(true, source))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const read = () => result.current!.session.request('groups.audience', place)
+  const old = read()
+  await act(async () => notify({ ...place, reason: 'revision', revision: '3' }))
+  finish({ version: 2 })
+  await expect(old).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(result.current!.permissionsPending?.has('atlas')).toBe(true)
+  await act(async () => notify({ groupId: '', reason: 'connected' }))
+  await expect(read()).rejects.toMatchObject({ code: 'stale_revision' })
+  await act(async () => notify({ ...place, reason: 'permissions', what: 'audience' }))
+  expect(result.current!.permissionsPending?.has('atlas')).toBe(false)
+  audience.mockResolvedValueOnce({ version: 2 }).mockResolvedValueOnce({ version: 3 })
+  await expect(read()).rejects.toMatchObject({ code: 'stale_revision' })
+  await expect(read()).resolves.toMatchObject({ version: 3 })
+  // A restored older directory with matching older readers cannot roll this sign-in back.
+  list.mockResolvedValueOnce({ groups: [{ ...atlas(), revision: '2' }] })
+  await act(async () => notify({ ...place, reason: 'resumed' }))
+  expect(result.current!.permissionsPending?.has('atlas')).toBe(true)
+  await act(async () => notify({ groupId: '', reason: 'connected' }))
+  expect(result.current!.permissionsPending?.has('atlas')).toBe(false)
+  audience.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const obsolete = read()
+  await act(async () => reset())
+  finish({ version: 3 })
+  await expect(obsolete).rejects.toMatchObject({ code: 'stale_revision' })
+})
 
 async function mount() {
   let changed!: (event: Changed) => void

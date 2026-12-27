@@ -57,6 +57,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 "profileId": opened.profileId,
                 "channelsV1": ready,
                 "chatV1": ready,
+                "audienceV1": ready,
                 "manageV1": ready,
                 // Group edits are not mapped yet; chatV1 gates sending on its own.
                 "writable": false,
