@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
 - Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
 - You can no longer tag your bots in a Group or answer their questions there. Chats with your own bots stay the same.
