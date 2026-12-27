@@ -123,7 +123,8 @@ unavailable. A server that is down or fails its pin only marks its own Groups.
 ## Requests
 
 On a serial native worker outside a Tokio runtime, call
-`request(method, inputJson)` with one JSON object. The result is the
+`request(method, inputJson, waitedMs)` with one JSON object. `waitedMs` is how
+long the call waited for its worker. The result is the
 client's JSON text. Pass it through without converting decimal counters to
 floating-point numbers. Use the profile-scoped `groupId` from the list.
 
@@ -140,6 +141,29 @@ bounded, since a blocking platform call cannot be interrupted by Tokio.
 Joins and Group commands are journaled by their operation ID: after any outcome that is not a definite answer (`uncertain`, `unavailable`, a timeout, or a denied or expired lookup), ask `groups.join.status` or `groups.commands.status`, and repeat a join with the same ID and input only when its state is `retry`. On an uncertain send, retry explicitly with the original client message ID
 and unchanged content. Surface the returned failure code without logging
 message data.
+
+### Order of requests
+
+Requests run one at a time, in the order asked. Older pages of a chat
+(`groups.history`) are the exception, as they may take long and a new message
+must not wait for them:
+
+- Ask for them from a worker of their own. They run only while nothing else
+  waits. When any other request comes, the read stops and starts anew by itself
+  after it. Nothing is lost, as it changes nothing.
+- A newer `groups.history` ends the one before it with `cancelled`. That is not
+  a refusal: the channel stays.
+- A read answers `timeout` after 30 seconds, with the wait for its turn. On a
+  private server these are `groups.list`, `groups.info`, `groups.channels.info`,
+  `groups.open` and `groups.history`; with Mousse Plus `groups.open` and
+  `groups.history`. A read the app gave up on while it waited is not made.
+- A send, or any other request that changes something, is never stopped.
+
+Mousse Plus Groups follow the same order inside the library, so the app may
+call from any thread there. A sign-out does not wait for older pages either.
+
+The chat lets its next read go after 35 seconds without an answer, should a call
+never come back at all. A late answer or refusal still counts in its order.
 
 ## Personal bots
 
@@ -161,6 +185,6 @@ session that is `writable`. Until then, remove a bot on the desktop.
 ## Profile switches
 
 On a profile switch, stop accepting requests, discard late results from the
-old profile and call `shutdown()` after its current request finishes.
-Overlapping calls return `busy`. Shutdown is idempotent and subsequent
+old profile and call `shutdown()` after its current request finishes. A read of
+older pages ends for it. Other overlapping calls return `busy`. Shutdown is idempotent and subsequent
 requests return `closed`. Drop the old object before opening a replacement.

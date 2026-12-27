@@ -10,6 +10,11 @@ export const GAP_PAGES = 4
 /** How long a chat reads older pages at most, so a server that does not answer never holds the newest messages back. */
 export const GAP_MS = 10_000
 /**
+ * How long a read of a chat's newest messages holds the next one back. The phone's own code gives a read up after 30
+ * seconds; this is for a call that never comes back at all.
+ */
+export const READ_MS = 35_000
+/**
  * How long what the person reads stays on screen while a gap fills. Each older page goes over the network here (on the
  * desktop it is local), so after this the newest page shows alone until the pages connect.
  */

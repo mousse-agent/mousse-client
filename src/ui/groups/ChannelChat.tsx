@@ -10,7 +10,7 @@ import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
-import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, type History } from './history'
+import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, READ_MS, type History } from './history'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
@@ -311,7 +311,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     signOutListeners.add(signedOut)
     return () => { signOutListeners.delete(signedOut) }
   }, [])
-  // Reads of the channel on their way. No older page is asked for meanwhile: native answers one call at a time.
+  // Reads of the channel on their way. No older page is asked for meanwhile: native lets these go first.
   const openings = useRef(new Set<Promise<unknown>>())
   const load = useCallback(async () => {
     const read = ++ownReads.current
@@ -339,6 +339,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         endFill()
         setMessages(undefined)
         setRefusedNow(true)
+        // The answer of a newer read already on its way shows nothing now: one that begins after the refusal decides.
+        if (read < ownReads.current) readSoon()
       }
       if (read === ownReads.current) setLoadFailed(true)
     }
@@ -478,11 +480,11 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         if (saved) joinStored(saved, String(reading.floor))
       })
     }
-    try {
-      const opening = request('groups.open', { groupId, channelId, includeMeta: true })
-      openings.current.add(opening)
-      void opening.finally(() => openings.current.delete(opening)).catch(noop)
-      const page = await opening
+    const opening = (async () => request('groups.open', { groupId, channelId, includeMeta: true }))()
+    const over = () => openings.current.delete(opening)
+    openings.current.add(opening)
+    void opening.finally(over).catch(noop)
+    const take = (page: Reply<'groups.open'>) => {
       if (stale()) return
       // Checked before it counts as an answer: a page that is not one is a failed read.
       if (page.groupId !== groupId || page.channelId !== channelId
@@ -490,6 +492,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // The chat's first answer: nothing of the conversation is being read yet, only what was saved.
       const first = shown.current === 0
       shown.current = read
+      // Also one that was given up on, and came after all.
+      if (read === ownReads.current) setLoadFailed(false)
       // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
       if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) {
@@ -525,9 +529,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       }
       endFill()
       join(shownMessages.current ?? [], page, owner, first)
-    } catch (reason) {
-      fail(reason)
     }
+    // A read that never answers holds back neither the next one nor older pages. Should its answer or its refusal come
+    // after all, it counts in its order, as any.
+    await within(opening.then(take).catch(fail), READ_MS).catch(() => {
+      over()
+      if (live.current && read === ownReads.current) setLoadFailed(true)
+    })
   }, [request, groupId, channelId, setMessages])
   useEffect(() => { void load() }, [load])
   // Only closing the chat ends a fill on its way: another channel or sign-in opens a chat of its own (both are keys of

@@ -9,7 +9,15 @@ use mousse_spaces::Server;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use serde_json::{json, Value};
 use spaces_store::Service;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        Arc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 use tokio::{runtime::Runtime, sync::oneshot};
 
 struct Folder(PathBuf);
@@ -76,13 +84,18 @@ struct Private {
 
 impl Private {
     fn start(runtime: &Runtime, identity: u8, device: u8, name: &str) -> Self {
+        Self::start_for(runtime, identity, device, name, "127.0.0.1")
+    }
+
+    /// One that phones reach at `host`, at the same port.
+    fn start_for(runtime: &Runtime, identity: u8, device: u8, name: &str, host: &str) -> Self {
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca.key_usages.push(KeyUsagePurpose::KeyCertSign);
         let issuer = KeyPair::generate().unwrap();
         let root = ca.self_signed(&issuer).unwrap();
         let tls = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        let cert = CertificateParams::new(vec![host.trim_matches(['[', ']']).to_owned()])
             .unwrap()
             .signed_by(&tls, &Issuer::new(ca, issuer))
             .unwrap();
@@ -91,8 +104,9 @@ impl Private {
         let mut store = Service::open(&data.0).unwrap();
         let made = store.create(&key(device), [1; 16], name, "Mina").unwrap();
         let server = runtime
-            .block_on(Server::bind(
+            .block_on(Server::bind_public(
                 "127.0.0.1:0".parse().unwrap(),
+                host,
                 store,
                 cert.der().to_vec(),
                 tls.serialize_der(),
@@ -154,7 +168,7 @@ fn open(
 
 fn ask(profile: &PhoneSpacesProfile, operation: &str, input: Value) -> Result<Value, SpacesError> {
     profile
-        .request(operation.into(), input.to_string())
+        .request(operation.into(), input.to_string(), 0)
         .map(|answer| serde_json::from_str(&answer).unwrap())
 }
 
@@ -328,4 +342,182 @@ fn a_profile_holds_more_than_16_groups() {
     let profile = open(&root, server(1, 10..30), vec![server(2, 30..50)], &[]).unwrap();
     assert_eq!(listed(&profile).len(), 40);
     profile.shutdown().unwrap();
+}
+
+/// Stands between the phone and a server. A connection taken while it holds never gets a byte back.
+struct Relay {
+    address: String,
+    holds: Arc<AtomicBool>,
+    taken: Arc<AtomicUsize>,
+}
+
+impl Relay {
+    /// On the other loopback address, as a server wants to be reached at its own port.
+    fn start(runtime: &Runtime, to: &str) -> Self {
+        let port = to.rsplit_once(':').unwrap().1;
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind(format!("[::1]:{port}")))
+            .unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (holds, taken) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (to, hold, count) = (to.to_owned(), holds.clone(), taken.clone());
+        runtime.spawn(async move {
+            while let Ok((mut phone, _)) = listener.accept().await {
+                count.fetch_add(1, SeqCst);
+                let (to, held) = (to.clone(), hold.load(SeqCst));
+                tokio::spawn(async move {
+                    if held {
+                        // Until the phone lets go of it.
+                        let _ = tokio::io::copy(&mut phone, &mut tokio::io::sink()).await;
+                        return;
+                    }
+                    let mut server = tokio::net::TcpStream::connect(to).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut phone, &mut server).await;
+                });
+            }
+        });
+        Self { address, holds, taken }
+    }
+
+    fn taken(&self) -> usize {
+        self.taken.load(SeqCst)
+    }
+
+    /// Runs `ask` on a thread of its own, and returns once its connection is held.
+    fn held<T: Send + 'static>(&self, ask: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+        let before = self.taken();
+        self.holds.store(true, SeqCst);
+        let asked = std::thread::spawn(ask);
+        until(|| self.taken() > before);
+        self.holds.store(false, SeqCst);
+        asked
+    }
+}
+
+fn until(done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Fails when `work` had to wait for the call that is held.
+fn soon<T>(work: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let done = work();
+    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+    done
+}
+
+/// A phone with one Group behind a relay, with three messages in it.
+struct Chat {
+    relay: Relay,
+    phone: Arc<PhoneSpacesProfile>,
+    root: Folder,
+    server: Private,
+    group: String,
+    _runtime: Runtime,
+}
+
+impl Chat {
+    fn start() -> Self {
+        let runtime = Runtime::new().unwrap();
+        let server = Private::start_for(&runtime, 11, 21, "Atlas", "[::1]");
+        let relay = Relay::start(&runtime, &server.address);
+        let root = Folder::new();
+        let phone = open(
+            &root,
+            SpacesServer { address: relay.address.clone(), ..server.server() },
+            vec![],
+            &[&server],
+        )
+        .unwrap();
+        let group = named(&listed(&phone), "Atlas");
+        let chat = Self { relay, phone, root, server, group, _runtime: runtime };
+        for n in 1..=3 {
+            chat.send(n).unwrap();
+        }
+        chat
+    }
+
+    fn send(&self, n: usize) -> Result<Value, SpacesError> {
+        send(&self.phone, (&self.group, &self.server), &format!("t-{n}"), &format!("m{n}"))
+    }
+
+    fn texts(&self) -> Vec<String> {
+        texts(&self.phone, (&self.group, &self.server))
+    }
+
+    /// Asks for the messages before the third.
+    fn older(&self) -> impl FnOnce() -> Result<Value, SpacesError> + Send + 'static {
+        let input = json!({"groupId": self.group, "channelId": self.server.general, "before": "3"});
+        let phone = self.phone.clone();
+        move || ask(&phone, "groups.history", input)
+    }
+}
+
+fn older_texts(answer: Result<Value, SpacesError>) -> Vec<Value> {
+    let rows = answer.unwrap()["messages"].as_array().unwrap().clone();
+    rows.into_iter().map(|m| m["text"].clone()).collect()
+}
+
+#[test]
+fn a_chat_opens_and_sends_at_once_while_older_pages_get_no_answer() {
+    let chat = Chat::start();
+    let older = chat.relay.held(chat.older());
+    assert_eq!(soon(|| chat.texts()), ["m1", "m2", "m3"]);
+    // It is asked for again by itself after that, and answered now that nothing is held.
+    assert_eq!(older_texts(older.join().unwrap()), ["m1", "m2"]);
+
+    let older = chat.relay.held(chat.older());
+    soon(|| chat.send(4)).unwrap();
+    assert_eq!(older_texts(older.join().unwrap()), ["m1", "m2"]);
+    assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
+}
+
+#[test]
+fn a_newer_read_of_older_pages_ends_one_that_gets_no_answer() {
+    let chat = Chat::start();
+    let older = chat.relay.held(chat.older());
+    assert_eq!(older_texts(soon(chat.older())), ["m1", "m2"]);
+    assert_eq!(older.join().unwrap(), Err(failure("cancelled")));
+}
+
+#[test]
+fn shutdown_ends_a_read_of_older_pages_and_frees_the_database() {
+    let chat = Chat::start();
+    let older = chat.relay.held(chat.older());
+    soon(|| chat.phone.shutdown()).unwrap();
+    assert_eq!(older.join().unwrap(), Err(failure("closed")));
+    let server = SpacesServer { address: chat.relay.address.clone(), ..chat.server.server() };
+    let again = open(&chat.root, server, vec![], &[&chat.server]).unwrap();
+    assert_eq!(texts(&again, (&chat.group, &chat.server)), ["m1", "m2", "m3"]);
+    again.shutdown().unwrap();
+}
+
+/// The app gives up on a request 30 seconds after it asked, and asks again. What it gave up on must not run on, or
+/// each new read would wait for the ones before it.
+#[test]
+fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
+    let chat = Chat::start();
+    let input = json!({"groupId": chat.group, "channelId": chat.server.general}).to_string();
+    let read = move |phone: &PhoneSpacesProfile, waited| {
+        phone.request("groups.open".into(), input.clone(), waited)
+    };
+    let before = chat.relay.taken();
+    for waited in [30_000, 90_000] {
+        assert_eq!(read(&chat.phone, waited), Err(failure("timeout")));
+    }
+    assert_eq!(chat.relay.taken(), before);
+    // Held once it runs: it ends with what is left of its time, and the next one is answered.
+    let phone = chat.phone.clone();
+    let stalled = chat.relay.held(move || soon(|| read(&phone, 29_000)));
+    assert_eq!(chat.phone.request("groups.list".into(), "{}".into(), 0), Err(failure("busy")));
+    assert_eq!(stalled.join().unwrap(), Err(failure("timeout")));
+    assert_eq!(soon(|| chat.texts()), ["m1", "m2", "m3"]);
+    // A send always goes: the person's words are not dropped for a wait.
+    let send = json!({"groupId": chat.group, "channelId": chat.server.general, "clientMessageId": "late", "text": "m4", "mentions": []});
+    chat.phone.request("groups.send".into(), send.to_string(), 90_000).unwrap();
+    assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
 }
