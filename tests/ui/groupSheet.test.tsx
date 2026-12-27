@@ -129,6 +129,18 @@ it('lays out Group info like the desktop panel: tile, totals, actions, then coun
   expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
+it('names bots only where there are some', async () => {
+  const group = atlas()
+  open(group, { ...design(group), botIds: [] })
+  expect(await screen.findByText('Only these people have access.')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Bots' })).toBeNull()
+  cleanup()
+  const people = { ...atlas(), bots: [] }
+  open(people)
+  expect(await screen.findByText('Everyone in this Group joins #general.')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Bots' })).toBeNull()
+})
+
 it('keeps Channel info to its settings and members, with Manage access among the actions', async () => {
   const group = atlas()
   open(group, design(group))

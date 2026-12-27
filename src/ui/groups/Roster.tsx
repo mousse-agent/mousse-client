@@ -84,5 +84,5 @@ export function Roster({ title, entries, selection, actions }: {
 }
 
 export function totals(people: number, bots: number) {
-  return `${people} ${people === 1 ? 'person' : 'people'} · ${bots} ${bots === 1 ? 'bot' : 'bots'}`
+  return `${people} ${people === 1 ? 'person' : 'people'}` + (bots ? ` · ${bots} ${bots === 1 ? 'bot' : 'bots'}` : '')
 }

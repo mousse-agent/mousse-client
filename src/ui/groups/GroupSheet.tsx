@@ -306,8 +306,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
                 }))} />
             </div>
             <Roster title="People" entries={people} />
-            <Roster title="Bots" entries={bots} />
-            {limited && <p>Only these people and bots have access.</p>}
+            {bots.length > 0 && <Roster title="Bots" entries={bots} />}
+            {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.</p>}
           </>
         )}
         </>)}

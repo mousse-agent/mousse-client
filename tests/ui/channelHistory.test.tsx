@@ -4,7 +4,7 @@ import { bindGroupsScope, cachedMessages, chatKey, groupsCache, savedChat, type 
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
-import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/ui/groups/groupQuestions'
+import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
 import { GAP_MS, GAP_SHOW_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
@@ -186,14 +186,13 @@ it('settles a bot’s question on a joined list when what became of it comes on 
   c.view()
   await (await c.next('groups.open')).answer(page([ask, message(2)]))
   const card = await screen.findByRole('region', { name: 'Question from Notes' })
-  expect(within(card).getByRole('button', { name: /Red/ })).toBeInTheDocument()
+  expect(within(card).getByText('Red')).toBeInTheDocument()
   c.hear()
   await (await c.next('groups.open')).answer(page([
-    { messageId: 'a1', sequence: '3', memberId: 'jo', mentions: ['notes'], text: groupAnswerText({ question: 'Which colour?', answer: 'Red' }) },
-    { messageId: 's1', sequence: '4', memberId: 'mina', botId: 'notes', text: groupSettlementText({ question: 'Which colour?', by: { name: 'Jo', answer: 'Red' } }) },
+    { messageId: 'a1', sequence: '3', memberId: 'jo', mentions: ['notes'], text: '> Which colour?\n\nRed' },
+    { messageId: 's1', sequence: '4', memberId: 'mina', botId: 'notes', text: '> Which colour?\n\nAnswered by Jo: Red' },
   ]))
   expect(await within(screen.getByRole('region', { name: 'Question from Notes' })).findByText('Answered by Jo: Red')).toBeInTheDocument()
-  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).queryByRole('button', { name: /Red/ })).toBeNull()
   expect(document.querySelector('[data-message-id="s1"]')).toBeNull()
 })
 
@@ -219,7 +218,7 @@ it('keeps a bot’s question, a sent message and one not sent working on a joine
   await (await c.next('groups.open')).answer(page([message(3), { messageId: 'id4', sequence: '4', memberId: 'mina', text: 'Mine' }]))
   await waitFor(() => expect(shownSequences()).toEqual(['q1', 'id2', 'id3', 'id4']))
   expect(screen.getAllByText('Mine', { selector: '.mg-msg__text' })).toHaveLength(1)
-  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).getByRole('button', { name: /Blue/ })).toBeInTheDocument()
+  expect(within(screen.getByRole('region', { name: 'Question from Notes' })).getByText('Blue')).toBeInTheDocument()
   // A send with no answer stays with Retry under the joined list.
   fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Later' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))

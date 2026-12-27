@@ -291,6 +291,40 @@ it('goes back from the editor when a save ends after the list was read again', a
   expect(await screen.findByRole('button', { name: 'Manage access' })).toBeInTheDocument()
 })
 
+async function renameDesign() {
+  await openInfo('Design')
+  fireEvent.click(await screen.findByText('Manage access'))
+  fireEvent.change(screen.getByLabelText('Channel name'), { target: { value: 'Studio' } })
+}
+
+it('never gives a bot back its access when it was removed elsewhere while the editor is open', async () => {
+  const { group, channels, writes, revised } = mount()
+  const design = channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!
+  design.botIds = ['build', 'notes']
+  await renameDesign()
+  design.botIds = ['build']
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  await waitFor(() => expect(screen.queryByRole('switch', { name: /^Notes / })).toBeNull())
+  expect(screen.getByLabelText('Channel name')).toHaveValue('Studio')
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(writes).toHaveLength(1))
+  expect(writes[0]).toMatchObject({ name: 'Studio', botIds: ['build'], expectedRevision: '9007199254740994' })
+  await waitFor(() => expect(design).toMatchObject({ name: 'Studio', botIds: ['build'] }))
+})
+
+it('saves nothing when a bot was removed elsewhere and this phone has not heard of it', async () => {
+  const { group, channels, writes } = mount()
+  const design = channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!
+  await renameDesign()
+  design.botIds = []
+  group.revision = String(BigInt(group.revision) + 1n)
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(await screen.findByText('This Group changed. Review the updated list before saving again.')).toBeInTheDocument()
+  expect(writes).toHaveLength(1)
+  expect(design).toMatchObject({ name: 'Design', botIds: [] })
+})
+
 it('shows what an edit saved when the list was read again before it was saved', async () => {
   const { group, holdWrites, revised } = mount()
   let release!: () => void

@@ -141,6 +141,25 @@ Joins and Group commands are journaled by their operation ID: after any outcome 
 and unchanged content. Surface the returned failure code without logging
 message data.
 
+## Personal bots
+
+Personal bots do not work in Groups. The phone sends every message with empty
+`mentions`, and a bot hears only of a message that carries its ID, so a typed
+`@Name` is only words. The box offers no bots, and a bot's question shows its
+words, choices and outcome with nothing to answer. Past messages keep their
+authors, mentions and answers.
+
+A new channel is saved with no bots. Editing one keeps the bots it has as last
+read, less those the person switched off, so a bot removed elsewhere meanwhile
+is not added back.
+
+The phone cannot remove a bot today. Hosted and private sessions both say
+`writable: false`, and the requests allowed on the phone hold no bot removal
+and no `groups.channels.update`. The controls that remove a bot work only in a
+session that is `writable`. Until then, remove a bot on the desktop.
+
+## Profile switches
+
 On a profile switch, stop accepting requests, discard late results from the
 old profile and call `shutdown()` after its current request finishes.
 Overlapping calls return `busy`. Shutdown is idempotent and subsequent
