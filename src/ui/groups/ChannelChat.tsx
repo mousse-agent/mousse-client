@@ -6,7 +6,9 @@ import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/con
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
-import type { BotToken } from '../lib/composerText'
+import { namedBots, type BotToken } from '../lib/composerText'
+import { forgetPrivate, usePrivateBox, type Privacy } from './PrivateBox'
+import { setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -100,6 +102,7 @@ function dropHandedOver(slot: string) {
   if (!marks.some(handedOverSince)) return
   drafts.delete(slot)
   picks.delete(slot)
+  setLock(slot)
   dictatedOn.delete(slot)
   sending.delete(slot)
   handedOverDrafts.set(slot, (handedOverDrafts.get(slot) ?? 0) + 1)
@@ -184,6 +187,7 @@ export function forgetUnconfirmedSends() {
   for (const slot of [...unconfirmed.keys()]) setUnconfirmed(slot)
   drafts.clear()
   picks.clear()
+  forgetPrivate()
   dictatedOn.clear()
   sending.clear()
   lost.clear()
@@ -224,6 +228,7 @@ export function removeKept(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
   drafts.delete(slot)
   picks.delete(slot)
+  setLock(slot)
   dictatedOn.delete(slot)
   sending.delete(slot)
   setUnconfirmed(slot)
@@ -258,8 +263,12 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable, placeholder = `Message #${channel.name}` }: {
+export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, askPrivately, placeholder = `Message #${channel.name}` }: {
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
+  /** Writing privately from this box, where the Group has it. */
+  privacy?: Privacy
+  /** Set by the chat: starts a private message about one of its messages, to these people. */
+  askPrivately?: { current?: (messageId: string, memberIds?: string[]) => void }
 }) {
   const { groupId } = group, { channelId } = channel
   const timeline = useRef<HTMLDivElement>(null)
@@ -711,6 +720,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
+  const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
+  const [, repicked] = useState(0)
+  const wordsOf = (id: string) => messages?.find(m => m.messageId === id)?.text.replace(/\s+/g, ' ').slice(0, 80)
+  const secret = usePrivateBox(privacy, {
+    group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
+    quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now(), asWords: true }),
+  })
+  if (askPrivately) askPrivately.current = secret.offered ? secret.ask : undefined
   const taggable = useMemo(() => mentionChoices(group, channel), [group, channel])
   function composerSend(typed: string, { mentions = [] }: SendExtras): SendResult {
     const sent = sendNow(typed, mentions)
@@ -722,6 +739,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     if (pending) {
       setSaidFor({ text: typed, about: pending, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
       return false
+    }
+    // Locked, it goes privately or not at all: never to the channel in its place.
+    if (secret.locked && writable) {
+      if (!messageText(typed)) return false
+      const taken = secret.send(typed, mentions)
+      setSaidFor(taken === true ? undefined : { text: typed, words: taken })
+      return taken === true
     }
     if (!writable) {
       setSaidFor({ text: typed, words: 'Messages can’t be sent right now. What you wrote stays here.' })
@@ -749,7 +773,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
   const eligible = useMemo(() => new Set((messages ?? []).filter(m => !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [messages, questions])
   const selection = useMessageSelection(slot, eligible)
-  const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
   const replyable = canPost && !refusedNow
   // As the desktop's Reply: the message, quoted with who wrote it, goes into the box before what is written there. It is
   // words of the draft, so it is kept, checked and sent with them.
@@ -830,6 +853,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
+          {secret.bar && <div className="mg-chat__notices">{secret.bar}</div>}
           {(said || tooLong) && (
             <div className="mg-chat__notices">
               {tooLong && <Notice tone="error">Shorten your message to send it.</Notice>}
@@ -841,7 +865,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
             key={`${slot}.${handedOver}`}
             active={false}
             sendable={writable}
-            placeholder={placeholder}
+            placeholder={secret.locked ? 'Ask privately' : placeholder}
+            accessory={secret.toggle}
             initialText={text}
             {...(prefill ? { prefill } : {})}
             onTextChange={setText}
@@ -849,7 +874,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
             {...(speechComputer ? { dictationComputer: speechComputer } : {})}
             onDictated={dictated}
             taggableBots={taggable}
-            botPicks={{ initial: picks.get(slot), onChange: tokens => { if (tokens.length) picks.set(slot, tokens); else picks.delete(slot) } }}
+            botPicks={{ initial: picks.get(slot), onChange: tokens => {
+              const before = namedBots(text, picks.get(slot) ?? []).join()
+              if (tokens.length) picks.set(slot, tokens)
+              else picks.delete(slot)
+              // Whom a private message is for follows the bots picked in it.
+              if (namedBots(text, tokens).join() !== before) repicked(n => n + 1)
+            } }}
             onSend={composerSend}
             onStop={noop}
             oneRow
@@ -857,7 +888,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         </div>
       )}
       <MessageSelectionBar selection={selection} picked={picked} readAloud={readAloud}
-        {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})} />
+        {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})}
+        {...(replyable && secret.offered ? { onAskPrivately: (message: SelectedMessage) => secret.ask(message.id) } : {})} />
     </MessageSelectionContext.Provider>
     </SpeechProvider>
   )

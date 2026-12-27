@@ -1,0 +1,65 @@
+import { useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Lock } from '../components/icons'
+import { IconButton } from '../components/primitives'
+import type { ChannelInfo, GroupInfo, Message } from './contract'
+import { UnderMessage } from './GroupMessages'
+import type { Features } from './permissionCalls'
+import type { Privacy } from './PrivateBox'
+import { PrivateListSheet, PrivateRow, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
+import { RequestLine } from './RequestLine'
+import type { Directory } from './useGroups'
+
+type Ask = { current?: (messageId: string, memberIds?: string[]) => void }
+
+/**
+ * What a channel shows of private conversations and requests: only those the Group gave this person. Of any other there
+ * is no row, no count and no gap.
+ */
+export function useChannelPrivacy({ directory, features, group, channel, writable }: {
+  directory: Directory; features: Features; group?: GroupInfo; channel?: ChannelInfo; writable: boolean
+}) {
+  const groupId = group?.groupId ?? '', channelId = channel?.channelId ?? ''
+  const [opened, setOpened] = useState<string>()
+  const [listing, setListing] = useState(false)
+  // One just started or answered may not be listed yet: that is no word that it is gone.
+  const [checking, setChecking] = useState(false)
+  const asking = useRef<Ask['current']>()
+  const list = usePrivateList(directory, features, groupId, channelId)
+  const requests = useRequests(directory, features, { groupId, channelId })
+  const conversations = list.value
+  const { again } = list
+  const open = useCallback((conversationId: string) => {
+    setListing(false)
+    setOpened(conversationId)
+    setChecking(true)
+    void again().finally(() => setChecking(false))
+  }, [again])
+  const privacy = useMemo((): Privacy => ({ directory, features, open: ({ conversationId }) => open(conversationId) }), [directory, features, open])
+  const outer = useContext(UnderMessage)
+  function under(message: Message): ReactNode {
+    const mine = conversations?.filter(one => one.under === message.messageId) ?? []
+    const asked = requests.value?.filter(one => one.messageId === message.messageId) ?? []
+    const more = outer?.(message)
+    if (!mine.length && !asked.length) return more
+    return (
+      <>
+        {more}
+        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} changed={() => void requests.again()} open={open}
+          {...(asking.current ? { ask: (memberIds: string[]) => asking.current?.(message.messageId, memberIds) } : {})} />)}
+        {mine.map(one => <PrivateRow key={one.conversationId} conversation={one} group={group!} open={() => open(one.conversationId)} />)}
+      </>
+    )
+  }
+  const unread = conversations?.reduce((sum, one) => sum + one.unread, 0) ?? 0
+  const action = !!conversations?.length && (
+    <IconButton label={`Private conversations${unread ? `, ${unread} unread` : ''}`} onClick={() => setListing(true)}><Lock size={20} />{unread > 0 && <span className="mg-dot" />}</IconButton>
+  )
+  const screens = group && channel && (
+    <>
+      {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
+      {opened && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
+        conversation={conversations?.find(one => one.conversationId === opened)} listing={checking || list.loading || !!list.failed} onBack={() => { setOpened(undefined); void list.again() }} />}
+    </>
+  )
+  return { privacy, asking, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}>{children}</UnderMessage.Provider> }
+}

@@ -155,7 +155,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg.has-foot:not(.is-own) > .mg-msg__bubble { max-width: calc(100% - 36px); }
 .mg-msg:not(.is-own) > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
 .mg-msg.is-own > .bot-group-time { padding-right: 6px; }
-.mg-msg:not(.is-own) > .mg-msg__under { flex-basis: 100%; padding-left: 36px; }
+.mg-msg:not(.is-own) > .mg-msg__under { flex-basis: 100%; min-width: 0; max-width: 100%; padding-left: 36px; }
 .mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
 .mg-msg__face, .mg-avatar { flex: none; margin-bottom: 2px; }
@@ -241,3 +241,34 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-readers__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mg-list { list-style: none; margin: 0; padding: 0; }
 .mg-name small.mg-plain { text-transform: none; }
+
+/* Writing privately: the lock in the box, who can read it over the box, and what was not sent. */
+.mg-lock-button.is-locked { color: var(--accent-text, var(--accent)); background: var(--accent-tint); border-radius: 50%; }
+.mg-lock-bar, .mg-private-card, .mg-confirm { border-radius: var(--ui-card-radius); background: var(--accent-tint); padding: 8px 12px; font-size: 14px; line-height: 20px; }
+.mg-lock-bar { display: flex; align-items: center; gap: 8px; }
+.mg-lock-bar > svg { flex: none; }
+.mg-lock-bar__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mg-lock-bar__about { display: block; color: var(--text-secondary); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-private-card, .mg-confirm { display: flex; flex-direction: column; gap: 8px; }
+.mg-sheet .mg-private-card p, .mg-sheet .mg-confirm p { margin: 0; color: var(--text-primary); }
+.mg-private-card blockquote { margin: 0; max-height: 80px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.mg-private-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; min-height: 44px; margin-top: 4px; padding: 6px 10px;
+  border: 0; border-radius: 12px; background: var(--accent-tint); color: var(--text-primary); font-size: 13px; text-align: left;
+}
+.mg-card > .mg-private-row { margin: 0; border-radius: 0; background: none; font-size: 14px; }
+.mg-card > .mg-private-row + .mg-private-row { border-top: 1px solid var(--ui-line); }
+.mg-private-row > svg { flex: none; }
+.mg-private-row__words { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-private-row small { flex: none; padding: 0 7px; border-radius: 999px; background: var(--accent-deep); color: white; font-weight: 600; }
+.mg-request { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 4px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.mg-request .m-button { min-height: 44px; padding-inline: 8px; font-size: 13px; }
+.mg-confirm { margin-top: 6px; }
+.mg-confirm dl { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.mg-confirm dl > div { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.mg-confirm dt { color: var(--text-secondary); }
+.mg-confirm dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.mg-since { text-align: center; font-size: 13px; color: var(--text-secondary); }
+.mg-msg.is-own > .mg-msg__under { display: flex; flex-direction: column; align-items: flex-end; max-width: 100%; }
+.m-icon-button:has(> .mg-dot) { position: relative; }
+.mg-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

@@ -8,6 +8,7 @@ import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
 import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
+import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
@@ -233,9 +234,10 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
   const features = useFeatures(directory, groupId, confirmed)
   const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
+  const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed })
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
-      actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
+      actions={<>{hidden.action}<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton></>}>
       <div className="mg-sheet mg-chat">
         {data?.channel && readers && <ReadersLine shown={readers} place={summary.name} />}
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
@@ -250,11 +252,12 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {!data && !error && !kept && <p role="status">Loading…</p>}
         {!data && kept && <KeptText groupId={groupId} channelId={channelId} removed={() => show()} />}
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
-        {data?.channel && (
+        {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
-            recount={directory.recount} writable={confirmed} />
+            recount={directory.recount} writable={confirmed} privacy={hidden.privacy} askPrivately={hidden.asking} />,
         )}
+        {hidden.screens}
       </div>
     </ChannelPage>
   )
