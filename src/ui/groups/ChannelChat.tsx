@@ -588,8 +588,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
   ]
   // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
-  const [saidFor, setSaidFor] = useState<{ text: string; words: string }>()
-  const said = saidFor && saidFor.text === text.trim() ? saidFor.words : undefined
+  // `about`: the earlier send that held it back, in the state it was in. The words go with that state too.
+  const [saidFor, setSaidFor] = useState<{ text: string; words: string; about?: Pending }>()
+  const said = saidFor && saidFor.text === text.trim() && (!saidFor.about || saidFor.about === pending) ? saidFor.words : undefined
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
@@ -601,7 +602,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }
   function sendNow(typed: string): SendResult {
     if (pending) {
-      setSaidFor({ text: typed, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
+      setSaidFor({ text: typed, about: pending, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
       return false
     }
     if (!writable) {

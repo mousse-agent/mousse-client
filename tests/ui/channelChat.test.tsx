@@ -737,3 +737,75 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
     expect(box.scrollTop).toBe(follows ? 780 : 100)
   } finally { vi.unstubAllGlobals() }
 })
+
+// Send tapped for a second message while the first is on its way or not sent. What the chat says of the first must go
+// with that state, or it contradicts what the chat shows next. Inputs: each end of the first, Remove, Retry, and a
+// warning about the second message itself, which stays.
+const ON_ITS_WAY = 'Your last message is still on its way.', NOT_SENT = 'Retry or remove the message that wasn’t sent first.'
+const sentTexts = (slow: ReturnType<typeof slowSend>) => slow.sends().map(send => (send as { text: string }).text)
+async function tapEarly(text = 'Second') {
+  write(text)
+  tapSend()
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(text))
+}
+/** Nothing is said of the first any more, the second waits in the box and went nowhere, and goes once when asked. */
+async function goesOnceWhenAsked(slow: ReturnType<typeof slowSend>) {
+  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
+  expect(screen.queryByText(NOT_SENT)).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Second')
+  expect(sentTexts(slow)).not.toContain('Second')
+  tapSend()
+  await act(async () => {})
+  expect(sentTexts(slow).filter(text => text === 'Second')).toHaveLength(1)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+}
+
+it('stops saying the last message is on its way once it went', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  await tapEarly()
+  expect(screen.getByText(ON_ITS_WAY)).toBeInTheDocument()
+  slow.has('Hello')
+  await act(async () => slow.ends[0].confirm())
+  await goesOnceWhenAsked(slow)
+})
+
+it('stops saying the last message is on its way once it failed, and says nothing of it after Remove', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  await tapEarly()
+  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
+  // Asked again, it says what holds the second one now.
+  tapSend()
+  expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await goesOnceWhenAsked(slow)
+})
+
+it('stops asking for Retry or Remove once Retry is on its way, and after it went', async () => {
+  const slow = slowSend()
+  await reopened(slow)
+  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
+  await tapEarly()
+  expect(screen.getByText(NOT_SENT)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(screen.queryByText(NOT_SENT)).toBeNull()
+  slow.has('Hello')
+  await act(async () => slow.ends[1].confirm())
+  expect(sentTexts(slow)).toEqual(['Hello', 'Hello'])
+  await goesOnceWhenAsked(slow)
+})
+
+it('keeps a warning about the second message itself when the first one went', async () => {
+  const slow = slowSend(), long = 'x'.repeat(20_000)
+  await reopened(slow)
+  await tapEarly(long)
+  expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
+  slow.has('Hello')
+  await act(async () => slow.ends[0].confirm())
+  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
+  expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(long)
+})
