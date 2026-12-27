@@ -10,7 +10,7 @@ import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, handoverOfComputer, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
-import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
+import { botMention, expandBotTokens, mentionQuery, namedBots, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
@@ -50,6 +50,8 @@ export interface SendExtras {
   steer?: boolean
   /** What the composer read of each of `files` (a video's poster and length), in the same order, for the chat's tiles. */
   fileDetails?: Array<{ poster?: string; durationMs?: number }>
+  /** With `botPicks`: the ids of the picked bots the text still names. */
+  mentions?: string[]
 }
 
 /** What a send answers: sent, not sent (the draft comes back), or not sent because the computer refused one file. */
@@ -221,6 +223,11 @@ export interface ComposerProps {
   threadFiles?: ComposerThreadFiles
   /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
   taggableBots?: readonly TaggableBot[]
+  /**
+   * The picked bots go as ids beside the words, which stay as typed (a Group channel). Only a pick names a bot, never a
+   * name typed or pasted. `initial` and `onChange`: the picks of a draft its screen keeps itself.
+   */
+  botPicks?: { initial?: readonly BotToken[]; onChange(tokens: BotToken[]): void }
   /** Without `draftKey`: the text the box opens with, for a draft its screen keeps itself. */
   initialText?: string
   /** The text as it changes, for a draft its screen keeps itself. */
@@ -309,7 +316,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -325,7 +332,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
   // kept with the draft, so a tag survives leaving the chat.
-  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey && !startEmpty ? loadBotTokens(draftKey, text) : [] }))
+  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey && !startEmpty ? loadBotTokens(draftKey, text) : remapBotTokens(text, text, botPicks?.initial ?? []) }))
   // An input method is composing a word: its keys and the list's picks wait until it ends.
   const composing = useRef(false)
   const latestText = useRef(text)
@@ -628,6 +635,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   useEffect(() => {
     if (draftKey && !keepSaved && botTokens.text === text) saveBotTokens(draftKey, botTokens.tokens)
   }, [draftKey, text, botTokens, keepSaved])
+  useEffect(() => { if (botTokens.text === text) botPicks?.onChange(botTokens.tokens) }, [text, botTokens])
 
   useEffect(() => {
     if (!prefill) return
@@ -817,7 +825,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // As on the desktop, each quote goes to the agent in double quotes, alone in its paragraph.
     // The picked bots of this message: they go as tags, and come back with the text if the send fails.
     const sentTokens = botTokens.text === typed ? botTokens.tokens : []
-    const draft = expandQuotes(sentQuotes, sentTokens.length ? expandBotTokens(typed, sentTokens) : typed)
+    const draft = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     sentQuotes.forEach(registerQuote)
     const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
@@ -838,7 +846,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const sentFiles = files
     const sentSkill = skill
     // Pictures go with the message through the queue, and from there into the reply (the steer call takes words alone).
-    const payload: SendExtras = { ...extras(), ...(steer ? { steer: true } : {}) }
+    const payload: SendExtras = { ...extras(), ...(steer ? { steer: true } : {}), ...(botPicks ? { mentions: namedBots(typed, sentTokens) } : {}) }
     setText('')
     setQuotes([])
     setImages([])
@@ -1877,7 +1885,7 @@ function suggestionLabel(item: Suggestion): string {
   switch (item.kind) {
     case 'command': return `/${item.command.name}${item.section === 'Recent' ? ', recent' : ''}`
     case 'skill': return `Skill ${item.skill.name}`
-    case 'bot': return `Tag ${item.bot.name}`
+    case 'bot': return `Tag ${item.bot.name}${item.bot.detail ? `, ${item.bot.detail}` : ''}`
   }
 }
 
@@ -1903,8 +1911,9 @@ function SuggestionBody({ item }: { item: Suggestion }) {
     case 'bot':
       return (
         <span className="m-command__head">
-          <Bot size={14} aria-hidden="true" />
+          {item.bot.face ?? <Bot size={14} aria-hidden="true" />}
           <span className="m-command__name">@{item.bot.name}</span>
+          {item.bot.detail && <span className="m-command__owner">{item.bot.detail}</span>}
         </span>
       )
   }
