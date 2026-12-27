@@ -6,7 +6,9 @@
 mod relay_fixture;
 
 use super::*;
-use mousse_net_core::{identity::SoftwareKey, relay::RelayId, relay_endpoint::RelayEndpoint};
+use mousse_net_core::{
+    identity::SoftwareKey, relay::RelayId, relay_endpoint::RelayEndpoint, route_select::WaySet,
+};
 use mousse_net_io::{
     pool::{TargetHealth, COOL_OFF, STAGGER},
     rng::os_rng,
@@ -206,6 +208,52 @@ async fn a_refusal_arrives_through_a_slow_relay() {
     let error = said.unwrap_err();
     assert!(peer_refused(&error), "{error:?}");
     assert!(*give_up.0.borrow() > Instant::now(), "given up before it");
+}
+
+/// The computer's owner turned the relay way off for this phone. The relay did its work, so
+/// it stays healthy, both for the session that closes and for a dial that is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn a_relay_whose_way_is_not_allowed_stays_healthy() {
+    let caller = Caller::new(signer(), Arc::new(ManualClock::new()), Limits::DEFAULT);
+    let host = paired_host(signer(), &caller).await;
+    let relay = TestRelay::start().await;
+    let key = relay_key();
+    let on_relay = relay.register(&host, &key).await;
+    let dials = [dial(
+        relay.running().local_addr,
+        relay.id(),
+        on_relay.handle,
+        &key,
+    )];
+    let dialer = RelayDialer::new(AddrPolicy::debug());
+    let give_up = GiveUp::after(ADMIT_WITHIN);
+    let open = || {
+        connect(
+            &dialer,
+            &dials,
+            &caller,
+            host.identity(),
+            Class::Interactive,
+            &give_up,
+        )
+    };
+    let (conn, _, path) = open().await.expect("a session through the relay");
+    let healthy = || {
+        let health = dialer.pool().health(&path.leg.target.key());
+        assert!(matches!(health, TargetHealth::Healthy { .. }), "{health:?}");
+    };
+
+    let grant = host.grants().remove(0);
+    host.set_ways(grant.id, grant.revision, WaySet::of(&[Way::Lan]))
+        .unwrap();
+    let reason = conn.closed().await;
+    assert_eq!(reason.code(), Some(ErrorCode::RouteNotAllowed));
+    path.leg.closed(&reason);
+    healthy();
+
+    let error = open().await.map(|_| ()).unwrap_err();
+    assert!(route_refused(&error), "{error:?}");
+    healthy();
 }
 
 /// Right after a pairing the relay knows only the invitation. A session opened with it is

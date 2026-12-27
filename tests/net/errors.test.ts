@@ -10,10 +10,10 @@ const SENTENCES = /^[A-Z][a-z’]+( [A-Za-z’]+,?)+\.( [A-Z][A-Za-z’, ]+\.)*$
 
 /** How the engine says a stream ended or didn't open: its own words (`failure_text`, pipe.rs) and its reset codes. */
 const STREAM_ENDS = [
-  'connecting', 'offline', 'busy', 'did not answer', 'awaiting approval', 'access denied', 'update needed', 'may have happened',
+  'connecting', 'offline', 'busy', 'did not answer', 'awaiting approval', 'access denied', 'update needed', 'not allowed over this route', 'may have happened',
   'NoError', 'ProtocolError', 'FrameTooLarge', 'FlowControl', 'StreamClosed', 'IdleTimeout', 'NotAuthorized', 'GrantRevoked',
   'CertExpired', 'UnsupportedVersion', 'PairingFailed', 'InvitationInvalid', 'AttemptsExhausted', 'PairingDeclined',
-  'PathReplaced', 'RefusedStream', 'Cancelled', 'InternalError', 'AwaitingApproval',
+  'PathReplaced', 'RefusedStream', 'Cancelled', 'InternalError', 'AwaitingApproval', 'RouteNotAllowed',
   'stopped', 'refused', 'reset', 'unresponsive', 'removed', 'connection closed: the peer stopped answering',
 ]
 

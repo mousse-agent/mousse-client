@@ -75,9 +75,10 @@ export type EngineComputerStatusKind = 'offline' | 'connecting' | 'connected' | 
 
 /**
  * Why an offline computer can't be used: `access_denied` (it removed this phone, or an account computer declined it),
- * `update_needed`, or `awaiting_approval` (an account computer whose owner has not chosen Allow for this phone yet).
+ * `update_needed`, `awaiting_approval` (an account computer whose owner has not chosen Allow for this phone yet), or
+ * `route_not_allowed` (it turned off the route that reached it for this phone, and no other route got through).
  */
-export type EngineComputerReason = 'access_denied' | 'update_needed' | 'awaiting_approval'
+export type EngineComputerReason = 'access_denied' | 'update_needed' | 'awaiting_approval' | 'route_not_allowed'
 
 export interface EngineComputerStatus {
   identity: string

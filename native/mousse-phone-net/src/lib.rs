@@ -185,8 +185,9 @@ pub struct EngineComputerStatus {
     /// `offline`, `connecting`, `connected` or `removed`.
     pub kind: String,
     /// Why an offline computer cannot be used: `access_denied`, `update_needed`,
-    /// or `awaiting_approval` (an account computer whose owner has not chosen
-    /// Allow for this phone yet).
+    /// `awaiting_approval` (an account computer whose owner has not chosen
+    /// Allow for this phone yet), or `route_not_allowed` (it does not let this
+    /// phone in over the route that reached it, and no other route got through).
     pub reason: Option<String>,
 }
 
@@ -324,6 +325,7 @@ fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
         ComputerStatusKind::AccessDenied => ("offline", Some("access_denied")),
         ComputerStatusKind::UpdateNeeded => ("offline", Some("update_needed")),
         ComputerStatusKind::AwaitingApproval => ("offline", Some("awaiting_approval")),
+        ComputerStatusKind::RouteNotAllowed => ("offline", Some("route_not_allowed")),
     }
 }
 

@@ -799,6 +799,13 @@ describe('offline sends', () => {
       await expect(first).resolves.toMatchObject({ text: 'one' })
       await expect(second).resolves.toMatchObject({ text: 'two' })
       expect(sessions.flatMap((session) => session.sent.map((sent) => sent.key))).toEqual(['key-1', 'key-2'])
+      // One that refuses only the route says so, and a message waits for another route.
+      await publish({ ...down, state: 'offline', reason: 'route_not_allowed' })
+      expect(store.view()).toMatchObject({ link: 'closed', unreachable: true, error: 'It doesn’t allow this phone over this route.' })
+      const held = bots.send('bot-1', 'held', undefined, 'key-held')
+      expect(store.outbox.items().map((item) => [item.key, item.state])).toEqual([['key-held', 'waiting']])
+      await publish({ generation: 'g3' })
+      await expect(held).resolves.toMatchObject({ text: 'held' })
       // One that needs an update does not come back by itself: a message to it says so.
       await publish({ ...down, state: 'connecting' })
       const refused = bots.send('bot-1', 'three', undefined, 'key-3').catch((error: unknown) => error)

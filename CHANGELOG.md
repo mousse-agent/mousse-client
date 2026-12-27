@@ -45,6 +45,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Turn on Voice Learning and pick its model under Labs in Settings. It stays in step with Labs on your computer.
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
+- Messages still go out while several long threads are being read at once.
+- When a computer doesn't allow your phone over a route, the app says so instead of only "Offline".
 - A message sent while the computer is out of reach now waits until it is back; Delete takes it back.
 - Messages to a thread, with files or as a steer too, now go in the order you wrote them, also after a lost connection.
 - A thread you open while its computer is out of reach now has its message box. What you write there waits.

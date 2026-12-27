@@ -1,7 +1,8 @@
 //! A computer that removed this phone while its app was closed: once opened, the app
 //! says that computer doesn't let this phone in, not that it is offline, and pairing
 //! again works. It also comes back by itself when that computer lets it in again. A way
-//! that alone is turned off does not keep it out: it comes by another.
+//! that alone is turned off does not keep it out: it comes by another, and with no other
+//! the app says that this route is not allowed.
 
 use std::{
     net::SocketAddr,
@@ -275,4 +276,36 @@ fn a_phone_refused_on_one_way_comes_in_by_another() {
     let _ = std::fs::remove_dir_all(&dir);
     let connecting = ("connecting".to_owned(), None);
     assert_eq!(before, [connecting], "it took more than one attempt");
+}
+
+/// The computer turned off the only way the phone has while it is connected: the app says
+/// the route is not allowed, says offline once the computer no longer answers, and is back
+/// by itself when the way is on again.
+#[test]
+fn a_phone_with_no_other_way_is_told_the_route_is_not_allowed() {
+    let rt = Runtime::new().unwrap();
+    let (host, route, listening) = computer(&rt);
+    let dir = new_dir();
+    let app = open_app(&dir, &SoftwareKey::generate(&mut os_rng()));
+    pair(&app, &host, &route);
+    wait_for(&app, "connected", None);
+    let allow = |ways: &[Way]| {
+        let grant = host.grants().remove(0);
+        host.set_ways(grant.id, grant.revision, WaySet::of(ways))
+            .unwrap();
+    };
+
+    allow(&[Way::Relay]);
+    let before = wait_for(&app, "offline", Some("route_not_allowed"));
+    let offline = ("offline".to_owned(), None);
+    assert!(!before.contains(&offline), "called offline: {before:?}");
+    allow(&[Way::Lan, Way::Relay]);
+    wait_for(&app, "connected", None);
+
+    allow(&[Way::Relay]);
+    wait_for(&app, "offline", Some("route_not_allowed"));
+    listening.abort();
+    wait_for(&app, "offline", None);
+    app.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }

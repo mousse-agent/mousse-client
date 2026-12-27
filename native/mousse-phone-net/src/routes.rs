@@ -19,6 +19,7 @@ use mousse_net_core::{
     ErrorCode,
 };
 use mousse_net_io::{
+    caller::route_refused,
     pipe::{route_uri, AddrPolicy, BoxPipe, LocalRoute},
     pool::{Ended, RaceError},
     relay::{
@@ -438,8 +439,9 @@ impl RelayLeg {
     /// dropped it early cools off, so the next dial starts on another.
     pub(crate) fn closed(&self, reason: &CloseReason) {
         self.end(match reason {
-            CloseReason::Local(_) => Ended::Closed,
-            CloseReason::Peer(_) | CloseReason::PipeClosed => Ended::Dropped,
+            // One of the two ends closed it: the relay did nothing wrong.
+            CloseReason::Local(_) | CloseReason::Peer(_) => Ended::Closed,
+            CloseReason::PipeClosed => Ended::Dropped,
             CloseReason::Io(_) | CloseReason::Unresponsive => Ended::Failed,
         });
     }
@@ -525,7 +527,8 @@ pub(crate) async fn connect(
     let conn = match met.await {
         Ok(conn) => conn,
         Err(error) => {
-            leg.end(if peer_refused(&error) {
+            // The relay led to the computer, and the computer said no.
+            leg.end(if peer_refused(&error) || route_refused(&error) {
                 Ended::Closed
             } else {
                 Ended::Failed
@@ -551,6 +554,8 @@ fn race_error(error: RaceError<RelayTarget, RelayError>) -> NetError {
     })
 }
 
+/// Whether the computer refused this phone, whatever the route. A refusal of the
+/// route alone ([`route_refused`]) is not one: another route may get in.
 pub(crate) fn peer_refused(error: &NetError) -> bool {
     matches!(
         error,
@@ -742,6 +747,7 @@ mod refusal_tests {
         let closed = |code| NetError::Closed(mousse_net_io::CloseReason::Peer(code));
         assert!(!peer_refused(&closed(ErrorCode::Cancelled)));
         assert!(peer_refused(&closed(ErrorCode::NotAuthorized)));
+        assert!(!peer_refused(&closed(ErrorCode::RouteNotAllowed)));
     }
 }
 

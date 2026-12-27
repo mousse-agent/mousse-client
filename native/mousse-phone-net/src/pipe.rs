@@ -1104,6 +1104,7 @@ pub(crate) fn failure_text(kind: CallFailureKind) -> &'static str {
         CallFailureKind::AwaitingApproval => "awaiting approval",
         CallFailureKind::AccessDenied => "access denied",
         CallFailureKind::UpdateNeeded => "update needed",
+        CallFailureKind::RouteNotAllowed => "not allowed over this route",
         CallFailureKind::MayHaveHappened => "may have happened",
     }
 }
