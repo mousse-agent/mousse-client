@@ -119,6 +119,7 @@ impl Root {
                 group_id: GROUP.to_vec(),
                 device_public_key_sec1: key.enrolled.as_bytes().to_vec(),
             }],
+            servers: vec![],
         }
     }
 
