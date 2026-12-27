@@ -4,12 +4,11 @@
 // message, once they reach the end, or once the computer no longer has the message. Two runs with a gap between them are
 // never drawn as one.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { atEnd } from '../hooks/useFollowEnd'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import type { Message } from './contract'
 import { standing, type Given } from './history'
 
-/** How near its end (px) a chat counts as at it. */
-const NEAR_END = 24
 /** What is on its way or not sent has a row too, but is no message of the channel. */
 const LOCAL = 'local:'
 
@@ -34,6 +33,7 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
   const still = useRef(drawn)
   // The list waits for the person to let go of what is drawn.
   const waiting = useRef(false)
+  const [waits, setWaits] = useState(false)
   /** The messages selected now, set at each drawing. Someone who selects reads, also at the end. */
   const selected = useRef<readonly string[]>([])
   // At the end, or never left it.
@@ -58,7 +58,7 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
   }, [toEnd])
   const look = useCallback((box: HTMLElement) => {
     // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
-    if (box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END) pinned.current = true
+    if (atEnd(box)) pinned.current = true
     else if (box.scrollTop < scrolledTo.current) pinned.current = false
     scrolledTo.current = box.scrollTop
   }, [])
@@ -78,6 +78,7 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
       }
     }
     waiting.current = !!kept
+    setWaits(waiting.current)
     still.current = kept ?? next
     setDrawn(still.current)
   }, [timeline, look])
@@ -126,8 +127,22 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     letGo.current = keepInPlace(box, row.element, row.top, row.element.closest('.mg-messages'), was.from)
     scrolledTo.current = box.scrollTop
     // Selected at the end, with new messages below it now: they no longer look at the end.
-    if (box.scrollHeight - box.scrollTop - box.clientHeight >= NEAR_END) pinned.current = false
+    if (!atEnd(box)) pinned.current = false
   }, [drawn, timeline, land, toEnd])
+  /** Rows that wait, now shorter than the view or in a taller one, can be at their end with no scroll left to say so. */
+  const recheck = useCallback(() => {
+    const box = timeline.current
+    if (box && waiting.current && !selected.current.length && atEnd(box)) draw()
+  }, [timeline, draw])
+  // After every drawing: a notice or an unsent message beside the rows counts too.
+  useLayoutEffect(recheck)
+  useEffect(() => {
+    const box = timeline.current
+    if (!waits || !box || typeof ResizeObserver === 'undefined') return
+    const resized = new ResizeObserver(recheck)
+    for (const element of [box, box.querySelector('.mg-messages')]) if (element) resized.observe(element)
+    return () => resized.disconnect()
+  }, [waits, drawn, timeline, recheck])
 
   return { messages: drawn, list, selected, show, accept, land, goToEnd, settle }
 }

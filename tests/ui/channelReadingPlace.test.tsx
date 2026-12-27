@@ -14,7 +14,8 @@ import { atlas, design } from './atlas'
  */
 
 const ROW = 50, VIEW = 300
-// jsdom lays nothing out: each row is 50 high, in a view of 300 that scrolls no further than its end, as a browser does.
+let view = VIEW
+// jsdom lays nothing out: each row is 50 high, in a view of 300 (unless a test resizes it) that scrolls no further than its end, as a browser does.
 let at = 0
 const own = (name: string, of: PropertyDescriptor) => {
   const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)
@@ -24,16 +25,17 @@ const own = (name: string, of: PropertyDescriptor) => {
 let undo: (() => void)[] = []
 const isBox = (element: Element) => element.classList.contains('mg-chat__timeline')
 const rows = () => [...document.querySelectorAll<HTMLElement>('.mg-chat__timeline .mg-msg')]
-const most = () => Math.max(0, rows().length * ROW - VIEW)
+const most = () => Math.max(0, rows().length * ROW - view)
 beforeEach(() => {
   at = 0
+  view = VIEW
   undo = [
     own('scrollHeight', { get(this: HTMLElement) { return isBox(this) ? rows().length * ROW : 0 } }),
-    own('clientHeight', { get(this: HTMLElement) { return isBox(this) ? VIEW : 0 } }),
+    own('clientHeight', { get(this: HTMLElement) { return isBox(this) ? view : 0 } }),
     own('scrollTop', { get(this: HTMLElement) { return isBox(this) ? Math.min(at, most()) : 0 }, set(this: HTMLElement, to: number) { if (isBox(this)) at = Math.max(0, Math.min(to, most())) } }),
     own('getBoundingClientRect', { value(this: HTMLElement) {
       const row = this.closest<HTMLElement>('.mg-msg')
-      if (!row || !row.closest('.mg-chat__timeline')) return new DOMRect(0, 0, 100, isBox(this) ? VIEW : 0)
+      if (!row || !row.closest('.mg-chat__timeline')) return new DOMRect(0, 0, 100, isBox(this) ? view : 0)
       return new DOMRect(0, rows().indexOf(row) * ROW - Math.min(at, most()), 100, ROW)
     } }),
   ]
@@ -298,4 +300,105 @@ it('keeps a selected message that is out of sight, also when a full chat makes r
   expect(place(11)).toBe(0)
   expect(rows()[0]!.dataset.messageId).toBe('id1')
   expect(rows()[0]!.className).toMatch(/selected/)
+  // Let go of, nothing they see is missing from the newer list: it shows without a move.
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+  expect(shown()).toEqual(ids(2, SHOWN_MESSAGES + 1))
+  expect(place(11)).toBe(0)
+})
+
+/** The view gets another height, as when the keyboard goes. The browser scrolls no further than the end, and says so only if that moved it. */
+function resizable() {
+  const all = new Set<{ told: () => void; of: Set<Element> }>()
+  vi.stubGlobal('ResizeObserver', class {
+    #own
+    constructor(told: () => void) { this.#own = { told, of: new Set<Element>() }; all.add(this.#own) }
+    observe(element: Element) { this.#own.of.add(element) }
+    disconnect() { all.delete(this.#own) }
+  })
+  undo.push(() => vi.unstubAllGlobals())
+  return {
+    to: (height: number) => act(async () => { view = height; for (const { told, of } of [...all]) if (of.has(box())) told() }),
+    rowsChanged: () => act(async () => { for (const { told, of } of [...all]) if (of.has(document.querySelector('.mg-messages')!)) told() }),
+  }
+}
+
+it.each([20, 3])('keeps the place of someone who scrolled up only %i px, through a gap and for an ordinary new message', async up => {
+  const c = await reading(700 - up)
+  const first = await c.next('groups.history')
+  await c.read(range(60, 66))
+  await ahead(GAP_SHOW_MS)
+  expect(shown()).toEqual(ids(1, 20))
+  expect(place(15)).toBe(up)
+  await first.answer(older(19, 59))
+  await waitFor(() => expect(shown()).toEqual(ids(1, 66)))
+  expect(place(15)).toBe(up)
+  // An ordinary one, from a little above the new end.
+  await scrollTo(most() - up)
+  expect(place(61)).toBe(up)
+  await c.read(range(60, 67))
+  expect(place(61)).toBe(up)
+  // Back at the end, the next is followed.
+  await scrollTo(most())
+  await c.read(range(60, 68))
+  expect(atEnd()).toBe(true)
+})
+
+it('takes a rounding of the scroll position for the end, and a slow scroll away from it for leaving', async () => {
+  const c = await reading(699)
+  await c.read(range(60, 66))
+  expect(shown()).toEqual(ids(60, 66))
+  expect(atEnd()).toBe(true)
+  for (const up of [1, 2, 3, 4]) await scrollTo(most() - up)
+  const before = place(62)
+  await c.read(range(60, 67))
+  expect(place(62)).toBe(before)
+})
+
+it('shows the newest messages at once when what retention left of what is read fits the view', async () => {
+  const c = await reading(0)
+  await (await c.next('groups.history')).refuse('offline')
+  expect(place(1)).toBe(0)
+  await c.read(range(60, 66), { floor: '18' })
+  expect(shown()).toEqual(ids(60, 66))
+  expect(atEnd()).toBe(true)
+})
+
+it('keeps a selected message that fits the view, and shows the newest once it is let go', async () => {
+  const size = resizable()
+  const c = await reading(0)
+  await (await c.next('groups.history')).refuse('offline')
+  fireEvent.click(rows()[19]!.querySelector('button')!)
+  await c.read(range(60, 66), { floor: '18' })
+  expect(shown()).toEqual(ids(19, 20))
+  await size.to(200)
+  await size.rowsChanged()
+  expect(shown()).toEqual(ids(19, 20))
+  expect(rows()[1]!.className).toMatch(/selected/)
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+  expect(shown()).toEqual(ids(60, 66))
+  expect(atEnd()).toBe(true)
+})
+
+it('shows the newest messages once a taller view, or shorter rows, leave nothing to scroll to', async () => {
+  const size = resizable()
+  const c = await reading(0)
+  await (await c.next('groups.history')).refuse('offline')
+  await c.read(range(60, 66), { floor: '12' })
+  // 8 rows of 50 in 300: still to be read.
+  expect(shown()).toEqual(ids(13, 20))
+  await size.to(350)
+  expect(shown()).toEqual(ids(13, 20))
+  await size.to(400)
+  expect(shown()).toEqual(ids(60, 66))
+  cleanup(); forgetUnconfirmedSends()
+  view = VIEW
+  const d = await reading(0)
+  await (await d.next('groups.history')).refuse('offline')
+  await d.read(range(60, 66), { floor: '12' })
+  await size.rowsChanged()
+  expect(shown()).toEqual(ids(13, 20))
+  // A long message folded again: only the rows are shorter now.
+  view = 400
+  await size.rowsChanged()
+  expect(shown()).toEqual(ids(60, 66))
 })
