@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
@@ -10,8 +10,9 @@ import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
-import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, READ_MS, type History } from './history'
+import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, type History } from './history'
 import type { Directory } from './useGroups'
+import { useKeptPlace } from './useKeptPlace'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
@@ -227,19 +228,15 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
 }) {
   const { groupId } = group, { channelId } = channel
+  const timeline = useRef<HTMLDivElement>(null)
   // The messages saved on this phone show at once; each read joins its page to what is shown. Not for a channel refused
   // since: only a newer read that allows it shows its history again.
-  const [messages, setShown] = useState<Message[] | undefined>(() =>
+  // `messages` are those drawn: the chat's (`list`), unless the person reads one that these do not have for now.
+  const { messages, list: shownMessages, show: setMessages, accept, selected, land, goToEnd, settle: letGoOfPlace } = useKeptPlace(timeline, () =>
     lost.has(slotOf(groupId, channelId)) ? undefined : cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
-  // What is shown, at once: a read that answers before the screen draws joins to it.
-  const shownMessages = useRef(messages)
   // After a restart the saved messages are in the phone's storage, not yet in memory. They are read once each time the
   // chat opens; null once they came, or once the person signed out before they did.
   const stored = useRef<StoredMessages | null>()
-  const setMessages = useCallback((next: Message[] | undefined) => {
-    shownMessages.current = next
-    setShown(next)
-  }, [])
   const [loadFailed, setLoadFailed] = useState(false)
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
   const slot = slotOf(groupId, channelId)
@@ -280,8 +277,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const pending = useSyncExternalStore(onSend, () => unconfirmed.get(slot))
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
-  // The newest message stays in sight, as in any chat.
-  const timeline = useRef<HTMLDivElement>(null)
 
   // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
   // as messages keep coming.
@@ -400,6 +395,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         if (!current()) return
         if (older?.groupId !== opened || older.channelId !== channelId || !Array.isArray(older.messages)) break
         stored.current?.accept(older)
+        // Its head may be from before a message read since.
+        accept(givenBy({ ...older, head: undefined }))
         // Retention that moved up removes what it covers everywhere, also when the page has no messages.
         retain(f, counter(older.floor))
         // A newer read replaced the newest end meanwhile: go on below it.
@@ -501,6 +498,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
       stored.current?.accept(page)
+      accept(givenBy(page))
       const owner: Fill['owner'] = {
         order,
         save(list) {
@@ -532,7 +530,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       over()
       if (live.current && read === ownReads.current) setLoadFailed(true)
     })
-  }, [request, groupId, channelId, setMessages])
+  }, [request, groupId, channelId, setMessages, accept, shownMessages])
   useEffect(() => { void load() }, [load])
   // Only closing the chat ends a fill on its way: another channel or sign-in opens a chat of its own (both are keys of
   // the screen), and a new `request` for the same sign-in keeps the fill going.
@@ -710,51 +708,28 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim()) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
   }, [messages, group.myMemberId, groupId, channelId])
-  // One's own message just written is followed to the end too, as on the desktop.
-  const newest = outgoing.at(-1)?.id ?? messages?.at(-1)?.messageId
-  // A send that fails later shows its Retry line in sight, also when a read brings messages above it, unless the person
-  // scrolled up to read meanwhile.
+  // One's own message just written is followed to the end, wherever they were, as on the desktop.
+  const written = pending?.input.clientMessageId
+  useLayoutEffect(() => { if (written) goToEnd() }, [written, goToEnd])
+  // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile.
   const newestState = outgoing.at(-1)?.state
-  // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
-  const pinned = useRef(true)
-  const scrolledTo = useRef(0)
-  const toEnd = (box: HTMLElement) => {
-    box.scrollTop = box.scrollHeight
-    scrolledTo.current = box.scrollTop
-  }
+  useLayoutEffect(() => { land() }, [newestState, land])
+  // What is selected keeps the chat in place until that ends.
+  selected.current = selection.textOf ? [selection.textOf] : [...selection.ids]
+  const selecting = selection.selecting || !!selection.textOf
+  useLayoutEffect(() => { if (!selecting) letGoOfPlace() }, [selecting, letGoOfPlace])
+  // The keyboard, the sheet or a notice changes the chat's height.
   useEffect(() => {
     const box = timeline.current
-    if (!box) return
-    // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
-    const follow = () => {
-      if (box.scrollHeight - box.scrollTop - box.clientHeight < 24) pinned.current = true
-      else if (box.scrollTop < scrolledTo.current) pinned.current = false
-      scrolledTo.current = box.scrollTop
-    }
-    box.addEventListener('scroll', follow, { passive: true })
-    const resized = typeof ResizeObserver === 'undefined' ? undefined
-      : new ResizeObserver(() => {
-        if (pinned.current) toEnd(box)
-        else if (repliedTo.current && Date.now() < repliedTo.current.until) {
-          const id = repliedTo.current.id
-          ;[...box.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset.messageId === id)?.scrollIntoView({ block: 'nearest' })
-        }
-      })
-    resized?.observe(box)
-    return () => {
-      box.removeEventListener('scroll', follow)
-      resized?.disconnect()
-    }
-  }, [])
-  useEffect(() => {
-    const box = timeline.current
-    if (box) toEnd(box)
-    pinned.current = true
-  }, [newest])
-  useEffect(() => {
-    const box = timeline.current
-    if (box && pinned.current) toEnd(box)
-  }, [newestState, messages])
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const resized = new ResizeObserver(() => {
+      if (land() || !repliedTo.current || Date.now() >= repliedTo.current.until) return
+      const id = repliedTo.current.id
+      ;[...box.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset.messageId === id)?.scrollIntoView({ block: 'nearest' })
+    })
+    resized.observe(box)
+    return () => resized.disconnect()
+  }, [land])
   // A channel no longer readable stops what is read aloud of it.
   useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
   return (
