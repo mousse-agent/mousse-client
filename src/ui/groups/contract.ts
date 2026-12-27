@@ -40,7 +40,7 @@ type Access = Edit & { name: string; memberIds: string[]; botIds: string[] }
 type Revision = { revision: string }
 /**
  * Sends of this phone that may have arrived, at most 64. The Groups client alone compares them with the messages it reads,
- * on the phone. A message without a name says nothing about them.
+ * on the phone. One not found on a page may still have arrived.
  */
 type AskSent = { clientMessageIds?: string[] }
 type Saved = Revision & { channelId: string }

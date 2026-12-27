@@ -163,6 +163,42 @@ it('reads the channel anew when a send a page had is refused after all, and take
   expect(screen.queryByText(/may not have been sent/)).toBeNull()
 })
 
+it.each(['refused too', 'allowed'])('has the chat open now read the channel anew when the Retry of a chat closed since is refused: %s', async what => {
+  const c = await lost()
+  fireEvent.click(retry()!)
+  const again = await c.next('groups.send')
+  cleanup()
+  c.view()
+  await (await c.next('groups.open')).answer(page([...range(1, 2), own(3, 'Ship it', c.id)]))
+  await again.refuse('access_denied')
+  expect(shown()).toEqual(['id1', 'id2', 'id3'])
+  const read = await c.next('groups.open')
+  if (what === 'allowed') await read.answer(page([...range(1, 2), own(3), message(4)]))
+  else await read.refuse('access_denied')
+  expect(shown()).toEqual(what === 'allowed' ? ['id1', 'id2', 'id3', 'id4'] : [])
+  expect(c.saved()?.length).toBe(what === 'allowed' ? 4 : undefined)
+  expect(screen.queryByText(/may not have been sent/i)).toBeNull()
+  expect(c.asked).toHaveLength(0)
+})
+
+it('reads nothing for the next person when a send of the one who signed out is refused', async () => {
+  const c = await lost()
+  fireEvent.click(retry()!)
+  const again = await c.next('groups.send')
+  cleanup()
+  c.view()
+  await (await c.next('groups.open')).answer(page([...range(1, 2), own(3, 'Ship it', c.id)]))
+  cleanup()
+  forgetUnconfirmedSends()
+  const other = computer()
+  other.view()
+  await (await other.next('groups.open')).answer(page(range(1, 4)))
+  await again.refuse('access_denied')
+  expect(other.asked).toHaveLength(0)
+  expect(shown()).toEqual(['id1', 'id2', 'id3', 'id4'])
+  expect(other.saved()).toHaveLength(4)
+})
+
 it('finds a send that began, and lost its answer, while an older read was on its way, before it shows that page', async () => {
   const c = computer()
   c.view()
@@ -220,19 +256,99 @@ it('finds it on an older page that closes a gap, and shows it once in its place 
   expect(JSON.stringify(c.saved())).not.toContain('clientMessageId')
 })
 
-it('says it is sent while the gap to it is still open, and asks the next older page about nothing', async () => {
+/** The channel opened again at 20 to 31, with the send found as message 8 on an older page: the gap to 1 and 2 is still open. */
+async function found() {
   const c = await lost()
   cleanup()
   c.view()
   await (await c.next('groups.open')).answer(page(range(20, 31)))
   await (await c.next('groups.history')).answer(page([own(8, 'Ship it', c.id), ...range(9, 19)], { head: '31' }))
   expect(retry()).toBeNull()
-  expect(shown().at(-1)).toBe('local')
   const last = await c.next('groups.history')
   expect(last.ids).toBeUndefined()
-  await last.answer(page(range(1, 7), { head: '31' }))
-  expect(shown().filter(id => id === 'local' || id === 'id8')).toEqual(['id8'])
-  expect(shown()).toHaveLength(31)
+  return { ...c, last }
+}
+const newestRows = range(20, 31).map(m => m.messageId)
+
+it('never shows a send found on an older page below newer messages: only in its place, once the pages connect', async () => {
+  const c = await found()
+  expect(shown()).toEqual(newestRows)
+  await c.last.answer(page(range(1, 7), { head: '31' }))
+  expect(shown()).toEqual(range(1, 31).map(m => m.messageId))
+  expect(screen.getAllByText('Ship it')).toHaveLength(1)
+})
+
+it('shows only the newest messages when the pages to a send found never connect, whatever is read later', async () => {
+  const c = await found()
+  await c.last.refuse('unavailable')
+  expect(shown()).toEqual(newestRows)
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(20, 31), { floor: '19' }))
+  expect(shown()).toEqual(newestRows)
+  // Retention took all of it: nothing comes back.
+  c.hear()
+  await (await c.next('groups.open')).answer(page([], { head: '31', floor: '31' }))
+  expect(shown()).toEqual([])
+  expect(retry()).toBeNull()
+})
+
+it('brings no send found on a page back once access was lost and given again', async () => {
+  const c = await found()
+  await c.last.refuse('access_denied')
+  await (await c.next('groups.open')).refuse('access_denied')
+  expect(shown()).toEqual([])
+  // Older than it, as from a server restored since: it is not there either.
+  for (const messages of [range(20, 31), range(1, 5)]) {
+    c.hear()
+    await (await c.next('groups.open')).answer(page(messages))
+    expect(shown()).toEqual(messages.map(m => m.messageId))
+  }
+  expect(screen.queryByText('Ship it')).toBeNull()
+})
+
+it('keeps a send found on the newest page in sight below what is still shown, until that page shows', async () => {
+  const c = await lost()
+  c.hear()
+  const open = await c.next('groups.open')
+  await open.answer(page([...range(20, 30), own(31, 'Ship it', c.id)]))
+  // The gap to 1 and 2 is being closed: what was read stays for a moment.
+  expect(shown()).toEqual(['id1', 'id2', 'local'])
+  expect(retry()).toBeNull()
+  const row31 = rows().at(-1)
+  await (await c.next('groups.history')).refuse('unavailable')
+  expect(shown()).toEqual(newestRows)
+  expect(row('id31')).toBe(row31)
+})
+
+it.each([['retention', { floor: '31' }, []], ['a server restored from a backup', { head: '2' }, ['id1', 'id2']]] as const)('lets go of a send found on a page not shown yet once %s took it', async (_why, extra, left) => {
+  const c = await lost()
+  c.hear()
+  await (await c.next('groups.open')).answer(page([...range(20, 30), own(31, 'Ship it', c.id)]))
+  expect(shown()).toEqual(['id1', 'id2', 'local'])
+  c.hear()
+  await (await c.next('groups.open')).answer(page('floor' in extra ? [] : range(1, 2), { head: '31', ...extra }))
+  expect(shown()).toEqual(left)
+})
+
+it('lets go of a send found on a page not shown yet when access is lost, also once it is given again', async () => {
+  const c = await lost()
+  c.hear()
+  await (await c.next('groups.open')).answer(page([...range(20, 30), own(31, 'Ship it', c.id)]))
+  expect(shown()).toEqual(['id1', 'id2', 'local'])
+  await act(async () => loseChannel('atlas', 'd'))
+  expect(shown()).toEqual([])
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(1, 2), { head: '31' }))
+  expect(shown()).toEqual(['id1', 'id2'])
+})
+
+it('still shows a send its receipt confirmed when the page does not have it yet', async () => {
+  const c = await lost()
+  fireEvent.click(retry()!)
+  await (await c.next('groups.send')).receipt(3)
+  await (await c.next('groups.open')).answer(page(range(1, 2)))
+  expect(shown()).toEqual(['id1', 'id2', 'local'])
+  expect(retry()).toBeNull()
 })
 
 it('keeps the row the message was written in when the page has it, and what is selected', async () => {
