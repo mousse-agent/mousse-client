@@ -126,11 +126,12 @@ async function timedOutCreate(notify = true) {
   let timeout!: () => void
   const waiting = new Promise<void>(resolve => { timeout = resolve })
   sample.session.request = (async (method: Method, input: Input<Method>) => {
-    if (method !== 'groups.channels.create' || !('memberIds' in input)) return request(method, input)
-    submissions.push(structuredClone(input))
+    if (method !== 'groups.channels.create') return request(method, input)
+    const create = input as Input<'groups.channels.create'>
+    submissions.push(structuredClone(create))
     if (submissions.length > 2) throw new Error('Duplicate create')
     if (receipt) return receipt
-    receipt = await request('groups.channels.create', input)
+    receipt = await request('groups.channels.create', create)
     await waiting
     throw { code: 'timeout' }
   }) as Request
