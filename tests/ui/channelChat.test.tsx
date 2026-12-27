@@ -828,7 +828,7 @@ it('stops saying the last message is on its way once it went', async () => {
   const slow = slowSend()
   await reopened(slow)
   await tapEarly()
-  expect(screen.getByText(ON_ITS_WAY)).toBeInTheDocument()
+  expect(await screen.findByText(ON_ITS_WAY)).toBeInTheDocument()
   slow.has('Hello')
   await act(async () => slow.ends[0].confirm())
   await goesOnceWhenAsked(slow)
