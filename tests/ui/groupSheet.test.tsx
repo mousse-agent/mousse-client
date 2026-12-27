@@ -6,6 +6,10 @@ import { atlas, design } from './atlas'
 
 afterEach(cleanup)
 
+/** What works in the Group is asked beside the calls a test answers in order: here, none of the newer parts. */
+const apart = (request: ReturnType<typeof vi.fn>) => ((method: string, input: unknown) =>
+  (method === 'groups.features' ? Promise.resolve({ methods: [] }) : request(method, input))) as Request
+
 function open(group = atlas(), channel?: ChannelInfo, chat = false, manage = false) {
   if (channel && !channel.isGeneral) group.channels.push(channel)
   const request = vi.fn().mockResolvedValueOnce(group)
@@ -14,7 +18,7 @@ function open(group = atlas(), channel?: ChannelInfo, chat = false, manage = fal
   const canWrite = vi.fn(() => true)
   render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
     create={vi.fn()} directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite,
-      session: { profileId: 'p', sessionId: 's', writable: true, chat, manage, request: request as Request } }}
+      session: { profileId: 'p', sessionId: 's', writable: true, chat, manage, request: apart(request) } }}
     show={vi.fn()} reload={reload} />)
   return { request, reload, canWrite }
 }
@@ -160,7 +164,7 @@ function sheet(group: ReturnType<typeof atlas>, channel?: ChannelInfo) {
   const view = (writable: boolean) => (
     <GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }} create={vi.fn()}
       directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => writable,
-        session: { profileId: 'p', sessionId: 's', writable, chat: false, manage: true, request: request as Request } }}
+        session: { profileId: 'p', sessionId: 's', writable, chat: false, manage: true, request: apart(request) } }}
       show={vi.fn()} reload={vi.fn()} />
   )
   const { rerender } = render(view(true))
