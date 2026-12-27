@@ -681,6 +681,12 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
     return rows.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
   }, [replies, rows])
   const shown = open && rows.length > 0
+  // Its words go when the computer goes out of reach. Their room stays (read here, before they leave the page), so a
+  // reader at the end sees nothing move.
+  const linesRef = useRef<HTMLDivElement>(null)
+  const roomRef = useRef<number | undefined>(undefined)
+  roomRef.current = offline ? roomRef.current ?? linesRef.current?.offsetHeight : undefined
+  const room = roomRef.current
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
   const rowsRef = useRef<HTMLDivElement>(null)
@@ -700,12 +706,12 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
     observer.observe(list)
     return () => observer.disconnect()
   }, [shown])
-  if (!progress && !headline && !shown) return null
+  if (!progress && !headline && !shown) return room ? <div className="m-tl-live" style={{ height: room }} aria-hidden /> : null
   const thinking = progress?.kind === 'thinking' || progress?.kind === 'starting' || progress?.kind === 'finishing'
   const toggle = rows.length ? () => onOpenChange(!shown) : undefined
   return (
     <div className="m-tl-live" data-testid="turn-live">
-      <div className="m-tl-live__lines" data-toggles={toggle ? '' : undefined} onClick={toggle}>
+      <div ref={linesRef} className="m-tl-live__lines" style={{ minHeight: room }} data-toggles={toggle ? '' : undefined} onClick={toggle}>
         <div className="m-tl-live__text">
           {headline && (
             <div className="m-tl-live__thought" title={headlineTitle}>
