@@ -50,8 +50,8 @@ describe('who can read a channel', () => {
     await flush()
     expect(screen.getByText('Checking who can read this…')).toBeTruthy()
     await act(async () => asked[0]!.resolve(audience([me, sam, kim], { bots: [{ botId: 'scout', name: 'Scout' }] })))
-    const line = screen.getByRole('button', { name: /Who can read/ })
-    expect(line.textContent).toBe('Who can read: You, Kim (Scout’s owner) and Sam, and people added later')
+    const line = screen.getByRole('button', { name: /Can read/ })
+    expect(line.textContent).toBe('Can read: you, Kim (Scout’s owner) and Sam, and people added later')
     fireEvent.click(line)
     expect(screen.getByRole('dialog', { name: 'Who can read' })).toBeTruthy()
     expect(screen.getByText('Scout’s owner')).toBeTruthy()
@@ -65,7 +65,7 @@ describe('who can read a channel', () => {
       await flush()
       await act(async () => ('reject' in end ? asked[0]!.reject(end.reject) : asked[0]!.resolve(end.resolve)))
       expect(screen.getByText(unknown)).toBeTruthy()
-      expect(screen.queryByRole('button', { name: /Who can read/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /Can read/ })).toBeNull()
       cleanup()
     }
   })
@@ -74,14 +74,14 @@ describe('who can read a channel', () => {
     const { asked, update } = setup()
     await flush()
     await act(async () => asked[0]!.resolve(audience()))
-    expect(screen.getByText(/You and Sam/)).toBeTruthy()
+    expect(screen.getByText(/you and Sam/)).toBeTruthy()
     await update({ version: 2 })
-    expect(screen.queryByText(/You and Sam/)).toBeNull()
+    expect(screen.queryByText(/you and Sam/)).toBeNull()
     await update({ version: 3 })
     await flush()
     await act(async () => asked.at(-1)!.resolve(audience([me, sam, { ...sam, memberId: 'jo', name: 'Jo' }])))
     for (const late of asked.slice(1, -1)) await act(async () => late.resolve(audience()))
-    expect(screen.getByText(/You, Sam and Jo/)).toBeTruthy()
+    expect(screen.getByText(/you, Sam and Jo/)).toBeTruthy()
   })
 
   it('names nobody while a change is not read yet or the Group is out of reach, and reads again after', async () => {
@@ -91,11 +91,11 @@ describe('who can read a channel', () => {
     await update({ permissionsPending: new Set(['g1']) })
     expect(screen.getByText(unknown)).toBeTruthy()
     await update({ status: 'failed' })
-    expect(screen.queryByText(/You and Sam/)).toBeNull()
+    expect(screen.queryByText(/you and Sam/)).toBeNull()
     await update({ version: 2 })
     await flush()
     await act(async () => asked.at(-1)!.resolve(audience([me])))
-    expect(screen.getByRole('button', { name: /Who can read/ }).textContent).toContain('You, and people added later')
+    expect(screen.getByRole('button', { name: /Can read/ }).textContent).toContain('Can read: you, and people added later')
   })
 
   it('shows nothing about readers where the Group cannot say it', async () => {
@@ -103,7 +103,7 @@ describe('who can read a channel', () => {
       const { request } = setup(methods)
       await flush()
       expect(screen.queryByText(unknown)).toBeNull()
-      expect(screen.queryByText(/Who can read/)).toBeNull()
+      expect(screen.queryByText(/Can read/)).toBeNull()
       expect(vi.mocked(request).mock.calls.some(([method]) => method === 'groups.audience')).toBe(false)
       cleanup()
     }
@@ -112,7 +112,7 @@ describe('who can read a channel', () => {
 
 it('counts readers it has no room for, and names first those who read it for another reason', () => {
   const many = audience([me, sam, ...['Ana', 'Leo', 'Priya'].map((name): GroupReader => ({ memberId: name, name, why: 'member' })), kim], { bots: [{ botId: 'scout', name: 'Scout' }] })
-  expect(readersWords(many, 4)).toBe('You, Kim (Scout’s owner), Sam and 3 others')
-  expect(readersWords(many)).toBe('You, Scout, Sam, Ana, Leo, Priya and Kim (Scout’s owner)')
+  expect(readersWords(many, 4)).toBe('you, Kim (Scout’s owner), Sam and 3 others')
+  expect(readersWords(many)).toBe('you, Scout, Sam, Ana, Leo, Priya and Kim (Scout’s owner)')
   expect(isAudience({ ...many, readers: [{ ...sam, why: 'admin' }] })).toBe(false)
 })

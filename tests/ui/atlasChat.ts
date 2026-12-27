@@ -1,4 +1,4 @@
-import type { Changed, GroupsSource, Input, Message, Method, Request, Session } from '../../src/ui/groups/contract'
+import type { Changed, GroupAudience, GroupsSource, Input, Message, Method, Request, Session } from '../../src/ui/groups/contract'
 import { atlasPreview } from './atlasPreview'
 
 /**
@@ -34,9 +34,9 @@ export type SampleSend = 'now' | 'slow' | 'fail'
 /**
  * Atlas with a #design channel one can open, read and write in: Jo (you), Sam and Lee plan a poster for a Saturday
  * workshop, with replies under Sam's question (atlasReplies.tsx). `dated: false` leaves the times out, as real Groups
- * have none. In memory, for the browser walkthrough and UI tests only.
+ * have none. `readers`: the Group says who can read its channels, or cannot just now. In memory, for the browser walkthrough and UI tests only.
  */
-export function atlasChat({ dated = true, send = 'now', now = new Date() }: { dated?: boolean; send?: SampleSend; now?: Date } = {}) {
+export function atlasChat({ dated = true, send = 'now', now = new Date(), readers }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'unknown' } = {}) {
   const preview = atlasPreview()
   const { group, groups, channels } = preview
   // One Group, with its people's places in the story.
@@ -107,7 +107,22 @@ export function atlasChat({ dated = true, send = 'now', now = new Date() }: { da
     setAlso: (also: boolean) => update({ also }),
   }
 
+  // Scout is Sam's bot, and Kim is not in #design but owns Notes, which is.
+  const audience = (channelId: string): GroupAudience => ({
+    version: 1, everyone: channelId !== 'd', laterReadEarlier: true,
+    readers: [
+      { memberId: 'jo', name: 'Jo', why: 'you' }, { memberId: 'sam', name: 'Sam', why: 'member' }, { memberId: 'lee', name: 'Lee', why: 'member' },
+      { memberId: 'kim', name: 'Kim', ...(channelId === 'd' ? { why: 'bot_owner', botId: 'notes' } as const : { why: 'member' } as const) },
+    ],
+    bots: [{ botId: 'scout', name: 'Scout' }, { botId: 'notes', name: 'Notes' }],
+  })
+
   const request = async (method: Method, input: Input<Method>) => {
+    if (method === 'groups.features') return { methods: readers ? ['groups.audience'] : [] }
+    if (method === 'groups.audience') {
+      if (readers !== 'yes') throw { code: 'cannot_check' }
+      return audience((input as Input<'groups.audience'>).channelId)
+    }
     if (method === 'groups.open' || method === 'groups.history') {
       const { groupId, channelId, before } = input as Input<'groups.history'>
       const known = logOf(channelId).messages

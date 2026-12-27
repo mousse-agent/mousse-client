@@ -26,11 +26,11 @@ export const joinNames = (names: readonly string[]) =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 
 /**
- * The readers in one line: "You, Scout, Sam (Scout’s owner) and Ana (Group owner)". With more than `most`, the rest are
+ * The readers in one line: "you, Scout, Sam (Scout’s owner) and Ana (Group owner)". With more than `most`, the rest are
  * counted, never cut off, and somebody who reads it for another reason than being in it is named first.
  */
 export function readersWords(audience: GroupAudience, most = Infinity): string {
-  const said = (r: GroupReader) => (r.why === 'you' ? 'You' : reasonWords(r, audience.bots) && r.why !== 'started' ? `${r.name} (${reasonWords(r, audience.bots)})` : r.name)
+  const said = (r: GroupReader) => (r.why === 'you' ? 'you' : reasonWords(r, audience.bots) && r.why !== 'started' ? `${r.name} (${reasonWords(r, audience.bots)})` : r.name)
   const rank = (r: GroupReader) => (r.why === 'you' ? 0 : ['bot_owner', 'runs_computer', 'group_owner'].includes(r.why) ? 1 : 2)
   const all = most === Infinity ? audience.readers : [...audience.readers].sort((a, b) => rank(a) - rank(b))
   const you = all.filter(r => r.why === 'you'), others = all.filter(r => r.why !== 'you')

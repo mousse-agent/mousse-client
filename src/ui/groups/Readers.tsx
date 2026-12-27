@@ -38,8 +38,8 @@ export function ReadersLine({ shown: { audience, loading }, place, isPrivate = f
     <>
       <button type="button" className="mg-readers" aria-haspopup="dialog" onClick={() => setOpen(true)}>
         {isPrivate ? <Lock size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
-        <span className="mg-readers__words"><span className="m-sr-only">Who can read: </span>
-          {audience.everyone ? `Everyone in ${place}` : readersWords(audience, 4)}{audience.laterReadEarlier && ', and people added later'}
+        <span className="mg-readers__words">Can read:{' '}
+          {audience.everyone ? `everyone in ${place}` : readersWords(audience, 4)}{audience.laterReadEarlier && ', and people added later'}
         </span>
         <ChevronRight size={16} aria-hidden />
       </button>
@@ -52,7 +52,7 @@ export function ReadersSheet({ audience, place, onClose }: { audience: GroupAudi
   return (
     <Sheet open title="Who can read" onClose={onClose}>
       <div className="mg-sheet mg-stack">
-        <p>{audience.everyone ? `Everyone in ${place} can read this.` : 'Only these people can read this.'}{' '}
+        <p>{audience.everyone ? `Everyone in ${place} can read this.` : `Only these people${audience.bots.length ? ' and bots' : ''} can read this.`}{' '}
           {audience.laterReadEarlier ? 'People added later can read what is here now, too.' : 'People added later read only what comes after.'}</p>
         <ReaderList audience={audience} />
       </div>
