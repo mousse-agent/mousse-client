@@ -453,6 +453,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       : peer?.reason === 'awaiting_approval' ? 'Waiting for Allow'
       : peer?.reason === 'update_needed' ? 'Update needed'
       : peer?.reason === 'access_denied' ? 'Doesn’t let this phone in'
+      : peer?.reason === 'route_not_allowed' ? 'Not allowed over this route'
       : device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
     // Why this phone couldn't open a computer that is there, with a way to try again: the lists only mark its rows.
     const view = device.online ? views.get(device.nodeId) : undefined

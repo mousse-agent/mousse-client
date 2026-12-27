@@ -12,6 +12,9 @@ pub enum ComputerStatusKind {
     /// shows a card with this phone's short device id, and the phone dials
     /// again every few seconds.
     AwaitingApproval,
+    /// The computer is there, but its owner turned off the way this phone came by,
+    /// and no other way got through.
+    RouteNotAllowed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -30,6 +33,7 @@ pub enum CallFailureKind {
     DidNotAnswer,
     AccessDenied,
     UpdateNeeded,
+    RouteNotAllowed,
     MayHaveHappened,
 }
 
@@ -54,6 +58,7 @@ impl CallFailureKind {
             ErrorCode::AwaitingApproval => Self::AwaitingApproval,
             ErrorCode::NotAuthorized | ErrorCode::GrantRevoked => Self::AccessDenied,
             ErrorCode::UnsupportedVersion => Self::UpdateNeeded,
+            ErrorCode::RouteNotAllowed => Self::RouteNotAllowed,
             ErrorCode::RefusedStream => Self::Busy,
             // The phone moved to a better path: readers open their streams again there.
             ErrorCode::PathReplaced => Self::Connecting,
@@ -67,6 +72,7 @@ impl CallFailureKind {
             Self::Connecting => ComputerStatusKind::Connecting,
             Self::AccessDenied => ComputerStatusKind::AccessDenied,
             Self::UpdateNeeded => ComputerStatusKind::UpdateNeeded,
+            Self::RouteNotAllowed => ComputerStatusKind::RouteNotAllowed,
             _ => ComputerStatusKind::Offline,
         }
     }

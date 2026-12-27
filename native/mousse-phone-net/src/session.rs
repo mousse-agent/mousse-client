@@ -15,9 +15,9 @@ use mousse_net_core::{
     ErrorCode,
 };
 use mousse_net_io::{
-    caller::Caller,
+    caller::{route_refused, Caller},
     pipe::{AddrPolicy, LocalRoute, Route},
-    relay::ObserveToken,
+    relay::{ObserveToken, RelayError},
     store::PeerRecord,
     CloseReason, Connection, Limits, MuxStream, NetError, Reached, SystemClock,
 };
@@ -480,7 +480,12 @@ enum Outcome {
     Worked(String),
     /// Why it was not, in words for the person.
     Failed(&'static str),
+    /// The computer answered, and does not let this phone in over it.
+    NotAllowed,
 }
+
+/// Said after "Failed ·" on the row of a route its computer refused.
+const ROUTE_NOT_ALLOWED: &str = "The computer does not allow this phone over this route";
 
 /// The ways tried on the network the phone is on. A way not in it was not tried
 /// there, or its try has not ended.
@@ -676,6 +681,7 @@ impl Book {
                     let way = link.tried.iter().find(|(way, _)| way.name() == route.kind);
                     match way.map(|(_, outcome)| outcome) {
                         Some(Outcome::Failed(words)) => route.failure = Some(*words),
+                        Some(Outcome::NotAllowed) => route.failure = Some(ROUTE_NOT_ALLOWED),
                         Some(Outcome::Worked(id)) => route.proven = ran_on(route, id),
                         None => {}
                     }
@@ -1344,6 +1350,9 @@ impl MobileSessions {
                     ComputerStatusKind::UpdateNeeded => return Err(CallFailureKind::UpdateNeeded),
                     // Not let in yet: nothing goes through until the owner allows this phone.
                     ComputerStatusKind::AwaitingApproval => return Err(CallFailureKind::Offline),
+                    ComputerStatusKind::RouteNotAllowed => {
+                        return Err(CallFailureKind::RouteNotAllowed)
+                    }
                     ComputerStatusKind::Connecting => {}
                 }
                 link.changed().await.map_err(|_| CallFailureKind::Offline)?;
@@ -1749,9 +1758,7 @@ impl Peer {
             }
         }
         if dials.is_empty() {
-            return Err(failure.unwrap_or(NetError::Relay(
-                mousse_net_io::relay::RelayError::Unreachable,
-            )));
+            return Err(failure.unwrap_or(NetError::Relay(RelayError::Unreachable)));
         }
         let (connection, token, path) = routes::connect(
             relay.dialer(),
@@ -1909,15 +1916,29 @@ fn pending_handoff(
 /// Back off `ways` after a try on them failed and publish their status. One that
 /// already says why keeps it.
 fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
+    failed_with(peer, selector, ways, None);
+}
+
+/// [`failed`] after `error`: a way the computer does not allow this phone says so, also
+/// once its relay answers as if the computer were away, for a relay drops a phone the
+/// computer does not allow there. Of several `ways` tried at once, `error` does not tell
+/// which one was refused.
+fn failed_with(peer: &Peer, selector: &mut Selector, ways: &[Way], error: Option<&NetError>) {
+    let refused = error.is_some_and(route_refused);
+    let unlisted = matches!(error, Some(NetError::Relay(RelayError::Unreachable)));
     let now = now_ms();
     for way in ways {
         selector.failed(*way, now);
     }
     amend(&peer.book, &peer.link, |link| {
         for way in ways {
-            if !matches!(link.tried.get(way), Some(Outcome::Failed(_))) {
-                link.tried.insert(*way, Outcome::Failed(ROUTE_FAILED));
-            }
+            let outcome = match link.tried.get(way) {
+                _ if refused && ways.len() == 1 => Outcome::NotAllowed,
+                Some(Outcome::NotAllowed) if refused || unlisted => continue,
+                Some(Outcome::Failed(_)) => continue,
+                _ => Outcome::Failed(ROUTE_FAILED),
+            };
+            link.tried.insert(*way, outcome);
         }
         true
     });
@@ -1985,7 +2006,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         } else {
             OPEN_WITHIN
         };
-        if !matches!(link.borrow().kind, AwaitingApproval | AccessDenied) {
+        if !matches!(
+            link.borrow().kind,
+            AwaitingApproval | AccessDenied | RouteNotAllowed
+        ) {
             let mut connecting = Link::down(Connecting).until(within);
             connecting.tried = link.borrow().tried.clone();
             update(book, link, connecting);
@@ -2132,20 +2156,20 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         }
                         // Health: the way the path died on backs off, so the rest
                         // are tried in cost order.
-                        failed(&peer, &mut selector, &[live.way]);
+                        let error = live.app.transport.closed_error(reason);
+                        failed_with(&peer, &mut selector, &[live.way], Some(&error));
                         if live.way == Way::Quic {
                             let state = if peer.foreground() {
                                 "foreground"
                             } else {
                                 "background"
                             };
-                            let why = live.app.transport.closed_error(reason.clone());
                             record_quic_end(
                                 &peer.record.identity,
                                 &quic_end_note(
                                     live.since.elapsed(),
                                     state,
-                                    &why.to_string(),
+                                    &error.to_string(),
                                     None,
                                     Some(&live.app.transport),
                                 ),
@@ -2155,7 +2179,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             why = MobilePathChange::DirectLost;
                             at_once = true;
                         }
-                        CallFailureKind::from_net(&live.app.transport.closed_error(reason)).status()
+                        // Another way may be open: that is tried before it is called refused.
+                        match CallFailureKind::from_net(&error).status() {
+                            RouteNotAllowed => Offline,
+                            kind => kind,
+                        }
                     }
                 }
             }
@@ -2184,7 +2212,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             AccessDenied => Some(REFUSED_RETRY),
             Connecting => Some(QUIET_RETRY),
             Offline if quiet => Some(QUIET_RETRY),
-            Offline => Some(retry),
+            Offline | RouteNotAllowed => Some(retry),
             _ => None,
         };
         let mut down = Link::down(if quiet { Connecting } else { kind });
@@ -2201,7 +2229,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         if std::mem::take(&mut at_once) && quiet {
             continue;
         }
-        if matches!(kind, Offline | AccessDenied) {
+        if matches!(kind, Offline | AccessDenied | RouteNotAllowed) {
             access = None;
         }
         tokio::select! {
@@ -2216,7 +2244,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 selector.retry_now();
             }
             _ = time::sleep(wait.unwrap_or_default()), if foreground && wait.is_some() => {
-                if kind == Offline && !quiet {
+                if matches!(kind, Offline | RouteNotAllowed) && !quiet {
                     retry = (retry * 2).min(RETRY_MAX);
                 }
             }
@@ -2645,10 +2673,10 @@ async fn climb(
                     time::sleep(BUSY_RETRY).await;
                     continue;
                 }
-                Err(Miss::Problem(problem)) => {
+                Err(Miss::Problem(problem, error)) => {
                     timer.note(&format!("{problem:?}"));
                     peer.problem(problem);
-                    failed(peer, selector, &direct);
+                    failed_with(peer, selector, &direct, error.as_ref());
                 }
             }
         }
@@ -2697,8 +2725,8 @@ async fn climb(
 enum Miss {
     /// A renewal or another candidate path is in progress: next time.
     Busy,
-    /// What to show.
-    Problem(MobileDirectProblem),
+    /// What to show, and how the search ended.
+    Problem(MobileDirectProblem, Option<NetError>),
 }
 
 /// One probe: search the computer's own routes of `ways`, pinned to its identity,
@@ -2719,27 +2747,26 @@ async fn probe(
     let saved = !search.candidates.is_empty();
     let searched = time::timeout(direct::PROBE_WITHIN, caller.search(search, pin)).await;
     timer.mark("searched");
-    let missed = || {
-        Miss::Problem(direct::problem_of(
-            seen.outcome(),
-            saved || seen.found_lan(),
-        ))
+    let missed = |error| {
+        let problem = direct::problem_of(seen.outcome(), saved || seen.found_lan());
+        Miss::Problem(problem, error)
     };
     let (connection, reached) = match searched {
         Ok(Ok(found)) => found,
-        Ok(Err(_)) | Err(_) => return Err(missed()),
+        Ok(Err(error)) => return Err(missed(Some(error))),
+        Err(_) => return Err(missed(None)),
     };
     let worked = Learned::new(&reached.route, network);
     if !ways.contains(&reached.class.way()) {
         // A name that resolved to a dearer way than asked for.
         connection.close(ErrorCode::Cancelled);
-        return Err(missed());
+        return Err(missed(None));
     }
     match hello::exchange(&connection, &peer.name).await {
         Ok(hello) => Ok((connection, hello, reached, worked)),
         Err(_) => {
             connection.close(ErrorCode::Cancelled);
-            Err(Miss::Problem(MobileDirectProblem::NoAnswer))
+            Err(Miss::Problem(MobileDirectProblem::NoAnswer, None))
         }
     }
 }
@@ -2975,7 +3002,7 @@ async fn dial(
                     if decides(&error) {
                         return Err(kind);
                     }
-                    failed(peer, selector, &direct);
+                    failed_with(peer, selector, &direct, Some(&error));
                     direct_failed = true;
                     last = kind;
                 }
@@ -2994,10 +3021,17 @@ async fn dial(
             }
             Err(error) => {
                 crate::perf::log(&format!("relay failed: {error:?}"));
-                failed(peer, selector, &[Way::Relay]);
-                last = CallFailureKind::from_net(&error);
+                failed_with(peer, selector, &[Way::Relay], Some(&error));
+                if last != CallFailureKind::RouteNotAllowed {
+                    last = CallFailureKind::from_net(&error);
+                }
             }
         }
+    }
+    // A way that is backing off was refused before: the computer is there.
+    let refused = |link: &Link| link.tried.values().any(|how| *how == Outcome::NotAllowed);
+    if last.status() == ComputerStatusKind::Offline && refused(&peer.link.borrow()) {
+        last = CallFailureKind::RouteNotAllowed;
     }
     Err(last)
 }
@@ -3069,7 +3103,7 @@ async fn let_in(
     match peer.caller.search_passed(found).await {
         // It refuses this way alone: the full search goes on with the others. That one
         // doesn't say when it reached the computer, so it gets the time for both.
-        Err(error) if mousse_net_io::caller::route_refused(&error) => {
+        Err(error) if route_refused(&error) => {
             give_up.allow(OPEN_WITHIN + ADMIT_WITHIN);
             let (search, _) = direct_search(peer, learned, ways);
             peer.caller.search(search, pin).await
@@ -4211,7 +4245,7 @@ mod punch_tests {
     fn quic_failure(link: &Link) -> Option<&'static str> {
         match link.tried.get(&Way::Quic)? {
             Outcome::Failed(words) => Some(words),
-            Outcome::Worked(_) => None,
+            Outcome::Worked(_) | Outcome::NotAllowed => None,
         }
     }
 
@@ -4269,6 +4303,35 @@ mod punch_tests {
         publish(&|_| {});
         for kind in ["lan", "quic"] {
             assert_eq!(shown(kind), (false, false, None), "{kind} on a new network");
+        }
+        session.computer.close_all(ErrorCode::NoError);
+    }
+
+    /// A route the computer refuses says so, also while its relay answers as if the
+    /// computer were away: it lets the phone through no more. Any other failure is new.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_route_that_is_not_allowed_says_so() {
+        let mut session = on_the_relay(&EVERY_WAY).await;
+        let refused = NetError::Closed(CloseReason::Peer(ErrorCode::RouteNotAllowed));
+        for (error, says) in [
+            (NetError::Timeout("test"), ROUTE_FAILED),
+            (refused, ROUTE_NOT_ALLOWED),
+            (NetError::Relay(RelayError::Unreachable), ROUTE_NOT_ALLOWED),
+            (NetError::Timeout("test"), ROUTE_FAILED),
+            (NetError::Relay(RelayError::Unreachable), ROUTE_FAILED),
+        ] {
+            failed_with(
+                &session.peer,
+                &mut session.selector,
+                &[Way::Relay],
+                Some(&error),
+            );
+            session.peer.link.send_modify(|link| link.connection = None);
+            amend(&session.sessions.book, &session.peer.link, |_| true);
+            let snapshot = session.sessions.book.statuses.borrow().clone();
+            let mut rows = snapshot.computers[0].routes.iter();
+            let relay = rows.find(|row| row.kind == "relay").expect("a row");
+            assert_eq!(relay.failure, Some(says), "{error:?}");
         }
         session.computer.close_all(ErrorCode::NoError);
     }
@@ -4426,6 +4489,21 @@ mod punch_tests {
             results.found(vec![self.0.to_string()]);
             results.finish(direct::LocalNetworkOutcome::Done);
         }
+    }
+
+    /// At home, but the computer does not allow this phone over the LAN: the phone stays on
+    /// the relay, and the LAN's row says why it is not used.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lan_that_is_not_allowed_says_so_beside_the_relay() {
+        let mut session = on_the_relay(&[Way::Relay]).await;
+        let nearby = Arc::new(Nearby(session.lan));
+        session.peer.finder.set_browser(Some(nearby));
+        let refused = |link: &Link| link.tried.get(&Way::Lan) == Some(&Outcome::NotAllowed);
+        let link = session.peer.link.clone();
+        session.until(link_is(link, refused)).await;
+        assert_eq!(session.live.way, Way::Relay);
+        echo(&session.live.app.transport).await;
+        session.computer.close_all(ErrorCode::NoError);
     }
 
     /// The person asks while another new path is still being proven: when that one

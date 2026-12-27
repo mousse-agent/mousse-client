@@ -141,6 +141,7 @@ describe('settings', () => {
     vi.spyOn(connection, 'listComputers').mockResolvedValue([
       { nodeId: 'studio', name: 'Studio', kind: 'computer', online: true, enrolled: true },
       { nodeId: 'laptop', name: 'Laptop', kind: 'computer', online: true, enrolled: true },
+      { nodeId: 'tower', name: 'Tower', kind: 'computer', online: false, enrolled: true },
     ])
     vi.spyOn(connection, 'connectionInfo').mockResolvedValue({ kind: 'connected', identity: 'studio', path: 'direct', directKind: 'quic', directFailed: false })
     const base = { generation: null, reason: null, appReady: true, deadline: null, candidate: null, companion: null } as const
@@ -150,6 +151,7 @@ describe('settings', () => {
         { id: 'relay', host: '', kind: 'relay', cost: 30, automatic: true, enabled: true },
       ] }],
       ['laptop', { ...base, identity: 'laptop', name: 'Laptop', state: 'connected', path: 'relay', routes: [] }],
+      ['tower', { ...base, identity: 'tower', name: 'Tower', state: 'offline', reason: 'route_not_allowed', path: null, routes: [] }],
     ])
     vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
     vi.spyOn(connection, 'onPeerStatesChange').mockImplementation(() => () => undefined)
@@ -159,6 +161,7 @@ describe('settings', () => {
     expect(screen.getAllByText('End-to-end encrypted')).toHaveLength(1)
     expect(within(devices).getByText('End-to-end encrypted')).toBeInTheDocument()
     await within(devices).findByText('Online · Relay')
+    expect(within(devices).getByText('Not allowed over this route')).toBeInTheDocument()
     // Only the Direct QUIC row has the button, so the relay reads as a normal way to connect.
     const info = within(devices).getByRole('button', { name: 'About Direct QUIC' })
     expect(within(devices).getAllByRole('button', { name: 'About Direct QUIC' })).toHaveLength(1)
