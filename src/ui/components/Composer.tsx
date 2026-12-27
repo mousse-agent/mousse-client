@@ -221,8 +221,6 @@ export interface ComposerProps {
   threadFiles?: ComposerThreadFiles
   /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
   taggableBots?: readonly TaggableBot[]
-  /** A pick from the `@` list stays the plain words `@Name ` (a Group channel, which names its bots from the text). */
-  plainTags?: boolean
   /** Without `draftKey`: the text the box opens with, for a draft its screen keeps itself. */
   initialText?: string
   /** The text as it changes, for a draft its screen keeps itself. */
@@ -311,7 +309,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -1080,12 +1078,6 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       // The skill goes with the message, as one picked from /skills; the typed word goes.
       setSkill(item.skill)
       const edit = replaceRange(text, queryRange.start, end, '')
-      applyEdit(edit.text, edit.caret)
-      return
-    }
-    if (plainTags) {
-      // As the desktop's Group composer: the name as the Group has it stays words, and a space follows it.
-      const edit = replaceRange(text, queryRange.start, end, `@${item.bot.name}`)
       applyEdit(edit.text, edit.caret)
       return
     }
@@ -1921,9 +1913,8 @@ function SuggestionBody({ item }: { item: Suggestion }) {
     case 'bot':
       return (
         <span className="m-command__head">
-          {item.bot.face ?? <Bot size={14} aria-hidden="true" />}
+          <Bot size={14} aria-hidden="true" />
           <span className="m-command__name">@{item.bot.name}</span>
-          {item.bot.online !== undefined && <span className={'m-command__presence' + (item.bot.online ? ' is-online' : '')} role="img" aria-label={item.bot.online ? 'Online' : 'Offline'} />}
         </span>
       )
   }

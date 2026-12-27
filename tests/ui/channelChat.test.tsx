@@ -91,24 +91,16 @@ it('treats a receipt without messageId or sequence as unconfirmed', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
 })
 
-// `design` holds only Notes; Build is in the Group but not in this channel.
-it.each([
-  ['a bot of this channel', '@notes, sum this up', ['notes']],
-  ['a bot tagged twice, in any case', '(@NOTES) and @Notes', ['notes']],
-  ['a bot that is not in this channel', '@Build go', []],
-  ['part of a longer word', 'me@notes and @Notes2', []],
-  ['a longer name before a shorter one in it', '@Notes Two please', ['two']],
-  ['a bot that is inactive', '@Old hi', []],
-] as const)('names %s to the server, as bots answer only that', async (_name, text, mentions) => {
-  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValue({ code: 'timeout' })
-  const group = atlas()
-  const bot = { ownerMemberId: 'mina', online: true }
-  group.bots.push({ ...bot, botId: 'two', name: 'Notes Two' }, { ...bot, botId: 'old', name: 'Old', online: false, inactive: true })
-  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'two', 'old'] }} request={request as unknown as Request} writable />)
+it.each(['@Notes, sum this up', '@Build go', '[@Notes](mousse://bot/notes) hi', '@Jo look'])('sends %s as words that name no bot, also on Retry', async text => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' }).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+  open(request)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: text } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await screen.findByRole('button', { name: 'Retry' })
-  expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text, mentions })])
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(request.mock.calls.filter(([m]) => m === 'groups.send')).toHaveLength(2))
+  const [first, again] = request.mock.calls.filter(([m]) => m === 'groups.send').map(([, input]) => input)
+  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), text, mentions: [] })
+  expect(again).toEqual(first)
 })
 
 it('keeps an unsent draft when the chat is closed and opened again, and when posting becomes admins only', async () => {
@@ -433,31 +425,26 @@ it('holds Retry while the channel is read-only for now', async () => {
   expect(request).toHaveBeenCalledTimes(2)
 })
 
-it('offers this channel\'s bots for @, puts the pick in as plain words, and names it to the server', async () => {
-  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
+it('offers nobody for @, and keeps a draft that names a bot as it was typed', async () => {
+  const request = vi.fn().mockResolvedValue(page([]))
   open(request)
   const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: 'Hi @', selectionStart: 4 } })
-  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
-  // Notes is in this channel; Build is in the Group only.
-  expect(within(list).getByRole('option', { name: 'Tag Notes' })).toBeInTheDocument()
-  expect(within(list).queryByRole('option', { name: 'Tag Build' })).toBeNull()
-  expect(within(list).getByRole('img', { name: 'Offline' })).toBeInTheDocument()
-  fireEvent.click(within(list).getByRole('option', { name: 'Tag Notes' }))
-  expect(box).toHaveValue('Hi @Notes ')
-  fireEvent.change(box, { target: { value: 'Hi @Notes sum up' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text: 'Hi @Notes sum up', mentions: ['notes'] })]))
+  for (const value of ['Hi @', 'Hi @No', '@Build look']) {
+    fireEvent.change(box, { target: { value, selectionStart: value.length } })
+    expect(screen.queryByRole('listbox', { name: 'Suggestions' })).toBeNull()
+  }
+  expect(screen.queryByText(/isn’t in #Design/)).toBeNull()
+  cleanup()
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('@Build look')
+  expect(request.mock.calls.some(([m]) => m === 'groups.send')).toBe(false)
 })
 
-it('says when a named bot is not in the channel, and when the message is too long', async () => {
+it('says when the message is too long', async () => {
   open(vi.fn().mockResolvedValue(page([])))
   const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: '@Build look' } })
-  expect(await screen.findByText('@Build isn’t in #Design.')).toBeInTheDocument()
   fireEvent.change(box, { target: { value: 'x'.repeat(16 * 1024 + 1) } })
   expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
-  expect(screen.queryByText('@Build isn’t in #Design.')).toBeNull()
 })
 
 it('offers dictation and no voice chat', async () => {
@@ -563,21 +550,4 @@ it('keeps a new draft with the same words when the earlier send is confirmed aft
   await act(async () => confirm())
   open(vi.fn().mockResolvedValue(page([{ messageId: 'm3', sequence: '3', memberId: 'mina', text: 'OK' }], '3')))
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('OK')
-})
-
-it('puts a picked bot in under its name as the Group has it, so the server is told of it', async () => {
-  const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([]))
-  const group = atlas()
-  group.bots.push({ botId: 'qa', name: 'Build [QA]', ownerMemberId: 'jo', online: true }, { botId: 'idle', name: 'Idle', ownerMemberId: 'jo', online: true, active: false })
-  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'qa', 'idle'] }} request={request as unknown as Request} writable />)
-  const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: '@', selectionStart: 1 } })
-  const list = await screen.findByRole('listbox', { name: 'Suggestions' })
-  // A bot reported not active is not offered.
-  expect(within(list).queryByRole('option', { name: 'Tag Idle' })).toBeNull()
-  fireEvent.click(within(list).getByRole('option', { name: 'Tag Build [QA]' }))
-  expect(box).toHaveValue('@Build [QA] ')
-  fireEvent.change(box, { target: { value: '@Build [QA] check @Idle' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ mentions: ['qa'] })]))
 })

@@ -64,13 +64,12 @@ it('creates a channel, opens the saved selection and returns to general on acces
   const send = vi.spyOn(session, 'request')
   fireEvent.click((await screen.findAllByText('Add channel'))[0])
   fireEvent.change(await screen.findByLabelText('Channel name'), { target: { value: 'Release' } })
-  fireEvent.click(screen.getByRole('switch', { name: /Notes/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
   await screen.findByRole('button', { name: 'Manage access' })
   expect(sample.listReads()).toBe(2) // Initial list and one post-reply check.
   expect(send).toHaveBeenCalledWith('groups.channels.create', {
     groupId: 'atlas', expectedRevision: '9007199254740993', opId: expect.any(String),
-    name: 'Release', memberIds: ['mina'], botIds: ['notes'],
+    name: 'Release', memberIds: ['mina'], botIds: [],
   })
   expect(screen.getByLabelText('Open #Release')).toHaveAttribute('aria-current', 'true')
   expect(screen.queryByText('Jo')).toBeNull()
@@ -139,7 +138,6 @@ async function timedOutCreate(notify = true) {
   fireEvent.click((await screen.findAllByText('Add channel'))[0])
   fireEvent.change(await screen.findByLabelText('Channel name'), { target: { value: 'Release' } })
   fireEvent.click(screen.getByRole('switch', { name: /^Jo / }))
-  fireEvent.click(screen.getByRole('switch', { name: /^Notes / }))
   fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
   if (notify) {
     view.refresh()
@@ -155,7 +153,7 @@ it.each([true, false])('manually retries the identical create after timeout (ear
   const { retry, submissions, listReads } = await timedOutCreate(notify)
   expect(submissions[0]).toEqual({
     groupId: 'atlas', opId: expect.stringMatching(/^[0-9a-f]{32}$/), expectedRevision: '9007199254740993',
-    name: 'Release', memberIds: ['jo', 'mina'], botIds: ['notes'],
+    name: 'Release', memberIds: ['jo', 'mina'], botIds: [],
   })
   const before = listReads()
   act(() => {

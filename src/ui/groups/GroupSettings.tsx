@@ -57,12 +57,12 @@ export function GroupSettings({ group, manage, write, request, writable }: {
         if (!manage || !admin || id === group.myMemberId || (group.role !== 'owner' && person.role !== 'member')) return
         return <IconButton label={`Manage ${person.name}`} onClick={() => setMember(person)}><MoreHorizontal /></IconButton>
       }} />
-      <Roster title="Bots" entries={bots} actions={id => {
+      {bots.length > 0 && <Roster title="Bots" entries={bots} actions={id => {
         const entry = group.bots.find(b => b.botId === id)!
         if (!manage || (!admin && entry.ownerMemberId !== group.myMemberId)) return
         return <IconButton label={`Manage ${entry.name}`} onClick={() => setBot(entry)}><MoreHorizontal /></IconButton>
-      }} />
-      <p>Everyone in this Group joins #general, including bots.</p>
+      }} />}
+      <p>Everyone in this Group joins #general{bots.length > 0 && ', including bots'}.</p>
       {member && (
         <Sheet open title={member.name} onClose={close}>
           {group.role === 'owner' && (

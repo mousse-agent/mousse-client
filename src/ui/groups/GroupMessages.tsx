@@ -6,16 +6,8 @@ import { BOT_COLOUR_HEX, type KnownBotLook } from '../bots/look'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo, Message } from './contract'
 import { parseWireBotLook } from './groupLooks'
-import { answerKey, GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
-import { readGroupQuestion, type GroupAnswer } from './groupQuestions'
-
-/** How this person answers a bot's question here; absent while the channel is not open, when questions only show. */
-export type Answering = {
-  /** Why this person can't answer that bot here, or undefined when they can. */
-  unanswerable(botId: string): string | undefined
-  /** `askedIn`: the message that asks, so the same words asked again are another answer. */
-  onAnswer(botId: string, askedIn: string, answer: GroupAnswer): Promise<string | undefined>
-}
+import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
+import { readGroupQuestion } from './groupQuestions'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
 
@@ -24,7 +16,7 @@ type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
  * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
  * message ID, so it never posts twice.
  */
-export type Outgoing = { id: string; messageId?: string; text: string; mentions: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
+export type Outgoing = { id: string; messageId?: string; text: string; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
 
 /** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
@@ -110,9 +102,9 @@ function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; 
   )
 }
 
-type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions; answering?: Answering }
+type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry, onRemove, questions, answering }: RowProps) {
+function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   const botId = botOf(message)
   const mentions = mentionsOf(message)
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
@@ -151,16 +143,13 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
         : <span className="mg-msg__gutter" aria-hidden="true" />}
       <div className="mg-msg__bubble">
         {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')} data-not-words>{sender}</strong> : <span className="m-sr-only" data-not-words>{sender}: </span>}
-        {/* A bot's question: what it said first, then the question with the answers a bot chat offers (desktop). */}
+        {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {asked ? asked.lead && <div className="mg-msg__text" dir="auto">{asked.lead}</div> : <div className="mg-msg__text" dir="auto">{message.text}</div>}
         {asked && (
           <GroupQuestionCard
             question={asked.question}
             botName={sender}
             settlement={questions.settled.get(message.messageId)}
-            mine={questions.answers.get(answerKey(people.myMemberId, message.messageId))}
-            unavailable={answering ? answering.unanswerable(botId!) : ''}
-            onAnswer={answer => (answering ? answering.onAnswer(botId!, message.messageId, answer) : Promise.resolve(undefined))}
           />
         )}
         <MentionChips ids={mentions} people={people} />
@@ -174,7 +163,7 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
  * else's on the left with the sender's face (a bot) or initial (a person) at the foot of each run and their name at its
  * top, and the bots a message names under its words.
  */
-export function GroupMessages({ messages, people, outgoing = [], writable = true, onRetry, onRemove, questions = NO_QUESTIONS, answering }: {
+export function GroupMessages({ messages, people, outgoing = [], writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
   messages: readonly Message[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
@@ -184,7 +173,6 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
   onRemove?(id: string): void
   /** The channel's bots' questions; a bot's word on one shows in its question, not as a message of its own. */
   questions?: GroupQuestions
-  answering?: Answering
 }) {
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
@@ -192,7 +180,7 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
     ...messages.filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message })),
     ...local.map(entry => ({
       outgoing: entry,
-      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
+      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text },
     })),
   ]
   return (
@@ -210,7 +198,6 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
           onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
           onRemove={own && onRemove ? () => onRemove(own.id) : undefined}
           questions={questions}
-          answering={answering}
         />
       ))}
     </ol>

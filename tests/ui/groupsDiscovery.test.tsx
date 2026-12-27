@@ -40,17 +40,12 @@ it('never calls a bot that answers in the channel Offline on Group info', async 
   expect(screen.queryByText(/Offline/)).toBeNull()
 })
 
-it('does not offer inactive bots for channel add, while keeping already-added ones visible', () => {
+it('still shows an inactive bot that is in the channel, so it can be removed', () => {
   const group = atlas()
   group.bots.push({ botId: 'runner', name: 'Runner', ownerMemberId: 'mina', online: false, inactive: true })
-  const { unmount } = render(<ChannelEditor group={group} save={vi.fn()} busy={false} />)
-  expect(screen.queryByRole('switch', { name: /Runner/ })).toBeNull()
-  expect(screen.getByRole('switch', { name: /Notes/ })).toBeInTheDocument()
-  unmount()
-
   const channel = { ...design(group), botIds: ['notes', 'runner'] }
   render(<ChannelEditor group={group} channel={channel} save={vi.fn()} busy={false} />)
-  expect(screen.getByRole('switch', { name: /Runner/ })).toBeInTheDocument()
+  expect(screen.getByRole('switch', { name: /Runner/ })).toBeEnabled()
 })
 
 it('enrolls a discovered-only group on open and stops without retrying on terminal access_denied', async () => {

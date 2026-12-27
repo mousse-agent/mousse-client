@@ -2,18 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
-import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
-import type { TaggableBot } from '../lib/composerText'
-import { parseWireBotLook } from './groupLooks'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Reply, type Request, type Send } from './contract'
-import { GroupMessages, isOwn, isTransferControl, senderName, type Answering, type Outgoing } from './GroupMessages'
+import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
 import { groupQuestionsOf } from './GroupQuestionCard'
-import { groupAnswerText, type GroupAnswer } from './groupQuestions'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
-import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, type History } from './history'
 import type { Directory } from './useGroups'
@@ -49,16 +44,6 @@ export function replyQuote(sender: string, text: string): string {
   return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
 }
 const noop = () => {}
-// The client message ID of each answer not yet known to be sent, by channel, the question's message, bot and words:
-// answering the same again (after no word came back) can never post it twice. Each stays until its answer is confirmed,
-// or the person signs out.
-const answering = new Map<string, string>()
-// Answers begun before the last sign-out or change of person are of no one now: their outcome changes nothing.
-let answerEpoch = 0
-// An answer on its way, by attempt: the same answer given again meanwhile (the chat opened again) waits for it, so two
-// requests under one ID never end differently.
-const answersOnTheirWay = new Map<string, Promise<string | undefined>>()
-
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
 const unconfirmed = new Map<string, Send>()
@@ -155,9 +140,6 @@ const signOutListeners = new Set<() => void>()
 export function forgetUnconfirmedSends() {
   for (const listener of [...signOutListeners]) listener()
   unconfirmed.clear()
-  answering.clear()
-  answersOnTheirWay.clear()
-  answerEpoch++
   drafts.clear()
   dictatedOn.clear()
   sending.clear()
@@ -598,22 +580,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     setSent(list => (list.some(entry => onPage.has(entry.messageId)) ? list.filter(entry => !onPage.has(entry.messageId)) : list))
   }, [messages])
   const outgoing: Outgoing[] = [
-    ...sent.map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, mentions: entry.input.mentions, state: 'sent' })),
-    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, mentions: pending.input.mentions, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
+    ...sent.map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, state: 'sent' })),
+    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
   ]
   // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
   const [saidFor, setSaidFor] = useState<{ text: string; words: string }>()
   const said = saidFor && saidFor.text === text.trim() ? saidFor.words : undefined
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
-  // The bots of this channel the `@` list offers, as the desktop's: each with its face and whether it is online.
-  const taggable = useMemo((): TaggableBot[] => group.bots
-    .filter(bot => isActiveBot(bot) && channel.botIds.includes(bot.botId))
-    .map(bot => {
-      const look = parseWireBotLook(bot.look)
-      return { id: bot.botId, name: bot.name, online: bot.online, ...(look ? { face: <LazyBotFace look={look} state="idle" size={18} view="head" still /> } : {}) }
-    }), [group.bots, channel.botIds])
-  const outside = outsideBots(text, group, channel)
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   function composerSend(typed: string): SendResult {
     const sent = sendNow(typed)
@@ -632,14 +606,15 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     }
     if (!messageText(typed)) return false
     setSaidFor(undefined)
-    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions: mentionedBots(typed, group, channel) })
+    // Never names a bot, whatever is typed: a bot hears only of a message that carries its ID, so `@Name` is only words.
+    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions: [] })
     return true
   }
 
   const canPost = !channel.adminsOnly || group.role !== 'member'
   // A long press selects messages, as in a bot's chat: Reply (where one may post), Copy, Share, Read aloud (someone
   // else's) and Select text. Only messages the channel's page has; not one on its way.
-  // The channel's bots' questions, their answers and what the bots said became of them.
+  // The questions the channel's bots asked, and what the bots said became of them.
   const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
   const eligible = useMemo(() => new Set((messages ?? []).filter(m => !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [messages, questions])
   const selection = useMessageSelection(slot, eligible)
@@ -675,63 +650,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => ({ id: m.messageId, text: m.text })) : []),
     [messages, selection],
   )
-  // An answer to a bot's question is a message of its own that mentions that bot, as the desktop sends it, apart from
-  // what is being written in the box. Its message ID once it is known to be sent.
-  async function answerBot(botId: string, askedIn: string, answer: GroupAnswer): Promise<string | undefined> {
-    const text = groupAnswerText(answer)
-    if (!writable || !canPost || !messageText(text)) return undefined
-    const attempt = JSON.stringify([slot, askedIn, botId, text])
-    const epoch = answerEpoch
-    let outcome = answersOnTheirWay.get(attempt)
-    if (!outcome) {
-      const sent = sendAnswer(botId, text, attempt)
-      answersOnTheirWay.set(attempt, sent)
-      void sent.finally(() => { if (answersOnTheirWay.get(attempt) === sent) answersOnTheirWay.delete(attempt) })
-      outcome = sent
-    }
-    // Also after no clear word, the channel says whether it arrived: this chat reads it again, also when it only waited
-    // for an answer an earlier chat sent.
-    void outcome.finally(() => { if (live.current && epoch === answerEpoch) void load() })
-    return outcome
-  }
-  async function sendAnswer(botId: string, text: string, attempt: string): Promise<string | undefined> {
-    const clientMessageId = answering.get(attempt) ?? operationId()
-    answering.set(attempt, clientMessageId)
-    const epoch = answerEpoch
-    const current = () => epoch === answerEpoch
-    try {
-      const receipt = await request('groups.send', { groupId, channelId, clientMessageId, text, mentions: [botId] })
-      if (!current()) return undefined
-      if (receipt.clientMessageId !== clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
-        || typeof receipt.messageId !== 'string' || !receipt.messageId
-        || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) return undefined
-      answering.delete(attempt)
-      return receipt.messageId
-    } catch (reason) {
-      // A sign-out or another person came meanwhile: nothing of this answer is theirs.
-      if (!current()) return undefined
-      // Refused: as a send refused now, the channel's history goes and posting stops.
-      if (refused(codeOf(reason))) {
-        loseChannelAfter(groupId, channelId, channelRead(groupId, channelId))
-        forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
-        if (live.current) {
-          shown.current = ++ownReads.current
-          setMessages(undefined)
-          setRefusedNow(true)
-        }
-      }
-      return undefined
-    }
-  }
-  const answeringHere: Answering = {
-    unanswerable: botId => {
-      if (!group.bots.some(bot => bot.botId === botId && isActiveBot(bot)) || !channel.botIds.includes(botId)) return 'This bot is no longer here.'
-      if (!canPost) return 'Only admins can answer in this channel.'
-      if (!writable) return 'Answers can’t be sent right now.'
-      return undefined
-    },
-    onAnswer: answerBot,
-  }
   const readAloud = useCallback((one: SelectedMessage) => {
     const message = messages?.find(m => m.messageId === one.id)
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim()) return undefined
@@ -784,8 +702,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           writable={writable && canPost}
           onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
           onRemove={() => setPending(undefined)}
-          questions={questions}
-          answering={refusedNow ? undefined : answeringHere} />}
+          questions={questions} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
       {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
@@ -797,9 +714,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       }} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
-          {(said || outside.length > 0 || tooLong) && (
+          {(said || tooLong) && (
             <div className="mg-chat__notices">
-              {outside.length > 0 && <Notice tone="info">{`${mentionList(outside)} ${outside.length === 1 ? 'isn’t' : 'aren’t'} in #${channel.name}.`}</Notice>}
               {tooLong && <Notice tone="error">Shorten your message to send it.</Notice>}
               {said && <Notice tone="info">{said}</Notice>}
             </div>
@@ -816,8 +732,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
             speech={speech}
             {...(speechComputer ? { dictationComputer: speechComputer } : {})}
             onDictated={dictated}
-            taggableBots={taggable}
-            plainTags
             onSend={composerSend}
             onStop={noop}
             oneRow

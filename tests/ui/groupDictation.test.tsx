@@ -871,7 +871,7 @@ describe('when the voice computer\'s phone changes hands', () => {
   })
 })
 
-it('dictates into a Group draft at the caret, and the tags typed in it stay and still name their bot', async () => {
+it('dictates into a Group draft at the caret, and a bot named in it stays only words', async () => {
   renderChat()
   const box = await screen.findByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
   fireEvent.change(box, { target: { value: 'Hi @Notes sum up [QA] now' } })
@@ -883,5 +883,5 @@ it('dictates into a Group draft at the caret, and the tags typed in it stay and 
   fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
   await waitFor(() => expect(box).toHaveValue(`Hi @Notes sum up ${FAKE_TRANSCRIPT} [QA] now`))
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(vi.mocked(request).mock.calls.find(([method]) => method === 'groups.send')).toEqual(['groups.send', expect.objectContaining({ text: `Hi @Notes sum up ${FAKE_TRANSCRIPT} [QA] now`, mentions: ['notes'] })]))
+  await waitFor(() => expect(vi.mocked(request).mock.calls.find(([method]) => method === 'groups.send')).toEqual(['groups.send', expect.objectContaining({ text: `Hi @Notes sum up ${FAKE_TRANSCRIPT} [QA] now`, mentions: [] })]))
 })

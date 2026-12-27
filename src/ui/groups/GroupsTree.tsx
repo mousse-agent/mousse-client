@@ -56,7 +56,7 @@ export function matchingGroups(directory: Directory, needle: string) {
     || group.channels.some(c => c.name.toLowerCase().includes(needle)))
 }
 
-const GROUPS_ARE = 'A Group is a shared chat for people and their bots, with channels for different topics.'
+const GROUPS_ARE = 'A Group is a shared chat for people, with channels for different topics.'
 
 /** No Groups of this phone's own: what they are and how to get them, or `line` of it under the `others` there are. */
 function NoGroups({ title, body, line, actions, others }: { title: string; body: string; line: string; actions?: ReactNode; others?: ReactNode }) {
@@ -317,7 +317,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       {session.manage && status === 'ready' && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
       {empty && (
-        <NoGroups others={children} title="Start a Group" body={ways.length ? '' : ON_COMPUTER} line={ways.length ? 'A Group is a shared chat for people and their bots.' : ON_COMPUTER}
+        <NoGroups others={children} title="Start a Group" body={ways.length ? '' : ON_COMPUTER} line={ways.length ? 'A Group is a shared chat for people.' : ON_COMPUTER}
           actions={ways.length > 0 && ways.map((way, index) => <Button key={way} variant={index ? 'secondary' : 'primary'} onClick={() => setAdding(way)}>{names[way]}</Button>)} />
       )}
       <div className="mg-tree" onKeyDown={arrows}>
