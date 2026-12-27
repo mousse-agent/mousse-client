@@ -3,7 +3,7 @@ import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
-import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Reply, type Request, type Send } from './contract'
+import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
@@ -410,7 +410,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       void opening.finally(() => openings.current.delete(opening)).catch(noop)
       const page = await opening
       if (stale()) return
-      if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
+      // Checked before it counts as an answer: a page that is not one is a failed read.
+      if (page.groupId !== groupId || page.channelId !== channelId
+        || !Array.isArray(page.messages) || !page.messages.every(isMessage)) throw new Error()
       // The chat's first answer: nothing of the conversation is being read yet, only what was saved.
       const first = shown.current === 0
       shown.current = read
