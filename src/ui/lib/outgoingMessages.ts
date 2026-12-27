@@ -1,6 +1,10 @@
-import type { ChatItem, ComputerSession, SendOptions } from '../../connection/types'
+import type { ChatItem, SendOptions, SentTile } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
+import { THREAD_SEND, type ComputerStore } from '../../connection/computerStore'
+import { isTakenBack } from '../../connection/outbox'
+import { uploadPercent } from '../../connection/uploadProgress'
 import { handoverOf, returnToComposer } from './composerPrefs'
+import { plainErrorMessage } from './plainError'
 
 /**
  * A thread's message with pictures, videos or files that this phone is sending, or a new thread's first message: shown
@@ -8,19 +12,10 @@ import { handoverOf, returnToComposer } from './composerPrefs'
  * shows the computer's copy. One that was not sent stays, with Retry and Delete. Kept by thread (`<nodeId>.<threadId>`)
  * in memory for this run of the app, so leaving the thread and coming back still shows it.
  */
-export interface OutgoingTile {
-  kind: 'picture' | 'video' | 'file'
-  name: string
-  /** A picture's thumbnail or a video's poster frame. */
-  src?: string
-  durationMs?: number
-  size?: number
-}
-
 export interface OutgoingMessage {
   id: string
   text: string
-  tiles: OutgoingTile[]
+  tiles: readonly SentTile[]
   createdAt: number
   /** Going up now (`percent` once known), handed over and waiting for the thread to show it, or not sent (`error`). */
   state: 'sending' | 'sent' | 'failed'
@@ -42,32 +37,13 @@ export interface OutgoingMessage {
   failed?: boolean
   /** Sends it again, the same way. */
   retry?: () => void
-  /** Takes it back while it waits for the link: it is not sent any more. */
-  takeBack?: () => void
-}
-
-/** Sends a thread's message: the thread's own send of the screen open now. */
-export type ThreadSend = (text: string, options: SendOptions, handled: (cause: unknown) => boolean) => Promise<boolean>
-const senders = new Map<string, { session: ComputerSession; send: ThreadSend }>()
-
-/**
- * The thread's send as it is now, by thread: Retry reads it when pressed, so a message goes through the link open
- * then, not the one it was first sent on (the connection may have opened a new one, or the thread's screen opened again).
- */
-export function setThreadSender(scope: string, session: ComputerSession, send: ThreadSend): () => void {
-  const entry = { session, send }
-  senders.set(scope, entry)
-  return () => { if (senders.get(scope) === entry) senders.delete(scope) }
-}
-
-export function threadSender(scope: string, session: ComputerSession): ThreadSend | undefined {
-  const entry = senders.get(scope)
-  return entry?.session === session ? entry.send : undefined
+  /** Gives it up, also in the line it failed in. */
+  drop?: () => void
 }
 
 const rowReaders = new Map<string, () => readonly ChatItem[]>()
 
-/** The rows the thread's open screen shows now, by thread: what a Retry's answer is matched against. */
+/** The rows the thread's open screen shows now, by thread: what an answer is matched against. */
 export function setThreadRows(scope: string, read: (() => readonly ChatItem[]) | undefined): void {
   if (read) rowReaders.set(scope, read)
   else rowReaders.delete(scope)
@@ -137,6 +113,76 @@ export function removeOutgoing(scope: string, id: string): void {
   releaseOutgoing(id)
   const now = outgoingMessages(scope)
   if (now.some((entry) => entry.id === id)) set(scope, now.filter((entry) => entry.id !== id))
+}
+
+export interface OutgoingSend {
+  scope: string
+  /** Its line keeps the message (`id` is its key) while the computer is out of reach, and for Retry. */
+  store?: ComputerStore
+  message: Pick<OutgoingMessage, 'id' | 'text' | 'tiles' | 'first' | 'after'>
+  /** Ends with what the computer lets this phone do as it was sent. */
+  signal?: AbortSignal
+  /** Sends it with these options; rejects with why it was not sent. */
+  send(options: SendOptions & { clientRequestId: string }): Promise<unknown>
+  /** Why a message goes back to the message box instead of staying in the thread, for a failure it words itself. */
+  back?(cause: unknown): string | undefined
+  onRetry?(): void
+}
+
+/**
+ * Sends a message the thread shows at once (`OutgoingMessage`) and keeps its row at how it goes. Not sent, it stays there
+ * with Retry. False when its words go back to the message box: the thread's access ended, or `back` says so.
+ */
+export function sendOutgoing({ scope, store, message, signal, send, back, onRetry }: OutgoingSend): Promise<boolean> {
+  const { id } = message
+  addOutgoing(scope, { ...message, createdAt: Date.now(), state: 'sending' }, signal)
+  // Its words are this row's to give back, so the line keeps none of a failed one.
+  signal?.addEventListener('abort', () => store?.outbox.forget(THREAD_SEND, id), { once: true })
+  const follow = async (going: Promise<unknown>, again: boolean): Promise<boolean> => {
+    try {
+      await going
+      updateOutgoing(scope, id, { state: 'sent', percent: 100 })
+      settleOutgoing(scope, threadRows(scope)?.() ?? [])
+      return true
+    } catch (cause) {
+      if (signal?.aborted) return false
+      if (isTakenBack(cause)) {
+        removeOutgoing(scope, id)
+        return true
+      }
+      const why = back?.(cause)
+      if (why === undefined) updateOutgoing(scope, id, { state: 'failed', error: plainErrorMessage(cause), retry, drop })
+      else {
+        store?.outbox.forget(THREAD_SEND, id)
+        // On Retry the message box may hold another message by now: it stays here with why, and no Retry.
+        if (!again) {
+          removeOutgoing(scope, id)
+          return false
+        }
+        updateOutgoing(scope, id, { state: 'failed', error: why, retry: undefined })
+      }
+      return true
+    }
+  }
+  const drop = () => {
+    store?.outbox.forget(THREAD_SEND, id)
+    removeOutgoing(scope, id)
+  }
+  const retry = () => {
+    const going = store?.retryThreadSend(id)
+    if (!going) return
+    onRetry?.()
+    // Its copy comes after the rows shown now: a message sent since the failure is never taken for it.
+    updateOutgoing(scope, id, { state: 'sending', percent: undefined, after: threadRows(scope)?.().at(-1)?.id, runId: undefined })
+    void follow(going, true)
+  }
+  return follow(send({
+    clientRequestId: id,
+    tiles: message.tiles,
+    onProgress: (sent, total) => { if (total > 0) updateOutgoing(scope, id, { percent: uploadPercent({ sent, total }) }) },
+    // The run the computer started for it tells the thread's copy apart from anything else that arrives meanwhile.
+    accepted: ({ runId }) => { if (runId) updateOutgoing(scope, id, { runId }) },
+  }), false)
 }
 
 function releaseOutgoing(id: string): void {

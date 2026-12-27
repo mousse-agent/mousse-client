@@ -5,14 +5,13 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
 import type { LiveState } from '../net/liveReader'
 import type { Access } from '../net/accessByPerson'
-import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
+import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SentTile, SessionEndReason, SteerQueued, ThreadStatus } from './types'
 import { isComputerAccessLoss, isLinkDown, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
-import { newId } from '../net/canonical'
 import { isTakenBack, Outbox, type OutboxItem } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
@@ -55,10 +54,16 @@ export const THREAD_SEND = 'thread.send'
 export interface ThreadSendMeta {
   threadId: string
   text: string
+  /** Its pictures, videos and files, as they show while it waits. */
+  files?: readonly SentTile[]
 }
 
-export function isOrdinaryThreadSend(text: string, options?: SendOptions): boolean {
-  return !options?.images?.length && !options?.files?.length && typeof options?.mode !== 'object' && !text.trimStart().startsWith('/')
+/** How a message joins its thread: as the next turn, behind what waits in the thread's queue, or into the reply `steer`. */
+export type ThreadSendWay = 'send' | 'queue' | { steer: string | undefined }
+
+/** Whether a message goes through its thread's line in the outbox. A command or a skill is an action, never kept for later. */
+export function waitsInLine(text: string, options?: SendOptions): boolean {
+  return !!options?.tiles?.length || (typeof options?.mode !== 'object' && !text.trimStart().startsWith('/'))
 }
 
 /** Last-known lists, kept per account and computer between app starts. */
@@ -712,6 +717,7 @@ export class ComputerStore {
     this.threadChanges.dispose()
     this.answers.cancelAll()
     this.secrets.cancelAll()
+    this.abortThreadSends()
     this.outbox.clear(new LinkDownError())
     this.listeners.clear()
     this.watchers.clear()
@@ -764,21 +770,48 @@ export class ComputerStore {
     return this.current.session ?? this.lastSession
   }
 
-  /** Ordinary thread messages and additions to its queue share the computer's send order. */
-  sendThreadText(threadId: string, text: string, options: SendOptions, queue: boolean): Promise<void> {
+  /**
+   * Sends a message to a thread: all of them, with files or a steer too, wait in one line per thread and go in the order
+   * they were written. Resolves with a steer the reply did not take (it is queued there), and rejects with why not sent
+   * (`unsentStays`).
+   */
+  sendToThread(threadId: string, text: string, options: SendOptions & { clientRequestId: string }, way: ThreadSendWay): Promise<SteerQueued | void> {
     const signal = this.threadSendSignal(threadId)
     if (signal.aborted) return Promise.reject(new LinkDownError())
-    const key = options.clientRequestId ?? newId('rpc')
-    const keep = this.subscribe(() => undefined)
-    return this.outbox.enqueue(THREAD_SEND, key, { threadId, text } satisfies ThreadSendMeta, async (id) => {
+    const { tiles, ...rest } = options
+    const meta: ThreadSendMeta = { threadId, text, ...(tiles?.length ? { files: tiles } : {}) }
+    return this.keptUp(this.outbox.enqueue<SteerQueued | void>(THREAD_SEND, options.clientRequestId, meta, async (id) => {
       if (signal.aborted) throw new LinkDownError()
       const session = this.current.session ?? await this.whenOpen(false, signal)
       if (signal.aborted) throw new LinkDownError()
       if (this.current.session !== session || session.state() !== 'open') throw new NetError('peer_offline')
-      const sendOptions = { ...options, clientRequestId: id, signal }
-      if (queue) await session.enqueue(threadId, text, sendOptions)
-      else await session.send(threadId, text, { ...sendOptions, waitForAcceptance: true })
-    }).finally(keep)
+      const sendOptions = { ...rest, clientRequestId: id, signal }
+      if (way === 'send') return session.send(threadId, text, { ...sendOptions, waitForAcceptance: true })
+      if (way !== 'queue') return session.steer(threadId, text, { ...sendOptions, runId: way.steer })
+      await session.enqueue(threadId, text, sendOptions)
+    }, `${THREAD_SEND}.${threadId}`))
+  }
+
+  /** The computer's link goes on reconnecting until `work` settles, also with no screen that follows it. */
+  private keptUp<T>(work: Promise<T>): Promise<T> {
+    const done = this.subscribe(() => undefined)
+    work.then(done, done)
+    return work
+  }
+
+  /** Whether messages to the thread still wait here or are on their way: the next one goes behind them. */
+  threadSendsWait(threadId: string): boolean {
+    return this.outbox.items().some((item) => item.state !== 'failed' && item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+  }
+
+  /**
+   * After `sendToThread` failed: true when nothing goes back to the message box, as the message shows as not sent with
+   * Retry, or the person took it back. One the computer refused leaves the line.
+   */
+  unsentStays(key: string, cause: unknown): boolean {
+    if (isTakenBack(cause) || ((isLinkDown(cause) || isUnreachable(cause)) && this.outbox.items().some((item) => item.key === key))) return true
+    this.outbox.forget(THREAD_SEND, key)
+    return false
   }
 
   allowThread(threadId: string): void {
@@ -812,17 +845,20 @@ export class ComputerStore {
     this.threadSendGrants.clear()
   }
 
+  /** Sends a message that failed again, at the end of its thread's line; false when none did. */
+  retryThreadSend(key: string): Promise<unknown> | false {
+    const sending = this.outbox.retry(THREAD_SEND, key)
+    return sending && this.keptUp(sending)
+  }
+
   retryThreadText(key: string, sent: () => void): void {
-    const keep = this.subscribe(() => undefined)
     const held = () => this.outbox.items().find((item) => item.kind === THREAD_SEND && item.key === key)
     const meta = held()?.meta as ThreadSendMeta | undefined
     const handovers = this.handovers
-    const sending = this.outbox.retry(THREAD_SEND, key)
-    if (sending) void sending.then(() => { keep(); sent() }, (cause: unknown) => {
-      keep()
+    const sending = this.retryThreadSend(key)
+    if (sending) void sending.then(sent, (cause: unknown) => {
       if (meta && !isTakenBack(cause) && !held() && handovers === this.handovers) this.options.unsent?.(meta.threadId, meta.text, true)
     })
-    else keep()
   }
 
   /**

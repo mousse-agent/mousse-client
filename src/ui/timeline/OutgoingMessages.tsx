@@ -7,11 +7,10 @@ import { AttachmentTile } from '../components/AttachmentTile'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { UploadMark, type UploadPhase } from '../components/UploadMark'
 import { SendingClock } from '../components/SendingClock'
-import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
+import { createContext, useContext, useMemo } from 'react'
 import { isLinkDown, isUnreachable, type ChatItem } from '../../connection/types'
-import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
+import { THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
 import type { OutboxItem } from '../../connection/outbox'
-import { useHeldFor } from '../hooks/useHeldFor'
 import { wordsBesideImages } from '../../connection/timelineItems'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
 import type { RowOnTheWay } from '../lib/sendsOnTheWay'
@@ -62,12 +61,12 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
           <>
             <span>Not sent{message.error ? `: ${message.error.replace(/\.$/, '')}` : ''}.</span>
             {message.retry && <button type="button" onClick={message.retry}>Retry</button>}
-            <button type="button" onClick={onDelete ?? (() => removeOutgoing(scope, message.id))}>Delete</button>
+            <button type="button" onClick={onDelete ?? message.drop ?? (() => removeOutgoing(scope, message.id))}>Delete</button>
           </>
         ) : waiting ? (
           <>
             <span role="status">Waiting to send</span>
-            {(onDelete ?? message.takeBack) && <button type="button" onClick={onDelete ?? message.takeBack}>Delete</button>}
+            {onDelete && <button type="button" onClick={onDelete}>Delete</button>}
           </>
         ) : (
           // The ring on the tiles (or the live line under a new thread's first message) is the only sign it is sending:
@@ -79,11 +78,11 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
   )
 }
 
-/** A text message in the computer's outbox: on its way, waiting for the link (`waiting`) or not sent. */
+/** A message in the computer's outbox: on its way, waiting for the link (`waiting`) or not sent. */
 export function OutboxText({ store, scope, item, waiting, onSent }: { store?: ComputerStore; scope: string; item: OutboxItem<ThreadSendMeta>; waiting: boolean; onSent?(): void }) {
   return (
     <Outgoing scope={scope} waiting={waiting} onDelete={() => store?.outbox.forget(THREAD_SEND, item.key)}
-      message={{ id: item.key, text: item.meta.text, tiles: [], createdAt: item.queuedAt, state: item.state === 'failed' ? 'failed' : 'sending',
+      message={{ id: item.key, text: item.meta.text, tiles: item.meta.files ?? [], createdAt: item.queuedAt, state: item.state === 'failed' ? 'failed' : 'sending',
         error: isLinkDown(item.cause) || isUnreachable(item.cause) ? undefined : item.error,
         retry: () => store?.retryThreadText(item.key, onSent ?? (() => undefined)),
       }}
@@ -91,47 +90,34 @@ export function OutboxText({ store, scope, item, waiting, onSent }: { store?: Co
   )
 }
 
-/** A thread's messages still on this phone, under its saved copy: a thread opened with its computer out of reach shows them too. */
-export function UnsentMessages({ store, threadId }: { store: ComputerStore; threadId: string }) {
-  const { outbox } = store
-  const scope = `${store.view().nodeId}.${threadId}`
-  const items = useSyncExternalStore((listener) => outbox.subscribe(listener), () => outbox.items())
-  const outgoing = useOutgoingMessages(scope)
-  const waits = useHeldFor(true, RECONNECTING_HINT_MS)
-  const texts = items.filter((item): item is OutboxItem<ThreadSendMeta> => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
-  return [
-    ...texts.map((item) => ({ at: item.queuedAt, row: <OutboxText key={item.key} store={store} scope={scope} item={item} waiting={waits && item.state === 'waiting'} /> })),
-    ...outgoing.filter((message) => message.state !== 'sent').map((message) => ({ at: message.createdAt, row: <Outgoing key={message.id} scope={scope} message={message} waiting={waits && message.state === 'sending'} /> })),
-  ].sort((a, b) => a.at - b.at).map(({ row }) => row)
-}
-
 /** A row drawn for an outgoing message among the thread's (`withRowsOnTheWay`); `pending:` rows are not selectable. */
 export const OUTGOING_ROW_PREFIX = 'pending:outgoing:'
 
-/** The outgoing messages the thread draws among its rows, by row id, and the thread they belong to. `waiting`: the link is down. */
-export const OutgoingRowsContext = createContext<{ scope: string; byRow: ReadonlyMap<string, OutgoingMessage>; waiting?: boolean } | undefined>(undefined)
+/** The outgoing messages the thread draws among its rows, by row id, and the thread they belong to. */
+export const OutgoingRowsContext = createContext<{ scope: string; byRow: ReadonlyMap<string, OutgoingMessage> } | undefined>(undefined)
 
 /** The outgoing message a row stands for, when it is one: the Timeline draws it in the person's place. */
 export function OutgoingRow({ id }: { id: string }) {
   const rows = useContext(OutgoingRowsContext)
   const message = rows?.byRow.get(id)
-  return message ? <Outgoing scope={rows!.scope} message={message} waiting={rows!.waiting && message.state === 'sending'} /> : null
+  return message ? <Outgoing scope={rows!.scope} message={message} /> : null
 }
 
 /**
  * The thread's outgoing messages that it does not show yet (`items` are the thread's: a message whose copy is already
  * among them is not drawn, on the same frame the copy first is, so the two never show together), as rows to draw where
- * their copies will be, and the context the Timeline draws them from.
+ * their copies will be, and the context the Timeline draws them from. Those in `waiting` show with all that waits for
+ * the computer instead (OutboxText). `keys` names every one of them, shown or not.
  */
-export function useOutgoingRows(scope: string, items: readonly ChatItem[], waiting = false): { rows: RowOnTheWay[]; context: { scope: string; byRow: ReadonlyMap<string, OutgoingMessage>; waiting: boolean } } {
+export function useOutgoingRows(scope: string, items: readonly ChatItem[], waiting: ReadonlySet<string>): { rows: RowOnTheWay[]; keys: ReadonlySet<string>; context: { scope: string; byRow: ReadonlyMap<string, OutgoingMessage> } } {
   const all = useOutgoingMessages(scope)
   return useMemo(() => {
-    const messages = unshownOutgoing(all, items)
+    const messages = unshownOutgoing(all, items).filter((message) => !waiting.has(message.id))
     const byRow = new Map(messages.map((message) => [`${OUTGOING_ROW_PREFIX}${message.id}`, message]))
     const rows = messages.map((message): RowOnTheWay => ({
       item: { id: `${OUTGOING_ROW_PREFIX}${message.id}`, role: 'user', kind: 'message', text: '', createdAt: message.createdAt, status: 'done' },
       ...(message.after !== undefined ? { after: message.after } : {}),
     }))
-    return { rows, context: { scope, byRow, waiting } }
+    return { rows, keys: new Set(all.map((message) => message.id)), context: { scope, byRow } }
   }, [all, items, scope, waiting])
 }

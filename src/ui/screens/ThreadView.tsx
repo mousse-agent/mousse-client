@@ -195,19 +195,21 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const sendScope = `${session.nodeId}.${threadId}`
   // The link has been down for a moment: what waits for it says so, each with Delete, instead of the clock of one going.
   const linkWaits = useHeldFor(!connected, RECONNECTING_HINT_MS)
-  const outgoing = useOutgoingRows(sendScope, thread.items, linkWaits)
+  // They show together then, in the order they go, below everything the computer has.
+  const waitingKeys = useMemo(() => new Set(linkWaits ? textSends.filter((item) => item.state === 'waiting').map((item) => item.key) : []), [textSends, linkWaits])
+  const outgoing = useOutgoingRows(sendScope, thread.items, waitingKeys)
   const { steerWait, steersTaken } = thread.display
   // Out of reach, a message that waits on this phone started no reply there.
   const working = connected ? thread.active : thread.replying
-  const waitingKeys = useMemo(() => new Set(linkWaits ? textSends.filter((item) => item.state === 'waiting').map((item) => item.key) : []), [textSends, linkWaits])
   const sendsGoing = useMemo(() => thread.sendsOnTheWay.filter((send) => !waitingKeys.has(send.key)), [thread.sendsOnTheWay, waitingKeys])
   const queueGoing = useMemo(() => (waitingKeys.size ? { ...queue, items: queue.items.filter((item) => !item.clientRequestId || !waitingKeys.has(item.clientRequestId)) } : queue), [queue, waitingKeys])
+  const steersGoing = useMemo(() => queue.steersOnTheWay.filter((steer) => !waitingKeys.has(steer.key)), [queue.steersOnTheWay, waitingKeys])
   const shownItems = useMemo(
-    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay, { steerWait, steersTaken }), [...sendRows(sendsGoing, thread.items), ...outgoing.rows]),
-    [thread.items, queue.steersOnTheWay, steerWait, steersTaken, sendsGoing, outgoing.rows],
+    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, steersGoing, { steerWait, steersTaken }), [...sendRows(sendsGoing, thread.items), ...outgoing.rows]),
+    [thread.items, steersGoing, steerWait, steersTaken, sendsGoing, outgoing.rows],
   )
-  const unshown = textSends.filter((item) => waitingKeys.has(item.key) || (!thread.sendsOnTheWay.some((send) => send.key === item.key)
-    && !queue.has(item.key)))
+  const unshown = textSends.filter(({ key }) => waitingKeys.has(key) || !(outgoing.keys.has(key) || queue.has(key)
+    || [...thread.sendsOnTheWay, ...queue.steersOnTheWay].some((send) => send.key === key)))
   const waitingHere = textSends.some((item) => item.state === 'waiting' && !unshown.includes(item))
   // A new thread's first message is all the thread has until the computer has set it up (made its worktree) and saved
   // its copy: the thread shows it at once, before its first read, as a running turn whose live line says "Starting…" or

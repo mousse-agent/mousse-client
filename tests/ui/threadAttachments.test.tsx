@@ -524,8 +524,7 @@ describe('a thread’s attachments', () => {
     act(() => first.connection.goOffline('node-studio'))
     type('The wrong report')
     fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
-    await screen.findByText('Waiting to send', {}, { timeout: 6_000 })
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }, { timeout: 6_000 }))
     await waitFor(() => expect(screen.queryByText('The wrong report')).toBeNull())
     await waitFor(() => expect(localStorage.getItem(DRAFT)).toBeNull())
     first.connection.comeBack('node-studio')
@@ -666,8 +665,21 @@ describe('a thread’s attachments', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Q4 report.pdf wasn’t sent. Q4 report.pdf doesn’t hold what its name says.')
   })
 
-  it('says a message may have been sent when the computer cannot tell whether it took it, and never sends it again by itself', async () => {
-    const dropped = () => sendFailure(new NetError('outcome_uncertain', 'The computer went offline.'))
+  it('asks again with the same key when the computer cannot tell yet whether it took a message, and says nothing', async () => {
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(sendFailure(new NetError('outcome_uncertain', 'The computer went offline.')))
+    const { session } = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Only once')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1), { timeout: 5_000 })
+    expect(send.mock.calls.map((call) => call[2]?.clientRequestId)).toEqual(Array(2).fill(send.mock.calls[0]![2]!.clientRequestId))
+    expect(screen.queryByText('This message may have been sent.')).toBeNull()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('says a message may have been sent when it fails on its way for good, and never sends it again by itself', async () => {
+    const dropped = () => sendFailure(new NetError('internal', 'The computer went offline.'))
     const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(dropped())
     await open()
     pick(pdf())

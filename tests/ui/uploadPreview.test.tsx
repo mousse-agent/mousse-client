@@ -404,6 +404,18 @@ describe('a thread message with pictures on its way', () => {
     await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
   })
 
+  it('is gone for good once a message that was not sent is deleted', async () => {
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('The computer is busy.'))
+    await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText('Not sent: The computer is busy.')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.queryByTestId('outgoing-message')).toBeNull()
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps a message whose Retry is refused in the thread, with why and no Retry, since the composer let it go', async () => {
     vi.spyOn(FakeSession.prototype, 'send')
       .mockRejectedValueOnce(new Error('A reply is already running in this thread.'))

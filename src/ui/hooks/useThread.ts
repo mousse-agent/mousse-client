@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AnswerSender, type AnswerStatus } from '../../connection/answerSender'
 import type { ChatItem, ComputerSession, QuestionAnswers, SendOptions, ThreadDisplayState } from '../../connection/types'
-import { isLinkDown, isUnreachable, LinkDownError } from '../../connection/types'
-import { isOrdinaryThreadSend, THREAD_SEND, type ComputerStore } from '../../connection/computerStore'
-import { isTakenBack } from '../../connection/outbox'
+import { LinkDownError } from '../../connection/types'
+import { waitsInLine, type ComputerStore } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
 import { answerStillWaits, describeAnswerOutcome, NO_LONGER_WAITING } from '../lib/answerOutcome'
 import { showToast } from '../toast/toastStore'
@@ -233,14 +232,14 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     baseline.current = itemCount.current
     // Words alone show as the person's message at once; one with pictures or files shows as an outgoing message.
     const plain = !options?.images?.length && !options?.files?.length
-    const safe = store && isOrdinaryThreadSend(trimmed, options) ? store : undefined
+    const line = store && waitsInLine(trimmed, options) ? store : undefined
     const key = options?.clientRequestId ?? newId('rpc')
     const shown = plain ? { ...sendOnTheWay(key, trimmed, held.current.items), threadId } : undefined
     if (shown) setOnTheWay((current) => [...current, shown])
     try {
-      if (safe) await safe.sendThreadText(threadId, trimmed, { ...options, clientRequestId: key }, false)
+      if (line) await line.sendToThread(threadId, trimmed, { ...options, clientRequestId: key }, 'send')
       else {
-        if (!connected && plain) throw new LinkDownError()
+        if (!connected) throw new LinkDownError()
         await session.send(threadId, trimmed, options)
       }
       // The computer took it: its copy takes the row's place as it arrives, or the row goes after a while regardless.
@@ -258,12 +257,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       if (shown) dropOnTheWay(shown.key)
       setPending(false)
       baseline.current = null
-      if (safe) {
-        // The outbox keeps a send that ran out of retries, where it can be tried again with its original key.
-        // One the person took back is gone, and its words with it.
-        if (isTakenBack(cause) || (isLinkDown(cause) || isUnreachable(cause)) && safe.outbox.items().some((item) => item.key === key)) return true
-        safe.outbox.forget(THREAD_SEND, key)
-      }
+      if (plain && line?.unsentStays(key, cause)) return true
       // A failure the caller shows itself (a file the computer refused, on its tile) is not the thread's error.
       if (handled?.(cause)) return false
       const message = errorMessage(cause)

@@ -829,18 +829,6 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       if (handled || handoverNow() !== since) return
     }
     const steer = goesIntoReply(invert)
-    if (steer && onSteer && !images.length && !files.length) {
-      setText('')
-      setQuotes([])
-      setError(undefined)
-      if (await onSteer(draft.trim())) return
-      // The phone changed hands since the send began: the words were the last person's.
-      if (handoverNow() !== since) return
-      if (!here.current && draftKey) returnToComposer(draftKey, typed, false, draftOrigin)
-      setText((current) => current || typed)
-      restoreQuotes()
-      return
-    }
     // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
     if (threadFiles && files.length && draftKey) {
       sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, steer)
@@ -864,7 +852,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const handover = draftKey ? handoverOf(draftKey) : 0
     let sent: SendResult
     try {
-      sent = await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
+      sent = steer && onSteer && !images.length && !files.length
+        ? await onSteer(draft.trim())
+        : await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
     }

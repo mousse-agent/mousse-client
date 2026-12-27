@@ -10,17 +10,17 @@ import type { EngineMessage } from '../../../src/net/engine/frame'
 import { FULL } from '../../access'
 
 /** Routed rows of a computer with #2958 (mousse/src/shared/bridge/routed.ts). */
-const CURRENT = { 'orchestrator.send': 13, 'queue.enqueue': 6, 'orchestrator.steer': 4 }
-/** Rows of a computer from before `spoken` on queued messages and steers. */
-const OLDER = { 'orchestrator.send': 12, 'queue.enqueue': 5, 'orchestrator.steer': 3 }
+const CURRENT = { 'orchestrator.send': 13, 'queue.enqueue': 6 }
+/** Rows of a computer from before `spoken` on queued messages. */
+const OLDER = { 'orchestrator.send': 12, 'queue.enqueue': 5 }
 
 interface Call {
   method: string
   params: Record<string, unknown>
 }
 
-/** A desktop owner that answers net.info and the chat calls; `holdSend` leaves a send running, so it can be steered. */
-function owner(routed: Record<string, number>, options: { holdSend?: boolean } = {}) {
+/** A desktop owner that answers net.info and the chat calls. */
+function owner(routed: Record<string, number>) {
   const calls: Call[] = []
   const handler = (stream: ServerStream, message: EngineMessage) => {
     const h = message.header
@@ -28,19 +28,15 @@ function owner(routed: Record<string, number>, options: { holdSend?: boolean } =
     const method = h.method as string
     calls.push({ method, params: (h.params ?? {}) as Record<string, unknown> })
     if (method === 'net.info') return stream.send({ t: 'result', result: { routed } })
-    if (method === 'routed.orchestrator.send') {
-      if (options.holdSend) return
-      return stream.send({ t: 'result', result: { ok: true, result: { text: '', silent: false } } })
-    }
+    if (method === 'routed.orchestrator.send') return stream.send({ t: 'result', result: { ok: true, result: { text: '', silent: false } } })
     if (method === 'routed.queue.enqueue') return stream.send({ t: 'result', result: { ok: true, result: { item: { id: 'q1' } } } })
-    if (method === 'routed.orchestrator.steer') return stream.send({ t: 'result', result: { ok: true, result: { ok: true } } })
     return stream.send({ t: 'result', result: { ok: true, result: { ok: true } } })
   }
   return { calls, handler }
 }
 
-function open(routed: Record<string, number>, options: { holdSend?: boolean } = {}) {
-  const computer = owner(routed, options)
+function open(routed: Record<string, number>) {
+  const computer = owner(routed)
   const link = new RoutedSessionLink(new EngineClient(new FakeConnection(computer.handler)), FULL)
   return { calls: computer.calls, session: new RealComputerSession({ nodeId: 'node-1', leaf: link }) }
 }
@@ -92,30 +88,9 @@ describe('spoken messages over an engine pairing', () => {
     session.close()
   })
 
-  it('steers its own running turn with spoken where the steer row takes it', async () => {
-    const current = open(CURRENT, { holdSend: true })
-    void current.session.send('t1', 'Start', { spoken: true }).catch(() => undefined)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    await current.session.steer('t1', 'Faster', { spoken: true })
-    await current.session.steer('t1', 'Typed nudge')
-    expect(sent(current.calls, 'routed.orchestrator.steer')).toEqual([
-      { threadId: 't1', text: 'Faster', spoken: true },
-      { threadId: 't1', text: 'Typed nudge' },
-    ])
-    current.session.close()
-
-    const older = open(OLDER, { holdSend: true })
-    void older.session.send('t1', 'Start', { spoken: true }).catch(() => undefined)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    await older.session.steer('t1', 'Faster', { spoken: true })
-    expect(sent(older.calls, 'routed.orchestrator.steer')).toEqual([{ threadId: 't1', text: 'Faster' }])
-    older.session.close()
-  })
-
-  it('keeps a steer spoken when it queues the words and moves them into a turn started elsewhere', async () => {
+  it('keeps a steer spoken when it queues the words and moves them into the turn', async () => {
     const current = open(CURRENT)
     await current.session.steer('t1', 'Faster', { spoken: true })
-    expect(sent(current.calls, 'routed.orchestrator.steer')).toEqual([])
     expect(sent(current.calls, 'routed.queue.enqueue')).toEqual([expect.objectContaining({ content: 'Faster', spoken: true })])
     expect(sent(current.calls, 'routed.queue.promoteToSteer')).toEqual([{ threadId: 't1', itemId: 'q1' }])
     await current.session.steer('t1', 'Typed nudge')
