@@ -12,7 +12,6 @@ import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
 vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
-vi.stubEnv('VITE_MOUSSE_GROUPS_PREVIEW', '1')
 vi.mock('@capacitor/browser', () => ({ Browser: { open: vi.fn(async () => {}), close: vi.fn(async () => {}) } }))
 
 beforeEach(() => {

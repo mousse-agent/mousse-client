@@ -37,8 +37,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-        env:
-          VITE_MOUSSE_GROUPS_PREVIEW: '1'
 
   rust:
     name: Rust transport crate
@@ -106,8 +104,6 @@ jobs:
         run: bash scripts/build-rust-android.sh
       - run: npm ci
       - run: npm run build
-        env:
-          VITE_MOUSSE_GROUPS_PREVIEW: '1'
       - run: npx cap sync android
       - name: Assemble debug APK
         working-directory: android
@@ -130,8 +126,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-        env:
-          VITE_MOUSSE_GROUPS_PREVIEW: '1'
       - run: npx cap sync ios
       - run: bash scripts/build-rust-ios.sh
         env:

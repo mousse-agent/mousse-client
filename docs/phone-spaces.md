@@ -4,9 +4,6 @@ The phone uses its own native Spaces client. A linked phone opens the hosted
 profile for its Plus origin and endpoint. An unlinked phone can open its
 enrolled private server. Neither uses a paired computer.
 
-The app opens neither unless it was built with `VITE_MOUSSE_GROUPS_PREVIEW=1`
-("Groups preview" in the [README](../README.md)).
-
 ## Hosted Groups
 
 Call `hostedSession()` on the phone engine for the profile, session and any
