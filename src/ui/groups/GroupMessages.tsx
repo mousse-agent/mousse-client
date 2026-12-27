@@ -1,8 +1,10 @@
-import type { CSSProperties } from 'react'
+import { Fragment, type CSSProperties } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
+import { DayLine } from '../bots/DayLine'
 import { BOT_COLOUR_HEX, type KnownBotLook } from '../bots/look'
+import { botGroupTime, placeMessages } from '../bots/messageGroups'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo, Message } from './contract'
 import { parseWireBotLook } from './groupLooks'
@@ -10,6 +12,9 @@ import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQue
 import { readGroupQuestion } from './groupQuestions'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
+
+/** A message as the chat shows it. `at`: when it was sent. Spaces sends no time yet, so only sample messages have one. */
+type TimedMessage = Message & { at?: string }
 
 /**
  * A message written here that the channel's page does not show yet: on its way (`sending`), taken but not read back
@@ -32,6 +37,9 @@ export function senderName(message: Message, people: Pick<People, 'members' | 'b
 /** Whether a message is one's own: written by this member, not by a bot of theirs. */
 export const isOwn = (message: Message, myMemberId: string) => !botOf(message) && message.memberId === myMemberId
 const senderKey = (message: Message) => (botOf(message) ? 'bot:' + botOf(message) : 'member:' + message.memberId)
+
+/** When a message was sent, if it has a time that can be read. */
+const sentAt = ({ at }: TimedMessage) => (typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : undefined)
 
 const TRANSFER_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 const HEX16 = /^[0-9a-f]{32}$/
@@ -102,9 +110,15 @@ function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; 
   )
 }
 
-type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+/** The time under a group of messages, as in a bot's chat. */
+function GroupTime({ at }: { at: string }) {
+  return <div className="bot-group-time"><time dateTime={at}>{botGroupTime(at)}</time></div>
+}
 
-function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+/** `at`: the time shown under it. */
+type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; at?: string; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+
+function MessageRow({ message, people, starts, ends, at, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   const botId = botOf(message)
   const mentions = mentionsOf(message)
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
@@ -124,6 +138,7 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
           <MentionChips ids={mentions} people={people} />
           {outgoing?.state === 'sending' && <SendingClock />}
         </div>
+        {at && <GroupTime at={at} />}
         {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
       </li>
     )
@@ -134,7 +149,7 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
   const look: KnownBotLook | undefined = botId ? parseWireBotLook(bot?.look) : undefined
   const style = look ? ({ '--from-colour': BOT_COLOUR_HEX[look.colour], ...row.style } as CSSProperties) : row.style
   return (
-    <li ref={row.ref} className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '') + rowClass} data-message-id={message.messageId} style={style}>
+    <li ref={row.ref} className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '') + (at ? ' has-time' : '') + rowClass} data-message-id={message.messageId} style={style}>
       <SwipeReplyMark />
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       {/* The sender's face or initial at the foot of their run of messages, as on the desktop. */}
@@ -154,6 +169,7 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
         )}
         <MentionChips ids={mentions} people={people} />
       </div>
+      {at && <GroupTime at={at} />}
     </li>
   )
 }
@@ -161,10 +177,11 @@ function MessageRow({ message, people, starts, ends, outgoing, writable, onRetry
 /**
  * A channel's messages as the desktop's Group chat shows them: the person's own on the right in their colour, everyone
  * else's on the left with the sender's face (a bot) or initial (a person) at the foot of each run and their name at its
- * top, and the bots a message names under its words.
+ * top, and the bots a message names under its words. Messages that have a time are grouped by it, with day lines and the
+ * time under each group, as in a bot's chat; the others by who wrote them.
  */
 export function GroupMessages({ messages, people, outgoing = [], writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
-  messages: readonly Message[]
+  messages: readonly TimedMessage[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
   outgoing?: readonly Outgoing[]
@@ -176,30 +193,41 @@ export function GroupMessages({ messages, people, outgoing = [], writable = true
 }) {
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
-  const shown: { message: Message; outgoing?: Outgoing }[] = [
+  const shown: { message: TimedMessage; outgoing?: Outgoing }[] = [
     ...messages.filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message })),
     ...local.map(entry => ({
       outgoing: entry,
       message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text },
     })),
   ]
+  // Placed once it is known which rows show. A person and a bot of theirs are never one sender.
+  const places = placeMessages(shown.map(({ message }) => ({ author: senderKey(message), at: sentAt(message) })))
   return (
     <ol className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
-      {shown.map(({ message, outgoing: own }, index) => (
-        <MessageRow
-          key={own ? 'local:' + own.id : message.messageId}
-          message={message}
-          people={people}
-          starts={index === 0 || senderKey(shown[index - 1]!.message) !== senderKey(message)}
-          ends={index === shown.length - 1 || senderKey(shown[index + 1]!.message) !== senderKey(message)}
-          outgoing={own}
-          writable={writable}
-          onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
-          onRemove={own && onRemove ? () => onRemove(own.id) : undefined}
-          questions={questions}
-        />
-      ))}
+      {shown.map(({ message, outgoing: own }, index) => {
+        const { day, starts, ends } = places[index]!
+        const at = sentAt(message)
+        // Under the last of its group whose time is known: one just sent, below it, has none.
+        const last = ends || !sentAt(shown[index + 1]!.message)
+        return (
+          <Fragment key={own ? 'local:' + own.id : message.messageId}>
+            {day && <li className="mg-day"><DayLine day={day} /></li>}
+            <MessageRow
+              message={message}
+              people={people}
+              starts={starts}
+              ends={ends}
+              at={last ? at : undefined}
+              outgoing={own}
+              writable={writable}
+              onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
+              onRemove={own && onRemove ? () => onRemove(own.id) : undefined}
+              questions={questions}
+            />
+          </Fragment>
+        )
+      })}
     </ol>
   )
 }

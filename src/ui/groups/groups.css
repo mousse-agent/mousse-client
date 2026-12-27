@@ -144,10 +144,16 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-chat__timeline > :first-child { margin-top: auto; }
 /* A channel's messages, as the desktop's Group chat (groups.css there): one's own on the right in the accent, everyone
    else's on the left in a bubble with the sender's face or initial at the foot of their run, a bot's tinted with its colour. */
-.mg-messages { list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
+.mg-messages { --bot-meta: 12.5px; list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
 .mg-msg { display: flex; align-items: flex-end; gap: 8px; min-width: 0; max-width: 86%; margin-top: 3px; --mg-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
 .mg-msg.is-group-start { margin-top: 14px; }
 .mg-messages > .mg-msg:first-child { margin-top: 0; }
+/* The day lines and times of a bot's chat (bots.css). Under someone else's message the time lines up with its words. */
+.mg-messages > .mg-day:first-child > .bot-day { margin-top: 4px; }
+.mg-msg.has-time { flex-wrap: wrap; row-gap: 0; }
+.mg-msg.has-time > .mg-msg__bubble { max-width: calc(100% - 36px); }
+.mg-msg.has-time > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
+.mg-msg.is-own > .bot-group-time { padding-right: 6px; }
 .mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
 .mg-msg__face, .mg-avatar { flex: none; margin-bottom: 2px; }
