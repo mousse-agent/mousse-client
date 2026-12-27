@@ -16,10 +16,6 @@ import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChan
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
-// The same for an older page, but for `unknown_operation`: for these calls it only ever names an unknown operation ID,
-// and an older build that does not know `groups.history` says `unsupported` (native) or `invalid_request` (Plus).
-// Should one ever say `unknown_operation` for the method, the channel must not be lost for it.
-const refusedOlder = (code: string) => code !== 'unknown_operation' && refused(code)
 const counter = (value?: string) => (value && /^\d+$/.test(value) ? BigInt(value) : 0n)
 /** The answer, or `timeout` once `ms` passed. */
 function within<T>(answer: Promise<T>, ms: number): Promise<T> {
@@ -393,12 +389,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         let older: Reply<'groups.history'>
         const asked = request('groups.history', { groupId: opened, channelId, before: String(BigInt(lowest)), includeMeta: true })
         // A refusal has the channel read anew, also one that comes once the fill ended (out of time or otherwise).
-        asked.catch(reason => { if (refusedOlder(codeOf(reason))) recheck(f) })
+        asked.catch(reason => { if (refused(codeOf(reason))) recheck(f) })
         try {
           older = await within(asked, left)
         } catch (reason) {
           // Anything but a refusal ends the fill as it is.
-          if (!current() || refusedOlder(codeOf(reason))) return
+          if (!current() || refused(codeOf(reason))) return
           break
         }
         if (!current()) return
