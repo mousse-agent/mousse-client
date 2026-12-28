@@ -298,7 +298,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         </div>)}
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
-        {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
+        {!channel && !editing && directory.session.manage && (
+          <YourDevices profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
+        )}
         {!channel && !editing && <RolesAndBots directory={directory} group={group} first={target.botId} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
           <>

@@ -46,7 +46,8 @@ export function forgetJoins() {
 const failures: Record<string, string> = {
   expired: 'This invite has expired. Ask for a new link.',
   closed: 'The Group closed this request.',
-  trust_failed: 'This link does not point to a trusted Spaces server.',
+  // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
+  trust_failed: 'This phone doesn’t know that server yet, so it can’t be added there.',
   unsupported: 'This phone cannot join that kind of Group yet.',
 }
 

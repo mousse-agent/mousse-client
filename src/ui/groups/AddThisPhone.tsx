@@ -36,7 +36,8 @@ const ENDS: Record<string, string> = {
   expired: 'This link has expired. Make a new one on your computer.',
   existing: 'This phone is in that Group already.',
   access_denied: 'This phone was not added. Its request was turned down, or it was removed.',
-  trust_failed: 'This link does not point to a trusted Spaces server.',
+  // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
+  trust_failed: 'This phone doesn’t know that server yet, so it can’t be added there.',
   unsupported: 'This phone cannot be added to that Group.',
   invalid_request: 'This link cannot be read. Make a new one on your computer.',
 }
@@ -62,7 +63,8 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
-  const locator = saved?.locator ?? link
+  // Once one is saved, only its own link goes on with it: one just read may be the wrong one, after `id_conflict`.
+  const locator = saved ? saved.locator : link
 
   async function ask(input: { operationId: string; locator: string }) {
     // Typed in to go on with one from before: a wrong one says nothing of that.
