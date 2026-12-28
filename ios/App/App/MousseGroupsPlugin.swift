@@ -2,6 +2,7 @@ import Capacitor
 import Foundation
 import LocalAuthentication
 import Network
+import Security
 import UIKit
 
 /// A change of who may use a bot, and an answer from private notes, need the person: Face ID, Touch ID or the passcode,
@@ -14,6 +15,8 @@ enum MousseConsent {
         "groups.personal.add", "groups.approvals.decide", "groups.approvals.revise", "groups.approvals.end",
         "groups.requests.confirm", "groups.requests.mine",
         "groups.tools.signIn", "groups.tools.remove",
+        // The phone's own: trusting a private server, always. Its review asks nothing.
+        "groups.server.trust",
     ]
 
     /// Whether the person is asked first, and the input to send. It decides on the input that is then sent. A plain no goes
@@ -57,7 +60,7 @@ enum MousseConsent {
 public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseGroupsPlugin"
     public let jsName = "MousseGroups"
-    public let pluginMethods: [CAPPluginMethod] = ["session", "request", "watch", "unwatch"]
+    public let pluginMethods: [CAPPluginMethod] = ["session", "request", "watch", "unwatch", "openLocal"]
         .map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
@@ -122,13 +125,28 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Opens the enrolled profile, if there is one. Runs on `worker`.
+    /// Opens the enrolled profile, if there is one, or else a local one made before. Runs on `worker`.
     private func open() {
-        guard let root = MousseGroupsStore.root(), (try? MousseGroupsStore.protect(root: root)) != nil,
-              let data = try? Data(contentsOf: root.appendingPathComponent("profile.json")),
+        guard let root = MousseGroupsStore.root(), (try? MousseGroupsStore.protect(root: root)) != nil else { return }
+        let file = root.appendingPathComponent("profile.json")
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            if case .id(let id) = MousseLocalProfile.read(root: root) { _ = try? openLocal(root: root, id: id) }
+            return
+        }
+        guard let data = try? Data(contentsOf: file),
               let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = record["profileId"] as? String,
               let backend = MousseGroupsBackend.open(root: root, record: record) else { return }
+        use(backend, id: id)
+    }
+
+    /// Runs on `worker`. Throws `MousseGroupsFailure` `unavailable` where the client can't open a local profile.
+    private func openLocal(root: URL, id: String) throws {
+        guard let backend = MousseGroupsBackend.openLocal(root: root, profileId: id) else { throw MousseGroupsFailure(code: "unavailable") }
+        use(backend, id: id)
+    }
+
+    private func use(_ backend: MousseGroupsBackend, id: String) {
         backend.listen { [weak self] json in
             guard let event = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
             self?.notifyListeners("groups.changed", data: event)
@@ -180,6 +198,31 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 call.reject("unavailable", "unavailable")
             }
+        }
+    }
+
+    /// Asked only when the person opens a link to a private server or sets one up, never at start. Whatever profile is
+    /// open stays; without one a local profile is made once and opened, and the page hears `sessionChanged` once.
+    /// `profile_damaged`: a kept profile that can't be read, which is never replaced.
+    @objc func openLocal(_ call: CAPPluginCall) {
+        worker.async {
+            if self.opened.value.backend == nil {
+                guard let root = MousseGroupsStore.root() else { return call.reject("unavailable", "unavailable") }
+                do {
+                    // Enrolled, but it didn't open: never put another in its place.
+                    if FileManager.default.fileExists(atPath: root.appendingPathComponent("profile.json").path) {
+                        throw MousseGroupsFailure(code: "profile_damaged")
+                    }
+                    try self.openLocal(root: root, id: try MousseLocalProfile.ensure(root: root))
+                } catch let failure as MousseGroupsFailure {
+                    return call.reject(failure.code, failure.code)
+                } catch {
+                    return call.reject("unavailable", "unavailable")
+                }
+                self.notifyListeners("sessionChanged", data: [:])
+            }
+            let opened = self.opened.value
+            call.resolve(["sessionId": opened.sessionId, "profileId": opened.profileId])
         }
     }
 
@@ -323,6 +366,53 @@ enum MousseGroupsStore {
     }
 }
 
+/// The ID of a local profile, made once when the person first connects to a private server from this phone
+/// (docs/phone-spaces.md, "Private server enrollment"). Only the ID is kept here: the client keeps the servers it trusts in
+/// its own database. `profile.json`, where there is one, wins and is never touched. Used on `worker` only.
+enum MousseLocalProfile {
+    static let name = "local-profile"
+
+    enum Kept: Equatable {
+        case none
+        case id(String)
+        /// There, but no ID that can be read. Never replaced: the Groups in its profile would be lost.
+        case broken
+    }
+
+    static func read(root: URL) -> Kept {
+        let file = root.appendingPathComponent(name)
+        var folder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &folder) else { return .none }
+        guard !folder.boolValue, let data = try? Data(contentsOf: file),
+              let text = String(data: data, encoding: .ascii),
+              text.count == 32, text.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else { return .broken }
+        return .id(text)
+    }
+
+    /// The ID, made now if there is none. `.atomic` writes a new file and moves it in place, so a crash leaves none or a
+    /// whole one; complete file protection, mode 0700 for the folder and no backup, as `MousseGroupsStore.protect`.
+    static func ensure(root: URL) throws -> String {
+        switch read(root: root) {
+        case .id(let id): return id
+        case .broken: throw MousseGroupsFailure(code: "profile_damaged")
+        case .none: break
+        }
+        var bytes = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw MousseGroupsFailure(code: "unavailable")
+        }
+        let id = bytes.map { String(format: "%02x", $0) }.joined()
+        do {
+            try MousseGroupsStore.protect(root: root)
+            try Data(id.utf8).write(to: root.appendingPathComponent(name), options: [.atomic, .completeFileProtection])
+            try MousseGroupsStore.protect(root: root)
+        } catch {
+            throw MousseGroupsFailure(code: "unavailable")
+        }
+        return id
+    }
+}
+
 #if canImport(mousse_phone_netFFI)
 import CryptoKit
 #if !targetEnvironment(simulator)
@@ -339,6 +429,10 @@ final class MousseGroupsBackend {
     private init(profile: PhoneSpacesProfile) {
         self.profile = profile
     }
+
+    /// A local profile: only its private folder, its ID and the signer. Nil until the client has
+    /// `PhoneSpacesProfile.local(privateRoot:profileId:signer:)`; the call that goes here is a patch for then.
+    static func openLocal(root: URL, profileId: String) -> MousseGroupsBackend? { nil }
 
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? {
         guard let id = record["profileId"] as? String, let profileId = hex(id), let first = server(record) else { return nil }
@@ -481,6 +575,7 @@ final class MousseGroupsKeys: PlatformSpacesSigner {
 /// Builds without the Rust bindings: Groups stay unavailable.
 final class MousseGroupsBackend {
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? { nil }
+    static func openLocal(root: URL, profileId: String) -> MousseGroupsBackend? { nil }
     func permissionMethods() -> [String] { [] }
     func listen(_ changed: @escaping (String) -> Void) {}
     func watch(_ groupId: String, _ channelIds: [String]) throws { throw MousseGroupsFailure(code: "unavailable") }

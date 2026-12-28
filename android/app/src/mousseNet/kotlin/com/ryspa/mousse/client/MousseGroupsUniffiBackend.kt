@@ -26,33 +26,18 @@ import uniffi.mousse_phone_net.SpacesServer
  * `{ profileId: hex, address, caDer: b64, spkiSha256: b64, serverPublicKey: b64,
  *    enrollments: [{ groupId: hex, devicePublicKey: b64, keyAlias }], servers }`.
  * The optional `servers` lists further private servers, each with its own `address` to `enrollments` as above.
+ *
+ * Or a local profile with no server yet (`(Context, String, Boolean)`), which the client keeps the servers of itself.
  */
-internal class MousseGroupsUniffiBackend(context: Context, json: String) : MousseGroupsBackend {
-    private val profile: PhoneSpacesProfile
+internal class MousseGroupsUniffiBackend private constructor(private val profile: PhoneSpacesProfile) : MousseGroupsBackend {
+    constructor(context: Context, json: String) : this(enrolled(context, json))
 
-    init {
-        val record = JSONObject(json)
-        val profileId = record.getString("profileId")
-        val directory = File(MousseGroupsStore.root(context), profileId)
-        check(directory.mkdirs() || directory.isDirectory)
-        Os.chmod(directory.absolutePath, "700".toInt(8))
-        val first = server(record)
-        val more = if (record.has("servers")) record.getJSONArray("servers") else JSONArray()
-        val servers = (0 until more.length()).map { server(more.getJSONObject(it)) }
-        profile = PhoneSpacesProfile(
-            SpacesProfileConfig(
-                privateRoot = directory.absolutePath,
-                profileId = hex(profileId),
-                address = first.trust.address,
-                caDer = first.trust.caDer,
-                spkiSha256 = first.trust.spkiSha256,
-                serverPublicKeySec1 = first.trust.serverPublicKeySec1,
-                enrollments = first.trust.enrollments,
-                servers = servers.map { it.trust },
-            ),
-            MousseGroupsKeys(first.keys + servers.flatMap { it.keys }),
-        )
-    }
+    /**
+     * A local profile: only its private folder, its ID ([profileIdHex], 32 hex) and the signer. Throws
+     * [MousseGroupsFailure] `unavailable` while the client has no such constructor (`localProfile`).
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(context: Context, profileIdHex: String, local: Boolean) : this(localProfile(context, profileIdHex))
 
     override fun permissionMethods(): List<String> = profile.permissionMethods()
 
@@ -90,6 +75,60 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
     private class Server(val trust: SpacesServer, val keys: List<MousseGroupsKeys.Entry>)
 
     private companion object {
+        fun directory(context: Context, profileId: String): File {
+            val directory = File(MousseGroupsStore.root(context), profileId)
+            check(directory.mkdirs() || directory.isDirectory)
+            Os.chmod(directory.absolutePath, "700".toInt(8))
+            return directory
+        }
+
+        fun enrolled(context: Context, json: String): PhoneSpacesProfile {
+            val record = JSONObject(json)
+            val profileId = record.getString("profileId")
+            val directory = directory(context, profileId)
+            val first = server(record)
+            val more = if (record.has("servers")) record.getJSONArray("servers") else JSONArray()
+            val servers = (0 until more.length()).map { server(more.getJSONObject(it)) }
+            return PhoneSpacesProfile(
+                SpacesProfileConfig(
+                    privateRoot = directory.absolutePath,
+                    profileId = hex(profileId),
+                    address = first.trust.address,
+                    caDer = first.trust.caDer,
+                    spkiSha256 = first.trust.spkiSha256,
+                    serverPublicKeySec1 = first.trust.serverPublicKeySec1,
+                    enrollments = first.trust.enrollments,
+                    servers = servers.map { it.trust },
+                ),
+                MousseGroupsKeys(first.keys + servers.flatMap { it.keys }),
+            )
+        }
+
+        /**
+         * The one call to the proposed `PhoneSpacesProfile.local(privateRoot, profileId, signer)` (docs/phone-spaces.md,
+         * "Private server enrollment"). Looked up, not linked, so this compiles against bindings without it; replace it by
+         * the plain call once they have it.
+         */
+        fun localProfile(context: Context, profileIdHex: String): PhoneSpacesProfile {
+            val companion = try {
+                PhoneSpacesProfile::class.java.getField("Companion").get(null)
+            } catch (_: ReflectiveOperationException) {
+                throw MousseGroupsFailure("unavailable")
+            }
+            val local = try {
+                companion.javaClass.getMethod("local", String::class.java, ByteArray::class.java, PlatformSpacesSigner::class.java)
+            } catch (_: NoSuchMethodException) {
+                throw MousseGroupsFailure("unavailable")
+            }
+            val directory = directory(context, profileIdHex)
+            return try {
+                local.invoke(companion, directory.absolutePath, hex(profileIdHex), MousseGroupsKeys(emptyList())) as PhoneSpacesProfile
+            } catch (failure: java.lang.reflect.InvocationTargetException) {
+                val cause = failure.cause
+                throw if (cause is SpacesException.Failed) MousseGroupsFailure(cause.code) else MousseGroupsFailure("unavailable")
+            }
+        }
+
         fun server(row: JSONObject): Server {
             val rows = row.getJSONArray("enrollments")
             val keys = (0 until rows.length()).map { index ->

@@ -9,6 +9,12 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -46,6 +52,68 @@ internal object MousseGroupsStore {
 }
 
 /**
+ * The ID of a local profile, made once when the person first connects to a private server from this phone
+ * (docs/phone-spaces.md, "Private server enrollment"). Only the ID is kept here: the client keeps the servers it trusts in
+ * its own database. `profile.json`, where there is one, wins and is never touched.
+ */
+internal object MousseLocalProfile {
+    const val NAME = "local-profile"
+    private val ID = Regex("[0-9a-f]{32}")
+
+    sealed class Kept {
+        object None : Kept()
+        class Id(val hex: String) : Kept()
+        /** There, but no ID that can be read. Never replaced: the Groups in its profile would be lost. */
+        object Broken : Kept()
+    }
+
+    fun read(root: File): Kept {
+        val file = File(root, NAME)
+        if (!file.exists()) return Kept.None
+        val text = try { file.readText() } catch (_: IOException) { return Kept.Broken }
+        return if (file.isFile && ID.matches(text)) Kept.Id(text) else Kept.Broken
+    }
+
+    /**
+     * The ID, made now if there is none. Written to a new file and moved in place, so a crash leaves none or a whole one.
+     * Two calls at once make one. Throws [MousseGroupsFailure] `profile_damaged` for a file that can't be read.
+     */
+    @Synchronized
+    fun ensure(root: File, random: SecureRandom = SecureRandom()): String {
+        when (val kept = read(root)) {
+            is Kept.Id -> return kept.hex
+            Kept.Broken -> throw MousseGroupsFailure("profile_damaged")
+            Kept.None -> Unit
+        }
+        if (!root.mkdirs() && !root.isDirectory) throw MousseGroupsFailure("unavailable")
+        narrow(root, "rwx------")
+        val hex = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+        val temp = File.createTempFile(NAME, ".new", root)
+        try {
+            narrow(temp, "rw-------")
+            FileOutputStream(temp).use { out ->
+                out.write(hex.toByteArray(Charsets.US_ASCII))
+                out.fd.sync()
+            }
+            Files.move(temp.toPath(), File(root, NAME).toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: IOException) {
+            throw MousseGroupsFailure("unavailable")
+        } finally {
+            temp.delete()
+        }
+        return hex
+    }
+
+    private fun narrow(file: File, mode: String) {
+        try {
+            Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString(mode))
+        } catch (_: UnsupportedOperationException) {
+            // Not a POSIX file system (a unit test on Windows): nothing more to narrow.
+        }
+    }
+}
+
+/**
  * Runs each call of the profile off the main thread, one after the other. Only older pages (`groups.history`) run beside
  * them, as they may take long and nobody waits for them: the profile itself lets every other call go first.
  */
@@ -74,12 +142,16 @@ internal object MousseGroupsHolder {
     @Volatile var sessionId = ""
     private var tried = false
 
-    /** Opens the enrolled profile once per process, if there is one. Runs in [calls]. */
+    /** Opens the enrolled profile once per process, if there is one, or else a local one made before. Runs in [calls]. */
     fun open(context: Context) {
         if (tried) return
         tried = true
         val file = MousseGroupsStore.profile(context)
-        if (!file.isFile) return
+        if (!file.isFile) {
+            val kept = MousseLocalProfile.read(MousseGroupsStore.root(context))
+            if (kept is MousseLocalProfile.Kept.Id) try { openLocal(context, kept.hex) } catch (_: MousseGroupsFailure) {}
+            return
+        }
         val opened = try {
             val json = file.readText()
             val type = Class.forName("com.ryspa.mousse.client.MousseGroupsUniffiBackend")
@@ -95,6 +167,37 @@ internal object MousseGroupsHolder {
             opened.listen(live.events)
             live.opened(opened, sessionId)
         }
+    }
+
+    /**
+     * The person connects to a private server from this phone. Whatever profile is open stays. Without one, a local
+     * profile is made once and opened. True when the session changed. Runs in [calls]. Throws [MousseGroupsFailure]:
+     * `profile_damaged` for a kept profile that can't be read, `unavailable` where none can be opened.
+     */
+    fun local(context: Context): Boolean {
+        open(context)
+        if (backend != null) return false
+        // Enrolled, but it didn't open: never put another in its place.
+        if (MousseGroupsStore.profile(context).exists()) throw MousseGroupsFailure("profile_damaged")
+        openLocal(context, MousseLocalProfile.ensure(MousseGroupsStore.root(context)))
+        return true
+    }
+
+    private fun openLocal(context: Context, hex: String) {
+        val opened = try {
+            val type = Class.forName("com.ryspa.mousse.client.MousseGroupsUniffiBackend")
+            type.getConstructor(Context::class.java, String::class.java, java.lang.Boolean.TYPE)
+                .newInstance(context.applicationContext, hex, true) as MousseGroupsBackend
+        } catch (failure: java.lang.reflect.InvocationTargetException) {
+            throw (failure.cause as? MousseGroupsFailure) ?: MousseGroupsFailure("unavailable")
+        } catch (_: Throwable) {
+            throw MousseGroupsFailure("unavailable")
+        }
+        backend = opened
+        profileId = hex
+        sessionId = UUID.randomUUID().toString()
+        opened.listen(live.events)
+        live.opened(opened, sessionId)
     }
 }
 
@@ -159,6 +262,24 @@ class MousseGroupsPlugin : Plugin() {
             // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)
         })
+    }
+
+    /**
+     * Asked only when the person opens a link to a private server or sets one up, never at start. The page hears
+     * `sessionChanged` once, when a profile was opened by it.
+     */
+    @PluginMethod
+    fun openLocal(call: PluginCall) {
+        val context = context.applicationContext
+        holder.calls.run {
+            val changed = try {
+                holder.local(context)
+            } catch (failure: MousseGroupsFailure) {
+                return@run call.reject(failure.code, failure.code)
+            }
+            if (changed) notifyListeners("sessionChanged", JSObject())
+            call.resolve(JSObject().put("sessionId", holder.sessionId).put("profileId", holder.profileId))
+        }
     }
 
     @PluginMethod
