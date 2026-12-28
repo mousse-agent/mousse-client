@@ -76,6 +76,20 @@ export const FRESH_WORDS = {
   deviceWaiting: { text: 'On your computer, open the Group’s settings and find Your devices. Press Add only if it shows this code:', from: 'src/ui/groups/AddThisPhone.tsx' },
 }
 
+/**
+ * Parts of what the phone says, for words that may change soon: any one of them on a node says that access is gone.
+ * Each names the file it is in; a test checks it is still there.
+ */
+export const ACCESS_GONE = [
+  { part: 'no longer have access', from: 'src/ui/groups/ChannelScreen.tsx' },
+  { part: 'no longer allowed', from: 'src/ui/groups/problems.ts' },
+  // The short form on a Group's row in the list: "Group info for {group}, not reachable right now: Not allowed".
+  { part: ': Not allowed', from: 'src/ui/groups/GroupsTree.tsx', inSource: "access_denied: 'Not allowed'", sourceFrom: 'src/ui/groups/problems.ts' },
+]
+const accessGone = (name) => ACCESS_GONE.some(({ part }) => name.includes(part))
+/** A Group's row in the list: its info button, "Group info for {group}" (GroupsTree.tsx), with or without a problem. */
+const rowOf = (group) => (name) => name === `Group info for ${group}` || name.startsWith(`Group info for ${group},`)
+
 const placeholders = (keys) => keys.filter((key) => FRESH_WORDS[key]?.text.startsWith(PLACEHOLDER))
 /** Every key of FRESH_WORDS still waiting for its words. */
 export const placeholdersLeft = () => placeholders(Object.keys(FRESH_WORDS))
@@ -89,6 +103,17 @@ export function freshSay(world, key) {
 }
 
 const memo = (world) => (world.memo ??= new Map())
+/** Back to the list of Groups, where there is one to go back to; a list without the row is fine. */
+async function toList(world) {
+  const { short, every } = timing(world)
+  await until('the phone shows the list of Groups', short, async () => {
+    const screen = await world.phone.screen()
+    if (shown(screen, 'Join a Group') || screen.some((node) => node.name.startsWith('Group info for '))) return true
+    const next = shown(screen, 'Back') ?? shown(screen, 'Open Groups')
+    if (next) await world.phone.touch(next)
+    else return true
+  }, every)
+}
 const fresh = (world) => world.fresh ?? (() => { throw new StepFailed('this world has no fresh-install side (world.fresh)') })()
 const anyOf = (world, words) => [].concat(words).map((key) => freshSay(world, key))
 
@@ -183,6 +208,81 @@ export const FRESH_ACTIONS = {
     const end = Date.now() + settle
     while (Date.now() < end) {
       if ((await world.phone.screen()).some((node) => node.name.includes(text))) throw new StepFailed(`"${text}" came back on the phone`)
+      await sleep(every)
+    }
+  },
+  /** From wherever the app is, back to the list of Groups, and it stays there. */
+  async 'fresh.open-list'(world) {
+    const { phone, place } = world
+    const { short, every } = timing(world)
+    await until(`the list of Groups shows ${place.group}`, short, async () => {
+      const screen = await phone.screen()
+      if (screen.some((node) => rowOf(place.group)(node.name))) return true
+      const next = shown(screen, 'Back') ?? shown(screen, 'Open Groups')
+      if (next) await phone.touch(next)
+    }, every)
+  },
+  /**
+   * Taps the Group's old row to its channel, then watches until the phone says access is gone. Never fails on what it
+   * shows before that; it records whether `text` was on screen meanwhile, and for how long (`world.observations`).
+   */
+  async 'fresh.tap-old-row'(world, { text }) {
+    const { phone, place } = world
+    const { short, long, every } = timing(world)
+    await until(`the phone opens #${place.channel} from the old row`, short, async () => {
+      const screen = await phone.screen()
+      const open = shown(screen, `Open #${place.channel}`)
+      if (open) return phone.touch(open).then(() => true)
+      const expand = shown(screen, `Expand ${place.group}`)
+      if (expand) await phone.touch(expand)
+    }, every)
+    const tapped = Date.now()
+    let first, last
+    await until('the phone says access is gone', long, async () => {
+      const names = (await phone.screen()).map((node) => node.name)
+      if (names.some((name) => name.includes(text))) { first ??= Date.now() - tapped; last = Date.now() - tapped }
+      return names.some(accessGone) || undefined
+    }, every)
+    const seen = { what: `"${text}" on screen between the tap and the refusal`, seen: first !== undefined, fromMs: first, toMs: last, refusedAfterMs: Date.now() - tapped }
+    ;(world.observations ??= []).push(seen)
+    return seen
+  },
+  /** Taps the Group's row to its channel, from the list. */
+  async 'fresh.open-row'(world) {
+    const { phone, place } = world
+    const { short, every } = timing(world)
+    await until(`the phone opens #${place.channel} from its row`, short, async () => {
+      const screen = await phone.screen()
+      const open = shown(screen, `Open #${place.channel}`)
+      if (open) return phone.touch(open).then(() => true)
+      const expand = shown(screen, `Expand ${place.group}`)
+      if (expand) await phone.touch(expand)
+    }, every)
+  },
+  /** The Group's row is gone from the list, or says access is gone, for the whole of `settle`. */
+  async 'fresh.row-gone-or-refused'(world) {
+    const { place } = world
+    const { long, settle, every } = timing(world)
+    const fine = async () => {
+      const rows = (await world.phone.screen()).filter((node) => rowOf(place.group)(node.name))
+      return rows.every((node) => accessGone(node.name))
+    }
+    await toList(world)
+    await until(`the row of ${place.group} is gone or says access is gone`, long, async () => (await fine()) || undefined, every)
+    const end = Date.now() + settle
+    while (Date.now() < end) {
+      if (!(await fine())) throw new StepFailed(`the row of ${place.group} came back without saying access is gone`)
+      await sleep(every)
+    }
+  },
+  /** These words stay on screen for the whole of `settle`: what was saved is kept. */
+  async 'fresh.text-kept'(world, { text }) {
+    const { long, settle, every } = timing(world)
+    await until(`the phone shows "${text}"`, long, async () => (await world.phone.screen()).some((node) => node.name.includes(text)) || undefined, every)
+    const end = Date.now() + settle
+    while (Date.now() < end) {
+      if (!(await world.phone.screen()).some((node) => node.name.includes(text))) throw new StepFailed(`"${text}" left the phone`)
+      if ((await world.phone.screen()).some((node) => accessGone(node.name))) throw new StepFailed('the phone says access is gone, though nobody was removed')
       await sleep(every)
     }
   },
@@ -389,6 +489,24 @@ export const FRESH_SCENARIOS = [
       ['fresh.phone-online'], ['fresh.sees', { words: ['groupRefused', 'lostAccess', 'lostChannel'] }], ['fresh.text-gone', { text: 'Before going away' }],
       ['phone.retry-if-offered'], ['fresh.text-gone', { text: 'Before going away' }], ['fresh.no-message-box'],
       ['server.messages', { texts: ['Before going away'] }], ['server.member', { present: false }], ['phone.kept', { profile: true, trusted: 1 }]],
+  },
+  {
+    name: 'fresh-removed-from-list', about: 'Removed while the phone shows the list of Groups: a tap on the old row ends refused, with no message and no box, also after a restart offline. It records, without failing, whether the saved message showed before the refusal.',
+    needs: ['pin'],
+    steps: [...joined, ['fresh.open-channel'], ['phone.write', { text: 'Read before the list' }], ['phone.says-once', { text: 'Read before the list' }],
+      ['fresh.open-list'], ['fresh.remove-member'], ['server.member', { present: false }],
+      ['fresh.tap-old-row', { text: 'Read before the list' }], ['fresh.text-gone', { text: 'Read before the list' }], ['fresh.no-message-box'], ['fresh.row-gone-or-refused'],
+      ['fresh.phone-offline'], ['phone.restart'], ['fresh.text-gone', { text: 'Read before the list' }], ['fresh.no-message-box'], ['fresh.row-gone-or-refused'], ['fresh.phone-online'],
+      ['server.messages', { texts: ['Read before the list'] }], ['server.member', { present: false }], ['phone.kept', { profile: true, trusted: 1 }]],
+  },
+  {
+    name: 'fresh-server-away-keeps', about: 'The same start, but the server is only out of reach and nobody was removed: a tap keeps the saved message, read-only, and once the server is back, sending works again.',
+    needs: ['pin'],
+    steps: [...joined, ['fresh.open-channel'], ['phone.write', { text: 'Kept while away' }], ['phone.says-once', { text: 'Kept while away' }],
+      ['fresh.open-list'], ['link.refuse', server], ['link.cut', server],
+      ['fresh.open-row'], ['fresh.text-kept', { text: 'Kept while away' }], ['fresh.no-message-box'],
+      ['link.allow', server], ['fresh.open-channel'], ['phone.write', { text: 'Back again' }], ['phone.says-once', { text: 'Back again' }], ['phone.says-once', { text: 'Kept while away' }],
+      ['server.messages', { texts: ['Kept while away', 'Back again'] }], ['server.member', { present: true }], ['phone.kept', { profile: true, trusted: 1 }]],
   },
 ].map((one) => ({ kind: 'fresh', needs: [], ...one }))
 

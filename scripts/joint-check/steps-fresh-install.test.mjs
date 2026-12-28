@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { checkFreshScenario, FRESH_ACTIONS, FRESH_SCENARIOS, FRESH_TRUTH, FRESH_WORDS, freshSay, missingFor, PLACEHOLDER, placeholdersLeft, SHARED } from './steps-fresh-install.mjs'
+import { ACCESS_GONE, checkFreshScenario, FRESH_ACTIONS, FRESH_SCENARIOS, FRESH_TRUTH, FRESH_WORDS, freshSay, missingFor, PLACEHOLDER, placeholdersLeft, SHARED } from './steps-fresh-install.mjs'
 import { ACTIONS } from './steps.mjs'
 import { StepFailed } from './step-tools.mjs'
 
@@ -23,7 +23,7 @@ test('the eight cases of #502 are each covered, with the checks the bench can\'t
   for (const name of ['fresh-join', 'fresh-declined', 'fresh-other-key', 'fresh-other-cert', 'fresh-wrong-fingerprint', 'fresh-key-changed',
     'fresh-server-away', 'fresh-link-expired', 'fresh-review-expired', 'fresh-killed-at-check', 'fresh-trust-answer-lost', 'fresh-killed-before-join',
     'fresh-second-link', 'fresh-own-device', 'fresh-other-key-sent-nothing', 'fresh-key-changed-no-reads',
-    'fresh-removed', 'fresh-device-removed', 'fresh-removed-while-away']) assert.ok(names.includes(name), name)
+    'fresh-removed', 'fresh-device-removed', 'fresh-removed-while-away', 'fresh-removed-from-list', 'fresh-server-away-keeps']) assert.ok(names.includes(name), name)
   assert.equal(new Set(names).size, names.length)
 })
 
@@ -158,4 +158,38 @@ test('a message box still offered after the removal fails the step, and what was
   let looks = 0
   const back = fullWorld({ phone: { ...fullWorld().phone, screen: async () => (looks++ === 0 ? [] : [{ name: 'Before the removal', enabled: true }]) } })
   await assert.rejects(FRESH_ACTIONS['fresh.text-gone'](back, { text: 'Before the removal' }), /came back/)
+})
+
+test('the parts that say access is gone are still in the app', () => {
+  for (const { part, from, inSource, sourceFrom } of ACCESS_GONE) {
+    assert.ok(sourceOf(sourceFrom ?? from).includes(inSource ?? part), `${part}: not in ${sourceFrom ?? from}`)
+  }
+  assert.ok(sourceOf('src/ui/groups/GroupsTree.tsx').includes('`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : \'\'}`'), 'the row label of GroupsTree.tsx changed')
+})
+
+test('a tap on the old row records how long the saved text showed before the refusal, and does not fail on it', async () => {
+  let looks = 0
+  const screens = [[{ name: 'Expand Garden', enabled: true }], [{ name: 'Open #general', enabled: true }], [{ name: 'Read before the list' }], [{ name: 'Read before the list' }], [{ name: 'You no longer have access.' }]]
+  const world = fullWorld({ phone: { ...fullWorld().phone, screen: async () => screens[Math.min(looks++, screens.length - 1)], touch: async () => {} } })
+  const seen = await FRESH_ACTIONS['fresh.tap-old-row'](world, { text: 'Read before the list' })
+  assert.equal(seen.seen, true)
+  assert.ok(seen.toMs >= seen.fromMs)
+  assert.deepEqual(world.observations, [seen])
+})
+
+test('a tap on the old row with no refusal at all fails', async () => {
+  const world = fullWorld({ phone: { ...fullWorld().phone, screen: async () => [{ name: 'Open #general', enabled: true }, { name: 'Read before the list' }], touch: async () => {} } })
+  await assert.rejects(FRESH_ACTIONS['fresh.tap-old-row'](world, { text: 'Read before the list' }), /access is gone/)
+})
+
+test('a row that comes back without saying access is gone fails; one marked Not allowed passes', async () => {
+  const marked = fullWorld({ phone: { ...fullWorld().phone, screen: async () => [{ name: 'Group info for Garden, not reachable right now: Not allowed', enabled: true }] } })
+  await FRESH_ACTIONS['fresh.row-gone-or-refused'](marked)
+  const plain = fullWorld({ phone: { ...fullWorld().phone, screen: async () => [{ name: 'Group info for Garden', enabled: true }] } })
+  await assert.rejects(FRESH_ACTIONS['fresh.row-gone-or-refused'](plain), StepFailed)
+})
+
+test('while only the server is away, a refusal on screen fails the kept text', async () => {
+  const world = fullWorld({ phone: { ...fullWorld().phone, screen: async () => [{ name: 'Kept while away' }, { name: 'This device is no longer allowed in this Group.' }] } })
+  await assert.rejects(FRESH_ACTIONS['fresh.text-kept'](world, { text: 'Kept while away' }), /access is gone/)
 })
