@@ -1210,6 +1210,9 @@ impl PhoneNetEngine {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
+        if !hosted_offered(&method) {
+            return Err(failure("unsupported"));
+        }
         let hosted = self.hosted_snapshot(&session_id)?;
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let current = || hosted.is_current(self);
@@ -1295,7 +1298,7 @@ impl PhoneNetEngine {
             let mut profile = hosted.profile.lock().await;
             ask_as(&mut profile, hosted, method, input, current).await
         };
-        if is_private_read(method) {
+        if is_hosted_read(method) {
             return Box::pin(within(READ_LIMIT, request));
         }
         if method != "groups.open" {
@@ -1364,8 +1367,18 @@ impl PhoneNetEngine {
     }
 }
 
-/// The private-chat reads, which the app waits for no longer than any read.
-fn is_private_read(method: &str) -> bool {
+/// What the app may ask on a hosted session: what it may ask of a private
+/// server, the devices of a Group, and a Group's creation and usage, which
+/// Plus answers. Nothing else reaches the embedded client.
+fn hosted_offered(method: &str) -> bool {
+    matches!(method, "groups.usage" | "groups.create" | "groups.cancel")
+        || serde_json::from_value(serde_json::Value::String(method.into()))
+            .is_ok_and(|op| matches!(op, Operation::Devices) || offered(op))
+}
+
+/// The reads on a hosted session that the app waits for no longer than any
+/// read. A channel opened and older pages have their own rules.
+fn is_hosted_read(method: &str) -> bool {
     matches!(
         method,
         "groups.private.channels"
@@ -1375,6 +1388,8 @@ fn is_private_read(method: &str) -> bool {
             | "groups.private.people"
             | "groups.private.preview"
             | "groups.private.status"
+            | "groups.requests.list"
+            | "groups.approvals.list"
     )
 }
 

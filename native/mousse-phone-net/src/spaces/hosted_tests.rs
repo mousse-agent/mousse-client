@@ -290,6 +290,37 @@ fn a_hosted_session_asks_the_group_for_each_private_chat_read() {
 }
 
 #[test]
+fn a_hosted_session_asks_the_group_for_its_requests() {
+    let phone = Phone::start();
+    let group = json!({"groupId": phone.group});
+    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.requests.list", group.clone())), Err(no_capacity()));
+}
+
+#[test]
+fn a_hosted_session_reads_approvals_from_the_profile_without_asking_a_group() {
+    let phone = Phone::start();
+    let before = phone.front.passes.load(SeqCst);
+    // No groupId: the approvals are the profile's own, not any Group's.
+    let read = ask(&phone.engine, &phone.session, "groups.approvals.list", json!({}));
+    for refused in ["unsupported", "invalid_request", "no_capacity"] {
+        assert!(!matches!(&read, Err(e) if *e == failure(refused)), "{read:?}");
+    }
+    assert_eq!(phone.front.passes.load(SeqCst), before);
+}
+
+#[test]
+fn a_hosted_session_refuses_the_owner_s_own_operations() {
+    let phone = Phone::start();
+    let before = phone.front.passes.load(SeqCst);
+    let group = json!({"groupId": phone.group});
+    for m in ["groups.owner.requests", "groups.owner.commit", "groups.wake", "wake"] {
+        let refused = ask(&phone.engine, &phone.session, m, group.clone());
+        assert_eq!(refused, Err(failure("unsupported")), "{m}");
+    }
+    assert_eq!(phone.front.passes.load(SeqCst), before);
+}
+
+#[test]
 fn a_hosted_chat_is_read_at_once_while_older_pages_get_no_answer() {
     let phone = Phone::start();
     let older = phone.front.held(phone.older());
