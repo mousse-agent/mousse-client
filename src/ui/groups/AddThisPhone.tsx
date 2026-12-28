@@ -56,7 +56,7 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
 }) {
   const [saved, setSaved] = useState(() => (link ? undefined : savedPhoneAdd(profileId)))
   const [typed, setTyped] = useState('')
-  const [pending, setPending] = useState<{ comparison: string }>()
+  const [pending, setPending] = useState<{ comparison: string; /** The one before ran out, and a yes to it adds nothing. */ anew?: true }>()
   const [ended, setEnded] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -77,7 +77,7 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
         remember(profileId)
         if (live.current) added(groupId)
       } else if (state === 'pending' && typeof comparison === 'string' && /^[0-9a-f]{4,64}$/i.test(comparison)) {
-        if (live.current) setPending({ comparison })
+        if (live.current) setPending(before => (before && before.comparison !== comparison ? { comparison, anew: true } : before ?? { comparison }))
       } else throw { code: 'invalid_answer' }
     } catch (reason) {
       const code = (reason as { code?: string } | null)?.code ?? ''
@@ -118,6 +118,7 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
         <>
           {pending && (
             <>
+              {pending.anew && <Notice tone="info">The last code ran out, so there is a new one.</Notice>}
               <p>On your computer, open the Group’s settings and find Your devices. Press Add only if it shows this code:</p>
               <strong className="mg-code">{pending.comparison.toUpperCase().match(/.{1,4}/g)?.join(' ')}</strong>
             </>

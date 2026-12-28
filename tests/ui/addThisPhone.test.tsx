@@ -68,6 +68,25 @@ it('leaves every other link to joining', async () => {
   expect(screen.queryByRole('button', { name: 'Add this phone' })).toBeNull()
 })
 
+it('says so when the code ran out: a new one is there, and only a yes to that one adds the phone', async () => {
+  const one = phone(pending)
+  one.open()
+  await ask()
+  await screen.findByText('0A1B 2C3D')
+  // The same request still waits: nothing new to say.
+  press('Check status')
+  await waitFor(() => expect(one.adds()).toHaveLength(2))
+  expect(screen.queryByText('The last code ran out, so there is a new one.')).toBeNull()
+  one.state.add = input => ({ ...pending(input), requestId: 'r2', comparison: 'ffee00112233' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Check status' })).toBeEnabled())
+  press('Check status')
+  expect(await screen.findByText('FFEE 0011 2233')).toBeVisible()
+  expect(screen.getByText('The last code ran out, so there is a new one.')).toBeVisible()
+  expect(screen.queryByText('0A1B 2C3D')).toBeNull()
+  expect(one.joined).not.toHaveBeenCalled()
+  expect(new Set(one.adds().map(input => input.operationId)).size).toBe(1)
+})
+
 describe('when it is not known what became of it', () => {
   it.each([['no connection', fail('unavailable')], ['no answer', fail('timeout')], ['an answer that is not one', () => ({ state: 'added' })],
     ['an answer to another call', () => ({ operationId: 'other', state: 'added', groupId: 'g1' })], ['added without a Group', ({ operationId }: { operationId: string }) => ({ operationId, state: 'added' })],
