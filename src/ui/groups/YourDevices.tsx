@@ -81,8 +81,8 @@ export function YourDevices({ profileId, group, request, gone }: {
             </span>
             {confirming === d.deviceId ? (
               <>
-                {d.current && <p>This takes this phone out of the Group. What it shows of the Group goes from it, and to come back
-                  it needs a new link from another of your devices.</p>}
+                {d.current && <p>This takes this phone out of the Group. What it shows of the Group goes from it, and it has to
+                  be added again to come back.</p>}
                 <Button variant="danger" disabled={command.busy || !!command.pending}
                   aria-label={`Confirm revoke ${shortId(d.deviceId)}`}
                   onClick={() => command.start('groups.devices', {

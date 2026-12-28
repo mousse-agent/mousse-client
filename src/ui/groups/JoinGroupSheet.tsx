@@ -47,7 +47,7 @@ const failures: Record<string, string> = {
   expired: 'This invite has expired. Ask for a new link.',
   closed: 'The Group closed this request.',
   // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
-  trust_failed: 'This phone doesn’t know that server yet, so it can’t be added there.',
+  trust_failed: 'This phone doesn’t know that server yet, so this link doesn’t work here.',
   unsupported: 'This phone cannot join that kind of Group yet.',
 }
 

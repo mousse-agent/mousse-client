@@ -37,7 +37,7 @@ const ENDS: Record<string, string> = {
   existing: 'This phone is in that Group already.',
   access_denied: 'This phone was not added. Its request was turned down, or it was removed.',
   // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
-  trust_failed: 'This phone doesn’t know that server yet, so it can’t be added there.',
+  trust_failed: 'This phone doesn’t know that server yet, so this link doesn’t work here.',
   unsupported: 'This phone cannot be added to that Group.',
   invalid_request: 'This link cannot be read. Make a new one on your computer.',
 }

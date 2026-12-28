@@ -128,7 +128,7 @@ it('says plainly that a link to a server this phone does not know yet ends there
   open(request)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Invite link' }), { target: { value: 'mousse://spaces/device#msd2_abc' } })
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-  expect(await screen.findByText('This phone doesn’t know that server yet, so it can’t be added there.')).toBeVisible()
+  expect(await screen.findByText('This phone doesn’t know that server yet, so this link doesn’t work here.')).toBeVisible()
   expect(request.mock.calls).toEqual([['groups.join.preview', { locator: 'mousse://spaces/device#msd2_abc' }]])
   expect(screen.queryByRole('button', { name: 'Add this phone' })).toBeNull()
   expect(localStorage.getItem('mousse.groups.join.p')).toBeNull()
