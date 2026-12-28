@@ -31,7 +31,7 @@ jobs:
     name: Report from the debug APK
     runs-on: ubuntu-24.04
     # Each step has its own limit too: a call that never returns ends the step, and the upload still runs.
-    timeout-minutes: 30
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -120,23 +120,14 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
-          nohup "$ANDROID_HOME/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          # Also used by part B to start it again if it is lost; it writes how the emulator ended to its log.
+          bash scripts/groups-report/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log"
           adb="$ANDROID_HOME/platform-tools/adb"
-          timeout 300 "$adb" wait-for-device
-          booted=''
-          for _ in $(seq 1 150); do
-            booted=$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            [ "$booted" = 1 ] && break
-            sleep 2
-          done
-          [ "$booted" = 1 ] || { echo "the emulator did not boot"; tail -n 60 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          "$adb" shell svc power stayon true
-          "$adb" shell settings put system screen_off_timeout 2147483647
-          "$adb" shell input keyevent 82
-          "$adb" shell locksettings set-pin "$PIN"
-          "$adb" shell getprop ro.build.version.release
-          "$adb" shell getprop ro.product.model
-          echo "ANDROID_RELEASE=$("$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
+          timeout 20 "$adb" shell locksettings set-pin "$PIN"
+          timeout 20 "$adb" shell getprop ro.build.version.release
+          timeout 20 "$adb" shell getprop ro.product.model
+          echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
 
       - name: Install the APK
         timeout-minutes: 3
@@ -154,10 +145,12 @@ jobs:
       # Also after a failed part A: its steps are independent of these.
       - name: Part B, made-up Groups answers, real taps
         id: b
-        timeout-minutes: 12
+        # Room for one restart of a lost emulator (about two minutes).
+        timeout-minutes: 16
         if: always() && steps.a.outcome != 'skipped'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
           node scripts/groups-report/part-b.mjs "$RUNNER_TEMP/report" "$RUNNER_TEMP/fake-groups.js" "$PIN"
 
       - name: The facts of this run

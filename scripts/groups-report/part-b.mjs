@@ -108,8 +108,36 @@ async function back(times = 1) {
 
 /** `pending`: what it checks is not on this head yet. Its result is kept, but it is never counted as passed or failed. */
 let lost = false
-async function step(name, coverage, body, { pending = false } = {}) {
+let restarts = 0
+const gone = (error) => /no devices\/emulators found|device offline|error: closed|device '.*' not found/.test(String(error?.message ?? error))
+/** A lost emulator, started again (twice at most), with the screen unlocked by the PIN. Says whether it is back. */
+async function bringBack() {
+  if (restarts >= 2) return false
+  restarts++
+  const { execFileSync } = await import('node:child_process')
+  try {
+    execFileSync('bash', ['scripts/groups-report/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, PIN], { stdio: 'inherit', timeout: 300_000 })
+    page = undefined
+    return true
+  } catch { return false }
+}
+
+async function step(name, coverage, body, options = {}) {
   if (lost) { steps.push({ name, coverage, ok: false, said: 'not tried: the emulator was gone (see emulator.log and dmesg.txt)' }); return }
+  const before = steps.length
+  await attempt(name, coverage, body, options)
+  const last = steps.at(-1)
+  // The emulator went away under the step: started again, and the step done once more from the start.
+  if (steps.length > before && lost && await bringBack()) {
+    steps.pop()
+    lost = false
+    await launch().catch(() => {})
+    await attempt(name, coverage, body, options)
+    steps.at(-1).said += ` (done again after the emulator was lost and started again: ${last.said.slice(0, 120)})`
+  }
+}
+
+async function attempt(name, coverage, body, { pending = false } = {}) {
   const started = Date.now()
   const seconds = () => Math.round((Date.now() - started) / 1000)
   try {
@@ -130,7 +158,7 @@ async function step(name, coverage, body, { pending = false } = {}) {
     })`).catch(error => JSON.stringify({ error: String(error.message ?? error) }))
     writeFileSync(join(out, `failed-${steps.length}-page.json`), (probe ?? '{}') + '\n')
     // Without the emulator nothing more can be checked: said once, and the rest is not tried.
-    if (/no devices\/emulators found|device offline|error: closed/.test(String(error.message ?? error))) { lost = true; return }
+    if (gone(error)) { lost = true; return }
     // The next step starts from the start, so one failure does not hide the rest.
     await launch().catch(() => {})
   }
