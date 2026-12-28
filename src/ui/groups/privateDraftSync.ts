@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { botMention, type BotToken } from '../lib/composerText'
-import { messageText, operationId, type GroupInfo } from './contract'
+import { messageText, operationId, type GroupInfo, type Request } from './contract'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from './groupPrivateDrafts'
 import { settled, useRead, type Features } from './permissionCalls'
+import { sendingOf } from './privateStore'
 import { codeOf } from './problems'
 import type { Directory } from './useGroups'
 
@@ -20,11 +21,46 @@ type Step = {
   op?: PrivateDraftEdit
 }
 const steps = new Map<string, Step>()
+/** The edit of a box on its way now: what comes after it waits for it. */
+const underway = new Map<string, Promise<unknown>>()
+/** Drafts whose message went, or was removed, until the service has taken them away: no box takes them in. */
+const over = new Set<string>()
 /** Changes with a sign-out: an answer from before says nothing now. */
 let era = 0
 export function forgetDraftSync() {
   era++
   steps.clear()
+  underway.clear()
+  over.clear()
+}
+
+/**
+ * The words of a box leave it as a message. The draft they were kept as goes along, and stays with the other devices
+ * until the message is known to have gone. The box starts anew: nothing that becomes of the message touches it.
+ */
+export function takeDraft(slot: string): string | undefined {
+  const step = steps.get(slot)
+  steps.delete(slot)
+  return step?.op?.draft ? step.op.opId : step?.kept?.id
+}
+/** The words are back in the box: the draft is this box's again. */
+export function giveDraft(slot: string, id?: string) {
+  if (id) steps.set(slot, { kept: { id, same: '' } })
+}
+/** The message went, or was removed: its draft goes from every device, also when no screen shows it any more. */
+export async function dropDraft(request: Request, place: { groupId: string; channelId: string }, slot: string, id?: string) {
+  if (!id) return
+  const since = era
+  over.add(id)
+  // Not before the edit that made it: or it would come after.
+  await underway.get(slot)?.catch(() => {})
+  const op: PrivateDraftEdit = { ...place, opId: operationId(), replaces: id, draft: null }
+  for (const pause of [0, ...RETRY_MS]) {
+    if (pause) await new Promise(resolve => setTimeout(resolve, pause))
+    if (since !== era) return
+    const done = await request('groups.private.drafts.save', op).then(() => true, reason => !lost(codeOf(reason)))
+    if (done) return
+  }
 }
 
 const SAVE_AFTER_MS = 700
@@ -72,8 +108,8 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
   const read = useRead(directory, on ? JSON.stringify([groupId, channelId]) : undefined, async () => (await directory!.session.request('groups.private.drafts.list', { groupId, channelId })).drafts,
     { keep: true, ready: !!directory && settled(directory, groupId) })
   const [others, setOthers] = useState<PrivateDraft[]>([])
-  const now = useRef({ body, empty, take, request: directory?.session.request, put: read.put })
-  now.current = { body, empty, take, request: directory?.session.request, put: read.put }
+  const now = useRef({ body, empty, take, request: directory?.session.request, mark: read.mark, accept: read.accept })
+  now.current = { body, empty, take, request: directory?.session.request, mark: read.mark, accept: read.accept }
   const running = useRef(false)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
@@ -96,13 +132,19 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
           steps.set(slot, { kept: step.kept, op })
         }
         try {
-          const { drafts } = await now.current.request!('groups.private.drafts.save', op)
+          const began = now.current.mark()
+          const asked = now.current.request!('groups.private.drafts.save', op)
+          underway.set(slot, asked)
+          const { drafts } = await asked.finally(() => { if (underway.get(slot) === asked) underway.delete(slot) })
           if (since !== era) return
+          // Its words left the box meanwhile: the draft is the message's now, and the box is another.
+          if (steps.get(slot)?.op !== op) continue
           steps.set(slot, op.draft ? { kept: { id: op.opId, same: sameOf(op.draft) } } : {})
-          if (live.current) now.current.put(drafts)
+          if (live.current) now.current.accept(began, drafts)
           attempt = 0
         } catch (reason) {
           if (since !== era) return
+          if (steps.get(slot)?.op !== op) continue
           if (!lost(codeOf(reason))) {
             // Not taken. The words stay in the box, and what is kept is read again.
             steps.set(slot, { kept: step.kept })
@@ -129,7 +171,8 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
   // What is kept, seen from this box.
   useEffect(() => {
     if (!read.value || read.failed) return
-    const all = read.value.filter(({ draft }) => mine(draft))
+    // One that is a message by now is no draft of any box here.
+    const all = read.value.filter(({ id, draft }) => mine(draft) && !over.has(id) && id !== sendingOf(slot)?.draftId)
     const step = steps.get(slot) ?? {}
     // An edit on its way decides first.
     if (step.op) return
@@ -161,8 +204,9 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
       now.current.take(draft)
     },
     async remove({ id }: PrivateDraft) {
-      const op: PrivateDraftEdit = { groupId, channelId, opId: operationId(), replaces: id, draft: null }
-      await now.current.request?.('groups.private.drafts.save', op).then(({ drafts }) => { if (live.current) read.put(drafts) }, () => read.again())
+      setOthers(list => list.filter(one => one.id !== id))
+      if (now.current.request) await dropDraft(now.current.request, { groupId, channelId }, slot, id)
+      if (live.current) void read.again()
     },
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Lock, UserPlus } from '../components/icons'
 import { Composer } from '../components/Composer'
 import { Button, IconButton, Notice } from '../components/primitives'
@@ -6,7 +6,7 @@ import { MessageSelectionBar, MessageSelectionContext, useMessageSelection } fro
 import { namedBots, type BotToken } from '../lib/composerText'
 import { AddPeopleSheet } from './AddPeopleSheet'
 import { replyQuote } from './replyQuote'
-import { draftBody, draftPicks, useLockedDraft } from './privateDraftSync'
+import { draftBody, draftPicks, dropDraft, takeDraft, useLockedDraft } from './privateDraftSync'
 import { Sheet } from '../components/Sheet'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { ChannelPage } from './ChannelPage'
@@ -16,7 +16,7 @@ import { joinHistory } from './history'
 import { mentionChoices } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { attempt, BringSheet, isGone, NotAvailable, OtherDrafts, SendingCard } from './PrivateBox'
-import { sendingOf, watchPrivate, written, type PrivateSending } from './privateStore'
+import { sendingOf, written, type PrivateSending } from './privateStore'
 import { ReadersLine, useReaders } from './Readers'
 import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
@@ -141,17 +141,18 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   }
   async function send(next: PrivateSending) {
     const { clientMessageId, text, mentions, audienceVersion } = next.input
-    if (await attempt(slot, next, () => request('groups.private.send', { groupId, conversationId, clientMessageId, text, mentions, audienceVersion }))) void read.again()
+    if (!await attempt(slot, next, () => request('groups.private.send', { groupId, conversationId, clientMessageId, text, mentions, audienceVersion }))) return
+    void dropDraft(request, { groupId, channelId }, slot, next.draftId)
+    void read.again()
   }
   const again = (old: PrivateSending) => {
     if (old.state !== 'changed') return void send(old)
     if (audience) void send({ ...old, audience, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
   }
-  const out = useSyncExternalStore(watchPrivate, () => sendingOf(slot))
   const bots = group.bots.filter(bot => audience?.bots.some(one => one.botId === bot.botId))
   const draft = useLockedDraft({
-    directory, features, groupId, channelId, conversationId, slot, empty: !text && !out,
-    body: gone ? null : draftBody({ ...(out ? out.input : { text, mentions: namedBots(text, written.get(slot)?.picks ?? []) }), conversationId }),
+    directory, features, groupId, channelId, conversationId, slot, empty: !text,
+    body: gone ? null : draftBody({ text, mentions: namedBots(text, written.get(slot)?.picks ?? []), conversationId }),
     take: body => fill(body?.text ?? '', body ? draftPicks(body, bots) : []),
   })
   // A long press selects, as in the channel. Bringing words there is a choice of its own, with who will read them.
@@ -183,7 +184,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
                   if (!asked.length && !waiting.length) return undefined
                   return (
                     <>
-                      {asked.map(one => <RequestLine key={one.requestId} request={one} group={group} directory={directory} changed={() => void requests.again()} open={() => {}} />)}
+                      {asked.map(one => <RequestLine key={one.requestId} request={one} group={group} directory={directory} features={features} changed={() => void requests.again()} open={() => {}} />)}
                       {waiting.map(card => <ApprovalCard key={card.approvalId} card={card} group={group} directory={directory} features={features} changed={() => { void approvals.again(); void read.again() }} />)}
                     </>
                   )
@@ -197,22 +198,23 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
         {!gone && (
           <div className="mg-chat__dock">
             <div className="mg-chat__notices">
-              <SendingCard slot={slot} now={audience} again={again} disabled={!writable || !audience}
+              <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(request, { groupId, channelId }, slot, draftId)} disabled={!writable || !audience}
                 {...(text ? {} : { keep: ({ input }: PrivateSending) => fill(input.text, draftPicks(input, bots)) })} />
-              <OtherDrafts drafts={draft.others} empty={!text && !out} open={draft.open} remove={one => void draft.remove(one)} />
+              <OtherDrafts drafts={draft.others} empty={!text} open={draft.open} remove={one => void draft.remove(one)} />
               {said && <Notice tone="info">{said}</Notice>}
             </div>
-            <Composer key={box} active={false} sendable={writable} placeholder="Message privately" initialText={text} onTextChange={next => { setText(next); setSaid('') }}
+            {features.has('groups.private.send') && <Composer key={box} active={false} sendable={writable} placeholder="Message privately" initialText={text} onTextChange={next => { setText(next); setSaid('') }}
               speech={speech} {...(speechComputer ? { dictationComputer: speechComputer } : {})}
               taggableBots={mentionChoices(group, { botIds: audience?.bots.map(bot => bot.botId) ?? [] })} botPicks={{ initial: written.get(slot)?.picks, onChange: picks => { written.set(slot, { text: written.get(slot)?.text ?? '', picks }); repicked(n => n + 1) } }}
               onSend={(typed, { mentions = [] }) => {
                 if (!messageText(typed)) return false
                 const words = sendingOf(slot) ? 'Send or remove the message above first.' : !audience ? 'Can’t check who may read this right now. What you wrote is saved.' : ''
                 if (words) { setTimeout(() => setSaid(words)); return false }
-                void send({ state: 'sending', audience: audience!, input: { clientMessageId: operationId(), text: typed, mentions, audienceVersion: audience!.version, botIds: [], memberIds: [] } })
+                const draftId = takeDraft(slot)
+                void send({ state: 'sending', audience: audience!, ...(draftId ? { draftId } : {}), input: { clientMessageId: operationId(), text: typed, mentions, audienceVersion: audience!.version, botIds: [], memberIds: [] } })
                 return true
               }}
-              onStop={() => {}} oneRow />
+              onStop={() => {}} oneRow />}
           </div>
         )}
       </div>

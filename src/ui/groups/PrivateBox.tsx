@@ -6,6 +6,7 @@ import { isAudience, joinNames, readersWords } from './audience'
 import { operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type PrivateConversation } from './contract'
 import type { PrivateDraft } from './groupPrivateDrafts'
 import { channelBots } from './groupMentions'
+import { dropDraft, giveDraft, takeDraft } from './privateDraftSync'
 import { settled, useRead, type Features } from './permissionCalls'
 import { forgetPrivate, lockOf, sendingOf, setLock, setSending, watchPrivate, type Lock as Locked, type PrivateSending } from './privateStore'
 import { codeOf, isRefusal } from './problems'
@@ -53,13 +54,15 @@ export async function attempt<T>(slot: string, sending: PrivateSending, request:
 }
 
 /** A private message on its way or not sent, over its box: nothing written is ever dropped without the person's tap. */
-export function SendingCard({ slot, now, again, keep, disabled }: {
+export function SendingCard({ slot, now, again, keep, drop, disabled }: {
   slot: string
   /** Who would read it now. */
   now?: GroupAudience
   again(sending: PrivateSending): void
   /** Puts its words back in the box; missing while the box holds others. */
   keep?(sending: PrivateSending): void
+  /** The person let go of it: it is a draft on no device any more. */
+  drop(sending: PrivateSending): void
   disabled: boolean
 }) {
   const sending = useSyncExternalStore(watchPrivate, () => sendingOf(slot))
@@ -79,8 +82,8 @@ export function SendingCard({ slot, now, again, keep, disabled }: {
       {sending.state !== 'sending' && (
         <div className="mg-actions">
           <Button variant="primary" disabled={disabled} onClick={() => again(sending)}>{sending.state === 'changed' ? 'Send' : 'Retry'}</Button>
-          {!sending.tried && keep && <Button onClick={() => { setSending(slot); keep(sending) }}>Keep as draft</Button>}
-          <Button variant="ghost" onClick={() => setSending(slot)}>Remove</Button>
+          {!sending.tried && keep && <Button onClick={() => { setSending(slot); giveDraft(slot, sending.draftId); keep(sending) }}>Keep as draft</Button>}
+          <Button variant="ghost" onClick={() => { setSending(slot); drop(sending) }}>Remove</Button>
         </div>
       )}
     </div>
@@ -137,8 +140,11 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
 
   async function start(next: PrivateSending) {
     const { groupId: _, ...answer } = { groupId, ...next.input }
-    const done = await attempt(slot, next, () => directory!.session.request('groups.private.start', { groupId, channelId, ...answer }))
-    if (done && live.current) privacy!.open(done.conversation)
+    const { request } = directory!.session
+    const done = await attempt(slot, next, () => request('groups.private.start', { groupId, channelId, ...answer }))
+    if (!done) return
+    void dropDraft(request, { groupId, channelId }, slot, next.draftId)
+    if (live.current) privacy!.open(done.conversation)
   }
   /** What the box should say, or `true` when it was taken. */
   function send(typed: string, named: string[]): true | string {
@@ -147,7 +153,8 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
     if (!chosen) return 'Choose a bot or a person first.'
     if (!audience || read.loading) return CANT_CHECK
     setLock(slot)
-    void start({ state: 'sending', audience, input: {
+    const draftId = takeDraft(slot)
+    void start({ state: 'sending', audience, ...(draftId ? { draftId } : {}), input: {
       clientMessageId: operationId(), text: typed, mentions: named, audienceVersion: audience.version, botIds, memberIds, ...(lock?.under ? { under: lock.under } : {}),
     } })
     return true
@@ -173,7 +180,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
   const quoted = lock?.under ? quote(lock.under) : undefined
   const bar: ReactNode = (
     <>
-      <SendingCard slot={slot} now={audience} again={again} disabled={!writable || !offered || (sending?.state === 'changed' && !audience)}
+      <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(directory!.session.request, { groupId, channelId }, slot, draftId)} disabled={!writable || !offered || (sending?.state === 'changed' && !audience)}
         {...(text ? {} : { keep: ({ input }: PrivateSending) => { setLock(slot, { botIds: input.botIds, memberIds: input.memberIds, ...(input.under ? { under: input.under } : {}) }); putBack(input.text) } })} />
       {lock && (
         <div className="mg-lock-bar">

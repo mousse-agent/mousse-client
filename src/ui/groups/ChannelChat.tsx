@@ -9,9 +9,10 @@ import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
 import { replyQuote } from './replyQuote'
 import { namedBots, type BotToken } from '../lib/composerText'
 import type { ChatDoor } from './ChannelPrivacy'
+import { forgetUnsettled } from './permissionCalls'
 import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './PrivateBox'
 import { draftBody, draftPicks, forgetDraftSync, useLockedDraft } from './privateDraftSync'
-import { lockOf, sendingOf, setLock } from './privateStore'
+import { lockOf, setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -192,6 +193,7 @@ export function forgetUnconfirmedSends() {
   picks.clear()
   forgetPrivate()
   forgetDraftSync()
+  forgetUnsettled()
   dictatedOn.clear()
   sending.clear()
   lost.clear()
@@ -731,11 +733,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
     quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now(), asWords: true }),
   })
-  const lock = lockOf(slot), out = sendingOf(slot)
-  // Also what is out and not confirmed: until then it is nowhere else.
   const drafted = useLockedDraft({
-    directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot, empty: !text && !out,
-    body: out ? draftBody({ text: out.input.text, mentions: out.input.mentions, lock: out.input }) : draftBody({ text, mentions: namedBots(text, picks.get(slot) ?? []), lock }),
+    directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot, empty: !text,
+    body: draftBody({ text, mentions: namedBots(text, picks.get(slot) ?? []), lock: lockOf(slot) }),
     take(body) {
       const next = body?.text ?? ''
       if (next) drafts.set(slot, next)
@@ -885,7 +885,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
           {privacy?.loose && messages && loose(privacy.loose, messages)}
-          {(secret.bar || drafted.others.length > 0) && <div className="mg-chat__notices"><OtherDrafts drafts={drafted.others} empty={!text && !out} open={drafted.open} remove={one => void drafted.remove(one)} />{secret.bar}</div>}
+          {(secret.bar || drafted.others.length > 0) && <div className="mg-chat__notices"><OtherDrafts drafts={drafted.others} empty={!text} open={drafted.open} remove={one => void drafted.remove(one)} />{secret.bar}</div>}
           {(said || tooLong) && (
             <div className="mg-chat__notices">
               {tooLong && <Notice tone="error">Shorten your message to send it.</Notice>}
