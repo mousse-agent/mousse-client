@@ -180,7 +180,10 @@ it('watches a Group on a private server, and offers them there only while that i
   await source.listen(event => { heard.push(event) }, () => {}, () => {})
   const session = (await source.session())!
   await session.watch!('club', ['dev'])
-  expect(plugin.watches).toEqual([{ sessionId: plugin.sessionId, groupId: 'club', channelIds: ['dev'] }])
+  await session.watch!('club', ['dev', 'ops'])
+  const about = { sessionId: plugin.sessionId, groupId: 'club' }
+  // What a page before may have left is ended first, and only then.
+  expect(plugin.watches).toEqual([about, { ...about, channelIds: ['dev'] }, { ...about, channelIds: ['dev', 'ops'] }])
   expect((await session.request('groups.features', club)).methods).toEqual(['groups.audience'])
   plugin.listeners['groups.changed']!({ ...club, reason: 'coverage', notLive: [] })
   expect(heard.at(-1)).toMatchObject({ reason: 'permissions', what: 'private' })

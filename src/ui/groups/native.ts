@@ -172,6 +172,9 @@ function liveWatches() {
         session: {
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
+            // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
+            // one that goes on: it is begun anew, and says so.
+            if (current === sessionId && hasPrivate && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
             if (current === sessionId) asked.add(groupId)
             return calls.watch(groupId, channelIds)
           }),
