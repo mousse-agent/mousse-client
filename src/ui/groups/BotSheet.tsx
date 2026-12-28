@@ -7,7 +7,7 @@ import { plain } from './ApprovalCards'
 import type { HoldersOnly } from './permissionAnswers'
 import type { AbilityRight, BotRights, ChannelInfo, GroupInfo, GroupRole, GroupRoles, JoinableBot, RightAgreement, RightHolder } from './contract'
 import { alike, asShown, CALENDARS, changeOf, formOf, holderWords, isEveryone, live, startOf, unfinished, type Form, type Whose } from './holders'
-import { addWords, askedComputer, signInOf, useOwnerAdd, type OwnerComputer } from './ownerAdds'
+import { addWords, askedComputer, isOpen, signInOf, useOwnerAdds, type Add, type OwnerComputer } from './ownerAdds'
 import { ReceiptsSheet } from './Receipts'
 import { goesOut, settled, useChange, useRead, type Features, type Read } from './permissionCalls'
 import { isRefusal } from './problems'
@@ -308,18 +308,20 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
 }) {
   const { groupId, myMemberId: memberId } = group
   const { nodeId, name: where, grant, link } = computer
-  const place = { groupId, memberId }
-  const read = useRead(directory, offered ? JSON.stringify([nodeId, grant, groupId, memberId]) : undefined, () => link!.list(place), { keep: true, ready: !!link && settled(directory, groupId) })
+  const read = useRead(directory, offered ? JSON.stringify([nodeId, grant, groupId, memberId]) : undefined, () => link!.list({ groupId, memberId }), { keep: true, ready: !!link && settled(directory, groupId) })
   const list = read.value
   const roles = list?.roles.roles ?? []
   // The bot, and the list its sheet was opened with. A yes is to that one: another is never put in its place unsaid.
   const [opened, setOpened] = useState<{ bot: JoinableBot; snapshotId: string; rolesVersion: number }>()
   const [changed, setChanged] = useState<Form>()
   const [channelId, setChannelId] = useState('')
-  const { add, open, check, send, again, adopt, forget, leave } = useOwnerAdd(signInOf(directory.session), nodeId, grant, place, link)
+  const asks = useOwnerAdds({ signIn: signInOf(directory.session), nodeId, grant, groupId, memberId }, link)
+  // Of the bot whose sheet this is. One of another bot holds up nothing here.
+  const add = asks.of(opened?.bot.mousseBotId)
+  const open = isOpen(add)
   const there = opened && list?.bots.find(one => one.mousseBotId === opened.bot.mousseBotId)
   // One that was sent stays as it was sent. Else it may have gone, or be here already.
-  const sent = open && !!add?.input && add.mousseBotId === opened?.bot.mousseBotId
+  const sent = open && !!add?.input
   const bot = open ? (sent ? opened?.bot : undefined) : there && !there.joined ? there : undefined
   const start = bot && list && startOf(list.template, bot.about)
   // Nobody and no role that is gone is carried along, nor one that can't be looked up.
@@ -338,10 +340,10 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   useEffect(() => { if (pair) void latest.current.refresh() }, [pair])
   // One the computer still holds, from before this app was started.
   const pending = list?.pending
-  useEffect(() => { if (pending) adopt(pending) }, [pending, open])
+  useEffect(() => { for (const one of pending ?? []) asks.adopt(one) }, [pending])
   // Refused, a yes is used up: another counts only for what is read after it.
-  const refused = add?.state === 'refused' ? add.opId : undefined
-  const [readAfter, setReadAfter] = useState<string>()
+  const refused = asks.adds.filter(one => one.state === 'refused').map(one => one.opId).join()
+  const [readAfter, setReadAfter] = useState('')
   useEffect(() => {
     if (!refused) return
     let current = true
@@ -351,12 +353,12 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   }, [refused])
   // Added while this was closed: the list says so. While it is open, it is done.
   const opening = useRef(true)
-  const added = add?.state === 'added'
+  const added = asks.adds.filter(one => one.state === 'added').map(one => one.mousseBotId).join('\n')
   useEffect(() => {
     const first = opening.current
     opening.current = false
     if (!added) return
-    forget()
+    for (const mousseBotId of added.split('\n')) asks.forget(mousseBotId)
     if (!first) latest.current.done()
   }, [added])
   const stuck = !open && !!link && settled(directory, groupId) && (unread(listing) || (apart && !read.loading && !listing.loading))
@@ -366,38 +368,47 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   function press() {
     if (!ready || !form || !opened) return
     setChanged(form)
-    send({ groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) })
+    void asks.send({ groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) })
   }
   // What a refusal said was read.
-  const close = () => { if (open) leave(); else forget(); onClose() }
+  const close = () => { asks.forget(); asks.leave(); onClose() }
   const back = () => {
-    if (bot && !open) { forget(); setOpened(undefined); setChanged(undefined) } else if (onBack) { if (!open) forget(); onBack() } else close()
+    if (bot && !open) { asks.forget(bot.mousseBotId); setOpened(undefined); setChanged(undefined) } else if (onBack) { asks.forget(); onBack() } else close()
   }
   /** What there is now takes the place of what the sheet was opened with, before their eyes. */
   const look = () => {
     if (!there || !list) return
-    forget()
+    asks.forget(there.mousseBotId)
     setOpened({ bot: there, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion })
     setChanged(form)
   }
-  const asked = add && (list?.bots.find(one => one.mousseBotId === add.mousseBotId) ?? (sent ? opened?.bot : undefined))?.name
-  const words = add && !added && addWords(add, asked ?? 'your bot', where, !link)
+  const nameOf = (mousseBotId: string) => (list?.bots.find(one => one.mousseBotId === mousseBotId) ?? (opened?.bot.mousseBotId === mousseBotId ? opened.bot : undefined))?.name ?? 'your bot'
   // Only what is not known is asked for by hand. A step that is known goes on by itself.
-  const retry = open && add?.state === 'unknown' && (add.input && !add.heard
-    ? <Button variant="primary" busy={add.busy} disabled={!link} onClick={again}>Try again</Button>
-    : <Button busy={add.busy} disabled={!link} onClick={() => void check()}>Ask again</Button>)
+  const retryOf = (one: Add) => one.state === 'unknown' && (one.input && !one.heard
+    ? <Button variant="primary" busy={!!one.via} disabled={!link} onClick={() => asks.again(one.mousseBotId)}>Try again</Button>
+    : <Button disabled={!link} onClick={() => asks.check(one.mousseBotId)}>Ask again</Button>)
+  const retry = add && retryOf(add)
+  // In the sheet of a bot only what is about it; in the list all there is to say.
+  const told = (bot ? (add && !moved ? [add] : []) : asks.adds).filter(one => one.state !== 'added')
   const footer = sent ? retry
     : moved ? <Button variant="primary" disabled={!link || apart || (!!refused && readAfter !== refused) || read.loading || !!read.failed} onClick={look}>Look again</Button>
       : bot && <Button variant="primary" disabled={!ready} onClick={press}>{channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button>
   return (
     <Sheet open title={bot ? `Add ${bot.name}` : 'Add your bot'} onClose={close} onBack={back} footer={footer ? <div className="mg-actions">{footer}</div> : undefined}>
       <div className="mg-sheet mg-stack">
-        {words && !moved && <Notice {...(open ? { tone: 'info' as const } : {})}>{words}</Notice>}
+        {told.map(one => {
+          const name = nameOf(one.mousseBotId)
+          return (
+            <section key={one.opId} className="mg-stack" aria-label={`Adding ${name}`}>
+              <Notice {...(isOpen(one) ? { tone: 'info' as const } : {})}>{addWords(one, name, where, !link)}</Notice>
+              {!sent && retryOf(one)}
+            </section>
+          )
+        })}
         {moved && <Notice>Something changed, so nothing was added. This is how it is now: go through it again.</Notice>}
-        {!link && !open && <Notice tone="info">{`${where} can’t be reached now. Nothing is sent, and what you filled in stays here.`}</Notice>}
+        {!link && !told.some(isOpen) && <Notice tone="info">{`${where} can’t be reached now. Nothing is sent, and what you filled in stays here.`}</Notice>}
         {stuck && <><Notice>{apart ? 'The roles changed just now, so nothing can be added yet.' : 'Could not read the roles, so nothing can be added now.'}</Notice><Button onClick={() => void refresh()}>Read the roles again</Button></>}
         {missing && !moved && <p role="status">{missing}</p>}
-        {!sent && retry}
         {!list && link && (read.failed ? <><Notice>{`Could not load your bots from ${where}.`}</Notice><Button onClick={() => void read.again()}>Try again</Button></> : <p role="status">Loading…</p>)}
         {list && !bot && (
           <section aria-label={`Your bots on ${where}`}>
@@ -407,10 +418,10 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
               {list.bots.length === 0 && <p>You have no bots of your own yet.</p>}
               {list.bots.map(one => {
                 // Asked for, with no end to it yet: nobody knows whether it is here, whatever this list says.
-                const waits = open && add?.mousseBotId === one.mousseBotId
+                const waits = isOpen(asks.of(one.mousseBotId))
                 return (
-                  <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined || open || !link}
-                    onClick={() => { forget(); setOpened({ bot: one, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion }); setChanged(undefined) }}>
+                  <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined || waits || !link}
+                    onClick={() => { asks.forget(one.mousseBotId); setOpened({ bot: one, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion }); setChanged(undefined) }}>
                     <span className="mg-name">{one.name}<small className="mg-plain">{waits ? 'Not confirmed yet' : one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
                   </button>
                 )

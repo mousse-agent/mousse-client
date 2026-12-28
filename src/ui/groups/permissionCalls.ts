@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { operationId, type Input, type Request } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
+import { forgetAdds } from './ownerAdds'
 import { codeOf, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
 
@@ -143,6 +144,7 @@ function setUnsettled(scope: string, next?: Unsettled) {
 /** On sign-out, or another person signing in. */
 export function forgetUnsettled() {
   unsettled.clear()
+  forgetAdds()
   for (const watcher of [...watchers]) watcher()
 }
 

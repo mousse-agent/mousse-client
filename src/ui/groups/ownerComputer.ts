@@ -19,15 +19,16 @@ const STATUS_DEADLINE_MS = 15_000
 
 export type Place = { groupId: string; memberId: string }
 export type AddInput = Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
-/** `roles`: those the list was made with. `pending`: an add of this phone with no end to it yet, also from before a restart. */
-export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending?: { opId: string; mousseBotId: string } }
+/** `roles`: those the list was made with. `pending`: the adds of this phone with no end to them yet, one for each bot. */
+export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending: Pending[] }
+export type Pending = { opId: string; mousseBotId: string }
 
 const STATES = ['confirm_on_computer', 'adding', 'added', 'refused', 'unknown'] as const
 const CODES = ['not_confirmed', 'stale_revision', 'id_conflict', 'expired', 'not_available', 'cannot_check'] as const
 export type AddCode = (typeof CODES)[number]
 /**
  * What both `add` and `status` answer. Only `added` says that the bot is there, and only `refused` that it is not, however
- * long `unknown` lasts: the phone never decides that by itself.
+ * long `unknown` lasts: the phone never decides that by itself, nor from a call that failed.
  */
 export type AddState = { state: (typeof STATES)[number]; code?: AddCode }
 
@@ -49,16 +50,19 @@ const unfit = { code: 'cannot_check' }
 function ownBots({ groupId }: Place, raw: Record<string, unknown>): OwnBots {
   const { bots, template, snapshotId, rolesVersion } = checkedAnswer('groups.personal.list', { groupId }, raw)
   const roles = checkedAnswer('groups.roles.list', { groupId }, raw.roles)
-  const { pending } = raw
   if (template.groupId !== groupId || roles.version !== rolesVersion) throw unfit
-  if (pending === undefined) return { bots, template, snapshotId, rolesVersion, roles }
-  if (!record(pending) || !id(pending.opId) || !id(pending.mousseBotId)) throw unfit
-  return { bots, template, snapshotId, rolesVersion, roles, pending: { opId: pending.opId, mousseBotId: pending.mousseBotId } }
+  const pending = (raw.pending === undefined ? [] : Array.isArray(raw.pending) ? raw.pending : [raw.pending]).map((one: unknown): Pending => {
+    if (!record(one) || !id(one.opId) || !id(one.mousseBotId)) throw unfit
+    return { opId: one.opId, mousseBotId: one.mousseBotId }
+  })
+  if (new Set(pending.map(one => one.mousseBotId)).size !== pending.length) throw unfit
+  return { bots, template, snapshotId, rolesVersion, roles, pending }
 }
 
 function addState({ state, code, botId }: Record<string, unknown>): AddState {
-  if (!oneOf(STATES, state) || (code !== undefined && !oneOf(CODES, code)) || (botId !== undefined && !id(botId))) throw unfit
-  return { state, ...(code ? { code } : {}) }
+  // An end without its proof is none: the bot that is there now, or why there is none.
+  if (!oneOf(STATES, state) || (state === 'added' ? !id(botId) : botId !== undefined) || (state === 'refused' ? !oneOf(CODES, code) : code !== undefined)) throw unfit
+  return { state, ...(oneOf(CODES, code) ? { code } : {}) }
 }
 
 /** What a failed call was, in the codes that Groups are read with. A code the phone has no word for says nothing. */
@@ -102,7 +106,10 @@ export class SessionGroupBots implements GroupBotsLink {
   }
 
   private async call<T>(method: string, params: Record<string, unknown>, read: (raw: Record<string, unknown>) => T, options?: RpcOptions): Promise<T> {
-    if (!await this.offered()) throw { code: this.link.state === 'open' ? 'not_available' : 'offline' }
+    const offered = await this.offered()
+    // `unsent`: it never left this phone. Nothing else that fails says so.
+    if (this.link.state !== 'open') throw { code: 'offline', unsent: true }
+    if (!offered || !this.own) throw { code: 'not_available', unsent: true }
     let raw: Record<string, unknown>
     try { raw = await routedCall(this.link, method, params, options) } catch (error) { throw failure(error) }
     // No longer theirs, or read only, since it was asked: what it says now is for somebody else.
