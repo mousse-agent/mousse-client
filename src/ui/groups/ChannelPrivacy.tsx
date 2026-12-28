@@ -38,7 +38,8 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   // The channel's messages as its chat has them now: a message gone from there is quoted nowhere.
   const [held, holding] = useState<readonly Message[]>()
   function branches(message: Message): ReactNode {
-    const mine = confirmed?.filter(one => one.under === message.messageId && one.count > 0) ?? []
+    // Who replied is not known: nothing is said of the replies, nor how many there are. The lock's list still leads there.
+    const mine = confirmed?.filter(one => one.under === message.messageId && one.count > 0 && !!one.repliers?.length) ?? []
     if (!mine.length) return undefined
     return mine.map(one => <ReplyBranch key={one.conversationId} conversation={one} group={group!} open={() => open(one.conversationId)} />)
   }

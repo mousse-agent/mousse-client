@@ -75,12 +75,18 @@ describe('the way to a private conversation, under its message', () => {
     await waitFor(async () => expect(await faces()).toEqual(['S', 'S', 'J', '+2']))
   })
 
-  it('shows no face where the Group does not say who replied, and never one of a mere reader', async () => {
+  it.each([undefined, []])('says nothing of the replies where the Group does not say who replied (%j), and the list still leads there', async repliers => {
     const { says, open } = setup()
-    says.set('p1', { repliers: undefined })
-    open()
-    expect((await row()).textContent).toBe('2 repliesOpen')
-    expect(await faces()).toEqual([])
+    const { update } = open()
+    await row()
+    says.set('p1', { repliers })
+    await update()
+    await waitFor(() => expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull())
+    expect(document.querySelector('.mg-branch')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/\d repl(y|ies)/)
+    fireEvent.click(screen.getByRole('button', { name: /^Private conversations/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    expect(await screen.findByRole('dialog', { name: 'Private conversation' })).toBeVisible()
   })
 
   it('has one for each conversation, and none for one without replies', async () => {
