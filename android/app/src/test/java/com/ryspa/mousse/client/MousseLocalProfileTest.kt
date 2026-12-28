@@ -43,10 +43,21 @@ class MousseLocalProfileTest {
                 MousseLocalProfile.ensure(root)
                 fail(text)
             } catch (failure: MousseGroupsFailure) {
-                assertEquals("profile_damaged", failure.code)
+                assertEquals("broken_profile", failure.code)
             }
             assertEquals(text, kept(root).readText())
         }
+    }
+
+    @Test fun nothingSavedSaysSo() {
+        val root = File(root(), "mousse-groups").also { it.writeText("a file where the folder goes") }
+        try {
+            MousseLocalProfile.ensure(root)
+            fail()
+        } catch (failure: MousseGroupsFailure) {
+            assertEquals("storage_unavailable", failure.code)
+        }
+        assertEquals("a file where the folder goes", root.readText())
     }
 
     @Test fun aFolderInItsPlaceIsBrokenToo() {

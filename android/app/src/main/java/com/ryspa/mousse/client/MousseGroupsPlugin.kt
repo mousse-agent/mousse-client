@@ -76,16 +76,17 @@ internal object MousseLocalProfile {
 
     /**
      * The ID, made now if there is none. Written to a new file and moved in place, so a crash leaves none or a whole one.
-     * Two calls at once make one. Throws [MousseGroupsFailure] `profile_damaged` for a file that can't be read.
+     * Two calls at once make one. Throws [MousseGroupsFailure] `broken_profile` for a file that can't be read, and
+     * `storage_unavailable` when nothing could be saved.
      */
     @Synchronized
     fun ensure(root: File, random: SecureRandom = SecureRandom()): String {
         when (val kept = read(root)) {
             is Kept.Id -> return kept.hex
-            Kept.Broken -> throw MousseGroupsFailure("profile_damaged")
+            Kept.Broken -> throw MousseGroupsFailure("broken_profile")
             Kept.None -> Unit
         }
-        if (!root.mkdirs() && !root.isDirectory) throw MousseGroupsFailure("unavailable")
+        if (!root.mkdirs() && !root.isDirectory) throw MousseGroupsFailure("storage_unavailable")
         narrow(root, "rwx------")
         val hex = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
         val temp = File.createTempFile(NAME, ".new", root)
@@ -97,7 +98,7 @@ internal object MousseLocalProfile {
             }
             Files.move(temp.toPath(), File(root, NAME).toPath(), StandardCopyOption.ATOMIC_MOVE)
         } catch (_: IOException) {
-            throw MousseGroupsFailure("unavailable")
+            throw MousseGroupsFailure("storage_unavailable")
         } finally {
             temp.delete()
         }
@@ -172,13 +173,14 @@ internal object MousseGroupsHolder {
     /**
      * The person connects to a private server from this phone. Whatever profile is open stays. Without one, a local
      * profile is made once and opened. True when the session changed. Runs in [calls]. Throws [MousseGroupsFailure]:
-     * `profile_damaged` for a kept profile that can't be read, `unavailable` where none can be opened.
+     * `broken_profile` for a kept profile that can't be read, `storage_unavailable` when nothing could be saved,
+     * `unavailable` while the client can't open a local profile.
      */
     fun local(context: Context): Boolean {
         open(context)
         if (backend != null) return false
         // Enrolled, but it didn't open: never put another in its place.
-        if (MousseGroupsStore.profile(context).exists()) throw MousseGroupsFailure("profile_damaged")
+        if (MousseGroupsStore.profile(context).exists()) throw MousseGroupsFailure("broken_profile")
         openLocal(context, MousseLocalProfile.ensure(MousseGroupsStore.root(context)))
         return true
     }
@@ -265,11 +267,12 @@ class MousseGroupsPlugin : Plugin() {
     }
 
     /**
-     * Asked only when the person opens a link to a private server or sets one up, never at start. The page hears
-     * `sessionChanged` once, when a profile was opened by it.
+     * Asked only when the person opens a link to a private server or sets one up, never at start. Answers `{}` once a
+     * private session exists; the page hears `sessionChanged` once, when a profile was opened by it. Asked again, it
+     * changes nothing.
      */
     @PluginMethod
-    fun openLocal(call: PluginCall) {
+    fun prepare(call: PluginCall) {
         val context = context.applicationContext
         holder.calls.run {
             val changed = try {
@@ -278,7 +281,7 @@ class MousseGroupsPlugin : Plugin() {
                 return@run call.reject(failure.code, failure.code)
             }
             if (changed) notifyListeners("sessionChanged", JSObject())
-            call.resolve(JSObject().put("sessionId", holder.sessionId).put("profileId", holder.profileId))
+            call.resolve(JSObject())
         }
     }
 

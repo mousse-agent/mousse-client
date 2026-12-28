@@ -60,7 +60,7 @@ enum MousseConsent {
 public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseGroupsPlugin"
     public let jsName = "MousseGroups"
-    public let pluginMethods: [CAPPluginMethod] = ["session", "request", "watch", "unwatch", "openLocal"]
+    public let pluginMethods: [CAPPluginMethod] = ["session", "request", "watch", "unwatch", "prepare"]
         .map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
@@ -201,17 +201,18 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Asked only when the person opens a link to a private server or sets one up, never at start. Whatever profile is
-    /// open stays; without one a local profile is made once and opened, and the page hears `sessionChanged` once.
-    /// `profile_damaged`: a kept profile that can't be read, which is never replaced.
-    @objc func openLocal(_ call: CAPPluginCall) {
+    /// Asked only when the person opens a link to a private server or sets one up, never at start. Answers `{}` once a
+    /// private session exists. Whatever profile is open stays; without one a local profile is made once and opened, and
+    /// the page hears `sessionChanged` once. `broken_profile`: a kept profile that can't be read, which is never replaced;
+    /// `storage_unavailable`: nothing could be saved.
+    @objc func prepare(_ call: CAPPluginCall) {
         worker.async {
             if self.opened.value.backend == nil {
-                guard let root = MousseGroupsStore.root() else { return call.reject("unavailable", "unavailable") }
+                guard let root = MousseGroupsStore.root() else { return call.reject("storage_unavailable", "storage_unavailable") }
                 do {
                     // Enrolled, but it didn't open: never put another in its place.
                     if FileManager.default.fileExists(atPath: root.appendingPathComponent("profile.json").path) {
-                        throw MousseGroupsFailure(code: "profile_damaged")
+                        throw MousseGroupsFailure(code: "broken_profile")
                     }
                     try self.openLocal(root: root, id: try MousseLocalProfile.ensure(root: root))
                 } catch let failure as MousseGroupsFailure {
@@ -221,8 +222,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 self.notifyListeners("sessionChanged", data: [:])
             }
-            let opened = self.opened.value
-            call.resolve(["sessionId": opened.sessionId, "profileId": opened.profileId])
+            call.resolve([:])
         }
     }
 
@@ -394,12 +394,12 @@ enum MousseLocalProfile {
     static func ensure(root: URL) throws -> String {
         switch read(root: root) {
         case .id(let id): return id
-        case .broken: throw MousseGroupsFailure(code: "profile_damaged")
+        case .broken: throw MousseGroupsFailure(code: "broken_profile")
         case .none: break
         }
         var bytes = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw MousseGroupsFailure(code: "unavailable")
+            throw MousseGroupsFailure(code: "storage_unavailable")
         }
         let id = bytes.map { String(format: "%02x", $0) }.joined()
         do {
@@ -407,7 +407,7 @@ enum MousseLocalProfile {
             try Data(id.utf8).write(to: root.appendingPathComponent(name), options: [.atomic, .completeFileProtection])
             try MousseGroupsStore.protect(root: root)
         } catch {
-            throw MousseGroupsFailure(code: "unavailable")
+            throw MousseGroupsFailure(code: "storage_unavailable")
         }
         return id
     }
