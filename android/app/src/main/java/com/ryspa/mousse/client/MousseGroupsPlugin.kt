@@ -159,7 +159,7 @@ internal object MousseGroupsHolder {
         val file = MousseGroupsStore.profile(context)
         if (!file.isFile) {
             val kept = MousseLocalProfile.read(MousseGroupsStore.root(context))
-            if (kept is MousseLocalProfile.Kept.Id) try { openLocal(context, kept.hex) } catch (_: MousseGroupsFailure) {}
+            if (kept is MousseLocalProfile.Kept.Id) try { use(openLocal(context, kept.hex), kept.hex) } catch (_: MousseGroupsFailure) {}
             return
         }
         val opened = try {
@@ -187,15 +187,34 @@ internal object MousseGroupsHolder {
      */
     fun local(context: Context): Boolean {
         open(context)
+        return prepare(MousseGroupsStore.root(context), MousseGroupsStore.profile(context).exists()) { openLocal(context, it) }
+    }
+
+    /**
+     * [local] without Android: [root] is the private folder, [enrolled] whether `profile.json` is there, [opens] opens the
+     * client for an ID or throws [MousseGroupsFailure]. A client that doesn't open leaves no session, and the ID stays for
+     * the next try: never a new one.
+     */
+    fun prepare(root: File, enrolled: Boolean, opens: (String) -> MousseGroupsBackend): Boolean {
         if (backend != null) return false
         // Enrolled, but it didn't open: never put another in its place.
-        if (MousseGroupsStore.profile(context).exists()) throw MousseGroupsFailure("broken_profile")
-        openLocal(context, MousseLocalProfile.ensure(MousseGroupsStore.root(context)))
+        if (enrolled) throw MousseGroupsFailure("broken_profile")
+        val hex = MousseLocalProfile.ensure(root)
+        use(opens(hex), hex)
         return true
     }
 
-    private fun openLocal(context: Context, hex: String) {
-        val opened = try {
+    /** For tests: as after a restart, with no profile open. */
+    internal fun forget() {
+        backend?.shutdown()
+        backend = null
+        profileId = ""
+        sessionId = ""
+        tried = false
+    }
+
+    private fun openLocal(context: Context, hex: String): MousseGroupsBackend =
+        try {
             val type = Class.forName("com.ryspa.mousse.client.MousseGroupsUniffiBackend")
             type.getConstructor(Context::class.java, String::class.java, java.lang.Boolean.TYPE)
                 .newInstance(context.applicationContext, hex, true) as MousseGroupsBackend
@@ -204,6 +223,8 @@ internal object MousseGroupsHolder {
         } catch (_: Throwable) {
             throw MousseGroupsFailure("unavailable")
         }
+
+    private fun use(opened: MousseGroupsBackend, hex: String) {
         backend = opened
         profileId = hex
         sessionId = UUID.randomUUID().toString()

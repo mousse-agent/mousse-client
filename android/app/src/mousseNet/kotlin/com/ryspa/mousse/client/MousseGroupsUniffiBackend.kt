@@ -34,7 +34,7 @@ internal class MousseGroupsUniffiBackend private constructor(private val profile
 
     /**
      * A local profile: only its private folder, its ID ([profileIdHex], 32 hex) and the signer. Throws
-     * [MousseGroupsFailure] `unavailable` while the client has no such constructor (`localProfile`).
+     * [MousseGroupsFailure] (`localProfile`).
      */
     @Suppress("UNUSED_PARAMETER")
     constructor(context: Context, profileIdHex: String, local: Boolean) : this(localProfile(context, profileIdHex))
@@ -105,27 +105,17 @@ internal class MousseGroupsUniffiBackend private constructor(private val profile
         }
 
         /**
-         * The one call to the proposed `PhoneSpacesProfile.local(privateRoot, profileId, signer)` (docs/phone-spaces.md,
-         * "Private server enrollment"). Looked up, not linked, so this compiles against bindings without it; replace it by
-         * the plain call once they have it.
+         * A clean local profile: its private folder, its 16-byte ID and a signer with no keys yet
+         * (`PhoneSpacesProfile.local`). An ID of another form is a broken record, never sent; a client that refuses to
+         * open leaves no profile behind, and says `unavailable`.
          */
         fun localProfile(context: Context, profileIdHex: String): PhoneSpacesProfile {
-            val companion = try {
-                PhoneSpacesProfile::class.java.getField("Companion").get(null)
-            } catch (_: ReflectiveOperationException) {
-                throw MousseGroupsFailure("unavailable")
-            }
-            val local = try {
-                companion.javaClass.getMethod("local", String::class.java, ByteArray::class.java, PlatformSpacesSigner::class.java)
-            } catch (_: NoSuchMethodException) {
-                throw MousseGroupsFailure("unavailable")
-            }
+            if (!Regex("[0-9a-f]{32}").matches(profileIdHex)) throw MousseGroupsFailure("broken_profile")
             val directory = directory(context, profileIdHex)
             return try {
-                local.invoke(companion, directory.absolutePath, hex(profileIdHex), MousseGroupsKeys(emptyList())) as PhoneSpacesProfile
-            } catch (failure: java.lang.reflect.InvocationTargetException) {
-                val cause = failure.cause
-                throw if (cause is SpacesException.Failed) MousseGroupsFailure(cause.code) else MousseGroupsFailure("unavailable")
+                PhoneSpacesProfile.local(directory.absolutePath, hex(profileIdHex), MousseGroupsKeys(emptyList()))
+            } catch (_: SpacesException) {
+                throw MousseGroupsFailure("unavailable")
             }
         }
 
