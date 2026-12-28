@@ -64,8 +64,13 @@ export class Phone {
     }
   }
 
+  /** What is on screen. `uiautomator` waits for the screen to be idle, so it gets longer, and one more try. */
   async screen() {
-    await this.shell('uiautomator dump /sdcard/report-ui.xml > /dev/null')
+    try {
+      await this.shell('uiautomator dump /sdcard/report-ui.xml > /dev/null', { timeout: 45_000 })
+    } catch {
+      await this.shell('uiautomator dump /sdcard/report-ui.xml > /dev/null', { timeout: 45_000 })
+    }
     return nodesOf(await this.shell('cat /sdcard/report-ui.xml'))
   }
 

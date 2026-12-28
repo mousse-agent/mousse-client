@@ -36,6 +36,9 @@ const control = {
   holds: new Set<string>(),
   waiting: new Map<string, () => void>(),
   calls: [] as { method: string; at: number; answer: string }[],
+  /** Calls asked and not answered yet, by a number of their own. */
+  inflight: new Map<number, { method: string; at: number }>(),
+  asked: 0,
 }
 const listeners = new Map<string, { event: string; callback: (data: unknown) => void }>()
 let listenerIds = 0
@@ -151,6 +154,12 @@ const session = () => ({
 async function request(real: Real, args: Raw) {
   const { sessionId, method, input } = args
   if (sessionId !== SESSION) throw { code: 'closed' }
+  const ticket = ++control.asked
+  control.inflight.set(ticket, { method, at: Date.now() })
+  try { return await answered(real, method, input) } finally { control.inflight.delete(ticket) }
+}
+
+async function answered(real: Real, method: string, input: Raw) {
   // The real plugin first, with a session it does not have: it asks for the PIN where the change needs the person.
   const said = await real(PLUGIN, 'request', { sessionId: 'no-session-here', method, input }).then(
     value => ({ value }),
@@ -221,6 +230,7 @@ Object.defineProperty(window, 'Capacitor', {
 // What the report's driver may say from outside: what the made-up client and its server do, never a tap.
 ;(window as any).__report = {
   calls: () => control.calls,
+  inflight: () => [...control.inflight.values()].map(one => ({ method: one.method, seconds: Math.round((Date.now() - one.at) / 1000) })),
   sendMode: (mode: 'now' | 'slow' | 'fail') => { sample.sending.send = mode },
   offline: (on: boolean) => { control.offline = on },
   hold: (method: string) => { control.holds.add(method) },

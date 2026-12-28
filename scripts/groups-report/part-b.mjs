@@ -93,6 +93,13 @@ async function answerPin(yes) {
   await phone.look('the OS prompt has gone', 20_000, async () => !(await phone.screen()).some(node => node.name === PROMPT))
 }
 
+/** Opens a bot's sheet from Group info by its button (the bot's name, then its owner's). */
+async function openBot(name) {
+  const button = await phone.look(`${name}’s button in Group info`, 20_000, async () => (await phone.screen()).find(node => node.kind === 'Button' && node.name.startsWith(`${name} `)))
+  if (!button.enabled) throw new Error(`${name}’s button in Group info is disabled`)
+  await phone.shell(`input tap ${button.x} ${button.y}`)
+}
+
 async function back(times = 1) {
   for (let i = 0; i < times; i++) { await phone.shell('input keyevent 4'); await sleep(800) }
 }
@@ -110,6 +117,13 @@ async function step(name, coverage, body, { pending = false } = {}) {
     steps.push({ name, coverage, ok: pending ? null : false, said: `${pending ? 'not on this head yet: ' : ''}${String(error.message ?? error)}`, seconds: seconds() })
     console.error(`FAIL ${name}: ${error.message ?? error}`)
     await phone.picture(`failed-${steps.length}`, `What was on screen when "${name}" failed`).catch(() => {})
+    // What the page and the made-up client say then: the calls, those not answered, and what is disabled and why.
+    const probe = await page?.evaluate(`JSON.stringify({
+      calls: window.__report?.calls().slice(-40), inflight: window.__report?.inflight(),
+      fieldsets: [...document.querySelectorAll('fieldset')].map(f => ({ className: f.className, disabled: f.disabled, text: f.innerText.slice(0, 120) })),
+      text: document.body.innerText.slice(0, 4000),
+    })`).catch(error => JSON.stringify({ error: String(error.message ?? error) }))
+    writeFileSync(join(out, `failed-${steps.length}-page.json`), (probe ?? '{}') + '\n')
     // The next step starts from the start, so one failure does not hide the rest.
     await launch().catch(() => {})
   }
@@ -162,10 +176,16 @@ await step('A send that fails, then Retry', MADE_UP, async () => {
 await step('Ask privately: the readers are named before it goes, the reply is under the message', MADE_UP, async () => {
   const question = 'Which poster should we use for Saturday?'
   await atChat()
-  const at = await seek(question)
-  const select = (await phone.screen()).filter(node => node.name === 'Select message' && node.enabled).sort((a, b) => Math.abs(a.y - at.y) - Math.abs(b.y - at.y))[0]
-  if (!select) throw new Error('no Select message next to the question')
-  await phone.shell(`input tap ${select.x} ${select.y}`)
+  await seek(question)
+  // The message's own Select toggle comes just before its words on screen; if tapping it selects nothing, a long press.
+  const nodes = await phone.screen()
+  const at = nodes.findIndex(node => node.name === question)
+  const select = nodes.slice(0, at).findLast(node => node.name === 'Select message')
+  if (select) await phone.shell(`input tap ${select.x} ${select.y}`)
+  if (!(await phone.look('Ask privately is offered', 5000, () => phone.find('Ask privately')).catch(() => undefined))) {
+    const words = nodes[at]
+    await phone.shell(`input swipe ${words.x} ${words.y} ${words.x} ${words.y} 900`)
+  }
   await phone.tap('Ask privately')
   await phone.tap('Choose')
   await phone.tap(/^Scout/)
@@ -187,8 +207,7 @@ await step('A bot’s sheet: who can ask, PIN refused (nothing changes), PIN con
   await launch()
   await openGroups()
   await phone.tap('Group info for Atlas')
-  const notes = await seek(/^Notes/)
-  await phone.shell(`input tap ${notes.x} ${notes.y}`)
+  await openBot('Notes')
   await phone.tap(/^Create events/)
   await phone.tap('Kim')
   await phone.tap('Done')
@@ -212,8 +231,7 @@ await step('Private notes of one’s own bot: Nobody, then Jo (you), saved with 
   await launch()
   await openGroups()
   await phone.tap('Group info for Atlas')
-  const notes = await seek(/^Notes/)
-  await phone.shell(`input tap ${notes.x} ${notes.y}`)
+  await openBot('Notes')
   const heading = await seek('Private notes')
   const below = async () => (await phone.screen()).filter(node => node.enabled && node.y > heading.y).sort((a, b) => a.y - b.y)
   const nobody = (await below()).find(node => /Nobody/.test(node.name))
@@ -242,8 +260,10 @@ await step('Roles', MADE_UP, async () => {
   await launch()
   await openGroups()
   await phone.tap('Group info for Atlas')
-  await seek(/@Design/)
+  // Shown whether or not it can be changed now: that is said beside it.
+  const role = await phone.look('the roles are listed', 20_000, async () => (await phone.screen()).find(node => /@Design/.test(node.name)))
   await phone.picture('b13-roles', 'The Group’s roles: @Design')
+  if (!role.enabled) throw new Error('@Design is listed but cannot be opened (disabled)')
 })
 
 await step('An approval card: Allow Once with the PIN', REAL_PIN, async () => {
@@ -289,9 +309,12 @@ await step('Offline: saved messages stay, read-only', MADE_UP, async () => {
   await launch({ offline: true })
   await openGroups()
   await openDesign()
-  const box = await composer()
-  await phone.picture('b20-offline', 'Offline: the saved messages of #design, read-only')
-  if (box) throw new Error('a message box is offered offline')
+  const screen = await phone.picture('b20-offline', 'Offline: the saved messages of #design; nothing can be sent')
+  if (!screen.some(node => node.name === 'They look lovely.')) throw new Error('the saved messages are not shown')
+  const send = screen.find(node => node.name === 'Send')
+  if (send?.enabled) throw new Error('Send is enabled offline')
+  if (screen.some(node => node.name === 'Write privately')) throw new Error('private writing is offered offline')
+  return 'saved messages shown; Send disabled; no private writing'
 })
 
 await step('Dark theme', MADE_UP, async () => {
