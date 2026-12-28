@@ -113,9 +113,9 @@
 .bot-chat { --bot-text: var(--chat-font-size); --bot-meta: 12.5px; }
 .bot-transcript { max-width: 760px; margin: 0 auto; padding: 8px 14px var(--edge-fade-reach); display: flex; flex-direction: column; }
 
-/* Find in chat bar: one raised row floating over the top of the transcript, just below the bot's header (an error
-   notice above the chat already clears it), so opening or closing it never moves the messages. The transcript keeps
-   its first message and a match it scrolls to clear of it (--bot-find-h, see the .bot-screen rules below). */
+/* Find in chat bar: one raised row floating over the top of the transcript, just below the bot's header and the
+   offline notice, so opening or closing it never moves the messages. The transcript keeps its first message and a
+   match it scrolls to clear of it (--bot-find-h, see the .bot-screen rules below). */
 .bot-chat { position: relative; --bot-find-h: 52px; }
 .bot-find-bar {
   position: absolute;
@@ -1273,8 +1273,11 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* Only the controls take touches; drags on the labels scroll the transcript underneath. */
 .bot-header button { pointer-events: auto; }
 .bot-screen__chat > .m-scroll,
-.bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
-.bot-screen .bot-find-bar { top: var(--bot-header-h); }
+.bot-screen .m-thread__scroll { padding-top: calc(var(--bot-header-h) + var(--m-thread-room, 0px)); scroll-padding-top: calc(var(--bot-header-h) + var(--m-thread-top, 0px)); }
+.bot-screen .bot-find-bar { top: calc(var(--bot-header-h) + var(--m-thread-top, 0px)); }
+/* The offline notice lies over the chat right under the header (useTopRoom), its scrim behind both. */
+.bot-screen .m-thread-top { top: var(--bot-header-h); z-index: 2; }
+.bot-screen .m-thread-top::before { top: calc(-1 * var(--bot-header-h)); }
 /* The bottom fades under the composer's scrim (app.css .m-thread__composer::before), as in a thread. */
 .bot-screen .m-thread__scroll {
   -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
@@ -1282,8 +1285,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 /* While the find bar floats over its top, the transcript's first message and the match it scrolls to stay below it. */
 .bot-screen .bot-find-bar ~ .m-thread__scroll {
-  padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
-  scroll-padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
+  padding-top: calc(var(--bot-header-h) + var(--m-thread-room, 0px) + var(--bot-find-h));
+  scroll-padding-top: calc(var(--bot-header-h) + var(--m-thread-top, 0px) + var(--bot-find-h));
 }
 .bot-header__side { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 18px; }
 .bot-header__side--end { justify-content: flex-end; }

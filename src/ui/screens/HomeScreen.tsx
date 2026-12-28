@@ -865,7 +865,6 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
       )
     }
     body = <>
-      <ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} note="Showing saved messages." hint={false} />
       <BotBoundary resetKey={botId} fallback={(retry) => (
         <div className="m-scroll"><div className="m-content"><Notice>{`Couldn't show ${bot.name}'s chat.`}</Notice><Button onClick={retry}>Try again</Button></div></div>
       )}>
@@ -873,6 +872,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
           <BotChat
             key={`${nodeId}/${bot.id}`}
             bot={bot}
+            notice={<ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} note="Showing saved messages." hint={false} />}
             allBots={lists?.bots ?? []}
             bots={botsApi}
             live={link === 'open'}

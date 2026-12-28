@@ -1220,6 +1220,29 @@ describe('BotChat saves only under the access it read with', () => {
   })
 })
 
+/** The reader scrolls a chat longer than its view to its start (jsdom gives everything a height of 0). */
+function scrollToStart(container: HTMLElement) {
+  const view = container.querySelector('.m-thread__scroll')!
+  Object.defineProperty(view, 'scrollHeight', { value: 900, configurable: true })
+  fireEvent.scroll(view, { target: { scrollTop: 0 } })
+}
+
+describe('BotChat asks for earlier messages', () => {
+  it('the offline notice moving a short chat to its end does not, the reader pulling it down does', async () => {
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => page?.beforeSeq === undefined
+      ? Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Hello' })] })
+      : new Promise<never>(() => {}))
+    const { container } = render(<BotChat bot={stubBot()} bots={stubBots({ chat })} />)
+    await screen.findByText('Hello')
+    const view = container.querySelector('.m-thread__scroll')!
+    Object.defineProperties(view, { scrollHeight: { value: 574 }, clientHeight: { value: 500 } })
+    fireEvent.scroll(view, { target: { scrollTop: 74 } })
+    expect(screen.queryByText('Loading earlier messages…')).not.toBeInTheDocument()
+    fireEvent.scroll(view, { target: { scrollTop: 44 } })
+    expect(await screen.findByText('Loading earlier messages…')).toBeInTheDocument()
+  })
+})
+
 describe('BotChat drops answers asked for before the chat changed', () => {
   fakeSaveClock()
 
@@ -1235,7 +1258,7 @@ describe('BotChat drops answers asked for before the chat changed', () => {
     const bots = { ...stubBots({ chat }), saved }
     const { container } = render(<BotChat bot={stubBot()} bots={bots} />)
     expect(await screen.findByText('Before clear')).toBeInTheDocument()
-    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    scrollToStart(container)
     await waitFor(() => expect(olderAnswer).toBeDefined())
     // Cleared on the computer: its chat is empty.
     latest = []
@@ -1265,7 +1288,7 @@ describe('BotChat access refusals and closed views', () => {
     const { container } = render(<><BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} /><ToastHost /></>)
     expect(await screen.findByText('Shown')).toBeInTheDocument()
     await waitFor(() => expect(saved.peek('bot-1')).toBeDefined(), { timeout: 3000 })
-    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    scrollToStart(container)
     await waitFor(() => expect(refuse).toBeDefined())
     // The computer ends the chat's view as it refuses the page: the chat goes, with no toast about the page.
     shared = false
@@ -1308,7 +1331,7 @@ describe('BotChat withdraws answers to requests older than a refusal', () => {
       : gone ? Promise.reject(new BotGoneError()) : Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }))
     const { container } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
     expect(await screen.findByText('Shown')).toBeInTheDocument()
-    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    scrollToStart(container)
     await waitFor(() => expect(olderAnswer).toBeDefined())
     gone = true
     await act(refreshChats)

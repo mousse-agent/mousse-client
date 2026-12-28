@@ -6,7 +6,7 @@
 // and pill composer.
 import { botPageNeeds } from '../components/needsYou'
 import { noteSentTo } from '../share/shareShortcuts'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import {
   botFileRefusal,
   BotReactionUncertainError,
@@ -106,6 +106,7 @@ import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
 import { firstRow } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
+import { useTopRoom } from '../hooks/useTopRoom'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -926,6 +927,8 @@ function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined 
 
 export interface BotChatProps {
   bot: ListBot
+  /** Why the computer can't be reached (`ConnectionNotice`): under the bot's header, over the chat (`useTopRoom`). */
+  notice?: ReactNode
   allBots?: readonly ListBot[]
   bots: ComputerBots
   /**
@@ -985,6 +988,7 @@ const NO_OPEN_RUNS: ReadonlySet<string> = new Set()
 /** The chat of one bot on its computer (one per mount: its key is the bot). `bot` follows the computer's lists. */
 export function BotChat({
   bot,
+  notice,
   allBots = NO_BOTS,
   bots,
   live = true,
@@ -1188,6 +1192,8 @@ export function BotChat({
   const otherBots = useMemo(() => allBots.filter((entry) => entry.id !== bot.id).map(({ id, name }) => ({ id, name })), [allBots, bot.id])
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
+  const top = useRef<HTMLDivElement>(null)
+  useTopRoom(top, scroller)
   const chatRef = useRef(chat)
   chatRef.current = chat
   /** The first of the replies that came last, together: one taller than the view is read from its top. */
@@ -1957,6 +1963,7 @@ export function BotChat({
       <TimelineActionsContext.Provider value={appletActions}>
       <MessageSelectionContext.Provider value={selectionContext}>
         <div className="m-thread bot-chat" style={style}>
+          <div ref={top} className="m-thread-top"><div className="m-thread-notice">{notice}</div></div>
           {find.open && (
             <div className="bot-find-bar" role="search" aria-label="Find in chat">
               <Search size={16} className="bot-find-bar__icon" aria-hidden />
@@ -1994,7 +2001,8 @@ export function BotChat({
             onScroll={(event) => {
               const element = event.currentTarget
               measure()
-              if (element.scrollTop < 80 && chatRef.current?.hasMore) void loadOlder()
+              // Not at the end: a short chat is moved there by the offline notice (useTopRoom), not by a reader looking for more.
+              if (element.scrollTop < 80 && !isAtEnd(element) && chatRef.current?.hasMore) void loadOlder()
             }}
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>

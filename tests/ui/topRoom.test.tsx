@@ -1,7 +1,10 @@
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { useTopRoom } from '../../src/ui/hooks/useTopRoom'
+import { installMatchMedia, renderApp } from './helpers'
 
 const TITLE = 56
 const NOTICE = 74
@@ -92,5 +95,46 @@ describe('the offline notice over a conversation', () => {
     const it = thread(200, NOTICE)
     expect(it.reading()).toBe(TITLE + NOTICE)
     expect(it.end()).toBe(0)
+  })
+})
+
+describe("the offline notice in a bot's chat", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+  it('lies over the chat, which scrolls by as much and back', async () => {
+    installMatchMedia()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const resized = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) { resized.set(element, () => this.callback()) }
+      unobserve() {}
+      disconnect() {}
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.querySelector(':scope .m-conn-notice') ? NOTICE : 0
+    })
+    const { connection, container } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    const fake = connection as FakeMousseConnection
+    await screen.findByLabelText('Pip messages')
+    const chat = container.querySelector<HTMLElement>('.bot-chat')!
+    const bar = chat.querySelector('.m-thread-top')!
+    const view = chat.querySelector<HTMLElement>('.m-thread__scroll')!
+
+    act(() => fake.goOffline('node-studio'))
+    await act(() => vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS * 1.5))
+    expect(bar).toHaveTextContent('Studio Mac is offline. Showing saved messages.')
+    view.scrollTop = 300
+    act(() => resized.get(bar)!())
+    expect(chat.style.getPropertyValue('--m-thread-room')).toBe(`${NOTICE}px`)
+    expect(view.scrollTop).toBe(300 + NOTICE)
+
+    fake.comeBack('node-studio')
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    expect(bar).toHaveTextContent(/^$/)
+    view.scrollTop = 300 + NOTICE
+    act(() => resized.get(bar)!())
+    expect(chat.style.getPropertyValue('--m-thread-room')).toBe('0px')
+    expect(view.scrollTop).toBe(300)
   })
 })
