@@ -14,6 +14,7 @@ import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { GroupsScreen } from './groups/GroupsScreen'
+import { JOIN_WITH_LINK, joinWanted, OPENING, useJoinWithLink } from './groups/GroupsTree'
 import { useGroupsEntry } from './groups/useGroups'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
@@ -33,7 +34,7 @@ import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import { listenForPairLinks, usePendingPairLink } from './links/pairLinks'
 import { Capacitor } from '@capacitor/core'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
-import { Button, MousseLogo } from './components/primitives'
+import { Button, MousseLogo, Notice } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
 import { VoicePillSheet } from './speech/VoicePillSheet'
 import { LinkMenuHost } from './links/LinkMenu'
@@ -240,6 +241,15 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   }, [pairLink, engine, admitted])
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
+  // A fresh install has no Groups of its own to open, but a link to one: that opens them, and then the join sheet.
+  const link = useJoinWithLink()
+  const { arrived } = link
+  useEffect(() => {
+    if (!entry) return
+    const go = joinWanted() && !pairing && !signingIn
+    arrived(!go)
+    if (go) entry.open()
+  }, [entry, pairing, signingIn, arrived])
   const groupsButton = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef(false)
   useLayoutEffect(() => {
@@ -283,10 +293,16 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   }
   if (admitted) return app
   if (checking) return <main className="m-screen" aria-busy="true" />
-  const groupsEntry = entry && !pairing && !signingIn && (
+  const joins = link.offered || link.opening || !!link.trouble
+  const groupsEntry = (entry || joins) && !pairing && !signingIn && (
     <div className="m-plus__text">
-      <Button block ref={groupsButton} aria-describedby="groups-hint" onClick={entry.open}>Open Groups</Button>
-      <p id="groups-hint">Use your own server without signing in.</p>
+      {!entry && link.trouble && <Notice>{link.trouble}</Notice>}
+      {!entry && link.opening ? <p role="status">{OPENING}</p> : (entry || link.offered) && (
+        <>
+          <Button block ref={groupsButton} aria-describedby="groups-hint" onClick={entry ? entry.open : link.open}>{entry ? 'Open Groups' : JOIN_WITH_LINK}</Button>
+          <p id="groups-hint">Use your own server without signing in.</p>
+        </>
+      )}
     </div>
   )
   if (plusApi && !pairing) {

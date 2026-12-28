@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { EmptyState } from '../components/EmptyState'
 import { Sheet } from '../components/Sheet'
@@ -71,30 +71,51 @@ const ON_COMPUTER = 'You can make Groups in Mousse on your computer.'
 
 /** Asked for with "Join a Group with a link": the tree of the session that comes of it opens the join sheet once. */
 let joinOnceOpened = false
+/** Whether a session was asked for to join with a link, and no tree has opened the sheet yet. */
+export const joinWanted = () => joinOnceOpened
+
+/**
+ * "Join a Group with a link" on a phone with no Groups of its own: opens them, then the join sheet once their session is
+ * here. Only a build that can open them, and only while the phone has none: never beside Mousse Plus Groups.
+ */
+export function useJoinWithLink() {
+  const preparable = useSyncExternalStore(watchPreparable, canPrepare)
+  // `failed`: the code it was refused with. `opened`: they were, and their session is on its way.
+  const [state, setState] = useState<{ failed?: string; opened?: true }>()
+  // Opened, and there is still no session: nothing came of it.
+  const failed = state?.failed ?? (state?.opened && preparable ? 'unavailable' : undefined)
+  useEffect(() => { if (failed) joinOnceOpened = false }, [failed])
+  // What is saved there can't be read, and is never replaced: another try changes nothing.
+  const broken = failed === 'broken_profile'
+  /** Their session is here. `drop`: the person went elsewhere meanwhile, so no sheet opens by itself. */
+  const arrived = useCallback((drop: boolean) => { if (drop) joinOnceOpened = false; setState(undefined) }, [])
+  return {
+    arrived,
+    offered: preparable && !broken,
+    opening: !!state && !failed,
+    trouble: failed && (broken ? 'Groups saved on this phone can’t be read, so they can’t be opened. Nothing was changed.'
+      : failed === 'storage_unavailable' ? 'This phone can’t save Groups right now. Try again later.' : 'Couldn’t open Groups on this phone. Try again.'),
+    open() {
+      joinOnceOpened = true
+      setState({})
+      prepareGroups().then(() => setState({ opened: true }), reason => { joinOnceOpened = false; setState({ failed: codeOf(reason) }) })
+    },
+  }
+}
+export const OPENING = 'Opening Groups on this phone…'
+export const JOIN_WITH_LINK = 'Join a Group with a link'
 
 /** Groups are still loading, or this phone has none to open. `children`: the Groups listed here all the same. */
 export function NoGroupsHere({ searching, onSignIn, children }: { searching?: boolean; onSignIn?(): void; children?: ReactNode }) {
   const loaded = useHeldFor(true, 1_500)
-  // Only a build that can open this phone's own Groups, and only while it has none: never beside Mousse Plus Groups.
-  const preparable = useSyncExternalStore(watchPreparable, canPrepare)
-  // `failed`: the code it was refused with.
-  const [opening, setOpening] = useState<{ failed?: string }>()
+  const link = useJoinWithLink()
   if (searching) return <>{children}</>
   // Until the session it opened is read, and then its list: nothing in between says Groups aren't here.
-  if (opening && !opening.failed) return <>{children}<p className="m-sb-empty" role="status">Opening Groups on this phone…</p></>
+  if (link.opening) return <>{children}<p className="m-sb-empty" role="status">{OPENING}</p></>
   if (!loaded) return <>{children}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  const open = () => {
-    joinOnceOpened = true
-    setOpening({})
-    prepareGroups().catch(reason => { joinOnceOpened = false; setOpening({ failed: codeOf(reason) }) })
-  }
-  // What is saved there can't be read, and is never replaced: another try changes nothing.
-  const broken = opening?.failed === 'broken_profile'
-  const join = preparable && !broken && <Button variant={onSignIn ? 'secondary' : 'primary'} onClick={open}>Join a Group with a link</Button>
-  const failed = opening?.failed && <Notice>{broken ? 'Groups saved on this phone can’t be read, so they can’t be opened. Nothing was changed.'
-    : opening.failed === 'storage_unavailable' ? 'This phone can’t save Groups right now. Try again later.' : 'Couldn’t open Groups on this phone. Try again.'}</Notice>
+  const join = link.offered && <Button variant={onSignIn ? 'secondary' : 'primary'} onClick={link.open}>{JOIN_WITH_LINK}</Button>
   return <>
-    {failed}
+    {link.trouble && <Notice>{link.trouble}</Notice>}
     {onSignIn
       ? <NoGroups others={children} title="Chat in Groups" body="Sign in to see yours or make one." line="Sign in to see your own Groups or make one."
           actions={<><Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>{join}</>} />

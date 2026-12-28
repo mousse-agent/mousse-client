@@ -107,6 +107,10 @@ Not proven in a running app yet, and not announced: no release promises this
 setup before its live tests pass (#502). An enrolled private server is not
 affected.
 
+A fresh install offers "Join a Group with a link" on its first screen, next to
+the sign-in, and on the Groups tab of a phone that isn't signed in to Mousse
+Plus. Both open the profile below, and then the join sheet.
+
 Without `profile.json`, the phone makes a local profile only when the person
 opens a link to a private server or sets one up (`prepare()` of the
 `MousseGroups` plugin, no arguments), never at start. `prepare()` answers `{}`
