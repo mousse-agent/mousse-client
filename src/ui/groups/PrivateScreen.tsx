@@ -38,7 +38,7 @@ export function PrivateRow({ conversation, group, open }: { conversation: Privat
     <button type="button" className="mg-private-row" onClick={open}>
       <Lock size={14} aria-hidden />
       <span className="mg-private-row__words" dir="auto">
-        <b>Private</b>{' '}{last ? `${senderName({ ...last, messageId: '', sequence: '' }, group)}: ${last.text}` : `${audience.readers.length} can read`}
+        <b>Private</b>{' '}{last ? `${senderName({ ...last, messageId: '', sequence: '' }, group)}: ${last.text}` : `${audience.readers.length + audience.bots.length} can read`}
       </span>
       {unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
       <ChevronRight size={14} aria-hidden />
@@ -123,7 +123,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   }
   const again = (old: PrivateSending) => {
     if (old.state !== 'changed') return void send(old)
-    if (audience) void send({ ...old, readers: audience.readers, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
+    if (audience) void send({ ...old, audience, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
   }
   const first = messages[0]?.sequence
   const since = conversation?.readsFrom
@@ -171,7 +171,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
                 if (!messageText(typed)) return false
                 const words = sendingOf(slot) ? 'Send or remove the message above first.' : !audience ? 'Can’t check who may read this right now. What you wrote is saved.' : ''
                 if (words) { setTimeout(() => setSaid(words)); return false }
-                void send({ state: 'sending', readers: audience!.readers, input: { clientMessageId: operationId(), text: typed, mentions, audienceVersion: audience!.version, botIds: [], memberIds: [] } })
+                void send({ state: 'sending', audience: audience!, input: { clientMessageId: operationId(), text: typed, mentions, audienceVersion: audience!.version, botIds: [], memberIds: [] } })
                 return true
               }}
               onStop={() => {}} oneRow />

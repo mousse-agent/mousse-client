@@ -26,7 +26,7 @@ function setup({ methods }: { methods?: GroupPermissionMethod[] } = {}) {
   const element = (more?: object) => <ChannelScreen directory={directory(more)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />
   const view = render(element())
   const sent = (method: string) => sample.calls.filter(call => call.method === method).map(call => call.input as Record<string, unknown>)
-  return { ...sample, sent, update: (more: object) => act(async () => { view.rerender(element(more)) }) }
+  return { ...sample, sent, element, update: (more: object) => act(async () => { view.rerender(element(more)) }) }
 }
 const box = () => screen.getByRole('textbox', { name: 'Message' })
 const write = (text: string) => fireEvent.change(box(), { target: { value: text } })
@@ -125,6 +125,17 @@ describe('the lock', () => {
     expect(sent('groups.send')).toEqual([])
   })
 
+  it('names a bot that was added too, not only the person it brings', async () => {
+    const { state } = setup()
+    await lockFor(/^Scout/)
+    write('For Scout only')
+    Object.assign(state, { version: 2, added: 'kim', addedBot: 'notes' })
+    send()
+    expect(await screen.findByText('Kim and Notes were added. Nothing was sent. Kim and Notes would read this too.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(screen.queryByText('For Scout only')).toBeNull()
+  })
+
   it('is gone with a sign-out, with what was written', async () => {
     const { state } = setup()
     await lockFor(/^Scout/)
@@ -134,6 +145,57 @@ describe('the lock', () => {
     await screen.findByText('This may not have been sent.')
     act(() => forgetUnconfirmedSends())
     expect(screen.queryByText('Not for the next person')).toBeNull()
+  })
+})
+
+describe('when what the Group can do changes', () => {
+  const AUDIENCE_ONLY: GroupPermissionMethod[] = ['groups.audience']
+  /** The Group answers `methods` from now on, or fails. */
+  function answers(sample: ReturnType<typeof setup>, methods: GroupPermissionMethod[] | { code: string }) {
+    const { session, request } = sample
+    session.request = ((method, input) => (method !== 'groups.features' ? request(method, input)
+      : Array.isArray(methods) ? Promise.resolve({ methods }) : Promise.reject(methods))) as typeof request
+  }
+
+  it('keeps a locked draft locked once private conversations are off, and sends it nowhere', async () => {
+    const sample = setup()
+    await lockFor(/^Scout/)
+    write('Still a secret')
+    answers(sample, AUDIENCE_ONLY)
+    await sample.update({ version: 2 })
+    expect(lock().getAttribute('aria-pressed')).toBe('true')
+    send()
+    await waitFor(() => expect(box()).toHaveValue('Still a secret'))
+    expect(screen.getAllByText('Can’t check who may read this right now. What you wrote is saved.').length).toBeGreaterThan(0)
+    expect(sample.sent('groups.send')).toEqual([])
+    expect(sample.sent('groups.private.start')).toEqual([])
+    expect(screen.queryByRole('button', { name: /48 euros/ })).toBeNull()
+    // Back again: the same draft can go, to those named then.
+    answers(sample, [...AUDIENCE_ONLY, 'groups.private.preview', 'groups.private.start', 'groups.private.list', 'groups.private.open', 'groups.private.send'])
+    await sample.update({ version: 3 })
+    await screen.findByText(/^Only you, Scout/)
+    send()
+    await page()
+    expect(sample.sent('groups.private.start')).toEqual([expect.objectContaining({ text: 'Still a secret' })])
+  })
+
+  it('closes an open private conversation once they are off, with its words', async () => {
+    const sample = setup()
+    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    expect(within(await page()).getByText(/48 euros/)).toBeVisible()
+    answers(sample, AUDIENCE_ONLY)
+    await sample.update({ version: 2 })
+    await waitFor(() => expect(screen.queryByText(/48 euros/)).toBeNull())
+  })
+
+  it('offers nothing while it was never known what works here', async () => {
+    const sample = setup()
+    cleanup()
+    answers(sample, { code: 'timeout' })
+    await act(async () => { render(sample.element()) })
+    await screen.findByText('They look lovely.')
+    expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
+    expect(screen.getByText('Can’t check who can read this right now.')).toBeVisible()
   })
 })
 
@@ -166,6 +228,19 @@ describe('what others see', () => {
     expect(await screen.findByText('Could not load messages.')).toBeVisible()
     expect(within(await page()).getByText(/48 euros/)).toBeVisible()
   })
+})
+
+it('counts bots among those who can read a private conversation without words to show', async () => {
+  const { conversations } = setup()
+  conversations.get('p1')!.messages.length = 0
+  // Jo, Sam, Lee and Scout.
+  expect(await screen.findByRole('button', { name: /Private 4 can read/ })).toBeVisible()
+})
+
+it('names the bots over an open private conversation', async () => {
+  setup()
+  fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+  expect((await within(await page()).findByRole('button', { name: /Can read/ })).textContent).toBe('Can read: you, Sam (Scout’s owner), Lee (Group owner) and Scout')
 })
 
 describe('where a request stands', () => {

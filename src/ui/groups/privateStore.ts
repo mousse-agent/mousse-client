@@ -1,4 +1,4 @@
-import type { GroupReader, PrivateWith } from './groupPermissions'
+import type { GroupAudience, PrivateWith } from './groupPermissions'
 
 /**
  * What the person writes privately, by box: a channel's, or a private conversation's. In memory only, and gone with a
@@ -10,7 +10,7 @@ export type PrivateInput = PrivateWith & { clientMessageId: string; text: string
  * A private message taken out of its box. `sending`; `maybe`: no answer, it may have gone, and Retry sends the same one
  * again; `changed`: others would read it now, and nothing was sent; `failed`: nothing was sent.
  */
-export type PrivateSending = { input: PrivateInput; readers: GroupReader[]; state: 'sending' | 'maybe' | 'changed' | 'failed'; /** Its first try had no answer. */ tried?: boolean }
+export type PrivateSending = { input: PrivateInput; /** Who would read it when it was written, people and bots. */ audience: Pick<GroupAudience, 'readers' | 'bots'>; state: 'sending' | 'maybe' | 'changed' | 'failed'; /** Its first try had no answer. */ tried?: boolean }
 
 const locks = new Map<string, Lock>()
 const sendings = new Map<string, PrivateSending>()

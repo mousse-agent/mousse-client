@@ -37,9 +37,9 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
     { memberId: 'sam', botId: 'scout', text: '48 euros for twenty A3 posters, in September.' },
   ], 1)
   const requests: GroupRequest[] = []
-  const state = { fail: undefined as string | undefined, added: undefined as string | undefined, version: 1 }
+  const state = { fail: undefined as string | undefined, added: undefined as string | undefined, addedBot: undefined as string | undefined, version: 1 }
   const calls: { method: Method; input: unknown }[] = []
-  const live = (memberIds: string[], botIds: string[]) => audience([...memberIds, ...(state.added ? [state.added] : [])], botIds, state.version)
+  const live = (memberIds: string[], botIds: string[]) => audience([...memberIds, ...(state.added ? [state.added] : [])], state.addedBot ? [...botIds, state.addedBot] : botIds, state.version)
 
   const request = (async (method: Method, input: Input<Method>) => {
     calls.push({ method, input })

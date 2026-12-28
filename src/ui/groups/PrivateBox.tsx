@@ -27,9 +27,9 @@ const CANT_CHECK = 'Can’t check who may read this right now. What you wrote is
 const lostAnswer = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
-export function addedReaders(before: PrivateSending['readers'], now?: GroupAudience) {
-  const known = new Set(before.map(reader => reader.memberId))
-  return now?.readers.filter(reader => !known.has(reader.memberId)).map(reader => reader.name) ?? []
+export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
+  const people = new Set(before.readers.map(reader => reader.memberId)), bots = new Set(before.bots.map(bot => bot.botId))
+  return now ? [...now.readers.filter(reader => !people.has(reader.memberId)), ...now.bots.filter(bot => !bots.has(bot.botId))].map(({ name }) => name) : []
 }
 
 /** Sends once. Another attempt of the same message goes under the same ID, so it never posts twice. */
@@ -63,7 +63,7 @@ export function SendingCard({ slot, now, again, keep, disabled }: {
 }) {
   const sending = useSyncExternalStore(watchPrivate, () => sendingOf(slot))
   if (!sending) return null
-  const added = sending.state === 'changed' ? addedReaders(sending.readers, now) : []
+  const added = sending.state === 'changed' ? addedReaders(sending.audience, now) : []
   const names = joinNames(added)
   const words = {
     sending: 'Sending privately…',
@@ -146,7 +146,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
     if (!chosen) return 'Choose a bot or a person first.'
     if (!audience || read.loading) return CANT_CHECK
     setLock(slot)
-    void start({ state: 'sending', readers: audience.readers, input: {
+    void start({ state: 'sending', audience, input: {
       clientMessageId: operationId(), text: typed, mentions: named, audienceVersion: audience.version, botIds, memberIds, ...(lock?.under ? { under: lock.under } : {}),
     } })
     return true
@@ -154,7 +154,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
   function again(old: PrivateSending) {
     if (old.state !== 'changed') return void start(old)
     // Those named above, at the version just read. Nothing of it was sent, so it is a new message.
-    if (audience) void start({ ...old, readers: audience.readers, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
+    if (audience) void start({ ...old, audience, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
   }
   const close = (next: Omit<Locked, 'botIds'> & { botIds?: string[] }) => {
     const bots = channelBots(group, channel)
