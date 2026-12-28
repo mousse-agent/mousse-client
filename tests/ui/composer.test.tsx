@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -16,6 +16,9 @@ function openModelSheet() {
 }
 
 
+// The bot chat is a lazy module (HomeScreen.tsx): loaded cold, it alone can take longer than a `findBy…` waits, or a
+// test's time, on a busy machine. It is loaded here first, and the tests wait on what shows.
+beforeAll(() => import('../../src/ui/bots/BotChat'))
 beforeEach(() => installMatchMedia())
 afterEach(() => {
   vi.useRealTimers()
