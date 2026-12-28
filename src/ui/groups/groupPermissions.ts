@@ -190,6 +190,8 @@ export type BotRights = Group & {
   canEdit: boolean
 }
 export type BotRightsChange = Group & {
+  /** Personal edits use the exact roles.list revision shown for consent. */
+  rolesVersion?: number
   botId: string
   about: string
   skills: string[]
@@ -306,17 +308,12 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.rights.save': [BotRightsChange & Change, BotRights]
   'groups.rights.agree': [Group & Change & { botId: string; agreementId: string; yes: boolean }, BotRights]
 
-  /**
-   * `snapshotId`: exactly what this answer shows, as 64 hex digits that say nothing by themselves. `rolesVersion`: the
-   * `groups.roles.list` it goes with.
-   */
-  'groups.personal.list': [Group, { bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'>; snapshotId: string; rolesVersion: number }]
+  'groups.personal.list': [Group, { snapshotId: string; rolesVersion: number; bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
   'groups.tools.list': [Group, { providers: GroupCalendarProvider[] }]
   'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
   'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
   'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
-  /** `snapshotId`: of the sheet the owner said yes to. Anything it shows changed since: refused, and asked anew. */
-  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string }]
+  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string }]
 
   'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[]; agreements: PendingAgreement[] }]
   'groups.approvals.decide': [{ approvalId: string; opId: string; digest: string; decision: ApprovalDecision }, ApprovalCard]
