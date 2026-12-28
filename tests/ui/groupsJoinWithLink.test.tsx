@@ -38,3 +38,21 @@ it('says it is opening, never that Groups aren’t here, and offers it again whe
   expect(await screen.findByText('Couldn’t open Groups on this phone. Try again.')).toBeVisible()
   expect(offer()).toBeVisible()
 })
+
+it('says plainly that what is saved can’t be read, and offers no try that would change nothing', async () => {
+  native.preparable = true
+  native.prepare.mockRejectedValue({ code: 'broken_profile' })
+  render(<NoGroupsHere onSignIn={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Join a Group with a link' }, { timeout: 3_000 }))
+  expect(await screen.findByText('Groups saved on this phone can’t be read, so they can’t be opened. Nothing was changed.')).toBeVisible()
+  expect(offer()).toBeNull()
+})
+
+it('says the phone can’t save Groups now, and offers it again', async () => {
+  native.preparable = true
+  native.prepare.mockRejectedValue({ code: 'storage_unavailable' })
+  render(<NoGroupsHere onSignIn={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Join a Group with a link' }, { timeout: 3_000 }))
+  expect(await screen.findByText('This phone can’t save Groups right now. Try again later.')).toBeVisible()
+  expect(offer()).toBeVisible()
+})

@@ -17,7 +17,7 @@ import { useWaiting, WaitingList } from './Waiting'
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
 type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: string; botId?: string }
 import { Portrait } from './Roster'
-import { shortly, whyFailed } from './problems'
+import { codeOf, shortly, whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
@@ -77,18 +77,22 @@ export function NoGroupsHere({ searching, onSignIn, children }: { searching?: bo
   const loaded = useHeldFor(true, 1_500)
   // Only a build that can open this phone's own Groups, and only while it has none: never beside Mousse Plus Groups.
   const preparable = useSyncExternalStore(watchPreparable, canPrepare)
-  const [opening, setOpening] = useState<'opening' | 'failed'>()
+  // `failed`: the code it was refused with.
+  const [opening, setOpening] = useState<{ failed?: string }>()
   if (searching) return <>{children}</>
   // Until the session it opened is read, and then its list: nothing in between says Groups aren't here.
-  if (opening === 'opening') return <>{children}<p className="m-sb-empty" role="status">Opening Groups on this phone…</p></>
+  if (opening && !opening.failed) return <>{children}<p className="m-sb-empty" role="status">Opening Groups on this phone…</p></>
   if (!loaded) return <>{children}<p className="m-sb-empty" role="status">Loading Groups…</p></>
   const open = () => {
     joinOnceOpened = true
-    setOpening('opening')
-    prepareGroups().catch(() => { joinOnceOpened = false; setOpening('failed') })
+    setOpening({})
+    prepareGroups().catch(reason => { joinOnceOpened = false; setOpening({ failed: codeOf(reason) }) })
   }
-  const join = preparable && <Button variant={onSignIn ? 'secondary' : 'primary'} onClick={open}>Join a Group with a link</Button>
-  const failed = opening === 'failed' && <Notice>Couldn’t open Groups on this phone. Try again.</Notice>
+  // What is saved there can't be read, and is never replaced: another try changes nothing.
+  const broken = opening?.failed === 'broken_profile'
+  const join = preparable && !broken && <Button variant={onSignIn ? 'secondary' : 'primary'} onClick={open}>Join a Group with a link</Button>
+  const failed = opening?.failed && <Notice>{broken ? 'Groups saved on this phone can’t be read, so they can’t be opened. Nothing was changed.'
+    : opening.failed === 'storage_unavailable' ? 'This phone can’t save Groups right now. Try again later.' : 'Couldn’t open Groups on this phone. Try again.'}</Notice>
   return <>
     {failed}
     {onSignIn
