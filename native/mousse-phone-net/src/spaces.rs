@@ -10,7 +10,7 @@ use std::{
     future::Future,
     path::Path,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, TryLockError},
+    sync::{Arc, Mutex, MutexGuard, TryLockError, Weak},
     time::Duration,
 };
 use turns::Turns;
@@ -164,6 +164,14 @@ pub struct PhoneSpacesProfile {
     profile: Turns<Option<Profile>>,
     /// Held by the one request other than for older pages.
     busy: Mutex<()>,
+    /// The Groups the app watches, until it says otherwise or shuts down.
+    watches: Mutex<HashMap<String, Watched>>,
+    /// What the app has read, as on a hosted session.
+    opened: Mutex<HashMap<(String, String), u64>>,
+    /// Never sent: no Plus tells of a change on a private server.
+    word: tokio::sync::watch::Sender<()>,
+    /// Lives as long as the profile.
+    alive: tokio::sync::watch::Sender<()>,
 }
 
 /// How long a read may take, with the wait for its turn. The app gives up then too, and may ask anew: a read that went
@@ -245,6 +253,10 @@ impl PhoneSpacesProfile {
         Ok(Arc::new(Self {
             profile: Turns::new(Some(profile)),
             busy: Mutex::new(()),
+            watches: Mutex::new(HashMap::new()),
+            opened: Mutex::new(HashMap::new()),
+            word: tokio::sync::watch::Sender::new(()),
+            alive: tokio::sync::watch::Sender::new(()),
         }))
     }
 
@@ -253,7 +265,9 @@ impl PhoneSpacesProfile {
     /// worker of its own: it gives way to that request, and ends with
     /// `cancelled` once a newer one was asked for. `waited_ms` is how long the
     /// call waited for its worker: a read the app gave up on does not run.
-    /// Only the embedded library parses the original JSON object.
+    /// Only the embedded library parses the original JSON object. A
+    /// `groups.private.*` operation fails with `no_watch` unless the watch of
+    /// its Group is up.
     pub fn request(
         &self,
         operation: String,
@@ -262,6 +276,9 @@ impl PhoneSpacesProfile {
     ) -> Result<String, SpacesError> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
+        }
+        if !watch_allows(&self.watches, &operation, &input_json) {
+            return Err(failure("no_watch"));
         }
         let older = operation == "groups.history";
         let _busy = if older { None } else { Some(acquire(&self.busy)?) };
@@ -316,7 +333,20 @@ impl PhoneSpacesProfile {
                 done.unwrap_or_else(|| Err(failure("cancelled")))
             }))?
         } else {
-            let request = async { ask(&mut *self.profile.lock().await, op, &input_json).await };
+            let request = async {
+                let mut profile = self.profile.lock().await;
+                let answer = ask(&mut profile, op, &input_json).await;
+                // Under the profile lock, so a watch starts either before this was read or from it on.
+                let method = match op {
+                    Operation::Open => "groups.open",
+                    Operation::Info => "groups.info",
+                    _ => "",
+                };
+                if let Ok(answer) = &answer {
+                    note_opened(&self.opened, method, answer);
+                }
+                answer
+            };
             match op {
                 Operation::List
                 | Operation::Info
@@ -349,10 +379,102 @@ impl PhoneSpacesProfile {
         }
         let _busy = acquire(&self.busy)?;
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+        self.watches
+            .lock()
+            .map_err(|_| failure("unavailable"))?
+            .clear();
         let profile = runtime.block_on(self.profile.lock()).take();
         drop(profile);
         Ok(())
     }
+
+    /// Watch these channels of a Group on a private server until `unwatch` or
+    /// `shutdown`, wherever the app is and whatever becomes of the connection,
+    /// as `PhoneNetEngine::hosted_watch` does on a hosted session: the same
+    /// `groups.changed` events go to the Groups listener of `engine`. Returns
+    /// at once; called again, it only changes the channels.
+    pub fn watch(
+        self: Arc<Self>,
+        engine: Arc<PhoneNetEngine>,
+        group_id: String,
+        channel_ids: Vec<String>,
+    ) -> Result<(), SpacesError> {
+        if group_id.is_empty() || channel_ids.is_empty() || channel_ids.iter().any(String::is_empty)
+        {
+            return Err(failure("invalid_request"));
+        }
+        let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+        let mut watches = self.watches.lock().map_err(|_| failure("unavailable"))?;
+        if let Some(watched) = watches.get(&group_id) {
+            watched.channels.send_replace(channel_ids);
+            return Ok(());
+        }
+        let channels = tokio::sync::watch::Sender::new(channel_ids);
+        let signals = live::Signals {
+            open: engine.app_foreground.subscribe(),
+            network: engine.network_changes.subscribe(),
+            session: self.alive.subscribe(),
+            word: self.word.subscribe(),
+            channels: channels.subscribe(),
+        };
+        let up = live::Up::default();
+        let listener = engine.groups_listener.lock().ok().and_then(|g| g.clone());
+        let watch = keep_private(
+            Arc::downgrade(&self),
+            group_id.clone(),
+            up.clone(),
+            signals,
+            listener,
+        );
+        let task = runtime.spawn(watch);
+        watches.insert(group_id, Watched { channels, task, up });
+        Ok(())
+    }
+
+    pub fn unwatch(&self, group_id: String) {
+        let watched = self
+            .watches
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&group_id));
+        drop(watched);
+    }
+}
+
+/// The watch of a Group on a private server. No pass is needed there.
+fn keep_private(
+    profile: Weak<PhoneSpacesProfile>,
+    group: String,
+    up: live::Up,
+    signals: live::Signals,
+    listener: Option<Arc<dyn GroupsEvents>>,
+) -> impl Future<Output = ()> + Send + 'static {
+    let start = {
+        let group = group.clone();
+        move |mut input: serde_json::Value| {
+            // Held only while a watch starts, so a profile that is gone ends it.
+            let (phone, group) = (profile.upgrade(), group.clone());
+            async move {
+                let phone = phone.ok_or_else(|| failure("closed"))?;
+                let mut slot = phone.profile.lock().await;
+                let opened = |channel: &str| {
+                    let opened = phone.opened.lock().ok()?;
+                    opened.get(&(group.clone(), channel.to_owned())).copied()
+                };
+                live::after_opened(&mut input, opened(""), opened);
+                let profile = slot.as_mut().ok_or_else(|| failure("closed"))?;
+                let (ack, watch) = profile.watch(&input.to_string()).await?;
+                Ok((input, ack, watch))
+            }
+        }
+    };
+    let renew = || std::future::ready(Err::<(), _>(failure("pass_required")));
+    let tell = move |event: serde_json::Value| {
+        if let Some(listener) = &listener {
+            listener.groups_changed(event.to_string());
+        }
+    };
+    live::keep(group, up, signals, start, renew, tell)
 }
 
 /// Whether `operation` may run now: a `groups.private.*` one only while the
@@ -371,6 +493,23 @@ fn watch_allows(watches: &Mutex<HashMap<String, Watched>>, operation: &str, inpu
         return false;
     };
     watches.get(group).is_some_and(|watched| watched.up.is_up())
+}
+
+/// The app has read this answer: a page of a channel, or a Group.
+fn note_opened(
+    opened: &Mutex<HashMap<(String, String), u64>>,
+    method: &str,
+    answer: &serde_json::Value,
+) {
+    let text = |key: &str| answer[key].as_str().unwrap_or_default();
+    let (channel, at) = match method {
+        "groups.open" => (text("channelId"), text("head")),
+        "groups.info" => ("", text("revision")),
+        _ => return,
+    };
+    if let (Ok(at), Ok(mut opened)) = (at.parse(), opened.lock()) {
+        opened.insert((text("groupId").into(), channel.into()), at);
+    }
 }
 
 /// One request on a profile that is still open.
@@ -437,17 +576,8 @@ impl Hosted {
         }
     }
 
-    /// The app has read this answer: a page of a channel, or a Group.
     fn note_opened(&self, method: &str, answer: &serde_json::Value) {
-        let text = |key: &str| answer[key].as_str().unwrap_or_default();
-        let (channel, at) = match method {
-            "groups.open" => (text("channelId"), text("head")),
-            "groups.info" => ("", text("revision")),
-            _ => return,
-        };
-        if let (Ok(at), Ok(mut opened)) = (at.parse(), self.opened.lock()) {
-            opened.insert((text("groupId").into(), channel.into()), at);
-        }
+        note_opened(&self.opened, method, answer);
     }
 
     fn is_current(&self, engine: &PhoneNetEngine) -> bool {

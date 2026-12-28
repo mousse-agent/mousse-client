@@ -1,7 +1,11 @@
 //! One phone profile with Groups on several private servers, each a real one on loopback.
 use super::{
-    failure, PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError,
+    failure, GroupsEvents, PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError,
     SpacesProfileConfig, SpacesPurpose, SpacesServer,
+};
+use crate::{
+    EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
+    PlatformIdentitySigner,
 };
 use mousse_net_core::identity::SoftwareKey;
 use mousse_net_io::{rng::random_bytes, store::hex};
@@ -13,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
-        Arc,
+        Arc, Mutex,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -555,4 +559,97 @@ fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
     let send = json!({"groupId": chat.group, "channelId": chat.server.general, "clientMessageId": "late", "text": "m4", "mentions": []});
     chat.phone.request("groups.send".into(), send.to_string(), 90_000).unwrap();
     assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
+}
+
+struct Identity(SoftwareKey);
+
+impl PlatformIdentitySigner for Identity {
+    fn public_key_sec1(&self) -> Result<Vec<u8>, IdentityError> {
+        Ok(self.0.public_key().as_bytes().to_vec())
+    }
+    fn sign_der(&self, record: Vec<u8>) -> Result<Vec<u8>, IdentityError> {
+        Ok(self.0.sign_raw(&record).to_der())
+    }
+}
+
+struct NoEvents;
+
+impl PhoneNetEvents for NoEvents {
+    fn computers_changed(&self, _event: EngineComputersChanged) {}
+    fn pairing_update(&self, _event: PairingUpdate) {}
+}
+
+/// The app's Groups listener: the reason of each event, for one Group.
+struct Heard(Arc<Mutex<Vec<String>>>);
+
+impl GroupsEvents for Heard {
+    fn groups_changed(&self, event_json: String) {
+        let event: Value = serde_json::from_str(&event_json).unwrap();
+        assert_eq!(event["ev"], "groups.changed");
+        let reason = event["reason"].as_str().unwrap().to_owned();
+        self.0.lock().unwrap().push(reason);
+    }
+}
+
+#[test]
+fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let (root, home) = (Folder::new(), Folder::new());
+    let phone = open(&root, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&phone), "Atlas");
+    let engine = PhoneNetEngine::new(
+        Box::new(Identity(secret(31))),
+        home.0.to_str().unwrap().into(),
+        "phone".into(),
+        "http://localhost".into(),
+        Box::new(NoEvents),
+    )
+    .unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    engine.set_groups_listener(Box::new(Heard(log.clone())));
+    let told = || log.lock().unwrap().clone();
+    let forget = || log.lock().unwrap().clear();
+    let no_watch = Err(failure("no_watch"));
+    let private = |method: &str| ask(&phone, method, json!({"groupId": atlas}));
+
+    // Without a watch, every private operation is refused, the channels too.
+    for method in [
+        "groups.private.channels",
+        "groups.private.list",
+        "groups.private.people",
+    ] {
+        assert_eq!(private(method), no_watch, "{method}");
+    }
+    // Other reads of the Group are not.
+    texts(&phone, (&atlas, &a));
+
+    // Up once the server answered the watch, before the app hears `coverage`.
+    phone
+        .clone()
+        .watch(engine.clone(), atlas.clone(), vec![a.general.clone()])
+        .unwrap();
+    until(|| told() == ["coverage"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
+
+    // The app goes away and comes back: the watch begins again. Refused, and
+    // told, until it is up again.
+    forget();
+    let _ = engine.on_background();
+    until(|| told() == ["ended"]);
+    assert_eq!(private("groups.private.channels"), no_watch);
+    let _ = engine.on_foreground();
+    until(|| told() == ["ended", "resumed"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
+
+    // Another network: the same, even though it starts again at once.
+    forget();
+    engine.on_network_change();
+    until(|| told() == ["ended", "resumed"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
+
+    // Not after the app stops watching it.
+    phone.unwatch(atlas.clone());
+    assert_eq!(private("groups.private.channels"), no_watch);
+    phone.shutdown().unwrap();
 }
