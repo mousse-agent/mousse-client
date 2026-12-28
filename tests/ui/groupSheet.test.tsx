@@ -133,15 +133,12 @@ it('lays out Group info like the desktop panel: tile, totals, actions, then coun
   expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
-it('names the owner of a bot here who can read the channel without being chosen', async () => {
+it.each([true, false])('names the owner of a bot here who can read the channel without being chosen (not chosen: %s)', async apartFrom => {
   const group = atlas()
   const bot = group.bots[0]!
   const owner = group.members.find(m => m.memberId === bot.ownerMemberId)!
-  open(group, { ...design(group), memberIds: group.members.filter(m => m !== owner).map(m => m.memberId), botIds: [bot.botId] })
-  expect(await screen.findByText(`Only these people and bots have access. ${owner.name} can read it too, as the owner of a bot here.`)).toBeInTheDocument()
-  cleanup()
-  open(group, { ...design(group), memberIds: [owner.memberId], botIds: [bot.botId] })
-  expect(await screen.findByText('Only these people and bots have access.')).toBeInTheDocument()
+  open(group, { ...design(group), memberIds: group.members.filter(m => m !== owner || !apartFrom).map(m => m.memberId), botIds: [bot.botId] })
+  expect(await screen.findByText(`Only these people and bots have access.${apartFrom ? ` ${owner.name} can read it too, as the owner of a bot here.` : ''}`)).toBeInTheDocument()
 })
 
 it('names bots only where there are some', async () => {

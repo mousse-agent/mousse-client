@@ -299,7 +299,7 @@ it.each(['removed', 'general denied'])('ends a denied channel fallback when %s',
   const attempts: string[] = []
   sample.session.request = (async (method: Method, input: Input<Method>) => {
     if (method === 'groups.channels.info' && 'channelId' in input) {
-      attempts.push(input.channelId)
+      attempts.push(input.channelId!)
       if (scenario === 'removed') sample.groups.shift()
       if (attempts.length <= 2) throw { code: 'access_denied' }
     }

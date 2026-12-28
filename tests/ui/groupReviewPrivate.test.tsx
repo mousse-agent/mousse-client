@@ -78,7 +78,8 @@ describe('3: the draft of a message that went', () => {
     await wait()
     expect(drafts.map(one => one.draft.text)).toEqual(['A'])
     const answer = held<void>()
-    by.set('groups.private.start', async input => { const started = await plain('groups.private.start', input); await answer.promise; return started })
+    let starts = 0
+    by.set('groups.private.start', async input => { starts++; const started = await plain('groups.private.start', input); await answer.promise; return started })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await wait(50)
     const lists = sent('groups.list').length
@@ -89,7 +90,7 @@ describe('3: the draft of a message that went', () => {
     await act(async () => answer.done())
     await wait(50)
     expect(drafts).toEqual([])
-    expect(sent('groups.private.start')).toHaveLength(1)
+    expect(starts).toBe(1)
   })
 
   it('waits for the next list when its own is out of date, and then goes once, as the same edit', async () => {
