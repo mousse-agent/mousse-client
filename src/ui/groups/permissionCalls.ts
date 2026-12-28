@@ -27,43 +27,51 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
   const stamp = stampOf(directory) + ready
   const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${about}`
   const [held, setHeld] = useState<Held<T>>({})
-  const reads = useRef(0)
+  // Each read and each change has a number, in the order they began: of the newest read, and of what is held now.
+  const began = useRef(0)
+  const newest = useRef(0)
+  const landed = useRef(0)
   const latest = useRef({ subject, stamp, read, ready })
   latest.current = { subject, stamp, read, ready }
   const again = useCallback(async () => {
     const { subject, stamp, read, ready } = latest.current
-    const mine = ++reads.current
+    const mine = newest.current = ++began.current
     if (subject === undefined || !ready) return
-    const current = () => reads.current === mine && latest.current.subject === subject && latest.current.stamp === stamp
+    const current = () => newest.current === mine && landed.current < mine && latest.current.subject === subject && latest.current.stamp === stamp
     try {
       const value = await read()
-      if (current()) setHeld({ subject, stamp, value })
+      if (!current()) return
+      landed.current = mine
+      setHeld({ subject, stamp, value })
     } catch (reason) {
       const failed = codeOf(reason)
       // Nobody would have seen it. The return to the app reads it.
       if (failed === UNSEEN) return
       // Only while it cannot be asked. Refused, or an answer that is not one: nothing older counts as current.
       const stays = keep && (unanswered(failed) || failed === 'stale_revision')
-      if (current()) setHeld(before => ({ subject, stamp, failed, ...(stays && before.subject === subject ? { value: before.value } : {}) }))
+      if (!current()) return
+      landed.current = mine
+      setHeld(before => ({ subject, stamp, failed, ...(stays && before.subject === subject ? { value: before.value } : {}) }))
     }
   }, [keep])
-  const put = useCallback((value: T) => {
-    ++reads.current
-    const { subject, stamp } = latest.current
-    setHeld({ subject, stamp, value })
-  }, [])
-  /** Where things stood when a change began. */
-  const mark = useCallback(() => JSON.stringify([latest.current.subject, latest.current.stamp]), [])
+  const place = () => JSON.stringify([latest.current.subject, latest.current.stamp])
+  /** Where things stood when a change, or a read of one's own, began. */
+  const mark = useCallback(() => JSON.stringify([++began.current, place()]), [])
   /**
    * What a change answered. It is the newest there is only if nothing newer was heard of since: else it may show what
    * was taken away meanwhile, so it says no more than that the change was made, and all is read again.
+   * `onlyRead`: it was read, and changed nothing. Then it is dropped once something that began later is held.
    */
-  const accept = useCallback((began: string, value: T) => {
-    if (began === JSON.stringify([latest.current.subject, latest.current.stamp])) put(value)
-    else void again()
-  }, [put, again])
+  const accept = useCallback((since: string, value: T, onlyRead = false) => {
+    const [mine, where] = JSON.parse(since) as [number, string]
+    if (where === place() && landed.current < mine && (onlyRead || newest.current < mine)) {
+      landed.current = mine
+      const { subject, stamp } = latest.current
+      setHeld({ subject, stamp, value })
+    } else if (!onlyRead) void again()
+  }, [again])
   useEffect(() => { void again() }, [subject, stamp, again])
-  useEffect(() => () => { ++reads.current }, [])
+  useEffect(() => () => { newest.current = ++began.current }, [])
   const shows = subject !== undefined && held.subject === subject && (keep || held.stamp === stamp)
   const result: Read<T> = shows ? { value: held.value, failed: held.failed, loading: ready && held.stamp !== stamp } : { loading: ready && subject !== undefined }
   return { ...result, again, mark, accept }
@@ -105,9 +113,19 @@ export function permissionTrouble(reason: unknown): string {
 
 /** The server may have done it all the same: only the same change may be tried again. */
 const unanswered = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
+/**
+ * What a change sent again can be refused with once the server looked for its ID, and did not find it: the first try
+ * never counted either. Any other refusal is about this try alone, such as a prompt that was closed or access that
+ * is gone, and says nothing of the first.
+ */
+const neverMade = (code: string) => ['stale_revision', 'readers_changed', 'approval_void', 'expired', 'id_conflict', 'invalid_name', 'name_unavailable'].includes(code)
+
+/** Whether a change goes out now. While the list is out of date it is refused here, also with `stale_revision`. */
+export const goesOut = (directory: Directory, groupId?: string) =>
+  directory.current() && (groupId === undefined ? directory.status === 'ready' : settled(directory, groupId))
 
 /** What any one change may be for; everything it says is kept until it is known what became of it. */
-type Unsettled = { key: string; method: GroupPermissionMethod; input: { opId: string }; busy: boolean }
+type Unsettled = { key: string; method: GroupPermissionMethod; input: { opId: string }; busy: boolean; /** Tried before, and nobody knows what became of it. */ lost?: true }
 // By what is changed (one card, one role, one bot). Kept beside the screens: closed and opened again, one still knows
 // what is not settled, and offers nothing else.
 const unsettled = new Map<string, Unsettled>()
@@ -128,8 +146,9 @@ type Changing = Exclude<GroupPermissionMethod, 'groups.features'>
 /**
  * One change at a time of one thing (`scope`). After a lost answer only that change can go again, exactly as it was, with
  * its ID and the version it was made for: until then nothing else of `scope` may be changed (`held` names it).
+ * `sends`: whether a change goes out now (`goesOut`). One that does not leaves an earlier try as unknown as it was.
  */
-export function useChange(request: Request, scope: string) {
+export function useChange(request: Request, scope: string, sends: () => boolean = () => true) {
   const now = useSyncExternalStore(watchUnsettled, () => unsettled.get(scope))
   const [said, setSaid] = useState('')
   const live = useRef(true)
@@ -138,6 +157,7 @@ export function useChange(request: Request, scope: string) {
     const mine = { ...change, busy: true }
     setUnsettled(scope, mine)
     setSaid('')
+    const sent = sends()
     try {
       const answer = await request(change.method, change.input as unknown as Input<M>)
       // Another person signed in meanwhile: it is not theirs.
@@ -146,8 +166,10 @@ export function useChange(request: Request, scope: string) {
       return answer as GroupPermissionCalls[M][1]
     } catch (reason) {
       if (unsettled.get(scope) !== mine) return undefined
-      setUnsettled(scope, unanswered(codeOf(reason)) ? { ...mine, busy: false } : undefined)
-      if (live.current) setSaid(permissionTrouble(reason))
+      const code = codeOf(reason)
+      const open = change.lost ? !sent || !neverMade(code) : unanswered(code)
+      setUnsettled(scope, open ? { ...mine, busy: false, lost: true } : undefined)
+      if (live.current) setSaid(open ? NOT_CONFIRMED : permissionTrouble(reason))
       return undefined
     }
   }
@@ -155,6 +177,8 @@ export function useChange(request: Request, scope: string) {
     busy: !!now?.busy,
     trouble: said || (now && !now.busy ? NOT_CONFIRMED : ''),
     held: now?.key,
+    /** As `held`, once an answer was lost: also while it goes again, but not while it goes for the first time. */
+    lost: now?.lost && now.key,
     /** What the change that is not settled says. */
     input: now?.input as Record<string, unknown> | undefined,
     /** What it answered; undefined when it was not made, or not known to be. `key` names it among those of `scope`. */
