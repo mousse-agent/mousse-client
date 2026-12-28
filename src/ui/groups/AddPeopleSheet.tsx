@@ -2,30 +2,27 @@ import { useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { isAudience, joinNames, reasonWords } from './audience'
-import type { ChannelInfo, GroupAudience, GroupInfo } from './contract'
-import { channelBots } from './groupMentions'
-import { goesOut, useChange, useRead } from './permissionCalls'
-import { Roster, roster } from './Roster'
+import type { ChannelInfo, GroupAudience, GroupInfo, PrivateWith } from './contract'
+import { choicesOf, PeopleChoice, stillThere } from './PeopleChoice'
+import { goesOut, useChange, useRead, type Features } from './permissionCalls'
 import type { Directory } from './useGroups'
 
 /**
  * Lets more people or bots into a private conversation. They read what comes after, and a bot brings its owner: all of
  * them are named before it is done. Nobody is taken out here: that needs new keys, which no client makes yet.
  */
-export function AddPeopleSheet({ directory, group, channel, conversationId, audience, done, onClose }: {
-  directory: Directory; group: GroupInfo; channel: ChannelInfo; conversationId: string; audience: GroupAudience; done(): void; onClose(): void
+export function AddPeopleSheet({ directory, features, group, channel, conversationId, audience, done, onClose }: {
+  directory: Directory; features: Features; group: GroupInfo; channel: ChannelInfo; conversationId: string; audience: GroupAudience; done(): void; onClose(): void
 }) {
   // For the readers it was opened with: others since, and it is chosen anew.
   const [before] = useState(audience)
-  const [memberIds, setMemberIds] = useState<string[]>([])
-  const [botIds, setBotIds] = useState<string[]>([])
+  const [to, setTo] = useState<PrivateWith>({ memberIds: [], botIds: [] })
   const { groupId } = group, { channelId } = channel
   const { request } = directory.session
   const { busy, trouble, held, run, again } = useChange(request, `people:${conversationId}`, () => goesOut(directory, groupId))
   const reads = new Set(before.readers.map(reader => reader.memberId)), there = new Set(before.bots.map(bot => bot.botId))
-  const all = roster(group), here = new Set(channelBots(group, channel).map(bot => bot.botId))
-  const people = all.people.filter(person => !reads.has(person.id) && (channel.isGeneral || channel.memberIds.includes(person.id)))
-  const bots = all.bots.filter(bot => here.has(bot.id) && !there.has(bot.id))
+  const choices = choicesOf(group, channel, { there: { memberIds: [...reads], botIds: [...there] } })
+  const { memberIds, botIds } = stillThere(to, choices)
   const chosen = memberIds.length + botIds.length > 0
   // Only those to come are asked about: whom each of them brings along.
   const them = { memberIds: [...memberIds].sort(), botIds: [...botIds].sort() }
@@ -49,9 +46,8 @@ export function AddPeopleSheet({ directory, group, channel, conversationId, audi
         {(trouble || stale) && <Notice>{stale ? 'Who can read this changed. Close this and look again.' : trouble}</Notice>}
         <p>They read only what comes after. What was written before stays closed to them.</p>
         <fieldset className="mg-lock" disabled={busy || !!held}>
-          {bots.length > 0 && <Roster title="Bots" entries={bots} selection={{ ids: botIds, set: setBotIds }} />}
-          {people.length > 0 && <Roster title="People" entries={people} selection={{ ids: memberIds, set: setMemberIds }} />}
-          {!bots.length && !people.length && <p>Everybody in #{channel.name} is here already.</p>}
+          <PeopleChoice directory={directory} features={features} groupId={groupId} choices={choices} to={{ memberIds, botIds }} set={setTo} />
+          {!choices.bots.length && !choices.people.length && <p>Everybody in #{channel.name} is here already.</p>}
         </fieldset>
         {chosen && <p role="status">{preview.value ? `${joinNames(added)} will read this from now on.` : preview.loading ? 'Checking who can read this…' : 'Can’t check who may read this right now.'}</p>}
       </div>

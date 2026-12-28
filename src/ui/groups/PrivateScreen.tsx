@@ -232,7 +232,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
         setBringing(undefined)
         if (!bring(bringing)) setSaid(`Your message box in #${channel.name} holds something private. Send or remove that first.`)
       }} />}
-      {adding && audience && <AddPeopleSheet directory={directory} group={group} channel={channel} conversationId={conversationId} audience={audience} onClose={() => setAdding(false)} done={() => { setAdding(false); void read.again(); changed() }} />}
+      {adding && audience && <AddPeopleSheet directory={directory} features={features} group={group} channel={channel} conversationId={conversationId} audience={audience} onClose={() => setAdding(false)} done={() => { setAdding(false); void read.again(); changed() }} />}
     </ChannelPage>
   )
 }

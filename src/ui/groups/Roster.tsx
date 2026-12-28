@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Users } from '../components/icons'
 import { SearchField } from '../components/primitives'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo } from './contract'
@@ -43,11 +44,12 @@ export function roster(group: GroupInfo) {
   }
 }
 
-type Entry = ReturnType<typeof roster>['people'][number] | ReturnType<typeof roster>['bots'][number]
+type Entry = { id: string; name: string; detail: string; self: boolean; /** `detail` is names, shown as they are. */ plain?: boolean }
 type Selection = { ids: string[]; set(ids: string[]): void }
 
-export function Roster({ title, entries, selection, actions }: {
-  title: 'People' | 'Bots'
+export function Roster({ title, hint, entries, selection, actions }: {
+  title: 'People' | 'Bots' | 'Roles'
+  hint?: string
   entries: Entry[]
   selection?: Selection
   actions?(id: string): ReactNode
@@ -57,16 +59,17 @@ export function Roster({ title, entries, selection, actions }: {
   return (
     <section aria-label={title}>
       <h3>{`${title} · ${selection ? `${selection.ids.length} of ` : ''}${entries.length}`}</h3>
+      {hint && <p>{hint}</p>}
       {selection && entries.length > 0 && (
         <SearchField placeholder={`Search ${title.toLowerCase()}`} value={query} onChange={setQuery} />
       )}
       <div className="mg-card">
         {matches.length === 0 && <p>{entries.length ? 'No matches' : `No ${title.toLowerCase()}`}</p>}
-        {matches.map(({ id, name, detail, self }) => {
+        {matches.map(({ id, name, detail, self, plain }) => {
           const content = (
             <>
-              <Portrait name={name} />
-              <span className="mg-name">{name}{self && ' (you)'}<small>{detail}</small></span>
+              {title === 'Roles' ? <Portrait name={name} group><Users size={18} /></Portrait> : <Portrait name={name} />}
+              <span className="mg-name">{name}{self && ' (you)'}<small className={plain ? 'mg-plain' : undefined}>{detail}</small></span>
             </>
           )
           if (!selection) return <div key={id} className="mg-row">{content}{actions?.(id)}</div>
