@@ -138,6 +138,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   nothing keeps them going (iOS, the web build), leaving the app pauses read aloud and ends voice chat. Voice chat ends
   by itself after 10 minutes with nothing said and no reply on its way (`QUIET_END_MS`), so a forgotten one lets the
   microphone and the connection go.
+  A bot's reply is spoken as the bot writes it: `FollowedBot` keeps the lines its turn wrote (`bots.reply`), and
+  `botVoiceMessages` makes each one and the message it is posted as the same reply, so nothing is said twice.
   A spoken reply that stops before its end is told to the computer just before the person's next words
   (`threads.noteHeard`, `bots.chat.heard`). The words wait for that at most 1.5 seconds (`NOTE_HEARD_WAIT_MS`), and go
   at once when the link drops, voice chat ends or the app leaves the screen. The note itself never shows an error.
