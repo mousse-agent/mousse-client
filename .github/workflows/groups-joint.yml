@@ -98,7 +98,8 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          yes | "$tools/sdkmanager" --licenses > /dev/null
+          # `yes` ends on a broken pipe once the licenses are taken: that is no failure. A licence not taken fails the install below.
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
           "$tools/sdkmanager" --install emulator "$SYSTEM_IMAGE" > /dev/null
           echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
           adb="$ANDROID_HOME/platform-tools/adb"
