@@ -124,6 +124,16 @@ async function bringBack() {
     await phone.run(['uninstall', 'com.ryspa.mousse.client'], { timeout: 60_000 }).catch(() => {})
     await phone.run(['install', '-r', process.env.APK], { timeout: 180_000 })
     await phone.shell('log -t groups-report part-B-continues-on-a-new-emulator').catch(() => {})
+    // A freshly booted emulator may still say "System UI isn't responding": waited for, as a person would.
+    for (let clean = 0, i = 0; clean < 2 && i < 30; i++) {
+      const busy = (await phone.screen().catch(() => [])).find(node => /isn.t responding/.test(node.name))
+      if (busy) {
+        clean = 0
+        const wait = await phone.find('Wait')
+        if (wait) await phone.shell(`input tap ${wait.x} ${wait.y}`)
+      } else clean++
+      await sleep(2000)
+    }
     return true
   } catch { return false }
 }
@@ -325,6 +335,7 @@ await step('Roles', MADE_UP, async () => {
   // Shown whether or not it can be changed now: that is said beside it.
   const role = await phone.look('the roles are listed', 20_000, async () => (await phone.screen()).find(node => /@Design/.test(node.name)))
   await phone.picture('b13-roles', 'The Group’s roles: @Design')
+  writeFileSync(join(out, 'b13-roles-calls.json'), JSON.stringify(await report('calls()'), null, 1) + '\n')
   if (!role.enabled) throw new Error('@Design is listed but cannot be opened (disabled)')
 })
 

@@ -190,6 +190,7 @@ async function request(real: Real, args: Raw) {
   const { sessionId, method, input } = args
   if (sessionId !== SESSION) throw { code: 'closed' }
   counted(method)
+  log({ method: `start:${method}`, at: Date.now(), answer: '' })
   const ticket = ++control.asked
   control.inflight.set(ticket, { method, at: Date.now() })
   try { return await answered(real, method, input) } finally { control.inflight.delete(ticket) }
