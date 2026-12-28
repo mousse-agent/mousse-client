@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { appletSourceHash } from '../../src/connection/applets'
+import { toChatItem } from '../../src/connection/timelineItems'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
@@ -134,6 +136,32 @@ describe('in-response applets', () => {
     expect(view.querySelector('iframe')).not.toBeNull()
     // A second load of the same page is still the applet leaving it.
     fireEvent.load(view.querySelector('iframe')!)
+    expect(screen.getByRole('alert')).toHaveTextContent('tried to open another page')
+  })
+
+  it('keeps its page while the computer sends its reply again, and shows another revision in a page of its own', () => {
+    const sent = (revisionId: string, shown = source) => toChatItem({
+      id: 'a10',
+      role: 'assistant',
+      content: `\`\`\`mousse-applet\n${JSON.stringify(shown)}\n\`\`\`\n`,
+      timestamp: '2026-12-08T00:00:00Z',
+      presentationParts: [{ type: 'applet', reference: { appletId: 'applet_a10', revisionId, sourceHash: appletSourceHash(shown), title: 'Budget', description: '' } }],
+    })!
+    const { rerender } = render(<Timeline items={[sent('rev_1')]} display={idle} active={false} />)
+    const first = document.querySelector('iframe')!
+    fireEvent.load(first)
+    const page = first.getAttribute('srcdoc')
+    rerender(<Timeline items={[sent('rev_1')]} display={idle} active={false} />)
+    expect(document.querySelector('iframe')).toBe(first)
+    expect(first.getAttribute('srcdoc')).toBe(page)
+
+    rerender(<Timeline items={[sent('rev_2', { ...source, html: '<main id="m">Income and rent</main>' })]} display={idle} active={false} />)
+    const second = document.querySelector('iframe')!
+    expect(second.getAttribute('srcdoc')).toContain('Income and rent')
+    fireEvent.load(second)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // Leaving that page still stops it.
+    fireEvent.load(second)
     expect(screen.getByRole('alert')).toHaveTextContent('tried to open another page')
   })
 
