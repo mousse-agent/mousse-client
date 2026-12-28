@@ -191,11 +191,11 @@ describe('bot applets and files in the chat', () => {
     const bots = { file } as unknown as ComputerBots
     const src = '/home/me/.mousse/profiles/p1/bots/files/bot-1/charts/week.png'
     const { container } = render(<>
-      <BotImageMessage.Provider value="m1">
+      <BotImageMessage.Provider value={{ id: 'm1' }}>
         <BotMarkdownImage src={src} alt="Old" bots={bots} botId="bot-1" />
         <BotMarkdownImage src={src} alt="Old again" bots={bots} botId="bot-1" />
       </BotImageMessage.Provider>
-      <BotImageMessage.Provider value="m2"><BotMarkdownImage src={src} alt="New" bots={bots} botId="bot-1" /></BotImageMessage.Provider>
+      <BotImageMessage.Provider value={{ id: 'm2' }}><BotMarkdownImage src={src} alt="New" bots={bots} botId="bot-1" /></BotImageMessage.Provider>
     </>)
     expect(await within(container).findByRole('button', { name: 'Open image: New' })).toBeInTheDocument()
     expect(await within(container).findByRole('button', { name: 'Open image: Old again' })).toBeInTheDocument()

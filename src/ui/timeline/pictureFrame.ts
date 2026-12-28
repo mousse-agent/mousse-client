@@ -1,0 +1,48 @@
+// The box of a picture in a reply, the same in a thread and in a bot's chat (`.m-md-picture`, replyImages.css).
+import { useState, type CSSProperties, type SyntheticEvent } from 'react'
+import { BoundedCache } from '../lib/boundedCache'
+
+/** A picture's own size, in pixels. */
+export interface PictureSize {
+  width: number
+  height: number
+}
+
+/** A picture up to this tall is an icon or a badge: it stays in its line of words. */
+const IN_LINE_HEIGHT = 48
+
+/**
+ * The box of a picture of `size`: a line of its own in the picture's shape, or a place in the line for a tiny one.
+ * Without a size, a fixed box the picture is fitted into whole.
+ */
+export function pictureFrame(size?: PictureSize): { className: string; style?: CSSProperties } {
+  if (!size) return { className: 'm-md-picture' }
+  return {
+    className: `m-md-picture is-sized${size.height <= IN_LINE_HEIGHT ? ' is-in-line' : ''}`,
+    style: { '--w': size.width, '--h': size.height } as CSSProperties,
+  }
+}
+
+/** Sizes of the pictures threads showed, by picture. */
+const shownSizes = new BoundedCache<string, PictureSize>(500, 200_000, (key) => key.length)
+
+/** Addresses that usually are a badge or an icon: a thread says nothing of its pictures' sizes. */
+const LIKELY_IN_LINE = /\.svg\b|badge|shields\.io|favicon|\bicons?\b/i
+
+/**
+ * The box of a thread's picture, which keeps its place while it is read, once shown and when it can't be. Its shape is
+ * the one it had when last shown; one not shown before keeps the fixed box, unless it turns out tiny. `src`, for one
+ * from the web: a likely badge waits in its line, and takes a line of its own only if it turns out large.
+ */
+export function useShownFrame(key: string, src = '') {
+  const [size, setSize] = useState(() => shownSizes.get(key))
+  const inLine = !size && LIKELY_IN_LINE.test(src)
+  return {
+    ...(inLine ? { className: 'm-md-picture is-in-line' } : pictureFrame(size)),
+    onLoad({ currentTarget: { naturalWidth: width, naturalHeight: height } }: SyntheticEvent<HTMLImageElement>) {
+      if (!width || !height) return
+      shownSizes.set(key, { width, height })
+      if (inLine || (!size && height <= IN_LINE_HEIGHT)) setSize({ width, height })
+    },
+  }
+}

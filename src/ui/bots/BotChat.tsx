@@ -588,7 +588,7 @@ const Message = memo(function Message({
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} {...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {})} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <BotImageMessage.Provider value={message.id}>
+                <BotImageMessage.Provider value={message}>
                   <FoldedText text={ownText} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
                     <WithSentQuotes text={ownText} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
                   </FoldedText>
@@ -682,7 +682,7 @@ const Message = memo(function Message({
           <p className="bot-question-settled" role="note">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p>
         ) : (
           words && (
-            <BotImageMessage.Provider value={message.id}>
+            <BotImageMessage.Provider value={message}>
               {/* Another bot's message is already folded in its run, behind one line: it opens whole. */}
               {from
                 ? <Markdown text={words} className="bot-msg__text" />

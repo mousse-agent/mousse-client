@@ -403,10 +403,10 @@ button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: po
 .bot-images[data-count='3'] > :first-child { grid-column: span 2; }
 .bot-image { position: relative; display: block; height: var(--thumb); padding: 0; overflow: hidden; border-radius: 14px; background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 .bot-images[data-count='1'] > .bot-image { height: min(44vw, 195px); }
-.bot-image.is-inline { display: inline-block; width: min(66vw, 260px); height: min(46vw, 180px); margin: 6px 0; vertical-align: top; }
+/* One in a reply's words has a thread's box (.m-md-picture, replyImages.css). */
+.m-md .bot-image.m-md-picture:not(.is-in-line) { border-radius: 14px; }
 .bot-image > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .bot-image.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px; font-size: var(--bot-meta); color: var(--text-secondary); text-align: center; }
-.bot-image.is-inline.is-failed { display: inline-flex; }
 .bot-image.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-image-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border-radius: 8px; font-size: var(--bot-meta); line-height: 20px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); text-decoration: none; vertical-align: middle; }
 .bot-image-link.is-blocked { padding-inline: 0; background: none; opacity: .75; }

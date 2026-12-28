@@ -7,7 +7,8 @@ import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { REPLY_IMAGE_MAX_BYTES, type ThreadPicture } from '../../connection/threadPictures'
 import { Image as ImageIcon } from './icons'
-import { MessageImage } from './ImageLightbox'
+import { ImageLightbox } from './ImageLightbox'
+import { useShownFrame } from './pictureFrame'
 import { AttachmentTile } from '../components/AttachmentTile'
 import { againPicture, againPictures, mayRetry, pictureFailure, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
 import {
@@ -130,16 +131,48 @@ export function PictureNotShown({ label, title, why, onRetry }: { label: string;
   )
 }
 
+type Frame = ReturnType<typeof useShownFrame>
+
+/** A picture in its box (`useShownFrame`): a tap opens it large. */
+function ShownPicture({ frame, src, alt, title, onError }: { frame: Frame; src: string; alt?: string; title?: string; onError: () => void }) {
+  const [open, setOpen] = useState(false)
+  const label = alt?.trim() || undefined
+  return (
+    <>
+      <span className={frame.className} style={frame.style}>
+        <button type="button" className="m-md-image" aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
+          <img className="m-md-img" src={src} alt={alt ?? ''} title={title} loading="lazy" decoding="async" onLoad={frame.onLoad} onError={onError} />
+        </button>
+      </span>
+      {open && <ImageLightbox src={src} name={label ?? 'Image'} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+/** A picture the phone shows as its address says: one from the web, or a `data:` picture. */
+export function WebImage({ src, alt, title }: { src: string; alt?: string; title?: string }) {
+  const frame = useShownFrame(src, src)
+  const [broken, setBroken] = useState(false)
+  if (broken) {
+    return (
+      <span className={`${frame.className} is-failed`} style={frame.style}>
+        <PictureNotShown label={alt?.trim() || 'Image'} title={title} />
+      </span>
+    )
+  }
+  return <ShownPicture frame={frame} src={src} alt={alt} title={title} onError={() => setBroken(true)} />
+}
+
 /** An image in a reply's Markdown that lives on the computer (a file's path), or a `data:` picture. */
 export function ReplyMarkdownImage({ src, alt, title }: { src: string; alt?: string; title?: string }) {
   const source = useContext(ThreadPicturesContext)
   const messageId = useContext(ReplyImageMessage)
-  if (isPictureDataUrl(src)) return <MessageImage src={src.trim()} alt={alt} title={title} />
+  if (isPictureDataUrl(src)) return <WebImage src={src.trim()} alt={alt} title={title} />
   const path = localImagePath(src)
   const label = alt?.trim() || (path ? fileNameOf(path) : 'Image')
   if (!path) return <PictureNotShown label={label} />
   if (!source?.replyImage || !messageId) return <PictureNotShown label={label} title={path} />
-  return <RemoteReplyImage source={source} messageId={messageId} src={src} path={path} label={label} />
+  return <RemoteReplyImage key={path} source={source} messageId={messageId} src={src} path={path} label={label} />
 }
 
 /** Why a picture can't be shown, and a Retry when reading again may help. */
@@ -155,34 +188,36 @@ function RemoteReplyImage({ source, messageId, src, path, label }: { source: Thr
   const read = source.replyImage
   const key = replyKey(source, messageId, path)
   const image = usePicture(key, read && (() => read(messageId, src)), near)
+  // The same box in every state, so the words around it never move.
+  const frame = useShownFrame(key)
   // Bytes that turned out not to draw say so in the same place.
   const [brokenUrl, setBrokenUrl] = useState<string>()
   if (image.step === 'ready' && brokenUrl !== image.url) {
-    return <MessageImage src={image.url} alt={label} title={path} onError={() => setBrokenUrl(image.url)} />
+    return <ShownPicture frame={frame} src={image.url} alt={label} title={path} onError={() => setBrokenUrl(image.url)} />
   }
   if (image.step === 'ready' || image.step === 'failed') {
     return (
-      <span className="m-md-picture is-failed">
+      <span className={`${frame.className} is-failed`} style={frame.style}>
         <PictureNotShown label={label} title={path} {...failure(image, key, source.computer, REPLY_IMAGE_MAX_BYTES)} />
       </span>
     )
   }
-  return <PictureLoading boxRef={setBox} label={label} title={path} computer={source.computer} />
+  return <PictureLoading boxRef={setBox} label={label} title={path} computer={source.computer} frame={frame} />
 }
 
 /**
  * The picture's place while it is read: a quiet box of its size (rulebook §9: no spinner outside buttons), which fades
  * in after a moment and, once reading takes long, says where the picture is coming from.
  */
-function PictureLoading({ boxRef, label, title, computer, className = 'm-md-picture' }: { boxRef?: (element: HTMLElement | null) => void; label: string; title?: string; computer?: string; className?: string }) {
+function PictureLoading({ boxRef, label, title, computer, frame }: { boxRef?: (element: HTMLElement | null) => void; label: string; title?: string; computer: string; frame: Frame }) {
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), SLOW_PICTURE_MS)
     return () => clearTimeout(timer)
   }, [])
   return (
-    <span ref={boxRef} className={`${className} is-loading`} role="img" aria-busy="true" aria-label={`${label} (loading)`} title={title}>
-      {slow && computer && (
+    <span ref={boxRef} className={`${frame.className} is-loading`} style={frame.style} role="img" aria-busy="true" aria-label={`${label} (loading)`} title={title}>
+      {slow && (
         <span className="m-md-picture__slow" aria-hidden>
           Loading from {computer}
         </span>

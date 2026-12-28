@@ -1,13 +1,13 @@
 // Pictures in a bot's chat on the phone, after the desktop's BotImages.tsx and imageSources.ts: a
-// rounded thumbnail in a fixed box (so nothing moves when it loads), and a tap opens it large. An
+// rounded thumbnail in a box that never changes (so nothing moves when it loads), and a tap opens it large. An
 // attached image (the computer marks it `image`) is read from the computer once, in parts
 // (`bots.chat.attachment`); a computer without that method shows the file's name instead, and a file
 // that can't be read shows its name in the box. A picture a reply names by its full path in the bot's
 // files folder is read from there the same way (`bots.chat.file`); a path anywhere else shows its name.
 // A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
 // tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { botFileRef, isBotsUnsupported, type BotAttachmentImage, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { botFileRef, isBotsUnsupported, type BotAttachmentImage, type BotChatFile, type BotChatMessage, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
@@ -15,6 +15,7 @@ import { openLink } from '../timeline/actions'
 import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBotFile, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, viewBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
+import { pictureFrame } from '../timeline/pictureFrame'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
@@ -164,6 +165,8 @@ function readFullImage(key: string, read: FullRead, onProgress: (received: numbe
 
 /** Thumbnails are decoded no larger than this on their longer side, in pixels (twice the largest shown box). */
 const THUMB_EDGE = 480
+/** The same for a picture in a reply's words, which is as wide as they are. */
+const INLINE_EDGE = 960
 let keptBytes = 0
 /** Thumbnails on screen now, by key: never evicted while shown; the budget is applied again when they leave. */
 const mounted = new Map<string, number>()
@@ -281,10 +284,11 @@ async function oneAtATime<T>(work: () => Promise<T>, wanted: () => boolean): Pro
 
 /** Reads a picture from the computer: an attached image, or a picture in the bot's files folder. */
 /**
- * A picture read from the computer; `drawn`: drawn smaller there, so viewing it large reads it again whole.
+ * A picture read from the computer; `drawn`: drawn smaller there, so viewing it large reads it again whole. `edge`: the
+ * most its thumbnail's longer side takes, when not `THUMB_EDGE`.
  * `onProgress` hears the bytes read so far and the picture's size, where the read can tell.
  */
-type PictureRead = (onProgress?: (received: number, size: number) => void) => Promise<{ mimeType: string; bytes: Uint8Array; drawn?: boolean }>
+type PictureRead = (onProgress?: (received: number, size: number) => void) => Promise<{ mimeType: string; bytes: Uint8Array; drawn?: boolean; edge?: number }>
 /** A full-size picture read for the viewer. */
 type FullRead = (onProgress: (received: number, size: number) => void) => Promise<Blob>
 
@@ -302,7 +306,7 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         // Only the thumbnail is kept; the original goes once it is scaled. A small GIF is kept as it is, to animate.
         const gif = image.mimeType.toLowerCase() === 'image/gif'
         const small = image.bytes.length <= GIF_ANIMATED_BYTES
-        const thumb = gif && small ? undefined : await scaledThumbnail(blob, THUMB_EDGE, gif)
+        const thumb = gif && small ? undefined : await scaledThumbnail(blob, image.edge, gif)
         // A large GIF is only ever its first frame: never the animated original held whole.
         if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
         // The whole picture, read for its thumbnail: the viewer shows it at once, while it is among the last few.
@@ -467,7 +471,7 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
 }
 
 /** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
-function Thumb({ url, readFull, fullKey, name, failed, className, rootRef, animated, still }: {
+function Thumb({ url, readFull, fullKey, name, failed, className, style, rootRef, animated, still }: {
   url?: string
   /** How the full-size picture is read for the viewer, and the key it is kept under. */
   readFull?: FullRead
@@ -475,6 +479,7 @@ function Thumb({ url, readFull, fullKey, name, failed, className, rootRef, anima
   name?: string
   failed?: boolean
   className?: string
+  style?: CSSProperties
   rootRef?: (element: Element | null) => void
   /** An animated GIF: drawn only while it is on screen, so one scrolled away stops. */
   animated?: boolean
@@ -492,14 +497,14 @@ function Thumb({ url, readFull, fullKey, name, failed, className, rootRef, anima
   if (!url || broken) {
     const gone = failed || broken
     return (
-      <span ref={rootRef} className={`${classes} is-empty${gone ? ' is-failed' : ''}`} role={gone ? 'img' : undefined} aria-label={gone ? `${label ?? 'Image'} (can't be shown)` : undefined}>
+      <span ref={rootRef} className={`${classes} is-empty${gone ? ' is-failed' : ''}`} style={style} role={gone ? 'img' : undefined} aria-label={gone ? `${label ?? 'Image'} (can't be shown)` : undefined}>
         {gone && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span></>}
       </span>
     )
   }
   return (
     <>
-      <button ref={setRoot} type="button" className={`${classes}${animated ? ' is-animated' : ''}`} aria-label={label ? `${still ? 'Play' : 'Open'} image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
+      <button ref={setRoot} type="button" className={`${classes}${animated ? ' is-animated' : ''}`} style={style} aria-label={label ? `${still ? 'Play' : 'Open'} image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
         {(!animated || onScreen) && <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />}
         {still && <span className="bot-media__play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.52.85l11.2-7.2a1 1 0 0 0 0-1.7L8.52 3.95A1 1 0 0 0 7 4.8z" fill="currentColor" /></svg></span>}
       </button>
@@ -514,7 +519,7 @@ function Thumb({ url, readFull, fullKey, name, failed, className, rootRef, anima
  * A thumbnail of a picture read from the computer (`read`, kept under `cacheKey`) once it is near the screen. `pill`:
  * the computer can't send this kind of picture, so its name shows instead.
  */
-function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, pill, unsupported, hold }: {
+function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, style, pill, unsupported, hold }: {
   cacheKey: string
   /** How it is read whole to view large, when that differs from `read` (which may hand over a smaller drawing). */
   readFull?: PictureRead
@@ -523,6 +528,7 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, pill,
   read: PictureRead
   name: string
   className?: string
+  style?: CSSProperties
   pill?: () => boolean
   unsupported?: () => void
 }) {
@@ -538,12 +544,12 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, pill,
   if (pill?.()) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
   if (!near && !image?.url && typeof IntersectionObserver === 'undefined') {
     return (
-      <button type="button" className={`bot-image is-empty${className ? ` ${className}` : ''}`} aria-label={`Load image: ${name}`} onClick={() => setTapped(true)}>
+      <button type="button" className={`bot-image is-empty${className ? ` ${className}` : ''}`} style={style} aria-label={`Load image: ${name}`} onClick={() => setTapped(true)}>
         <ImageIcon size={16} aria-hidden /><span>{name}</span>
       </button>
     )
   }
-  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} fullKey={cacheKey} name={name} failed={image?.failed} className={className} animated={image?.animated} still={image?.still} />
+  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} fullKey={cacheKey} name={name} failed={image?.failed} className={className} style={style} animated={image?.animated} still={image?.still} />
 }
 
 /** Attached pictures (`mediaKey`) the computer refused as too large to hand over as the message's file. */
@@ -661,7 +667,10 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
   hold?: boolean
 }) {
   const shownIn = useContext(BotImageMessage)
-  const messageId = message ?? shownIn ?? ''
+  const messageId = message ?? shownIn?.id ?? ''
+  // In the words (no `className`): the shape its message gives, kept while it is drawn, so its box never changes.
+  const [frame] = useState(() => (className ? {} : pictureFrame(shownIn?.pictures?.[fileRef])))
+  const edge = className ? THUMB_EDGE : INLINE_EDGE
   const read = useCallback<PictureRead>(async (onProgress) => {
     // A file of another type is refused after its first page, not read whole. Read for the person: ahead of thumbnails.
     const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES, onProgress, undefined, { first: true })
@@ -670,10 +679,10 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
   }, [bots, botId, fileRef])
   // The box shows the picture drawn small by the computer (a few pages, not the whole file); it is read whole to view.
   const thumb = useCallback(async () => {
-    const file = await folderThumbRead(bots, botId, fileRef)
+    const file = await folderThumbRead(bots, botId, fileRef, edge)
     if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
-    return { mimeType: file.mime, bytes: file.bytes, ...(file.drawn ? { drawn: true } : {}) }
-  }, [bots, botId, fileRef])
+    return { mimeType: file.mime, bytes: file.bytes, edge, ...(file.drawn ? { drawn: true } : {}) }
+  }, [bots, botId, fileRef, edge])
   // Read per message: a new reply that names a picture the bot wrote again at the same place shows the new one. An
   // older reply shows the file as the phone read it; read again (after a restart, or once its copy was let go), it
   // shows the file as it is now, since the computer keeps no older copy.
@@ -683,7 +692,7 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
   }), [name, read])
   return (
     <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
-      <ReadThumb cacheKey={folderThumbKey(bots, botId, messageId, fileRef, version)} read={thumb} readFull={read} name={name} hold={hold} {...(className ? {} : { className: 'is-inline' })} />
+      <ReadThumb cacheKey={folderThumbKey(bots, botId, messageId, fileRef, version)} read={thumb} readFull={read} name={name} hold={hold} {...frame} />
     </FileHold>
   )
 }
@@ -702,7 +711,8 @@ const EARLY_THUMB_KEPT_MS = 15_000
 const earlyKey = (bots: ComputerBots, botId: string, path: string) => `${computerId(bots)}\n${botId}\n${path}`
 
 /** A folder picture drawn small for its box (`filePicture`), or whole from a computer that can't draw it. */
-function folderThumbRead(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string): Promise<BotFile> {
+function folderThumbRead(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string, edge: number): Promise<BotFile> {
+  if (edge !== THUMB_EDGE && bots.filePicture) return bots.filePicture(botId, path, edge)
   const key = earlyKey(bots, botId, path)
   const early = earlyThumbs.get(key)
   earlyThumbs.delete(key)
@@ -748,7 +758,7 @@ function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: C
   // The picture is read once what it is now is known (or can't be told), so it is read once, under its final key.
   const [learned, setLearned] = useState(!bots.fileInfo)
   const shownIn = useContext(BotImageMessage)
-  const shownMessage = messageId ?? shownIn ?? ''
+  const shownMessage = messageId ?? shownIn?.id ?? ''
   useEffect(() => {
     if (learned || !near) return undefined
     let live = true
@@ -1139,10 +1149,10 @@ export function BotOtherFiles({ files, images, bots, botId, message }: { files: 
  */
 export function BotMarkdownImage({ src, alt, bots, botId }: { src: string; alt?: string; bots?: ComputerBots; botId?: string }) {
   const source = botImageSource(src, bots?.file ? botId : undefined)
-  if (source.kind === 'data') return <Thumb url={source.url} name={alt} className="is-inline" />
+  if (source.kind === 'data') return <Thumb url={source.url} name={alt} {...pictureFrame()} />
   if (source.kind === 'file' && bots?.file && botId) {
     const name = alt?.trim() || source.ref.split('/').pop() || 'Image'
-    return <FolderThumb bots={bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }} botId={botId} fileRef={source.ref} name={name} />
+    return <FolderThumb key={source.ref} bots={bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }} botId={botId} fileRef={source.ref} name={name} />
   }
   if (source.kind === 'link') {
     const label = alt?.trim() || new URL(source.url).hostname
@@ -1155,8 +1165,8 @@ export function BotMarkdownImage({ src, alt, bots, botId }: { src: string; alt?:
   return <span className="bot-image-link is-blocked" title="This image can't be shown here"><ImageIcon size={13} aria-hidden /><span>{alt?.trim() || 'Image'}</span></span>
 }
 
-/** The message whose words are drawn inside it, so a picture from the files folder is kept per message. */
-export const BotImageMessage = createContext<string | undefined>(undefined)
+/** The message whose words are drawn inside it: a picture from the files folder is kept per message, in the size it says. */
+export const BotImageMessage = createContext<Pick<BotChatMessage, 'id' | 'pictures'> | undefined>(undefined)
 
 /** The renderer to put in `MarkdownImageRenderer` for the chat of `botId`, whose files folder `bots` reads. */
 export function useBotImageRenderer(bots: ComputerBots, botId: string) {

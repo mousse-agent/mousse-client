@@ -4,7 +4,7 @@
 // apps' picture viewer, a pinch or a double tap zooms in and a drag moves the zoomed picture; Zoom does it from a key.
 // While a picture loads (fetched, read from a bot or decoded) a spinner shows in its place, or the small copy already
 // on the phone with how far the read got; one that fails says so.
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes, type TouchEvent } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type TouchEvent } from 'react'
 import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
 import { Spinner } from '../components/primitives'
@@ -395,19 +395,5 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
       )}
     </div>,
     document.body,
-  )
-}
-
-/** An image in a reply: a tap opens it large. */
-export function MessageImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageElement> & { src: string }) {
-  const [open, setOpen] = useState(false)
-  const label = alt?.trim() || undefined
-  return (
-    <>
-      <button type="button" className="m-md-image" aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
-        <img {...props} className="m-md-img" src={src} alt={alt ?? ''} loading="lazy" decoding="async" />
-      </button>
-      {open && <ImageLightbox src={src} name={label ?? 'Image'} onClose={() => setOpen(false)} />}
-    </>
   )
 }
