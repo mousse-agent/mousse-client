@@ -225,7 +225,7 @@ export function AddBotSheet({ directory, group, roles, channels, done, onClose }
               {read.value.bots.map(one => (
                 <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined}
                   onClick={() => { setBot(one); setDraft({ ...draftOf(template!), about: one.about }) }}>
-                  <span className="mg-name">{one.name}<small className="mg-plain">{one.joined ? 'Already here' : one.about}</small></span><ChevronRight size={18} aria-hidden />
+                  <span className="mg-name">{one.name}<small className="mg-plain">{one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
                 </button>
               ))}
             </div>
