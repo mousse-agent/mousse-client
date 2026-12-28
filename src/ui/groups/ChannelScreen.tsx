@@ -10,7 +10,7 @@ import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
-import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
+import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
 const NO_ACCESS = 'You no longer have access to this channel.'
 
@@ -79,7 +79,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // read once this screen closes: read behind it, each list would have this screen ask again, and be refused again.
   const groupRefused = useRef(false)
   const forgetGroup = () => {
-    void groupsScopeOf(request)?.retain(key => !isOfGroup(groupId, key))
+    // This channel's own copies went before, unless a later answer saved them.
+    const own = [chatKey(groupId, channelId), detailsKey(groupId, channelId)]
+    void groupsScopeOf(request)?.retain(key => !isOfGroup(groupId, key) || own.includes(key))
     groupRefused.current = true
   }
   const reread = useRef(directory.reread)
