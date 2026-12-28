@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
-import { AddBotSheet, BotSheet } from './BotSheet'
+import { AddYourBot, BotSheet } from './BotSheet'
 import type { GroupInfo } from './contract'
+import { askedComputer, signInOf, useOwnerComputers } from './ownerAdds'
 import { settled, useFeatures, useRead } from './permissionCalls'
 import { Roles } from './Roles'
 import { Portrait } from './Roster'
@@ -14,9 +15,11 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
   const features = useFeatures(directory, groupId, true)
   const read = useRead(directory, features.has('groups.roles.list') ? groupId : undefined, () => directory.session.request('groups.roles.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
   const [botId, setBotId] = useState(first)
-  const [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState(() => !!askedComputer(signInOf(directory.session), { groupId, memberId: group.myMemberId }))
   const roles = read.value
-  const canAdd = features.has('groups.personal.list') && features.has('groups.personal.add')
+  // One's own bot is added by the computer it is on, never by this phone's own client.
+  const computers = useOwnerComputers()
+  const canAdd = features.has('groups.roles.list') && computers.some(one => one.link)
   const sheets = features.has('groups.rights.read')
   const bots = group.bots.filter(bot => !bot.inactive && bot.active !== false)
   return (
@@ -37,7 +40,7 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
       )}
       {/* What was being changed stays in an open sheet while it is asked anew what works here. It shows nothing meanwhile. */}
       {botId && (sheets || !features.known) && <BotSheet directory={directory} features={features} group={group} roles={read} botId={botId} onClose={() => setBotId(undefined)} />}
-      {adding && <AddBotSheet directory={directory} offered={canAdd} group={group} roles={read} channels={group.channels} onClose={() => setAdding(false)}
+      {adding && <AddYourBot directory={directory} computers={computers} offered={features.has('groups.roles.list')} group={group} roles={read} channels={group.channels} onClose={() => setAdding(false)}
         done={() => { setAdding(false); if (directory.reread) directory.reread(); else directory.refresh() }} />}
     </>
   )

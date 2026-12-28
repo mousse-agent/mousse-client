@@ -143,21 +143,6 @@ describe('a bot’s sheet', () => {
     press('No')
     await waitFor(() => expect(sent('groups.rights.agree')).toEqual([expect.objectContaining({ agreementId: 'g1', yes: false, expectedVersion: 5 })]))
   })
-
-  it('adds a bot of one’s own with every ability at Only me and nobody for the notes', async () => {
-    const { info, sent } = setup()
-    info()
-    fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
-    expect(await screen.findByRole('button', { name: /Notes.*Already here/ })).toBeDisabled()
-    press(/^Pip/)
-    expect(button('Choose a channel')).toBeDisabled()
-    fireEvent.click(screen.getByRole('switch', { name: '#design' }))
-    press('Add to #design')
-    await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(1))
-    const added = sent('groups.personal.add')[0] as { abilities: { to: unknown[] }[]; privateAnswers: unknown[] }
-    expect(added).toMatchObject({ mousseBotId: 'm1', channelId: 'd', privateAnswers: [] })
-    expect(added.abilities.every(one => one.to.length === 0)).toBe(true)
-  })
 })
 
 describe('the approval card', () => {

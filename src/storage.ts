@@ -129,3 +129,18 @@ export const groupsCacheKeyStorage = {
   get: () => secureGet('groupsCacheKey'),
   set: (value: string) => secureSet('groupsCacheKey', value),
 }
+
+/**
+ * Bots this phone asked a computer to add, each by the ID it was asked under (src/ui/groups/keptAdds.ts). In secure
+ * storage only: never in the app's preferences, also not where that is all there is.
+ */
+const GROUP_ADDS = 'mousse.groups.add.'
+export const groupAddStorage = {
+  isProtected: (): boolean => Capacitor.isNativePlatform(),
+  get: (id: string): Promise<string | null> => SecureStorage.getItem(GROUP_ADDS + id),
+  set: (id: string, add: string): Promise<void> => SecureStorage.setItem(GROUP_ADDS + id, add),
+  remove: (id: string): Promise<void> => SecureStorage.removeItem(GROUP_ADDS + id),
+  async keys(): Promise<string[]> {
+    return (await SecureStorage.keys()).filter((key) => key.startsWith(GROUP_ADDS)).map((key) => key.slice(GROUP_ADDS.length))
+  },
+}
