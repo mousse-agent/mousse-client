@@ -1,14 +1,14 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { joinNames } from './audience'
 import { plain } from './ApprovalCards'
 import type { HoldersOnly } from './permissionAnswers'
-import type { AbilityRight, BotRights, ChannelInfo, GroupInfo, GroupRole, JoinableBot, RightAgreement, RightHolder } from './contract'
+import type { AbilityRight, BotRights, ChannelInfo, GroupInfo, GroupRole, GroupRoles, JoinableBot, RightAgreement, RightHolder } from './contract'
 import { alike, asShown, CALENDARS, changeOf, formOf, holderWords, isEveryone, live, startOf, unfinished, type Form, type Whose } from './holders'
 import { ReceiptsSheet } from './Receipts'
-import { goesOut, settled, useChange, useRead, type Features } from './permissionCalls'
+import { goesOut, settled, useChange, useRead, type Features, type Read } from './permissionCalls'
 import { isRefusal } from './problems'
 import { Switch } from './Roster'
 import type { Directory } from './useGroups'
@@ -85,6 +85,8 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
 }) {
   const [open, setOpen] = useState<string>()
   const { personal, canEdit } = rights
+  // What stops the sheet is said in it, not in a list on top of it.
+  useEffect(() => { if (disabled) setOpen(undefined) }, [disabled])
   const names = { group, roles }
   const officer = group.members.find(m => m.memberId === rights.groupOwner)
   const reads = officer && officer.memberId !== group.myMemberId ? `${officer.name}, as Group owner, will read the answers.` : ''
@@ -128,7 +130,7 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
           <div className="mg-card">{line('private', form.privateAnswers.length ? holderWords(form.privateAnswers, names, whose) : 'Nobody', 'You see and OK every such answer before it goes.')}</div>
         </section>
       )}
-      {canEdit && shown && (
+      {canEdit && !disabled && shown && (
         <HolderSheet title={shown.name} to={shown.to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
           <p>{shown.about}</p>
           {shown.paused && <Notice tone="info">{toolChanged(shown) ? 'A tool behind this has changed. It stays off until you allow it again.' : 'What this gives has changed. Nobody can use it until you save this.'}</Notice>}
@@ -138,7 +140,7 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
           {reads && <p>Where it isn’t Everyone, {reads}</p>}
         </HolderSheet>
       )}
-      {canEdit && open === 'private' && form.privateAnswers && (
+      {canEdit && !disabled && open === 'private' && form.privateAnswers && (
         <HolderSheet title="Answers from my private notes" to={form.privateAnswers} set={privateAnswers => set({ ...form, privateAnswers })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
           <p>They can ask. Nothing goes out until you allow the exact words.</p>
         </HolderSheet>
@@ -166,8 +168,13 @@ export function AgreementCard({ agreement, bot, group, roles, busy, held, answer
   )
 }
 
-export function BotSheet({ directory, features, group, roles, botId, onClose }: {
-  directory: Directory; features: Features; group: GroupInfo; /** Undefined while they are not known. */ roles?: GroupRole[]; botId: string; onClose(): void
+/** The Group's roles as they were read, and how to read them again. */
+type RolesRead = Read<GroupRoles> & { again(): Promise<void> }
+/** Not to be had: that is no word that there are none. */
+const unread = ({ value, failed, loading }: RolesRead) => !!failed || (!value && !loading)
+
+export function BotSheet({ directory, features, group, roles: listing, botId, onClose }: {
+  directory: Directory; features: Features; group: GroupInfo; roles: RolesRead; botId: string; onClose(): void
 }) {
   const { groupId } = group
   const { request } = directory.session
@@ -182,8 +189,13 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   const barred = !!told?.canEdit && !(told.personal ? mine : office)
   const now: BotRights | undefined = told && barred ? { ...told, canEdit: false, skills: [], abilities: [], privateAnswers: undefined, agreements: [] } : told
   const canSave = !!now?.canEdit && features.has('groups.rights.save')
-  // What is being changed, and the sheet as it was when that was begun.
-  const [changing, setEdit] = useState<{ from: Form; form: Form }>()
+  const roles = listing.value?.roles
+  // What is being changed, and the sheet as it was when that was begun. Of a personal bot also the version of the roles
+  // that were on screen then: a yes to a role is to whoever was in it.
+  const [changing, setEdit] = useState<{ from: Form; form: Form; rolesVersion?: number }>()
+  const rolesVersion = now?.personal ? listing.value?.version : undefined
+  // From a press until what it depends on was read again.
+  const [checking, setChecking] = useState(false)
   const { busy, trouble, held, lost, run, again } = useChange(request, `rights:${groupId}:${botId}`, () => goesOut(directory, groupId))
   const [receipts, setReceipts] = useState(false)
   // Whoever may no longer change it sees only what they are told now, and nothing of what they were changing. Nor does
@@ -193,7 +205,11 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   useEffect(() => { if (gone) setEdit(undefined) }, [gone])
   // Another sheet meanwhile is shown before saving. Any change in the Group makes a newer version, also one that leaves
   // this sheet as it was. A change with no answer may have been made: then what is new is its own.
-  const stale = !held && !!edit && !!now && !alike(edit.from, now)
+  const overtaken = !held && !!edit && !!now && !alike(edit.from, now)
+  const regrouped = !held && !!edit && !!now?.personal && !!listing.value && edit.rolesVersion !== rolesVersion
+  const stale = overtaken || regrouped
+  // Without the roles nothing of a personal bot can be saved, nor anybody's access taken away.
+  const stuck = canSave && !!now?.personal && !held && settled(directory, groupId) && unread(listing)
   // What was sent, and what somebody else overtook, show whole. Else it is what is there now, with what was changed.
   const form = now && (!edit ? formOf(now) : stale || held === 'save' ? edit.form : asShown(live(edit.form, now), group, roles, now))
   const missing = edit && form && !held && !stale ? unfinished(form, now) : undefined
@@ -203,9 +219,12 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   async function save() {
     if (!form || !now) return
     const began = read.mark()
-    if (!held) setEdit({ from: edit?.from ?? now, form })
-    const answer = await run('save', 'groups.rights.save', { groupId, botId, expectedVersion: now.version, ...changeOf(form, now.personal) })
-    if (answer) { read.accept(began, answer); setEdit(undefined) } else void read.again()
+    const begun = edit ?? { from: now, form, ...(now.personal ? { rolesVersion } : {}) }
+    if (!held) setEdit({ ...begun, form })
+    setChecking(true)
+    const answer = await run('save', 'groups.rights.save', { groupId, botId, expectedVersion: now.version, ...changeOf(form, now.personal), ...(now.personal ? { rolesVersion: begun.rolesVersion } : {}) })
+    if (answer) { read.accept(began, answer); setEdit(undefined) } else await Promise.all([read.again(), ...(now.personal ? [listing.again()] : [])])
+    setChecking(false)
   }
   async function agree(agreement: RightAgreement, yes: boolean) {
     const began = read.mark()
@@ -221,10 +240,11 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   const open = !!lost && !(lost === 'save' ? saves : agreements.some(one => [true, false].some(yes => lost === `${one.agreementId}:${yes}`)))
   return (
     <Sheet open title={bot?.name ?? 'Bot'} onClose={onClose} dismissible={!busy}
-      footer={saves ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={stale || !!missing || (!!held && held !== 'save')} onClick={() => void save()}>Save</Button>
+      footer={saves ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={held ? held !== 'save' : stale || !!missing || checking || (now?.personal && (stuck || rolesVersion === undefined))} onClick={() => void save()}>Save</Button>
         {edit && <Button disabled={busy || !!held} onClick={() => setEdit(undefined)}>{stale ? 'See the new version' : 'Undo changes'}</Button>}</div> : undefined}>
       <div className="mg-sheet mg-stack">
-        {(trouble || stale) && <Notice>{stale ? 'Someone else changed this. Nothing was saved.' : trouble}</Notice>}
+        {(trouble || stale) && <Notice>{overtaken ? 'Someone else changed this. Nothing was saved.' : regrouped ? 'The roles changed, so nothing was saved. Look at this again.' : trouble}</Notice>}
+        {stuck && <><Notice>Could not read the roles, so nothing can be saved here now. Nobody’s access was changed.</Notice>{features.has('groups.roles.list') && <Button onClick={() => void listing.again()}>Read the roles again</Button>}</>}
         {missing && <p role="status">{missing}</p>}
         {open && <Button busy={busy} onClick={() => void again().then(() => read.again())}>Try again</Button>}
         {!now && (read.failed ? <><Notice>Could not load what this bot can do.</Notice>{!open && <Button onClick={() => void read.again()}>Try again</Button>}</> : <p role="status">Loading…</p>)}
@@ -236,7 +256,8 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
               <AgreementCard key={one.agreementId} agreement={one} bot={bot?.name ?? 'the bot'} group={group} roles={roles ?? []} busy={busy} held={held} answer={yes => void agree(one, yes)} />
             ))}
             <RightsEditor whose={!now.personal ? 'group' : mine ? 'mine' : 'theirs'} sees={now.canEdit ? 'holders' : barred ? 'nothing' : 'own'} rights={{ ...now, canEdit: canSave }} form={form}
-              set={next => setEdit({ from: edit?.from ?? now, form: next })} group={group} roles={roles ?? []} disabled={busy || !!held || stale} />
+              set={next => setEdit(edit ? { ...edit, form: next } : { from: now, form: next, ...(now.personal ? { rolesVersion } : {}) })} group={group} roles={roles ?? []}
+              disabled={busy || !!held || stale || (now.personal && canSave && rolesVersion === undefined)} />
             {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
             {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} onClose={() => setReceipts(false)} />}
           </>
@@ -247,62 +268,83 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
 }
 
 /** Adds one of this person's own bots: which, what for, who can use it, and where. New abilities start at Only me. */
-export function AddBotSheet({ directory, offered, group, roles, channels, reread, done, onClose }: {
-  directory: Directory; /** The Group offers it now. */ offered: boolean; group: GroupInfo; /** Undefined while they are not known. */ roles?: GroupRole[]
+export function AddBotSheet({ directory, offered, group, roles: listing, channels, done, onClose }: {
+  directory: Directory; /** The Group offers it now. */ offered: boolean; group: GroupInfo; roles: RolesRead
   channels: Pick<ChannelInfo, 'channelId' | 'name' | 'isGeneral'>[]
-  /** Reads the Group and its roles again. */
-  reread(): Promise<void>
   done(): void; onClose(): void
 }) {
   const { groupId } = group
   const { request } = directory.session
   const read = useRead(directory, offered ? groupId : undefined, () => request('groups.personal.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
-  const [chosen, setChosen] = useState<JoinableBot>()
+  const list = read.value
+  const roles = listing.value?.roles ?? []
+  // The bot, and the list its sheet was opened with. A yes is to that one: another is never put in its place unsaid.
+  const [opened, setOpened] = useState<{ bot: JoinableBot; snapshotId: string; rolesVersion: number }>()
   const [changed, setChanged] = useState<Form>()
   const [channelId, setChannelId] = useState('')
   // From a press until all it depends on was read again.
   const [checking, setChecking] = useState(false)
   const { busy, trouble, held, lost, input, run, again } = useChange(request, `add:${groupId}`, () => goesOut(directory, groupId))
-  const there = chosen && read.value?.bots.find(one => one.mousseBotId === chosen.mousseBotId)
+  const there = opened && list?.bots.find(one => one.mousseBotId === opened.bot.mousseBotId)
   // One that was sent stays as it was sent. Else it may have gone, or be here already, from another computer.
-  const bot = held ? chosen : there && !there.joined ? there : undefined
-  const start = bot && read.value && startOf(read.value.template, bot.about)
+  const bot = held ? opened?.bot : there && !there.joined ? there : undefined
+  const start = bot && list && startOf(list.template, bot.about)
   // Nobody and no role that is gone is carried along, nor one that can't be looked up.
-  const form = start && (held ? changed ?? start : asShown(live(changed ?? start, start), group, roles ?? []))
+  const form = start && (held ? changed ?? start : asShown(live(changed ?? start, start), group, roles))
   const missing = form && !held ? unfinished(form) : undefined
   const channel = channels.find(one => one.channelId === channelId)
+  const moved = !held && !!bot && !!list && !!opened && (list.snapshotId !== opened.snapshotId || list.rolesVersion !== opened.rolesVersion)
+  // The roles on screen are those the list was made with. If not, both are read once more, and again when asked to.
+  const apart = !!list && !!listing.value && list.rolesVersion !== listing.value.version
+  const refresh = () => Promise.all([listing.again(), read.again()])
+  const latest = useRef(refresh)
+  latest.current = refresh
+  const pair = apart ? `${list?.snapshotId}:${listing.value?.version}` : ''
+  useEffect(() => { if (pair) void latest.current() }, [pair])
+  const stuck = !held && settled(directory, groupId) && (unread(listing) || (apart && !read.loading && !listing.loading))
   // A yes is to what is on screen, which is what there is now.
-  const ready = !!form && !missing && !!channel && !checking && !read.loading && !read.failed && settled(directory, groupId)
+  const ready = !!form && !moved && !apart && !!listing.value && !listing.failed && !missing && !!channel && !checking && !read.loading && !read.failed && settled(directory, groupId)
   /** One yes, one try. Refused, it is used up: what there is now is read, and only another press sends it, as a new one. */
   async function add() {
-    if (!held && (!ready || !form || !bot)) return
-    setChecking(true)
-    if (!held) setChanged(form)
-    const made = held ? await again() : !!await run('add', 'groups.personal.add', { groupId, channelId, mousseBotId: bot!.mousseBotId, ...changeOf(form!, true) })
+    let made: boolean
+    if (held) {
+      setChecking(true)
+      made = await again()
+    } else {
+      if (!ready || !form || !opened) return
+      setChecking(true)
+      setChanged(form)
+      made = !!await run('add', 'groups.personal.add', { groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) })
+    }
     if (made) return done()
-    await Promise.all([reread(), read.again()])
+    directory.reread?.()
+    await refresh()
     setChecking(false)
   }
-  const back = () => { if (bot && !held) { setChosen(undefined); setChanged(undefined) } else onClose() }
+  const back = () => { if (bot && !held) { setOpened(undefined); setChanged(undefined) } else onClose() }
+  /** What there is now takes the place of what the sheet was opened with, before their eyes. */
+  const look = () => { if (there && list) { setOpened({ bot: there, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion }); setChanged(form) } }
   return (
     <Sheet open title={bot ? `Add ${bot.name}` : 'Add your bot'} onClose={onClose} onBack={back} dismissible={!busy}
-      footer={bot ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={!offered || (!held && !ready)} onClick={() => void add()}>{lost ? 'Try again' : channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button></div> : undefined}>
+      footer={moved ? <div className="mg-actions"><Button variant="primary" disabled={checking || apart} onClick={look}>Look again</Button></div>
+        : bot ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={!offered || (!held && !ready)} onClick={() => void add()}>{lost ? 'Try again' : channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button></div> : undefined}>
       <div className="mg-sheet mg-stack">
-        {trouble && <Notice>{trouble}</Notice>}
-        {missing && <p role="status">{missing}</p>}
+        {(moved || trouble) && <Notice>{moved ? 'Something changed, so nothing was added. This is how it is now: go through it again.' : trouble}</Notice>}
+        {stuck && <><Notice>{apart ? 'The roles changed just now, so nothing can be added yet.' : 'Could not read the roles, so nothing can be added now.'}</Notice><Button onClick={() => void refresh()}>Read the roles again</Button></>}
+        {missing && !moved && <p role="status">{missing}</p>}
         {held && !bot && <Button busy={busy} onClick={() => void add()}>Try again</Button>}
-        {!read.value && (read.failed ? <><Notice>Could not load your bots.</Notice><Button onClick={() => void read.again()}>Try again</Button></> : <p role="status">Loading…</p>)}
-        {read.value && !bot && (
+        {!list && (read.failed ? <><Notice>Could not load your bots.</Notice><Button onClick={() => void read.again()}>Try again</Button></> : <p role="status">Loading…</p>)}
+        {list && !bot && (
           <>
             <p>It starts fresh here: none of its memory, instructions or files come along.</p>
             <div className="mg-card">
-              {read.value.bots.length === 0 && <p>You have no bots of your own yet.</p>}
-              {read.value.bots.map(one => {
+              {list.bots.length === 0 && <p>You have no bots of your own yet.</p>}
+              {list.bots.map(one => {
                 // Sent, with no answer: nobody knows yet whether it is here, whatever this list says.
                 const open = !!held && input?.mousseBotId === one.mousseBotId
                 return (
                   <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined || !!held}
-                    onClick={() => { setChosen(one); setChanged(undefined) }}>
+                    onClick={() => { setOpened({ bot: one, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion }); setChanged(undefined) }}>
                     <span className="mg-name">{one.name}<small className="mg-plain">{open ? 'Not confirmed yet' : one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
                   </button>
                 )
@@ -310,12 +352,12 @@ export function AddBotSheet({ directory, offered, group, roles, channels, reread
             </div>
           </>
         )}
-        {bot && read.value && form && (
+        {bot && list && form && (
           <>
-            <RightsEditor whose="mine" rights={{ ...read.value.template, personal: true, canEdit: true }} form={form} set={setChanged} group={group} roles={roles ?? []} disabled={busy || !!held} />
+            <RightsEditor whose="mine" rights={{ ...list.template, personal: true, canEdit: true }} form={form} set={setChanged} group={group} roles={roles} disabled={busy || !!held || moved} />
             <section aria-label="Where">
               <h3>Where?</h3>
-              <div className="mg-card">{channels.map(one => <Switch key={one.channelId} label={`#${one.name}`} disabled={busy || !!held} checked={one.channelId === channelId} toggle={() => setChannelId(one.channelId === channelId ? '' : one.channelId)} />)}</div>
+              <div className="mg-card">{channels.map(one => <Switch key={one.channelId} label={`#${one.name}`} disabled={busy || !!held || moved} checked={one.channelId === channelId} toggle={() => setChannelId(one.channelId === channelId ? '' : one.channelId)} />)}</div>
               <p>You will read every conversation in the Group that {bot.name} is in.</p>
             </section>
           </>

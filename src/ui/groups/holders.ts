@@ -99,7 +99,7 @@ export function asShown(form: Form, group: Pick<GroupInfo, 'members'>, roles: re
 }
 
 /** What is sent for it. */
-export const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
+export const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId' | 'rolesVersion'> => ({
   about: personal ? about.trim() : about,
   skills: skills.filter(skill => skill.on).map(skill => skill.id),
   abilities: abilities.map(({ abilityId, version, to, scope, alone }) => ({

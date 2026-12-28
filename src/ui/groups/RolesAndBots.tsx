@@ -36,9 +36,8 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
         </section>
       )}
       {/* What was being changed stays in an open sheet while it is asked anew what works here. It shows nothing meanwhile. */}
-      {botId && (sheets || !features.known) && <BotSheet directory={directory} features={features} group={group} roles={roles?.roles} botId={botId} onClose={() => setBotId(undefined)} />}
-      {adding && <AddBotSheet directory={directory} offered={canAdd} group={group} roles={roles?.roles} channels={group.channels} onClose={() => setAdding(false)}
-        reread={() => { directory.reread?.(); return read.again() }}
+      {botId && (sheets || !features.known) && <BotSheet directory={directory} features={features} group={group} roles={read} botId={botId} onClose={() => setBotId(undefined)} />}
+      {adding && <AddBotSheet directory={directory} offered={canAdd} group={group} roles={read} channels={group.channels} onClose={() => setAdding(false)}
         done={() => { setAdding(false); if (directory.reread) directory.reread(); else directory.refresh() }} />}
     </>
   )
