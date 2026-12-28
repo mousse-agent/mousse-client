@@ -263,7 +263,7 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
               set={next => setEdit(edit ? { ...edit, form: next } : { from: now, form: next, ...(now.personal ? { rolesVersion } : {}) })} group={group} roles={roles ?? []}
               disabled={busy || !!held || stale || (now.personal && canSave && rolesVersion === undefined)} />
             {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
-            {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} onClose={() => setReceipts(false)} />}
+            {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} abilities={now?.abilities} onClose={() => setReceipts(false)} />}
           </>
         )}
       </div>

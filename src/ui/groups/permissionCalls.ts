@@ -114,6 +114,9 @@ export function permissionTrouble(reason: unknown): string {
     case 'not_found':
     case 'not_available':
     case 'unsupported': return 'This isn’t available.'
+    // Also `storage_unavailable`: the client's own database (`lib.rs` STORAGE) failed, which can be after the change was
+    // stored and sent. Its approvals turn a write lost after the card went into `cannot_check` (`approvals.rs`, the test
+    // with `lose_sent_write`): the same press again finds it by its ID. So neither says nothing was changed.
     default: return NOT_CONFIRMED
   }
 }
