@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
-- When someone asks your bot in a Group, nothing goes out until you choose Allow Once, Allow for Today or Not allowed.
+- When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
 - Add your own bot to a Group from your phone with Add your bot.
 - Add this phone as one more of your devices in a Group you are in.
 - In a Group you can make roles and choose who can ask each bot, where the Group’s server supports it.
