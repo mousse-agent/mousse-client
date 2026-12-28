@@ -1531,6 +1531,8 @@ describe('a list as the computer makes it', () => {
     const all = setup()
     const place = () => ({ groupId: 'atlas', groupOwner: 'lee', rolesVersion: all.roles.version, roles: all.roles.roles })
     all.studio.by.set('list', () => phoneListAnswer(place(), over))
+    // The sample's own computer would compare it with the sample's list.
+    all.studio.by.set('add', () => all.studio.state.now)
     return { ...all, place }
   }
 

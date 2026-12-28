@@ -1,9 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { attempt, READERS_NOT_READY, SendingCard } from '../../src/ui/groups/PrivateBox'
 import { forgetPrivate, sendingOf, type PrivateSending } from '../../src/ui/groups/privateStore'
 
-afterEach(() => forgetPrivate())
+afterEach(() => { cleanup(); forgetPrivate() })
 
 const sending: PrivateSending = {
   state: 'sending',
