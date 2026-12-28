@@ -176,6 +176,19 @@ describe('the approval card', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Notes needs your OK' })).toBeNull())
   })
 
+  it('names every other bot that will read it, also where everybody does, and not the one that answers', async () => {
+    const { card: plain, cards } = show({})
+    const bots = [{ botId: 'notes', name: 'Notes' }, { botId: 'scout', name: 'Scout' }]
+    expect((await card()).textContent).toContain('Who will read this: you, Lee and Sam (Group owner)')
+    cleanup()
+    cards.length = 0
+    show({ audience: { ...plain.audience, bots } })
+    expect((await card()).textContent).toContain('Who will read this: you, Lee, Sam (Group owner) and Scout')
+    cleanup()
+    show({ audience: { ...plain.audience, bots, everyone: true, laterReadEarlier: true } })
+    expect((await card()).textContent).toContain('Who will read this: everyone in the Group, Scout and people who join later')
+  })
+
   it('holds the other choices after a lost answer: an allowed one is never followed by another decision', async () => {
     const { change, sent } = show()
     change.fail = 'timeout'

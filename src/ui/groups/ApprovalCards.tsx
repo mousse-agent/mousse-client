@@ -19,13 +19,14 @@ const size = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 const CHANGES = { readers: 'who will read it', question: 'the question', text: 'the answer', rights: 'who can ask', source: 'where it comes from' }
 
-/** Everyone who will read it, by name: never a count. */
-export function willRead(audience: GroupAudience): string {
-  const names = audience.readers.map(reader => {
+/** Everyone who will read it, by name: never a count. Bots there read it too; the one that answers wrote it. */
+export function willRead(audience: GroupAudience, answering?: string): string {
+  const bots = audience.bots.filter(bot => bot.botId !== answering).map(bot => bot.name)
+  const names = audience.everyone ? ['everyone in the Group'] : audience.readers.map(reader => {
     const why = reasonWords(reader, audience.bots)
     return reader.why === 'you' ? 'you' : why && reader.why !== 'started' ? `${reader.name} (${why})` : reader.name
   })
-  return joinNames([...names, ...(audience.laterReadEarlier ? ['people who join later'] : [])])
+  return joinNames([...names, ...bots, ...(audience.everyone || audience.laterReadEarlier ? ['people who join later'] : [])])
 }
 
 /**
@@ -79,7 +80,7 @@ export function ApprovalCard({ card, group, directory, features, changed, now = 
       <blockquote dir="auto" className={marked.has('question') ? 'is-changed' : undefined}>{plain(card.question)}</blockquote>
       <div className={'mg-approval__text' + (marked.has('text') ? ' is-changed' : '')} dir="auto">{plain(card.text)}</div>
       {card.files.length > 0 && <ul className="mg-approval__files" aria-label="Files">{card.files.map((file, index) => <li key={index}><code>{plain(file.name)}</code>, {size(file.bytes)}{file.hiddenDetails && <small>May contain hidden details</small>}</li>)}</ul>}
-      <p className={marked.has('readers') ? 'is-changed' : undefined}><b>Who will read this:</b> {!known ? 'Can’t check right now.' : card.audience.everyone ? 'everyone in the Group, and people who join later' : willRead(card.audience)}</p>
+      <p className={marked.has('readers') ? 'is-changed' : undefined}><b>Who will read this:</b> {!known ? 'Can’t check right now.' : willRead(card.audience, card.botId)}</p>
       {over ? <p>This has ended. Nothing was sent.</p> : (
         <div className="mg-actions">
           <Button disabled={off('reject')} onClick={() => decide('reject')}>Reject</Button>
