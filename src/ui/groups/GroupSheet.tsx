@@ -7,6 +7,7 @@ import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
+import { joinNames } from './audience'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
@@ -276,6 +277,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     const limited = channel && !channel.isGeneral
     const people = limited ? all.people.filter(p => channel.memberIds.includes(p.id)) : all.people
     const bots = limited ? all.bots.filter(b => channel.botIds.includes(b.id)) : all.bots
+    // A bot brings its owner along, who may be none of the people chosen.
+    const owners = limited ? [...new Set(group.bots.filter(b => channel.botIds.includes(b.botId) && !channel.memberIds.includes(b.ownerMemberId)).map(b => b.ownerMemberId))]
+      .map(id => group.members.find(m => m.memberId === id)?.name ?? 'Somebody') : []
     return (
       <>
         {lock(<div className="mg-hero">
@@ -310,7 +314,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             </div>
             <Roster title="People" entries={people} />
             {bots.length > 0 && <Roster title="Bots" entries={bots} />}
-            {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.</p>}
+            {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.{owners.length > 0 && ` ${joinNames(owners)} can read it too, as the owner${owners.length > 1 ? 's' : ''} of a bot here.`}</p>}
           </>
         )}
         </>)}

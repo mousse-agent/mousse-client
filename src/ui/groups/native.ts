@@ -1,9 +1,9 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
+import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
-import { PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
+import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
 
 const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
@@ -52,14 +52,14 @@ const asksOwner = ({ permissionMethods: built }: Built) => Array.isArray(built) 
 /**
  * Both native routes carry any operation name, so what may go is decided here: only what this build of the client has and
  * the Group last said works in it. Approvals belong to the person, not to a Group. They go only once some Group offers
- * them, and never with a Group's name. Private conversations also need the Group's live watch (`watched`): an answer that
- * comes once it is lost shows nothing.
+ * them, and never with a Group's name. Private conversations also need the Group's live watch (`standing.watched`). What a
+ * Group offered holds until access there may have changed (`standing.at`), and so does each read: a late answer shows nothing.
  */
-function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, { audienceV1, permissionMethods: built }: Built, watched: (groupId: string) => boolean): Request {
-  const privately = privateClient(send)
+function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, { audienceV1, permissionMethods: built }: Built, standing: Standing): Request {
   const names = Array.isArray(built) ? built as unknown[] : []
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
-  const offered = new Map<string, ReadonlySet<string>>()
+  const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
+  const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
   /** The latest time each Group was asked. An answer that a later one overtook offers nothing, and takes nothing back. */
   const latest = new Map<string, number>()
   async function features(groupId: string) {
@@ -68,16 +68,19 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     if (!has.has('groups.features')) return channels
     const turn = (latest.get(groupId) ?? 0) + 1
     latest.set(groupId, turn)
+    const at = standing.at(groupId)
     let asked: GroupPermissionMethod[]
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
     } catch (reason) {
-      if (latest.get(groupId) === turn) offered.delete(groupId)
+      if (latest.get(groupId) === turn) said.delete(groupId)
       throw reason
     }
-    const works = privatelyOffered(asked, names, watched(groupId))
+    // What it offered before is no word of what it offers now.
+    if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
+    const works = privatelyOffered(asked, names, standing.watched(groupId))
     const methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
-    if (latest.get(groupId) === turn) offered.set(groupId, new Set(methods))
+    if (latest.get(groupId) === turn) said.set(groupId, { at, methods: new Set(methods) })
     return [...new Set([...channels, ...methods])]
   }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
@@ -91,28 +94,34 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
       if (audienceV1 !== true || !text(groupId) || !text(channelId)) throw { code: 'not_available' }
       return channelAudience({ groupId, channelId }, await send('groups.audience', { groupId, channelId })) as Reply<M>
     }
-    const allowed = method.startsWith('groups.approvals.') ? [...offered.values()].some(methods => methods.has(method)) : text(groupId) && offered.get(groupId)?.has(method)
+    const allowed = method.startsWith('groups.approvals.') ? [...said.keys()].some(id => offered(id)?.has(method)) : text(groupId) && offered(groupId)?.has(method)
     const conversation = method === 'groups.audience' && 'conversationId' in input && !('proposed' in input)
-    const live = () => text(groupId) && watched(groupId)
-    if (conversation ? !(text(groupId) && offered.get(groupId)?.has('groups.private.list') && live()) : !allowed) throw { code: 'not_available' }
+    const at = text(groupId) ? standing.at(groupId) : 0
+    const same = () => !text(groupId) || standing.at(groupId) === at
+    const live = () => text(groupId) && standing.watched(groupId) && same()
+    const changes = 'opId' in input || 'clientMessageId' in input
+    if (conversation ? !(text(groupId) && offered(groupId)?.has('groups.private.list') && live()) : !allowed) throw { code: 'not_available' }
     const asked = method as GroupPermissionMethod
     /** What is wrong with the answer to a change is no word that the change was not made. */
     const checked = (answer: unknown) => {
       try {
         return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], answer) as Reply<M>
       } catch (reason) {
-        throw 'opId' in input || 'clientMessageId' in input ? { code: 'unknown' } : reason
+        throw changes ? { code: 'unknown' } : reason
       }
     }
-    if (conversation || privately.handles(method)) {
+    if (conversation || isPrivateCall(method)) {
       const own = method.startsWith('groups.private.drafts.')
+      // It is made of several calls. None goes any more once access may have changed.
+      const privately = privateClient(async (call, about) => { if (own ? !same() : !live()) throw { code: 'cannot_check' }; return send(call, about) })
       if (!own && !live()) throw { code: 'not_available' }
       const answer = conversation ? await privately.audience(input as { groupId: string; channelId: string; conversationId: string }) : await privately.request(method, input)
       // A change may have been made all the same. What was read is not known to be this person's still.
-      if (!own && !live()) throw { code: /\.(start|send|people)$/.test(method) ? 'unavailable' : 'cannot_check' }
+      if (own ? !same() : !live()) throw { code: changes ? 'unavailable' : 'cannot_check' }
       return checked(answer)
     }
     const answer = needsConsent(method, input) ? await confirming(() => send(method, input)) : await send(method, input)
+    if (!changes && !same()) throw { code: 'cannot_check' }
     return checked(answer)
   }
 }
@@ -137,13 +146,17 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
  * when it stopped. Asking for one says nothing yet. Only then does the phone hear at once that somebody may no longer read.
  * One for each way to Groups.
  */
+type Standing = { /** The Group's live watch is up. */ watched(groupId: string): boolean; /** Changes each time access there may have changed. */ at(groupId: string): number }
 function liveWatches() {
-  const asked = new Set<string>(), up = new Set<string>()
+  // The one that is up, by the ID the engine gives it, if it does.
+  const asked = new Set<string>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
+  let signIns = 0
+  const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
   /** What works there is asked anew, now that private conversations may, or may no longer. */
-  const changed = (groupId: string) => { if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
-  const clear = () => { asked.clear(); up.clear() }
+  const changed = (groupId: string) => { bump(groupId); if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
+  const clear = () => { asked.clear(); up.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -153,8 +166,9 @@ function liveWatches() {
       const names: unknown[] = Array.isArray(built) ? built : []
       hasPrivate = PRIVATE_NATIVE.every(method => names.includes(method))
       const watched = (groupId: string) => current === sessionId && up.has(groupId)
+      const standing: Standing = { watched, at: groupId => signIns * 1e6 + (epochs.get(groupId) ?? 0) }
       return {
-        watched,
+        standing,
         session: {
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
@@ -176,10 +190,13 @@ function liveWatches() {
       tell = change
       return {
         heard(event: Changed) {
-          const { groupId, reason } = event
-          if (reason === 'ended') up.delete(groupId)
+          const { groupId, reason, watchId } = event
+          if (mayTakeAccess(event)) bump(groupId)
+          // The end of an older one says nothing of the one that took its place.
+          const now = up.get(groupId)
+          if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
           const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
-          if (began) up.add(groupId)
+          if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
           change(event)
           if (began) changed(groupId)
         },
@@ -196,13 +213,13 @@ const hosted: GroupsSource = {
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
-    const { watched, session } = hostedWatches.of(sessionId, permissionMethods, {
+    const { standing, session } = hostedWatches.of(sessionId, permissionMethods, {
       watch: async (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }),
       unwatch: async groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }),
     })
     return {
       profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
-      request: phoneRequests(send, { audienceV1, permissionMethods }, watched), ...session,
+      request: phoneRequests(send, { audienceV1, permissionMethods }, standing), ...session,
       creation: {
         pending: pending ? { request: pending } : undefined,
         port: {
@@ -285,7 +302,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         confirm: (candidateId: string) => send<{state: string; serverHandle?: string}>('groups.confirm', { decision: 'connect', operationId: operationId(), candidateId }),
         'groups.create': (input: GroupCreateRequest) => send<CreationResult>('groups.create', input),
       }
-      const { watched, session } = privateWatches.of(sessionId, permissionMethods, {
+      const { standing, session } = privateWatches.of(sessionId, permissionMethods, {
         watch: (groupId, channelIds) => plugin.watch({ sessionId, groupId, channelIds }),
         unwatch: groupId => plugin.unwatch({ sessionId, groupId }),
       })
@@ -293,7 +310,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         // A build that cannot watch has nothing that needs one either.
         ...(watchV1 === true ? session : {}),
         profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }),
-        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }, watched),
+        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }, standing),
       }
     },
     async listen(change, reset, availability) {

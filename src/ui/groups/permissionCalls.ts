@@ -21,11 +21,12 @@ export const settled = (directory: Directory & { permissionsPending?: ReadonlySe
  * What `read` answers for `subject`, read anew with every new list of Groups. Only the newest read counts, so a late
  * answer never brings back what a newer one replaced. Nothing shows of another subject or sign-in, nor once a read failed.
  * What was read under an older list is gone too, unless `keep`: what the person has open and may be changing stays while
- * it is read again, or while that has to wait (`ready` false) or the connection is away.
+ * it is read again, or while that has to wait (`ready` false) or the connection is away. Not once access may have been
+ * taken away (`accessHeard`): then it is gone until it is read anew.
  */
 export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true }: { keep?: boolean; ready?: boolean } = {}) {
   const stamp = stampOf(directory) + ready
-  const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${about}`
+  const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${directory?.accessHeard ?? 0}:${about}`
   const [held, setHeld] = useState<Held<T>>({})
   // Each read and each change has a number, in the order they began: of the newest read, and of what is held now.
   const began = useRef(0)

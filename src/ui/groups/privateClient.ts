@@ -18,6 +18,9 @@ export const PRIVATE_NATIVE: readonly string[] = [CHANNELS, STATUS, ...CONVERSAT
 const CONVERSATION = new Set<string>(CONVERSATIONS)
 const HANDLED = new Set<string>([...CONVERSATIONS, 'groups.private.drafts.list', 'groups.private.drafts.save'])
 
+/** Made here of the client's own calls. */
+export const isPrivateCall = (method: string) => HANDLED.has(method)
+
 const cannotCheck = { code: 'cannot_check' }
 const refuse = (code = 'cannot_check'): never => { throw { code } }
 function check(ok: unknown): asserts ok { if (!ok) throw cannotCheck }
@@ -163,7 +166,6 @@ export function privateClient(send: Send) {
   type In<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
   type PrivateChangeInput = In<'groups.private.start'> | In<'groups.private.send'> | In<'groups.private.people'>
   return {
-    handles: (method: string) => HANDLED.has(method),
     /** Who reads one conversation. */
     async audience({ groupId, channelId, conversationId }: { groupId: string; channelId: string; conversationId: string }) {
       return (await conversation(await group(groupId), conversationId, channelId)).audience

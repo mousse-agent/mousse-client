@@ -141,6 +141,17 @@ export function groupBotRights(raw: unknown): unknown {
     abilities: raw.abilities.map(ability => (record(ability) && ability.abilityId === 'answer' ? { ...ANSWER, ...ability } : ability)) }
 }
 
+/**
+ * A bot whose rights nobody saved in this Group can be used by nobody, in every Group alike. A list that its computer kept
+ * from before gives nothing, whoever sends it along: who may change the rights starts from nobody, and nobody else is
+ * told of anything to use.
+ */
+function unsetIsNobody(raw: unknown): unknown {
+  if (!record(raw) || raw.set !== false || !Array.isArray(raw.abilities)) return raw
+  return { ...raw, ...('privateAnswers' in raw ? { privateAnswers: [] } : {}),
+    abilities: raw.canEdit === true ? raw.abilities.map(ability => (record(ability) ? { ...ability, to: [] } : ability)) : [] }
+}
+
 /** The place an answer is about must be the one that was asked for. */
 function same(input: Record<string, unknown>, answer: Record<string, unknown>): boolean {
   // Also of what an answer holds: the conversation that was started, its receipt, and each row of a list.
@@ -151,7 +162,7 @@ function same(input: Record<string, unknown>, answer: Record<string, unknown>): 
 }
 
 export function checkedAnswer<M extends GroupPermissionMethod>(method: M, input: GroupPermissionCalls[M][0], raw: unknown): GroupPermissionCalls[M][1] {
-  const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' ? groupBotRights(raw) : raw)
+  const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' || method === 'groups.rights.agree' ? unsetIsNobody(groupBotRights(raw)) : raw)
   if (!answers[method](answer) || !same(input as Record<string, unknown>, answer as Record<string, unknown>)) throw { code: 'cannot_check' }
   // Where a request stands is one line each: one this app has no words for is left out, and the others show.
   if (method === 'groups.requests.list') return { requests: (answer as { requests: unknown[] }).requests.filter(request) } as GroupPermissionCalls[M][1]

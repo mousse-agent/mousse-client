@@ -96,8 +96,11 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const [older, setOlder] = useState<Message[]>([])
   const [reading, setReading] = useState(false)
   const [oldFailed, setOldFailed] = useState(false)
-  const gone = isGone(read.failed) || (!listing && !conversation && ready)
-  useEffect(() => { if (gone) setOlder([]) }, [gone])
+  // Not before the Group said what works here: until then it is not known to be gone.
+  const gone = isGone(read.failed) || (!listing && !conversation && ready && features.known)
+  // Its live watch is down: nobody can say now who may read it.
+  const unsure = gone && !canOpenPrivate(features) && directory.session.listsPrivate?.(groupId) === false
+  useEffect(() => { setOlder(known => (known.length ? [] : known)) }, [gone, directory.accessHeard])
   const page = gone ? undefined : read.value
   const history = page && (joinHistory(older, page) ?? page)
   const messages = history?.messages ?? []
@@ -174,7 +177,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
       <div className="mg-sheet mg-chat">
         {!gone && readers && <ReadersLine shown={readers} place={group.name} isPrivate />}
         <div className="mg-chat__timeline" ref={timeline}>
-          {gone ? <NotAvailable /> : (
+          {unsure ? <Notice tone="info">Can’t check who may read this right now.</Notice> : gone ? <NotAvailable /> : (
             <>
               {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{about.text}</blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}

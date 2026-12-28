@@ -126,17 +126,43 @@ describe('roles and Group bot rights on a hosted Group', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull())
   })
 
-  it('never calls a right that was not set Nobody, and Nobody only what was saved so', async () => {
+  it('gives a right that was never set to nobody, whatever list is sent along, until somebody is chosen', async () => {
+    // A client from before: the bot's computer had its own list.
+    club.state.to = [{ kind: 'everyone' }]
     await info()
     await scout()
-    expect(await screen.findByText('Not set here. The bot’s own computer decides.')).toBeVisible()
-    expect(screen.queryByText('Nobody yet')).toBeNull()
+    expect(await screen.findByText('Nobody yet')).toBeVisible()
+    expect(answerLine()).not.toHaveTextContent('Everyone')
     // Only who holds it is kept, so only that is offered.
     expect(screen.queryByRole('region', { name: 'What it can help with' })).toBeNull()
-    club.state.set = true
-    club.next()
-    await tell({ reason: 'revision', revision: club.group.revision })
-    expect(await screen.findByText('Nobody yet')).toBeVisible()
+    fireEvent.click(answerLine())
+    fireEvent.click(screen.getByRole('switch', { name: /^Kim/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull())
+    expect(answerLine()).toHaveTextContent('Kim')
+    expect(sent('groups.rights.save')[0]!.abilities).toEqual([{ abilityId: 'answer', version: 1, to: [{ kind: 'person', memberId: 'kim' }] }])
+  })
+
+  it('hides what a person could do at once when their rights may have changed, and keeps what they were writing', async () => {
+    await info()
+    await scout()
+    await screen.findByText('Nobody yet')
+    fireEvent.click(answerLine())
+    fireEvent.click(screen.getByRole('switch', { name: /^Kim/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    const answer = engine.answer
+    let go = () => {}
+    const held = new Promise<void>(resolve => { go = resolve })
+    engine.answer = (m, i) => (m === 'groups.features' ? held.then(() => answer(m, i)) : answer(m, i))
+    await tell({ watchId: 'w1', reason: 'permissions', what: 'rights' })
+    expect(screen.queryByRole('region', { name: 'Who can use it' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByText('@Finance')).toBeNull()
+    go()
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeEnabled()
+    expect(answerLine()).toHaveTextContent('Kim')
+    expect(sent('groups.rights.save')).toEqual([])
   })
 
   it('makes one change of a lost answer and its retry', async () => {
@@ -209,8 +235,9 @@ describe('roles and Group bot rights on a hosted Group', () => {
     expect(screen.getByText('@Finance')).toBeVisible()
     await scout()
     const mine = await screen.findByRole('region', { name: 'What you can use' })
-    // Never set: the bot's own list decides, which the Group can't say.
-    expect(mine).toHaveTextContent('Not set here. The bot’s own computer decides.')
+    // Never set: nobody can use it, though this client still names the ability.
+    expect(mine).toHaveTextContent('Nothing of this bot is open to you here.')
+    expect(mine).not.toHaveTextContent('Answer questions')
     const again = async (change: object) => { Object.assign(club.state, change); club.next(); await tell({ reason: 'revision', revision: club.group.revision }) }
     await again({ set: true })
     expect(await screen.findByText('Nothing of this bot is open to you here.')).toBeVisible()

@@ -20,9 +20,10 @@ const open = (card: ApprovalCard) => (card.state === 'open' || card.state === 'n
  * once any of their Groups offers it.
  */
 export function useWaiting(directory: Directory, looking: boolean) {
-  const { groups, session, status, approvalsHeard } = directory
+  const { groups, session, status, approvalsHeard, accessHeard = 0 } = directory
   const offered = useRef(false)
-  // Groups that said they can't ask this person, by the revision they said it at: not asked again until they change.
+  // Groups that said they can't ask this person, by the revision they said it at: not asked again until they
+  // change, or what this person may do does.
   const never = useRef(new Map<string, string>())
   async function all(): Promise<Waiting> {
     const { cards, agreements } = await session.request('groups.approvals.list', {})
@@ -34,10 +35,10 @@ export function useWaiting(directory: Directory, looking: boolean) {
   const read = useRead<Waiting>(directory, session.asksOwner ? 'waiting' : undefined, async () => {
     const none: Waiting = { offered: false, cards: [], agreements: [], groups: new Map() }
     for (const { groupId, unreachable, discovered, revision } of groups) {
-      if (unreachable || discovered || !settled(directory, groupId) || never.current.get(groupId) === revision) continue
+      if (unreachable || discovered || !settled(directory, groupId) || never.current.get(groupId) === `${accessHeard}:${revision}`) continue
       const methods = await session.request('groups.features', { groupId }).then(answer => answer.methods, (): GroupPermissionMethod[] | undefined => undefined)
       if (!methods?.includes('groups.approvals.list')) {
-        if (methods) never.current.set(groupId, revision)
+        if (methods) never.current.set(groupId, `${accessHeard}:${revision}`)
         continue
       }
       return all()

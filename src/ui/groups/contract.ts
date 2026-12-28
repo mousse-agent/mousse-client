@@ -151,6 +151,8 @@ export type Changed = Group & {
   /** Permission events invalidate a view. They never carry the content of the change. */
   what?: GroupPermissionEvent['what']
   conversationId?: string
+  /** The live watch that tells of it. */
+  watchId?: string
   /** With `ended`: why the live watch stopped (a code). */
   error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
@@ -160,6 +162,14 @@ export type Changed = Group & {
   head?: string
   maxRead?: string
 }
+/**
+ * Whether this word of a Group may have taken something away from this person, without saying what: its rights changed, it
+ * was handed over, or its live watch stopped or began anew. All that was known of what they may do or read there goes at
+ * once, before anything is asked again. A new message or a read mark names its place, and takes nothing away.
+ */
+export const mayTakeAccess = ({ reason, what, channelId, conversationId }: Changed) =>
+  ['ended', 'resumed', 'reset'].includes(reason ?? '') || (reason === 'permissions' && (what === 'rights' || (what === 'private' && !channelId && !conversationId)))
+
 export type GroupsSource = {
   session(): Promise<Session | undefined>
   listen(change: (event: Changed) => void, reset: () => void, availability: (event: Availability) => void): Promise<() => void>

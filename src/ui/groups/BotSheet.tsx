@@ -11,8 +11,6 @@ import { isRefusal } from './problems'
 import { Switch } from './Roster'
 import type { Directory } from './useGroups'
 
-const UNSET = 'Not set here. The bot’s own computer decides.'
-
 type Draft = Omit<BotRightsChange, 'groupId' | 'botId'>
 type Shown = Omit<BotRights, 'botId' | 'version'> & HoldersOnly
 const draftOf = (rights: Shown): Draft => ({
@@ -22,9 +20,7 @@ const draftOf = (rights: Shown): Draft => ({
 })
 
 /** Fixed choices: Everyone, roles and people, or only the owner. Nothing here is suggested by a bot. */
-function HolderSheet({ title, to, set, group, roles, whose, none, everyone = true, children, onClose }: {
-  /** What it says while nobody is chosen, where that is not nobody. */
-  none?: string
+function HolderSheet({ title, to, set, group, roles, whose, everyone = true, children, onClose }: {
   title: string; to: RightHolder[]; set(to: RightHolder[]): void; group: GroupInfo; roles: GroupRole[]; whose: Whose
   everyone?: boolean; children?: ReactNode; onClose(): void
 }) {
@@ -38,7 +34,7 @@ function HolderSheet({ title, to, set, group, roles, whose, none, everyone = tru
       <div className="mg-sheet mg-stack">
         <div className="mg-card">
           {everyone && <Switch label="Everyone in the Group" checked={isEveryone(to)} toggle={() => set(isEveryone(to) ? [] : [{ kind: 'everyone' }])} />}
-          {!isEveryone(to) && <div className="mg-row"><span className="mg-name">{chosen.length ? `Now: ${holderWords(chosen, { group, roles }, whose)}` : none ?? holderWords([], { group, roles }, whose)}</span></div>}
+          {!isEveryone(to) && <div className="mg-row"><span className="mg-name">{chosen.length ? `Now: ${holderWords(chosen, { group, roles }, whose)}` : holderWords([], { group, roles }, whose)}</span></div>}
         </div>
         {!isEveryone(to) && roles.length > 0 && <section aria-label="Roles"><h3>Roles</h3><div className="mg-card">{roles.map(role => row({ kind: 'role', roleId: role.roleId }, `@${role.name}`))}</div></section>}
         {!isEveryone(to) && <section aria-label="People"><h3>People</h3><div className="mg-card">{group.members.map(m => row({ kind: 'person', memberId: m.memberId }, m.name))}</div></section>}
@@ -61,10 +57,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose, seesH
   const reads = officer && officer.memberId !== group.myMemberId ? `${officer.name}, as Group owner, will read the answers.` : ''
   const abilityOf = (id: string) => draft.abilities.find(one => one.abilityId === id)!
   const change = (id: string, next: Partial<Draft['abilities'][number]>) => set({ ...draft, abilities: draft.abilities.map(one => (one.abilityId === id ? { ...one, ...next } : one)) })
-  // Never saved: who may ask is on the bot's own computer, and the Group can't say it. That is not nobody.
-  const unset = rights.set === false
-  const changed = (id: string) => JSON.stringify(abilityOf(id).to) !== JSON.stringify(rights.abilities.find(one => one.abilityId === id)!.to)
-  const words = (ability: AbilityRight) => (ability.paused ? 'Paused. Its tool changed.' : unset && !changed(ability.abilityId) ? UNSET : holderWords(abilityOf(ability.abilityId).to, names, whose))
+  const words = (ability: AbilityRight) => (ability.paused ? 'Paused. Its tool changed.' : holderWords(abilityOf(ability.abilityId).to, names, whose))
   const shown = open && rights.abilities.find(one => one.abilityId === open)
   const line = (key: string, label: string, detail: string, note?: string) => {
     const content = <span className="mg-name">{label}<small className="mg-plain">{detail}</small>{note && <small className="mg-plain">{note}</small>}</span>
@@ -88,7 +81,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose, seesH
           <h3>What you can use</h3>
           <div className="mg-card">
             {rights.abilities.length === 0 && <p>Nothing of this bot is open to you here.</p>}
-            {rights.abilities.map(ability => <div key={ability.abilityId} className="mg-row"><span className="mg-name">{ability.name}<small className="mg-plain">{unset ? UNSET : ability.about}</small></span></div>)}
+            {rights.abilities.map(ability => <div key={ability.abilityId} className="mg-row"><span className="mg-name">{ability.name}<small className="mg-plain">{ability.about}</small></span></div>)}
           </div>
         </section>
       ) : <section aria-label="Who can use it">
@@ -104,7 +97,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose, seesH
         </section>
       )}
       {canEdit && shown && (
-        <HolderSheet title={shown.name} none={unset && !changed(shown.abilityId) ? UNSET : undefined} to={abilityOf(shown.abilityId).to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
+        <HolderSheet title={shown.name} to={abilityOf(shown.abilityId).to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
           <p>{shown.about}</p>
           {shown.paused && <Notice tone="info">Its tool changed, so nobody can use it now. Look at who can use it, then save.</Notice>}
           {shown.scope && <section aria-label="What it covers"><h3>What it covers</h3><div className="mg-card">{shown.scope.map(one => {
@@ -150,7 +143,7 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   const { groupId } = group
   const { request } = directory.session
   const bot = group.bots.find(one => one.botId === botId)
-  const read = useRead(directory, JSON.stringify([groupId, botId]), () => request('groups.rights.read', { groupId, botId }), { keep: true, ready: settled(directory, groupId) })
+  const read = useRead(directory, features.has('groups.rights.read') ? JSON.stringify([groupId, botId]) : undefined, () => request('groups.rights.read', { groupId, botId }), { keep: true, ready: settled(directory, groupId) })
   const now = read.value
   // What is being changed, and the version it is changed from: that one shows whole until it is saved or let go.
   const [changing, setEdit] = useState<{ base: BotRights; draft: Draft }>()
@@ -207,12 +200,12 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
 }
 
 /** Adds one of this person's own bots: which, what for, who can use it, and where. New abilities start at Only me. */
-export function AddBotSheet({ directory, group, roles, channels, done, onClose }: {
-  directory: Directory; group: GroupInfo; roles: GroupRole[]; channels: Pick<ChannelInfo, 'channelId' | 'name' | 'isGeneral'>[]; done(): void; onClose(): void
+export function AddBotSheet({ directory, offered, group, roles, channels, done, onClose }: {
+  directory: Directory; /** The Group offers it now. */ offered: boolean; group: GroupInfo; roles: GroupRole[]; channels: Pick<ChannelInfo, 'channelId' | 'name' | 'isGeneral'>[]; done(): void; onClose(): void
 }) {
   const { groupId } = group
   const { request } = directory.session
-  const read = useRead(directory, groupId, () => request('groups.personal.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
+  const read = useRead(directory, offered ? groupId : undefined, () => request('groups.personal.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
   const [bot, setBot] = useState<JoinableBot>()
   const [draft, setDraft] = useState<Draft>()
   const [channelId, setChannelId] = useState('')
@@ -226,7 +219,7 @@ export function AddBotSheet({ directory, group, roles, channels, done, onClose }
   const back = () => { if (bot && !held) { setBot(undefined); setDraft(undefined) } else onClose() }
   return (
     <Sheet open title={bot ? `Add ${bot.name}` : 'Add your bot'} onClose={onClose} onBack={back} dismissible={!busy}
-      footer={bot && draft ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={!channel} onClick={() => void add()}>{channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button></div> : undefined}>
+      footer={bot && draft ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={!channel || !offered} onClick={() => void add()}>{channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button></div> : undefined}>
       <div className="mg-sheet mg-stack">
         {trouble && <Notice>{trouble}</Notice>}
         {held && !bot && <Button busy={busy} onClick={() => void again().then(made => { if (made) done() })}>Try again</Button>}

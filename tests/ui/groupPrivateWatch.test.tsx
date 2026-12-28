@@ -89,6 +89,57 @@ it('shows nothing of an answer that comes after the watch was lost, and never sa
   await expect(at.session.request('groups.private.send', { ...club, conversationId: 'c1', clientMessageId: 'op', text: 'Hi', mentions: [], audienceVersion: 1 })).rejects.toEqual({ code: 'unavailable' })
 })
 
+it.each([
+  ['rights changed, or the Group was handed over', { watchId: 'w1', reason: 'permissions', what: 'rights' }],
+  ['something private changed, without a word of where', { reason: 'permissions', what: 'private' }],
+  ['the watch began anew', { reason: 'resumed' }],
+])('takes back all it offered once %s, until the Group says it again', async (_, event) => {
+  const at = await open()
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', watchId: 'w1', notLive: [] })
+  await at.offers()
+  answers(method => { if (method === 'groups.private.list') at.tell(event) })
+  // Read before, answered after.
+  await expect(at.session.request('groups.private.list', dev)).rejects.toEqual({ code: 'cannot_check' })
+  answers()
+  plugin.asked = []
+  await expect(at.session.request('groups.private.list', dev)).rejects.toEqual(refused)
+  expect(plugin.asked).toEqual([])
+  expect(await at.offers()).toContain('groups.private.list')
+  await expect(at.session.request('groups.private.list', dev)).resolves.toBeTruthy()
+})
+
+it('offers nothing on an answer about what works there that was asked for before the change', async () => {
+  const at = await open()
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', notLive: [] })
+  answers(method => { if (method === 'groups.features') at.tell({ reason: 'permissions', what: 'rights' }) })
+  await expect(at.offers()).rejects.toEqual({ code: 'stale_revision' })
+  await expect(at.session.request('groups.private.list', dev)).rejects.toEqual(refused)
+})
+
+it('sends nothing once access changed while it was being checked', async () => {
+  const at = await open()
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', notLive: [] })
+  await at.offers()
+  answers(method => { if (method === 'groups.private.status') { at.tell({ reason: 'permissions', what: 'rights' }); return null } })
+  plugin.asked = []
+  await expect(at.session.request('groups.private.send', { ...club, conversationId: 'c1', clientMessageId: 'op', text: 'Hi', mentions: [], audienceVersion: 1 })).rejects.toEqual({ code: 'cannot_check' })
+  expect(plugin.asked).not.toContain('groups.private.send')
+})
+
+it('keeps the new watch when the end of the one before is told late', async () => {
+  const at = await open()
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', watchId: 'w1', notLive: [] })
+  at.tell({ reason: 'resumed', watchId: 'w2' })
+  at.tell({ reason: 'ended', watchId: 'w1', error: 'unavailable' })
+  expect(at.session.listsPrivate!('club')).toBe(true)
+  at.tell({ reason: 'ended', watchId: 'w2', error: 'unavailable' })
+  expect(at.session.listsPrivate!('club')).toBe(false)
+})
+
 it('hears of no other Group, and has no watch to trust in another sign-in', async () => {
   const at = await open()
   at.tell({ reason: 'coverage', notLive: [] })

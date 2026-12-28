@@ -220,8 +220,12 @@ client does, and the Group's server. The screens show what they are told and sen
   their face, finger or screen lock, where the phone has one. A plain no, or an end, gives nobody anything and needs none
   (`needsSystemConsent`). The page can neither skip it nor say that it was given.
   Refused is `not_confirmed`, and nothing reaches the client.
-- **A Group bot's right that was never saved** has `set: false`. The bot then goes by the list on its own computer. The
-  phone says so, and never calls it nobody or everyone.
+- **A right that was never saved** (`set: false`) is nobody's, in every Group alike, whenever it was made. Whoever may
+  change the rights sees "Nobody yet" and grants them on the same sheet as ever. Others see nothing to use. No list that
+  the bot's computer kept counts, also when one is sent along.
+- **When access may have changed** (`mayTakeAccess`: rights, a handover, a watch that stopped or began anew), all that was
+  read of what a person may do or read is dropped at once and asked anew. What they are writing stays, and a locked
+  message stays locked.
 - **Private drafts.** A locked draft is kept for the person's other devices. An open one never leaves this phone. Two
   versions are both kept.
 
