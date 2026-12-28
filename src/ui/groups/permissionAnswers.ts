@@ -1,6 +1,6 @@
 import { isAudience } from './audience'
 import { isMessage } from './contract'
-import type { GroupPermissionCalls, GroupPermissionMethod } from './groupPermissions'
+import type { GroupPermissionCalls, GroupPermissionMethod, GroupRequest } from './groupPermissions'
 
 /**
  * What the phone's client answers to a permission call, checked field by field before a screen sees any of it. One that
@@ -119,6 +119,17 @@ const answers: Record<GroupPermissionMethod, Check> = {
   }),
 }
 
+/** What a request says to this person, and nothing else that came with it: no log, no other readers, no other owner. */
+const ofRequest = (one: GroupRequest): GroupRequest => ({
+  groupId: one.groupId, channelId: one.channelId, requestId: one.requestId, version: one.version, messageId: one.messageId, botId: one.botId, askerId: one.askerId, state: one.state, can: [...one.can],
+  ...(one.conversationId && { conversationId: one.conversationId }), ...(one.notice && { notice: one.notice }), ...(one.opens && { opens: one.opens }), ...(one.owner && { owner: one.owner }),
+  ...(one.confirm && { confirm: {
+    digest: one.confirm.digest, ability: one.confirm.ability, expires: one.confirm.expires, as: one.confirm.as, ...(one.confirm.toBotId && { toBotId: one.confirm.toBotId }),
+    input: one.confirm.input.map(({ label, value }) => ({ label, value })),
+    receivers: one.confirm.receivers.map(({ memberId, name, why, botId }) => ({ memberId, name, why, ...(botId && { botId }) })),
+  } }),
+})
+
 /** Every version an answer carries, as the number the screens compare: the client may write one as a decimal string. */
 function versions(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(versions)
@@ -165,6 +176,11 @@ export function checkedAnswer<M extends GroupPermissionMethod>(method: M, input:
   const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' || method === 'groups.rights.agree' ? unsetIsNobody(groupBotRights(raw)) : raw)
   if (!answers[method](answer) || !same(input as Record<string, unknown>, answer as Record<string, unknown>)) throw { code: 'cannot_check' }
   // Where a request stands is one line each: one this app has no words for is left out, and the others show.
-  if (method === 'groups.requests.list') return { requests: (answer as { requests: unknown[] }).requests.filter(request) } as GroupPermissionCalls[M][1]
+  if (method === 'groups.requests.list') {
+    const { requests } = answer as { requests: unknown[] }
+    // The records behind them are the bot computer's own. A client that sends those has not filtered them for this person.
+    if (requests.some(one => record(one) && ['answerReaders', 'status', 'asker', 'actor'].some(key => key in one))) throw { code: 'cannot_check' }
+    return { requests: requests.filter((one): one is GroupRequest => request(one)).map(ofRequest) } as GroupPermissionCalls[M][1]
+  }
   return answer as GroupPermissionCalls[M][1]
 }
