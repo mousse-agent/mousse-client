@@ -85,7 +85,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
 - The words now show while you speak, in the message box and in voice chat, and a recording can go on past five minutes.
 - When the connection drops while you dictate, nothing you said is lost. It goes on once the connection is back.
-- In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.
+- In voice chat, ask for a faster voice, a longer pause or no waiting sound, or to end it, and the phone does so and keeps it.
 - When an agent needs you on a page, to sign in or solve a captcha, the browser screen says why. Tap it to take control.
 - When you hand a page back and the connection drops just then, the agent now goes on by itself. Before, it could wait.
 - A computer that stops sharing its browser with this phone no longer leaves the last page on the bot's Panels tab.
