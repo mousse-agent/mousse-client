@@ -79,7 +79,7 @@ function Covers({ ability: { abilityId, name, scope = [], fields }, set }: { abi
 const toolChanged = ({ scope }: AbilityRight) => !!scope?.some(one => one.tool?.changed)
 
 /** What a bot helps with and who can use it: one line for each ability. Who may not change it only reads it. */
-function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees = 'holders' }: {
+export function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees = 'holders' }: {
   /** `holders`: who holds each right, for whoever may change them. `own`: only what this person can use. `nothing`: that is not known. */
   sees?: 'holders' | 'own' | 'nothing'
   whose: Whose; rights: Pick<BotRights, 'personal' | 'canEdit' | 'groupOwner'> & HoldersOnly; form: Form; set(form: Form): void; group: GroupInfo; roles: GroupRole[]; disabled: boolean
@@ -170,9 +170,9 @@ export function AgreementCard({ agreement, bot, group, roles, busy, held, answer
 }
 
 /** The Group's roles as they were read, and how to read them again. */
-type RolesRead = Read<GroupRoles> & { again(): Promise<void> }
+export type RolesRead = Read<GroupRoles> & { again(): Promise<void> }
 /** Not to be had: that is no word that there are none. */
-const unread = ({ value, failed, loading }: RolesRead) => !!failed || (!value && !loading)
+export const unread = ({ value, failed, loading }: RolesRead) => !!failed || (!value && !loading)
 
 export function BotSheet({ directory, features, group, roles: listing, botId, onClose }: {
   directory: Directory; features: Features; group: GroupInfo; roles: RolesRead; botId: string; onClose(): void

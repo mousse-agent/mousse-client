@@ -49,6 +49,8 @@ const MINE: Access = { level: 'full', isMe: true }
 /** The computer's own word that it ended without a bot. */
 const refused = (code: string) => () => ({ state: 'refused', code })
 /** A call that the computer turns away. */
+/** The way through the Group's own client, for as long as it is there. */
+const BY_CLIENT: GroupPermissionMethod[] = ['groups.personal.list', 'groups.personal.add']
 const refuse = (reason: string) => () => { throw new NetError('conflict', undefined, { reason }) }
 function held<T>() { let done!: (value: T) => void; const promise = new Promise<T>(resolve => { done = resolve }); return { promise, done } }
 const wait = (ms = 20) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -96,7 +98,7 @@ function setup() {
   const plain = session.request
   /** What the Group's own client was asked. */
   const asked: Method[] = []
-  let without: GroupPermissionMethod[] = []
+  let without = BY_CLIENT
   session.request = (async (method: Method, input: any) => {
     asked.push(method)
     const answer = await plain(method as never, input as never) as any
@@ -131,7 +133,7 @@ function setup() {
     await waitFor(() => expect(button(ADD)).toBeEnabled())
     return view
   }
-  return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = methods } }
+  return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = [...BY_CLIENT, ...methods] } }
 }
 const offered = () => screen.queryByRole('button', { name: 'Add your bot' })
 const offeredSoon = () => screen.findByRole('button', { name: 'Add your bot' })
@@ -244,7 +246,7 @@ describe('Add your bot', () => {
     without()
     await view.again()
     expect(offered()).toBeVisible()
-    // The Group's own client was asked for none of it, though it names the calls.
+    // The Group's own client was asked for none of it.
     expect(asked.filter(method => method.startsWith('groups.personal.'))).toEqual([])
     expect(studio.calls).toEqual([])
   })
