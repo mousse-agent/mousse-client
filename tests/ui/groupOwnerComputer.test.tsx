@@ -162,6 +162,13 @@ describe('what the computer is asked', () => {
     expect(rpc).not.toHaveBeenCalled()
   })
 
+  it('goes once, with its ID in it and no key for the connection to keep an answer under', async () => {
+    const rpc = vi.fn(async (_method: string, _params: unknown, _options?: unknown) => ({ state: 'confirm_on_computer' }))
+    const link = new SessionGroupBots({ state: 'open', access: MINE, routedVersion: async () => 1, rpc })
+    await link.add('jo', input)
+    expect(rpc.mock.calls).toEqual([['routed.groups.phone.personal.add', { memberId: 'jo', ...input }, { replay: false }]])
+  })
+
   it('counts only with an answer that is one', async () => {
     const studio = computer(atlas())
     const { link } = studio.connect()
@@ -1251,6 +1258,22 @@ describe('what the phone keeps of an add', () => {
       list({ pending: [] })
       await wait(ASK_EVERY_MS)
       await putAside(all, 'old')
+    })
+
+    it('it waits on when `not_available` was said for a moment only, though the list was without it', async () => {
+      const all = setup()
+      const { info, studio } = all
+      const list = await lists(all)
+      saved(record())
+      studio.by.set('status', () => ({ state: 'unknown' }))
+      list({ pending: [] })
+      info()
+      await openSheet()
+      await screen.findByText(OPEN)
+      // Once, and then again what it said before.
+      studio.by.set('status', () => { studio.by.set('status', () => ({ state: 'unknown' })); return lost('not_available')() })
+      await wait(ASK_EVERY_MS * 2)
+      waiting(all, 'old')
     })
 
     it('it waits on while that cannot be saved', async () => {

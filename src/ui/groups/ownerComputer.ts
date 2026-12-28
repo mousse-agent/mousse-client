@@ -107,7 +107,8 @@ export class SessionGroupBots implements GroupBotsLink {
   }
 
   add(memberId: string, input: AddInput & { opId: string }): Promise<AddState> {
-    return this.call(ADD, { memberId, ...input }, addState, { idem: input.opId })
+    // The computer knows it by the `opId` in it alone, and keeps that itself: no answer kept by the connection counts for it.
+    return this.call(ADD, { memberId, ...input }, addState, { replay: false })
   }
 
   status(place: Place & { opId: string }): Promise<AddState> {
