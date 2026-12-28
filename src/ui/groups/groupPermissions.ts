@@ -54,8 +54,11 @@ export type PrivateConversation = Channel & {
   audience: GroupAudience
   /** Its own numbering and counts. */
   head: string
+  /** How many replies this person can read, exactly. The message it hangs under is none of them. */
   count: number
   unread: number
+  /** Who wrote those, each once, by their first. A bot is itself, never its owner. Absent: not confirmed. */
+  repliers?: { memberId: string; botId?: string }[]
   /** The last words, for the row that opens it. */
   last?: { memberId: string; botId?: string; text: string; at?: string }
   /** From when on this person reads it: added later, or a new Group owner. */

@@ -226,7 +226,7 @@ describe('an approval without an answer', () => {
     for (const name of ['Reject', 'Allow Once', 'Allow for Today']) expect(one.queryByRole('button', { name })).toBeNull()
     const ask = within(await screen.findByRole('region', { name: 'Ask another bot?' }))
     expect(ask.queryAllByRole('button')).toEqual([])
-    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
     const page = within(await screen.findByRole('dialog', { name: 'Private conversation' }))
     await page.findByText(/48 euros/)
     expect(page.queryByRole('textbox', { name: 'Message' })).toBeNull()

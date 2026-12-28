@@ -57,7 +57,7 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
       }
       case 'groups.private.preview': { const { memberIds, botIds } = input as Input<'groups.private.preview'>; return live(memberIds, botIds) }
       case 'groups.private.list': return { conversations: [...conversations.values()].filter(o => o.conversation.channelId === channel.channelId).map(({ conversation, messages }) => ({
-        ...conversation, last: messages.at(-1) && { memberId: messages.at(-1)!.memberId, botId: messages.at(-1)!.botId, text: messages.at(-1)!.text } })) }
+        ...conversation, count: messages.length, repliers: messages.filter((one, i) => messages.findIndex(other => (other.botId ?? other.memberId) === (one.botId ?? one.memberId)) === i).map(one => ({ memberId: one.memberId, ...(one.botId ? { botId: one.botId } : {}) })), last: messages.at(-1) && { memberId: messages.at(-1)!.memberId, botId: messages.at(-1)!.botId, text: messages.at(-1)!.text } })) }
       case 'groups.private.start': {
         const start = input as Input<'groups.private.start'>
         if (state.fail) throw { code: state.fail }

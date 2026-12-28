@@ -19,6 +19,9 @@ type TimedMessage = Message & { at?: string }
 /** What goes under a message, such as how many replies it has. Nothing does unless a screen around the chat says so. */
 export const UnderMessage = createContext<((message: Message) => ReactNode) | undefined>(undefined)
 
+/** What branches off a message, right under its bubble and over its time: the private conversations about it. */
+export const Branches = createContext<((message: Message) => ReactNode) | undefined>(undefined)
+
 /**
  * A message written here that the channel's page does not show yet: on its way (`sending`), taken but not read back
  * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
@@ -127,9 +130,9 @@ function GroupTime({ at }: { at: string }) {
 }
 
 /** `at`: the time shown under it. `under`: what goes below that. */
-type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; at?: string; under?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; at?: string; under?: ReactNode; branches?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, ends, at, under, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+function MessageRow({ message, people, starts, ends, at, under, branches, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   const botId = botOf(message)
   const mentions = mentionsOf(message)
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
@@ -138,7 +141,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
   const rowClass = row.className ? ' ' + row.className : ''
   if (isOwn(message, people.myMemberId)) {
     return (
-      <li ref={row.ref} style={row.style} className={'mg-msg is-own' + (starts ? ' is-group-start' : '') + (at || under ? ' has-foot' : '') + rowClass} data-message-id={message.messageId}>
+      <li ref={row.ref} style={row.style} className={'mg-msg is-own' + (starts ? ' is-group-start' : '') + (at || under || branches ? ' has-foot' : '') + rowClass} data-message-id={message.messageId}>
         <SwipeReplyMark />
         {/* For a keyboard or screen reader, which have no long press. */}
         <SelectMessageButton id={message.messageId} className="m-sr-only" />
@@ -149,6 +152,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
           <MentionChips ids={mentions} people={people} />
           {outgoing?.state === 'sending' && <SendingClock />}
         </div>
+        {branches && <div className="mg-msg__branches">{branches}</div>}
         {at && <GroupTime at={at} />}
         {under && <div className="mg-msg__under">{under}</div>}
         {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
@@ -161,7 +165,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
   const look: KnownBotLook | undefined = botId ? parseWireBotLook(bot?.look) : undefined
   const style = look ? ({ '--from-colour': BOT_COLOUR_HEX[look.colour], ...row.style } as CSSProperties) : row.style
   return (
-    <li ref={row.ref} className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '') + (at || under ? ' has-foot' : '') + rowClass} data-message-id={message.messageId} style={style}>
+    <li ref={row.ref} className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '') + (at || under || branches ? ' has-foot' : '') + rowClass} data-message-id={message.messageId} style={style}>
       <SwipeReplyMark />
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       {/* The sender's face or initial at the foot of their run of messages, as on the desktop. */}
@@ -183,6 +187,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
         <MentionChips ids={mentions} people={people} />
         <MarkLine message={message} people={people} />
       </div>
+      {branches && <div className="mg-msg__branches">{branches}</div>}
       {at && <GroupTime at={at} />}
       {under && <div className="mg-msg__under">{under}</div>}
     </li>
@@ -209,6 +214,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   questions?: GroupQuestions
 }) {
   const under = useContext(UnderMessage)
+  const branches = useContext(Branches)
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
   const shown: { message: TimedMessage; outgoing?: Outgoing }[] = [
@@ -239,6 +245,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
               ends={ends}
               at={last ? at : undefined}
               under={own ? undefined : under?.(message)}
+              branches={own ? undefined : branches?.(message)}
               outgoing={own}
               writable={writable}
               onRetry={own && onRetry ? () => onRetry(own.id) : undefined}

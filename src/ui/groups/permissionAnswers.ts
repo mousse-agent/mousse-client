@@ -27,8 +27,11 @@ const each = (key: string, fields: Fields): Check => value => list(shape(fields)
 const audience: Check = isAudience
 const receiver = shape({ memberId: id, name: id, why: text, botId: maybe(id) })
 const place = { groupId: id, channelId: id }
+/** Each author once: a bot by its own ID, a person by theirs. */
+const repliers: Check = value => list(shape({ memberId: id, botId: maybe(id) }))(value)
+  && new Set((value as { memberId: string; botId?: string }[]).map(one => (one.botId ? `bot:${one.botId}` : `member:${one.memberId}`))).size === (value as unknown[]).length
 const conversation: Fields = {
-  ...place, conversationId: id, under: maybe(id), startedBy: id, audience, head: counter, count, unread: count,
+  ...place, conversationId: id, under: maybe(id), startedBy: id, audience, head: counter, count, unread: count, repliers: maybe(repliers),
   last: maybe(shape({ memberId: id, botId: maybe(id), text, at: maybe(text) })),
   readsFrom: maybe(shape({ reason: one('added', 'new_owner'), at: text })),
 }
@@ -87,7 +90,7 @@ const answers: Record<GroupPermissionMethod, Check> = {
   'groups.features': shape({ methods: list(text) }),
   'groups.audience': audience,
   'groups.private.preview': audience,
-  'groups.private.list': shape({ conversations: each('conversationId', conversation) }),
+  'groups.private.list': shape({ conversations: value => each('conversationId', conversation)(value) && (value as { count: number; repliers?: unknown[] }[]).every(one => (one.repliers?.length ?? 0) <= one.count) }),
   'groups.private.start': shape({ conversation: shape(conversation), receipt }),
   'groups.private.open': page,
   'groups.private.history': page,

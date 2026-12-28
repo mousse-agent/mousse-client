@@ -11,7 +11,7 @@ import { Sheet } from '../components/Sheet'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { ChannelPage } from './ChannelPage'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type PrivateConversation } from './contract'
-import { GroupMessages, senderName, UnderMessage } from './GroupMessages'
+import { Branches, GroupMessages, senderName, UnderMessage } from './GroupMessages'
 import { joinHistory } from './history'
 import { mentionChoices } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
@@ -63,13 +63,15 @@ export function PrivateListSheet({ conversations, group, open, onClose }: { conv
 }
 
 /** A private conversation: its readers on top, its own messages and box. */
-export function PrivateScreen({ directory, features, group, channel, conversation, listing, conversationId, writable, bring, changed, onBack }: {
+export function PrivateScreen({ directory, features, group, channel, conversation, about, listing, conversationId, writable, bring, changed, onBack }: {
   directory: Directory
   features: Features
   group: GroupInfo
   channel: ChannelInfo
   /** As last listed. Missing: it is not there for this person (any more), or not read yet (`listing`). */
   conversation?: PrivateConversation
+  /** The message in the channel it is about, when that is read. */
+  about?: Message
   listing: boolean
   conversationId: string
   writable: boolean
@@ -172,13 +174,14 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
         <div className="mg-chat__timeline" ref={timeline}>
           {gone ? <NotAvailable /> : (
             <>
+              {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{about.text}</blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
               {since && <p className="mg-since">{since.reason === 'added' ? 'You were added here. You read what came after that.' : 'You own the Group now. You read what came after that.'}</p>}
               {first && /^[1-9]\d*$/.test(first) && BigInt(first) > 1n && !since && features.has('groups.private.history')
                 && <Button variant="ghost" busy={reading} onClick={() => void more()}>{oldFailed ? 'Try again' : 'Earlier messages'}</Button>}
               {!page && !read.failed && <p role="status">Loading messages…</p>}
               {page && (
-                <UnderMessage.Provider value={message => {
+                <Branches.Provider value={undefined}><UnderMessage.Provider value={message => {
                   const asked = requests.value?.filter(one => one.messageId === message.messageId) ?? []
                   const waiting = cards.filter(card => (card.sentAs ?? card.messageId) === message.messageId)
                   if (!asked.length && !waiting.length) return undefined
@@ -190,7 +193,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
                   )
                 }}>
                   <GroupMessages messages={messages} people={group} />
-                </UnderMessage.Provider>
+                </UnderMessage.Provider></Branches.Provider>
               )}
             </>
           )}

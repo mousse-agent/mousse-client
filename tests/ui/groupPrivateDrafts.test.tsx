@@ -170,7 +170,7 @@ describe('a locked draft', () => {
 
 describe('a private conversation', () => {
   const open = async () => {
-    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
     return within(await screen.findByRole('dialog', { name: 'Private conversation' }))
   }
 

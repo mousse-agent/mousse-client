@@ -169,7 +169,7 @@ describe('when what the Group can do changes', () => {
     expect(screen.getAllByText('Can’t check who may read this right now. What you wrote is saved.').length).toBeGreaterThan(0)
     expect(sample.sent('groups.send')).toEqual([])
     expect(sample.sent('groups.private.start')).toEqual([])
-    expect(screen.queryByRole('button', { name: /48 euros/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
     // Back again: the same draft can go, to those named then.
     answers(sample, [...AUDIENCE_ONLY, 'groups.private.preview', 'groups.private.start', 'groups.private.list', 'groups.private.open', 'groups.private.send'])
     await sample.update({ version: 3 })
@@ -181,7 +181,7 @@ describe('when what the Group can do changes', () => {
 
   it('closes an open private conversation once they are off, with its words', async () => {
     const sample = setup()
-    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
     expect(within(await page()).getByText(/48 euros/)).toBeVisible()
     answers(sample, AUDIENCE_ONLY)
     await sample.update({ version: 2 })
@@ -211,7 +211,7 @@ describe('what others see', () => {
 
   it('takes a conversation off the screen once the person may no longer read it', async () => {
     const { conversations, update } = setup()
-    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
     expect(within(await page()).getByText('48 euros for twenty A3 posters, in September.')).toBeVisible()
     conversations.delete('p1')
     await update({ version: 2 })
@@ -221,7 +221,7 @@ describe('what others see', () => {
 
   it('keeps an open conversation while the connection is away, with nothing to send', async () => {
     const { session, request, update } = setup()
-    fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
     await page()
     session.request = (async (method, input) => { if (String(method).startsWith('groups.private')) throw { code: 'timeout' }; return request(method, input) }) as typeof request
     await update({ version: 2 })
@@ -233,13 +233,16 @@ describe('what others see', () => {
 it('counts bots among those who can read a private conversation without words to show', async () => {
   const { conversations } = setup()
   conversations.get('p1')!.messages.length = 0
+  // In the channel's list of them. Under its message there is nothing to open: it has no replies.
+  fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+  expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
   // Jo, Sam, Lee and Scout.
   expect(await screen.findByRole('button', { name: /Private 4 can read/ })).toBeVisible()
 })
 
 it('names the bots over an open private conversation', async () => {
   setup()
-  fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
   expect((await within(await page()).findByRole('button', { name: /Can read/ })).textContent).toBe('Can read: you, Sam (Scout’s owner), Lee (Group owner) and Scout')
 })
 
@@ -247,7 +250,6 @@ describe('where a request stands', () => {
   it.each([
     ['refused', 'Scout can’t help with that here.'],
     ['other_reader_not_allowed', 'Scout can’t answer that with everyone in this conversation.'],
-    ['answered_privately', 'Scout answered privately.'],
     ['waiting_for_owner', 'Waiting for Sam.'],
     ['no_answer', 'Scout has no answer to share.'],
     ['cannot_check', 'Can’t check who may read this right now. Your question is saved.'],
