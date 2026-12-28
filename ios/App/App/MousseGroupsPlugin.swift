@@ -4,7 +4,8 @@ import LocalAuthentication
 
 /// A change of who may use a bot, and an answer from private notes, need the person: Face ID, Touch ID or the passcode,
 /// asked for here, under the page. The page can neither skip it nor say it was given. A phone without a passcode has
-/// nothing to ask for. The same calls as `GROUP_CONSENT_METHODS` in src/ui/groups/groupPermissions.ts.
+/// nothing to ask for. The same rule as `needsSystemConsent` in src/ui/groups/groupPermissions.ts: a plain no, or an end,
+/// gives nobody anything and needs no prompt. Whatever is not exactly that does.
 enum MousseConsent {
     private static let methods: Set<String> = [
         "groups.roles.save", "groups.roles.remove", "groups.rights.save", "groups.rights.agree",
@@ -12,7 +13,29 @@ enum MousseConsent {
         "groups.requests.confirm", "groups.requests.mine",
     ]
 
-    static func needs(_ method: String?) -> Bool { method.map(methods.contains) ?? false }
+    /// Whether the person is asked first, and the input to send. It decides on the input that is then sent. A plain no goes
+    /// as it was read here: a field given twice, which the client may read the other way, goes once.
+    static func check(_ method: String?, _ inputJson: String) -> (asks: Bool, inputJson: String) {
+        guard let method, methods.contains(method), method != "groups.approvals.end" else { return (false, inputJson) }
+        guard let input = try? JSONSerialization.jsonObject(with: Data(inputJson.utf8)) as? [String: Any],
+              isPlainNo(method, input),
+              let read = try? JSONSerialization.data(withJSONObject: input) else { return (true, inputJson) }
+        return (false, String(decoding: read, as: UTF8.self))
+    }
+
+    private static func isPlainNo(_ method: String, _ input: [String: Any]) -> Bool {
+        switch method {
+        case "groups.approvals.decide": return (input["decision"] as? String) == "reject"
+        case "groups.requests.confirm", "groups.rights.agree": return isFalse(input["yes"])
+        default: return false
+        }
+    }
+
+    /// `as? Bool` would take the number 0 for false.
+    private static func isFalse(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
+        return !number.boolValue
+    }
 
     static func ask() async -> Bool {
         let context = LAContext()
@@ -93,14 +116,16 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         let sessionId = call.getString("sessionId")
         let method = call.getString("method") ?? ""
         let input = call.getObject("input") ?? [:]
-        guard MousseConsent.needs(method) else { return ask(call, sessionId, method, input) }
+        guard let data = try? JSONSerialization.data(withJSONObject: input) else { return call.reject("unavailable", "unavailable") }
+        let checked = MousseConsent.check(method, String(decoding: data, as: UTF8.self))
+        guard checked.asks else { return ask(call, sessionId, method, checked.inputJson) }
         Task {
             guard await MousseConsent.ask() else { return call.reject("not_confirmed", "not_confirmed") }
-            self.ask(call, sessionId, method, input)
+            self.ask(call, sessionId, method, checked.inputJson)
         }
     }
 
-    private func ask(_ call: CAPPluginCall, _ sessionId: String?, _ method: String, _ input: JSObject) {
+    private func ask(_ call: CAPPluginCall, _ sessionId: String?, _ method: String, _ inputJson: String) {
         let asked = DispatchTime.now().uptimeNanoseconds
         (method == "groups.history" ? older : worker).async {
             let opened = self.opened.value
@@ -108,8 +133,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
             // How long it waited for its turn, so a read the app gave up on meanwhile is not made.
             let waitedMs = (DispatchTime.now().uptimeNanoseconds - asked) / 1_000_000
             do {
-                let json = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
-                let reply = try backend.request(method, json, waitedMs)
+                let reply = try backend.request(method, inputJson, waitedMs)
                 guard let object = try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any] else {
                     return call.reject("unavailable", "unavailable")
                 }

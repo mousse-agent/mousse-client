@@ -191,7 +191,9 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
     @PluginMethod fun hostedSession(call: PluginCall) = run(call, "hostedSession")
     @PluginMethod fun hostedRequest(call: PluginCall) {
-        if (!MousseConsent.needs(call.getString("method"))) return run(call, "hostedRequest")
+        val checked = MousseConsent.check(call.getString("method"), call.getString("inputJson") ?: "")
+        call.data.put("inputJson", checked.inputJson)
+        if (!checked.asks) return run(call, "hostedRequest")
         MousseConsent.ask(activity) { if (it) run(call, "hostedRequest") else call.reject("not_confirmed", "not_confirmed") }
     }
     @PluginMethod fun hostedWatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedWatch") }

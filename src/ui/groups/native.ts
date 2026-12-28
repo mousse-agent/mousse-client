@@ -3,7 +3,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { GROUP_PERMISSION_METHODS, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
-import { privateClient, privatelyOffered } from './privateClient'
+import { PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
 
 const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
@@ -60,20 +60,24 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const names = Array.isArray(built) ? built as unknown[] : []
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
   const offered = new Map<string, ReadonlySet<string>>()
+  /** The latest time each Group was asked. An answer that a later one overtook offers nothing, and takes nothing back. */
+  const latest = new Map<string, number>()
   async function features(groupId: string) {
     const channels = audienceV1 === true ? ['groups.audience' as const] : []
     // Without this call, the client has nothing to say of any other.
     if (!has.has('groups.features')) return channels
+    const turn = (latest.get(groupId) ?? 0) + 1
+    latest.set(groupId, turn)
     let asked: GroupPermissionMethod[]
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
     } catch (reason) {
-      offered.delete(groupId)
+      if (latest.get(groupId) === turn) offered.delete(groupId)
       throw reason
     }
     const works = privatelyOffered(asked, names, watched(groupId))
     const methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
-    offered.set(groupId, new Set(methods))
+    if (latest.get(groupId) === turn) offered.set(groupId, new Set(methods))
     return [...new Set([...channels, ...methods])]
   }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
@@ -92,16 +96,24 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     const live = () => text(groupId) && watched(groupId)
     if (conversation ? !(text(groupId) && offered.get(groupId)?.has('groups.private.list') && live()) : !allowed) throw { code: 'not_available' }
     const asked = method as GroupPermissionMethod
+    /** What is wrong with the answer to a change is no word that the change was not made. */
+    const checked = (answer: unknown) => {
+      try {
+        return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], answer) as Reply<M>
+      } catch (reason) {
+        throw 'opId' in input || 'clientMessageId' in input ? { code: 'unknown' } : reason
+      }
+    }
     if (conversation || privately.handles(method)) {
       const own = method.startsWith('groups.private.drafts.')
       if (!own && !live()) throw { code: 'not_available' }
       const answer = conversation ? await privately.audience(input as { groupId: string; channelId: string; conversationId: string }) : await privately.request(method, input)
       // A change may have been made all the same. What was read is not known to be this person's still.
       if (!own && !live()) throw { code: /\.(start|send|people)$/.test(method) ? 'unavailable' : 'cannot_check' }
-      return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], answer) as Reply<M>
+      return checked(answer)
     }
-    const answer = needsConsent(method) ? await confirming(() => send(method, input)) : await send(method, input)
-    return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], answer) as Reply<M>
+    const answer = needsConsent(method, input) ? await confirming(() => send(method, input)) : await send(method, input)
+    return checked(answer)
   }
 }
 
@@ -141,9 +153,11 @@ const hosted: GroupsSource = {
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
+    const watched = (groupId: string) => watches.session === sessionId && watches.up.has(groupId)
     return {
       profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
-      request: phoneRequests(send, { audienceV1, permissionMethods }, groupId => watches.session === sessionId && watches.up.has(groupId)),
+      request: phoneRequests(send, { audienceV1, permissionMethods }, watched),
+      listsPrivate: groupId => watched(groupId) && PRIVATE_NATIVE.every(method => permissionMethods?.includes(method)),
       watch: (groupId, channelIds) => inOrder(async () => {
         if (watches.session === sessionId) watches.asked.add(groupId)
         return hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })
@@ -222,7 +236,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         plugin.request<T>({ sessionId, method, input }),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
-          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method) ? 5 * 60_000 : 30_000)
+          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
         }),
       ])
     } finally {

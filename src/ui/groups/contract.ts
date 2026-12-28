@@ -134,6 +134,11 @@ export type Session = Availability & {
   manage?: boolean
   /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
   asksOwner?: boolean
+  /**
+   * This build of the client can list private conversations, and the live watch of this Group is up. Whether the Group
+   * offers them is another question, for `groups.features`.
+   */
+  listsPrivate?(groupId: string): boolean
   watch?(groupId: string, channelIds: string[]): Promise<unknown>
   unwatch?(groupId: string): Promise<void>
 }
