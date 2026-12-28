@@ -867,6 +867,15 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(onAskAbout).toHaveBeenCalledWith('Bank emails arrive on Fridays.')
   })
 
+  it('says how long the bot worked for a reply, not how long after the message it answers it came', async () => {
+    const reply = (seq: number, more: object) => ({ seq, id: `b${seq}`, at: '2026-11-12T17:30:35.000Z', author: 'bot', kind: 'run_report', text: `Report ${seq}`, chips: [{ icon: 'read', text: 'read the log' }], replyTo: { id: 'o1', author: 'owner', text: 'No' }, ...more })
+    const asked = { seq: 1, id: 'o1', at: '2026-11-12T10:00:00.000Z', author: 'owner', kind: 'text', text: 'No', chips: [] }
+    const messages = [asked, reply(2, { workedMs: 36_000 }), reply(3, { workedMs: 3_725_000 }), reply(4, {})].map((sent) => parseBotMessage(sent)!)
+    const { container } = render(<BotChat bot={stubBot()} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    await screen.findByText('Report 4')
+    expect([...container.querySelectorAll('.bot-worked')].map((line) => line.textContent)).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
+  })
+
   it('leaves background commands out of the transcript: running ones are chips of the background rail above the composer', async () => {
     const stopWork = vi.fn(async () => undefined)
     const onOpenWork = vi.fn()
