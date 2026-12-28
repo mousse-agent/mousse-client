@@ -62,7 +62,8 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
-  const locator = saved?.locator ?? link
+  // Once one is saved, only its own link goes on with it: one just read may be the wrong one, after `id_conflict`.
+  const locator = saved ? saved.locator : link
 
   async function ask(input: { operationId: string; locator: string }) {
     // Typed in to go on with one from before: a wrong one says nothing of that.
