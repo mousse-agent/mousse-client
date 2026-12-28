@@ -37,7 +37,7 @@ test('the shared actions these scenarios use are in steps.mjs, which runs their 
 })
 
 test('a scenario that skips the clean start, the truth, the system check or the press of Ask to join is refused', () => {
-  const ok = FRESH_SCENARIOS.find((one) => one.name === 'fresh-killed-before-join')
+  const ok = FRESH_SCENARIOS.find((one) => one.name === 'fresh-join')
   const without = (drop) => ({ name: 'x', steps: ok.steps.filter(([action, args]) => !drop(action, args)) })
   assert.match(checkFreshScenario(without((action) => action === 'fresh.clean-app')).join(), /clean app/)
   assert.match(checkFreshScenario({ name: 'x', steps: ok.steps.filter(([action]) => action !== 'phone.kept') }).join(), /what the phone kept/)
@@ -192,4 +192,25 @@ test('a row that comes back without saying access is gone fails; one marked Not 
 test('while only the server is away, a refusal on screen fails the kept text', async () => {
   const world = fullWorld({ phone: { ...fullWorld().phone, screen: async () => [{ name: 'Kept while away' }, { name: 'This device is no longer allowed in this Group.' }] } })
   await assert.rejects(FRESH_ACTIONS['fresh.text-kept'](world, { text: 'Kept while away' }), /access is gone/)
+})
+
+test('a trust without its system check passes only where the step says why, right before that', () => {
+  const press = (then) => ['fresh.press', { words: 'trust', ...(then ? { then } : {}) }]
+  const end = [['server.join-requests', { count: 0 }], ['phone.kept', { trusted: 0 }]]
+  const shape = (...middle) => checkFreshScenario({ name: 'x', steps: [['fresh.clean-app'], ...middle, ...end] }).join()
+  // By accident: a kill or the ran-out words after a plain yes.
+  assert.match(shape(press(), ['phone.kill']), /without the system check/)
+  assert.match(shape(press(), ['fresh.sees', { words: 'reviewExpired' }]), /without the system check/)
+  // Said, but not what follows.
+  assert.match(shape(press('kill'), ['fresh.sees', { words: 'reviewExpired' }]), /without the system check/)
+  assert.match(shape(press('ran-out'), ['phone.kill']), /without the system check/)
+  // Meant.
+  assert.doesNotMatch(shape(press('kill'), ['phone.kill']), /system check/)
+  assert.doesNotMatch(shape(press('ran-out'), ['fresh.sees', { words: 'reviewExpired' }]), /system check/)
+  // fresh-killed-before-join without its check is caught, though a kill follows.
+  const before = FRESH_SCENARIOS.find((one) => one.name === 'fresh-killed-before-join')
+  assert.match(checkFreshScenario({ name: 'x', steps: before.steps.filter(([action]) => action !== 'phone.system-check') }).join(), /without the system check/)
+  // Only the two scenarios that mean it skip the check.
+  const skipping = FRESH_SCENARIOS.filter((one) => one.steps.some(([action, args]) => action === 'fresh.press' && args?.then)).map((one) => one.name)
+  assert.deepEqual(skipping.sort(), ['fresh-killed-at-check', 'fresh-review-expired'])
 })

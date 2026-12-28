@@ -426,13 +426,13 @@ export const FRESH_SCENARIOS = [
   {
     name: 'fresh-review-expired', about: 'The check ran out before the yes: nothing is trusted, and the same link checks again.',
     slow: true, needs: ['pin'],
-    steps: [...begin(), ...review, ['fresh.wait-review'], ['fresh.press', { words: 'trust' }], ['fresh.sees', { words: 'reviewExpired' }],
+    steps: [...begin(), ...review, ['fresh.wait-review'], ['fresh.press', { words: 'trust', then: 'ran-out' }], ['fresh.sees', { words: 'reviewExpired' }],
       ['phone.kept', { profile: false, trusted: 0 }], ['fresh.open-link'], ['fresh.sees', { words: 'checkServer' }], ...nothingKept],
   },
   {
     name: 'fresh-killed-at-check', about: 'The app is killed while its own system check shows, before trust: not trusted, and the link asks again.',
     needs: ['pin'],
-    steps: [...begin(), ...review, ['fresh.press', { words: 'trust' }], ['phone.kill'], ['phone.open'], ['phone.kept', { profile: false, trusted: 0 }],
+    steps: [...begin(), ...review, ['fresh.press', { words: 'trust', then: 'kill' }], ['phone.kill'], ['phone.open'], ['phone.kept', { profile: false, trusted: 0 }],
       ['fresh.open-link'], ['fresh.sees', { words: 'checkServer' }], ['fresh.not-offered', { words: 'askToJoin' }], ...nothingKept],
   },
   {
@@ -527,7 +527,11 @@ export function checkFreshScenario({ name, steps }) {
   if (!tail.some((action) => action !== 'phone.kept')) problems.push(`${name}: does not end with what the server holds`)
   if (!tail.includes('phone.kept')) problems.push(`${name}: does not end with what the phone kept`)
   steps.forEach(([action, args], at) => {
-    if (action === 'fresh.press' && args.words === 'trust' && steps[at + 1]?.[0] !== 'phone.system-check' && steps[at + 1]?.[0] !== 'phone.kill' && steps[at + 1]?.[1]?.words !== 'reviewExpired') {
+    // A yes to trust is followed by the system check, unless the step itself says it is not: `then: 'kill'` (the app
+    // dies at the check) right before phone.kill, or `then: 'ran-out'` (the check ran out) right before reviewExpired.
+    const next = steps[at + 1] ?? []
+    const meant = args?.then === 'kill' ? next[0] === 'phone.kill' : args?.then === 'ran-out' ? next[0] === 'fresh.sees' && next[1]?.words === 'reviewExpired' : false
+    if (action === 'fresh.press' && args.words === 'trust' && next[0] !== 'phone.system-check' && !meant) {
       problems.push(`${name}: a yes to trust without the system check after it`)
     }
     if (action === 'server.join-requests' && args.count > 0 && !args.group) {
