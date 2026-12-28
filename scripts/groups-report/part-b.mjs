@@ -184,9 +184,24 @@ await step('Ask privately: the readers are named before it goes, the reply is un
   const question = 'Which poster should we use for Saturday?'
   await atChat()
   await seek(question)
-  // A long press on the message's words selects it, as a person does (its Select toggle sits under the header here).
-  const words = (await phone.screen()).find(node => node.name === question)
-  await phone.shell(`input swipe ${words.x} ${words.y} ${words.x} ${words.y} 900`)
+  // The question in the middle of the screen, clear of the chat's header.
+  let words = (await phone.screen()).find(node => node.name === question)
+  if (words.y < 1000) {
+    await phone.shell(`input swipe 540 900 540 ${900 + (1000 - words.y)} 600`)
+    await sleep(800)
+  }
+  // Its own Select toggle (the named button beside a message, just before its words), as a person without a long
+  // press uses it. If that selects nothing, a long press beside the words, where no text is picked.
+  const nodes = await phone.screen()
+  const at = nodes.findIndex(node => node.name === question)
+  words = nodes[at]
+  const select = nodes.slice(0, at).findLast(node => node.name === 'Select message')
+  if (select && Math.abs(select.y - words.y) < 400) await phone.shell(`input tap ${select.x} ${select.y}`)
+  if (!(await phone.look('Ask privately is offered', 5000, () => phone.find('Ask privately')).catch(() => undefined))) {
+    if (await phone.find('Close')) await back()
+    const x = Math.min(1040, words.x + Math.round(words.width / 2) + 20)
+    await phone.shell(`input swipe ${x} ${words.y} ${x} ${words.y} 1000`)
+  }
   await phone.tap('Ask privately')
   await phone.tap('Choose')
   await phone.tap(/^Scout/)
