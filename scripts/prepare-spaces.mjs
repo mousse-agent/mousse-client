@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const pins = [
-  ['mousse-spaces', 'sha256', '48c3dbbc81343eb88e554c0534821189d0811cdd9c18ec4c1dc41a7e39bba179'],
+  ['mousse-spaces', 'sha256', '7096bc4e7f0464ee91f12d41f261840844d1dee49d3ac7e4b1c07a117baf45f7'],
   ['mousse-net', 'sha1', '8230f2da447d8bef8a006c600f2223288b6ecf57'],
 ]
 
