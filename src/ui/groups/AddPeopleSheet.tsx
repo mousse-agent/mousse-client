@@ -4,7 +4,7 @@ import { Sheet } from '../components/Sheet'
 import { isAudience, joinNames, reasonWords } from './audience'
 import type { ChannelInfo, GroupAudience, GroupInfo } from './contract'
 import { channelBots } from './groupMentions'
-import { useChange, useRead } from './permissionCalls'
+import { goesOut, useChange, useRead } from './permissionCalls'
 import { Roster, roster } from './Roster'
 import type { Directory } from './useGroups'
 
@@ -21,7 +21,7 @@ export function AddPeopleSheet({ directory, group, channel, conversationId, audi
   const [botIds, setBotIds] = useState<string[]>([])
   const { groupId } = group, { channelId } = channel
   const { request } = directory.session
-  const { busy, trouble, held, run, again } = useChange(request, `people:${conversationId}`)
+  const { busy, trouble, held, run, again } = useChange(request, `people:${conversationId}`, () => goesOut(directory, groupId))
   const reads = new Set(before.readers.map(reader => reader.memberId)), there = new Set(before.bots.map(bot => bot.botId))
   const all = roster(group), here = new Set(channelBots(group, channel).map(bot => bot.botId))
   const people = all.people.filter(person => !reads.has(person.id) && (channel.isGeneral || channel.memberIds.includes(person.id)))

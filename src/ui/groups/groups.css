@@ -315,7 +315,8 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-branch__face:nth-child(2) { z-index: 3; }
 .mg-branch__face:nth-child(3) { z-index: 2; }
 .mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: #151319; font-size: 10px; font-weight: 600; line-height: 1; }
-.mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 4px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
+/* Its number starts past the 6px and the ring of the face that lies over it. */
+.mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
 .mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
 .mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

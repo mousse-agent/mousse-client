@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { botMention, type BotToken } from '../lib/composerText'
-import { messageText, operationId, type GroupInfo, type Request } from './contract'
+import { messageText, operationId, type GroupInfo, type Session } from './contract'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from './groupPrivateDrafts'
 import { settled, useRead, type Features } from './permissionCalls'
 import { sendingOf } from './privateStore'
@@ -25,6 +25,12 @@ const steps = new Map<string, Step>()
 const underway = new Map<string, Promise<unknown>>()
 /** Drafts whose message went, or was removed, until the service has taken them away: no box takes them in. */
 const over = new Set<string>()
+/** One of those the service was not yet heard to have taken away. Always the same edit, however often it is sent. */
+type Leaving = { op: PrivateDraftEdit; session: Session; busy: boolean; tries: number; timer?: ReturnType<typeof setTimeout> }
+const leaving = new Map<string, Leaving>()
+/** By sign-in: the session of its newest list. One of an older list may no longer change anything. */
+const newest = new Map<string, Session>()
+const signInOf = ({ profileId, sessionId }: Session) => JSON.stringify([profileId, sessionId])
 /** Changes with a sign-out: an answer from before says nothing now. */
 let era = 0
 export function forgetDraftSync() {
@@ -32,6 +38,9 @@ export function forgetDraftSync() {
   steps.clear()
   underway.clear()
   over.clear()
+  for (const one of leaving.values()) clearTimeout(one.timer)
+  leaving.clear()
+  newest.clear()
 }
 
 /**
@@ -47,19 +56,44 @@ export function takeDraft(slot: string): string | undefined {
 export function giveDraft(slot: string, id?: string) {
   if (id) steps.set(slot, { kept: { id, same: '' } })
 }
-/** The message went, or was removed: its draft goes from every device, also when no screen shows it any more. */
-export async function dropDraft(request: Request, place: { groupId: string; channelId: string }, slot: string, id?: string) {
-  if (!id) return
-  const since = era
+/**
+ * The message went, or was removed: its draft goes from every device, also when no screen shows it any more. Until the
+ * service says so it is asked again, by the newest list of the same sign-in (`leaveThrough`), and never by another.
+ */
+export async function dropDraft(session: Session, place: { groupId: string; channelId: string }, slot: string, id?: string) {
+  if (!id || leaving.has(id)) return
   over.add(id)
+  const one: Leaving = { op: { ...place, opId: operationId(), replaces: id, draft: null }, session, busy: true, tries: 0 }
+  leaving.set(id, one)
   // Not before the edit that made it: or it would come after.
   await underway.get(slot)?.catch(() => {})
-  const op: PrivateDraftEdit = { ...place, opId: operationId(), replaces: id, draft: null }
-  for (const pause of [0, ...RETRY_MS]) {
-    if (pause) await new Promise(resolve => setTimeout(resolve, pause))
-    if (since !== era) return
-    const done = await request('groups.private.drafts.save', op).then(() => true, reason => !lost(codeOf(reason)))
-    if (done) return
+  one.busy = false
+  await leave(id, one)
+}
+async function leave(id: string, one: Leaving): Promise<void> {
+  // Forgotten with a sign-out, or on its way.
+  if (leaving.get(id) !== one || one.busy) return
+  clearTimeout(one.timer)
+  one.busy = true
+  const through = () => newest.get(signInOf(one.session)) ?? one.session
+  const session = through()
+  const code = await session.request('groups.private.drafts.save', one.op).then(() => undefined, codeOf)
+  one.busy = false
+  if (leaving.get(id) !== one) return
+  if (code === undefined || code === 'not_found' || code === 'not_available') return void leaving.delete(id)
+  // A newer list came meanwhile: nothing else would ask again.
+  if (through() !== session) return leave(id, one)
+  // Anything but a lost answer waits for the next list.
+  if (lost(code) && one.tries < RETRY_MS.length) one.timer = setTimeout(() => void leave(id, one), RETRY_MS[one.tries++])
+}
+/** A list was read whole, or the connection is back: what this sign-in still has to take away goes through it. */
+export function leaveThrough(session: Session) {
+  const signIn = signInOf(session)
+  newest.set(signIn, session)
+  for (const [id, one] of leaving) {
+    if (signInOf(one.session) !== signIn) continue
+    one.tries = 0
+    void leave(id, one)
   }
 }
 
@@ -108,8 +142,8 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
   const read = useRead(directory, on ? JSON.stringify([groupId, channelId]) : undefined, async () => (await directory!.session.request('groups.private.drafts.list', { groupId, channelId })).drafts,
     { keep: true, ready: !!directory && settled(directory, groupId) })
   const [others, setOthers] = useState<PrivateDraft[]>([])
-  const now = useRef({ body, empty, take, request: directory?.session.request, mark: read.mark, accept: read.accept })
-  now.current = { body, empty, take, request: directory?.session.request, mark: read.mark, accept: read.accept }
+  const now = useRef({ body, empty, take, session: directory?.session, mark: read.mark, accept: read.accept })
+  now.current = { body, empty, take, session: directory?.session, mark: read.mark, accept: read.accept }
   const running = useRef(false)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
@@ -133,7 +167,7 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
         }
         try {
           const began = now.current.mark()
-          const asked = now.current.request!('groups.private.drafts.save', op)
+          const asked = now.current.session!.request('groups.private.drafts.save', op)
           underway.set(slot, asked)
           const { drafts } = await asked.finally(() => { if (underway.get(slot) === asked) underway.delete(slot) })
           if (since !== era) return
@@ -195,7 +229,8 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
   }, [read.value, read.failed, slot])
 
   return {
-    others,
+    // Nothing of other devices shows once the Group no longer keeps drafts.
+    others: on ? others : [],
     /** Another device's draft into this box, once nothing here would be lost. */
     open({ id, draft }: PrivateDraft) {
       if (!now.current.empty) return
@@ -205,7 +240,7 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
     },
     async remove({ id }: PrivateDraft) {
       setOthers(list => list.filter(one => one.id !== id))
-      if (now.current.request) await dropDraft(now.current.request, { groupId, channelId }, slot, id)
+      if (now.current.session) await dropDraft(now.current.session, { groupId, channelId }, slot, id)
       if (live.current) void read.again()
     },
   }

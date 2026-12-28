@@ -52,7 +52,7 @@ export function useWaiting(directory: Directory, looking: boolean) {
   useEffect(() => {
     if (!approvalsHeard || !offered.current) return
     const began = mark()
-    void ask.current().then(answer => accept(began, answer), () => {})
+    void ask.current().then(answer => accept(began, answer, true), () => {})
   }, [approvalsHeard, mark, accept])
   useEffect(() => {
     if (!value) return

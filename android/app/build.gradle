@@ -105,6 +105,8 @@ dependencies {
     // Android half of rustls-platform-verifier, which the engine uses to check TLS certificates.
     implementation "org.rustls:rustls-platform-verifier:$rustlsPlatformVerifierVersion"
     testImplementation "junit:junit:$junitVersion"
+    // Android's own JSON answers with defaults in unit tests; MousseConsentTest needs one that reads.
+    testImplementation "org.json:json:$orgJsonVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

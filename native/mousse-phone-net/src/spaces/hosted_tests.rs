@@ -272,6 +272,24 @@ fn a_hosted_session_names_its_permission_methods_and_asks_the_group_for_roles() 
 }
 
 #[test]
+fn a_hosted_session_asks_the_group_for_each_private_chat_read() {
+    let phone = Phone::start();
+    let group = json!({"groupId": phone.group});
+    // Each reaches the Group like any read, instead of being refused here.
+    for m in [
+        "groups.private.channels",
+        "groups.private.list",
+        "groups.private.open",
+        "groups.private.history",
+        "groups.private.people",
+        "groups.private.preview",
+        "groups.private.status",
+    ] {
+        assert_eq!(soon(|| ask(&phone.engine, &phone.session, m, group.clone())), Err(no_capacity()), "{m}");
+    }
+}
+
+#[test]
 fn a_hosted_chat_is_read_at_once_while_older_pages_get_no_answer() {
     let phone = Phone::start();
     let older = phone.front.held(phone.older());

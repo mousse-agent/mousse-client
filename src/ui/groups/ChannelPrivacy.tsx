@@ -6,7 +6,7 @@ import { Branches, UnderMessage } from './GroupMessages'
 import { settled, type Features } from './permissionCalls'
 import type { Privacy } from './PrivateBox'
 import { ReplyBranch } from './ReplyBranch'
-import { PrivateListSheet, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
+import { canOpenPrivate, PrivateListSheet, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
 import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
@@ -35,11 +35,12 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   // The way to them shows only while the Group has just confirmed them for this person: not from before a change, nor
   // while they cannot be read again.
   const confirmed = settled(directory, groupId) && !list.loading && !list.failed ? conversations : undefined
-  const seen = useRef(new Map<string, Message>())
+  // The channel's messages as its chat has them now: a message gone from there is quoted nowhere.
+  const [held, holding] = useState<readonly Message[]>()
   function branches(message: Message): ReactNode {
-    const mine = confirmed?.filter(one => one.under === message.messageId && one.count > 0) ?? []
+    // Who replied is not known: nothing is said of the replies, nor how many there are. The lock's list still leads there.
+    const mine = confirmed?.filter(one => one.under === message.messageId && one.count > 0 && !!one.repliers?.length) ?? []
     if (!mine.length) return undefined
-    seen.current.set(message.messageId, message)
     return mine.map(one => <ReplyBranch key={one.conversationId} conversation={one} group={group!} open={() => open(one.conversationId)} />)
   }
   // Also one whose question is not among the messages read: it waits over the box, never out of sight.
@@ -56,7 +57,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const privacy = useMemo((): Privacy => ({ directory, features, open: ({ conversationId }) => open(conversationId) }), [directory, features, open])
   const came = useRef(false)
   useEffect(() => {
-    if (!first || came.current || !group || !features.has('groups.private.open')) return
+    if (!first || came.current || !group || !canOpenPrivate(features)) return
     came.current = true
     open(first)
   }, [first, group, features, open])
@@ -70,7 +71,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     return (
       <>
         {more}
-        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} features={features} changed={() => void requests.again()} open={open}
+        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} features={features} changed={() => void requests.again()} {...(canOpenPrivate(features) ? { open } : {})}
           {...(door.current ? { ask: (memberIds: string[]) => door.current?.ask(message.messageId, memberIds) } : {})} />)}
         {waiting.map(cardOf)}
       </>
@@ -80,12 +81,13 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const action = !!conversations?.length && (
     <IconButton label={`Private conversations${unread ? `, ${unread} unread` : ''}`} onClick={() => setListing(true)}><Lock size={20} />{unread > 0 && <span className="mg-dot" />}</IconButton>
   )
+  const current = conversations?.find(one => one.conversationId === opened)
   const screens = group && channel && (
     <>
       {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
-      {opened && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
-        about={seen.current.get(conversations?.find(one => one.conversationId === opened)?.under ?? '')}
-        conversation={conversations?.find(one => one.conversationId === opened)} listing={checking || list.loading || !!list.failed} bring={words => {
+      {opened && canOpenPrivate(features) && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
+        about={current?.under ? held?.find(message => message.messageId === current.under) : undefined}
+        conversation={current} listing={checking || list.loading || !!list.failed} bring={words => {
           if (!door.current?.bring(words)) return false
           setOpened(undefined)
           return true
@@ -93,5 +95,5 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     </>
   )
   const loose = (shown: ReadonlySet<string>) => cards.filter(card => card.state === 'open' && !shown.has(card.sentAs ?? card.messageId)).map(cardOf)
-  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), door, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}><Branches.Provider value={branches}>{children}</Branches.Provider></UnderMessage.Provider> }
+  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), door, holding, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}><Branches.Provider value={branches}>{children}</Branches.Provider></UnderMessage.Provider> }
 }

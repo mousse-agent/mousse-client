@@ -6,11 +6,14 @@ import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import org.json.JSONException
+import org.json.JSONObject
 
 /**
  * A change of who may use a bot, and an answer from private notes, need the person: their fingerprint, face or screen
  * lock, asked for here, under the page. The page can neither skip it nor say it was given. A phone without a screen lock
- * has nothing to ask for. The same calls as `GROUP_CONSENT_METHODS` in src/ui/groups/groupPermissions.ts.
+ * has nothing to ask for. The same rule as `needsSystemConsent` in src/ui/groups/groupPermissions.ts: a plain no, or an
+ * end, gives nobody anything and needs no prompt. Whatever is not exactly that does.
  */
 internal object MousseConsent {
     private val METHODS = setOf(
@@ -19,7 +22,28 @@ internal object MousseConsent {
         "groups.requests.confirm", "groups.requests.mine",
     )
 
-    fun needs(method: String?) = method in METHODS
+    /** Whether the person is asked first, and the input to send. */
+    class Checked(val asks: Boolean, val inputJson: String)
+
+    /**
+     * Decides on the input that is then sent. A plain no goes as it was read here: a field given twice, which the client
+     * may read the other way, goes once.
+     */
+    fun check(method: String?, inputJson: String): Checked {
+        if (method == null || method !in METHODS || method == "groups.approvals.end") return Checked(false, inputJson)
+        val input = try {
+            JSONObject(inputJson)
+        } catch (_: JSONException) {
+            return Checked(true, inputJson)
+        }
+        return if (isPlainNo(method, input)) Checked(false, input.toString()) else Checked(true, inputJson)
+    }
+
+    private fun isPlainNo(method: String, input: JSONObject): Boolean = when (method) {
+        "groups.approvals.decide" -> input.opt("decision") == "reject"
+        "groups.requests.confirm", "groups.rights.agree" -> input.opt("yes") == false
+        else -> false
+    }
 
     /** Calls back once, on the main thread: whether the person confirmed. */
     fun ask(activity: FragmentActivity?, done: (Boolean) -> Unit) {

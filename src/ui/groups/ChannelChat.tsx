@@ -269,12 +269,14 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, placeholder = `Message #${channel.name}` }: {
+export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, holding, placeholder = `Message #${channel.name}` }: {
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
   /** Writing privately from this box, where the Group has it. */
   privacy?: Privacy
   /** Set by the chat: what the private screens over it ask of its box. */
   door?: ChatDoor
+  /** Told which messages the chat has, each time that changes: undefined when nothing of them may show. */
+  holding?(messages: readonly Message[] | undefined): void
 }) {
   const { groupId } = group, { channelId } = channel
   const timeline = useRef<HTMLDivElement>(null)
@@ -283,6 +285,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   // `messages` are those drawn: the chat's (`list`), unless the person reads one that these do not have for now.
   const { messages, list: shownMessages, show: setMessages, accept: keepStanding, selected, land, goToEnd, settle: letGoOfPlace } = useKeptPlace(timeline, () =>
     lost.has(slotOf(groupId, channelId)) ? undefined : cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
+  useEffect(() => { holding?.(messages) }, [holding, messages])
+  useEffect(() => () => holding?.(undefined), [holding])
   // After a restart the saved messages are in the phone's storage, not yet in memory. They are read once each time the
   // chat opens; null once they came, or once the person signed out before they did.
   const stored = useRef<StoredMessages | null>()

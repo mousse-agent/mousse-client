@@ -296,6 +296,15 @@ impl PhoneSpacesProfile {
                 | Operation::Confirm
                 | Operation::Create
                 | Operation::Status
+                | Operation::PrivateChannels
+                | Operation::PrivateList
+                | Operation::PrivateStart
+                | Operation::PrivateOpen
+                | Operation::PrivateHistory
+                | Operation::PrivateSend
+                | Operation::PrivatePeople
+                | Operation::PrivatePreview
+                | Operation::PrivateStatus
         ) {
             return Err(failure("unsupported"));
         }
@@ -316,7 +325,14 @@ impl PhoneSpacesProfile {
                 | Operation::Features
                 | Operation::RolesList
                 | Operation::RightsRead
-                | Operation::Open => {
+                | Operation::Open
+                | Operation::PrivateChannels
+                | Operation::PrivateList
+                | Operation::PrivateOpen
+                | Operation::PrivateHistory
+                | Operation::PrivatePeople
+                | Operation::PrivatePreview
+                | Operation::PrivateStatus => {
                     runtime.block_on(within(left, request))?
                 }
                 _ => runtime.block_on(request)?,
@@ -1255,6 +1271,9 @@ impl PhoneNetEngine {
             let mut profile = hosted.profile.lock().await;
             ask_as(&mut profile, hosted, method, input, current).await
         };
+        if is_private_read(method) {
+            return Box::pin(within(READ_LIMIT, request));
+        }
         if method != "groups.open" {
             return Box::pin(request);
         }
@@ -1319,6 +1338,20 @@ impl PhoneNetEngine {
         };
         live::keep(group, signals, start, renew, tell)
     }
+}
+
+/// The private-chat reads, which the app waits for no longer than any read.
+fn is_private_read(method: &str) -> bool {
+    matches!(
+        method,
+        "groups.private.channels"
+            | "groups.private.list"
+            | "groups.private.open"
+            | "groups.private.history"
+            | "groups.private.people"
+            | "groups.private.preview"
+            | "groups.private.status"
+    )
 }
 
 /// One request on the profile of `hosted`, as the account it is linked to. On

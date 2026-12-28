@@ -6,6 +6,7 @@ import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
 import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
 import { isPermissionMethod } from './permissionCalls'
+import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
@@ -410,7 +411,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // stopped, and why the list says so, or went on.
       if (event?.reason === 'resumed') toldGroupAnswered(event.groupId)
       if (event?.reason && ['discovery', 'ended', 'resumed'].includes(event.reason)) return silentRefresh()
-      if (event?.reason === 'connected') return owed ? silentRefresh() : undefined
+      if (event?.reason === 'connected') {
+        if (listed?.current()) leaveThrough(listed.session)
+        return owed ? silentRefresh() : undefined
+      }
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
         if ((notLive.get(event.groupId) ?? []).join() !== left.join()) {
@@ -560,6 +564,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (version === started) owed = permissionsPending.size > 0
         listed = ready
         setDirectory(ready)
+        leaveThrough(ready.session)
         void nameDiscovered()
         return ready
       } catch (error) {
