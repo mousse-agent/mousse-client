@@ -97,7 +97,7 @@ it('goes on to Add this phone after a yes, with a press of its own', async () =>
 })
 
 it('takes a word it does not know for no yes', async () => {
-  const one = client('trusted-maybe' as 'known')
+  const one = client('trusted-maybe' as unknown as 'known')
   one.open()
   await read()
   expect(await screen.findByText('Could not read this invite.')).toBeVisible()
