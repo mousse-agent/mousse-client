@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { EmptyState } from '../components/EmptyState'
 import { Sheet } from '../components/Sheet'
@@ -10,6 +10,7 @@ import { CreateGroupSheet } from './CreateGroupSheet'
 import { hasText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
+import { usePrivateUnread, type PrivateUnread } from './privateUnread'
 import { useWaiting, WaitingList } from './Waiting'
 
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
@@ -95,6 +96,22 @@ export function GroupsTree(props: TreeProps) {
   return <SessionTree key={JSON.stringify([session.profileId, session.sessionId, sessionVersion])} {...props} />
 }
 
+/** One Group of the tree, with the private messages in it that this person has not read. */
+function WithPrivateUnread({ directory, group, covered, children }: { directory: Directory; group: GroupSummary; covered: boolean; children(secret: PrivateUnread): ReactNode }) {
+  return <>{children(usePrivateUnread(directory, group, covered))}</>
+}
+
+/** What is unread in a channel, or in a folded Group. Private messages count apart, with a lock: the channel's own count leaves them out. */
+function Unread({ id, open, secret }: { id: string; open: number; secret: number }) {
+  if (!open && !secret) return null
+  return (
+    <span className="mg-unread" id={id}>
+      {secret > 0 && <small aria-label={`${secret} unread private`}><Lock size={12} aria-hidden />{secret}</small>}{' '}
+      {open > 0 && <small aria-label={`${open} unread`}>{open}</small>}
+    </span>
+  )
+}
+
 type CreateInput = Input<'groups.channels.create'>
 
 function submittedInput(input: CreateInput) {
@@ -126,6 +143,9 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const [target, setTarget] = useState<Route>()
   const [message, setMessage] = useState('')
   const waiting = useWaiting(directory, !target)
+  const unreadId = useId()
+  // A chat covers the tree, also with the info opened from it.
+  const covered = !!target?.channelId && (!target.info || !!target.fromChat)
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
   const keyOf = (group: GroupSummary) => navigationKey(session.profileId, group)
@@ -332,12 +352,14 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
-            <section key={groupId} aria-label={label}>
+            <WithPrivateUnread key={groupId} directory={directory} group={group} covered={covered}>{secret => (
+            <section aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`} onClick={() => show({ groupId })}>
+                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`}
+                  aria-describedby={closed || expanded ? undefined : `${unreadId}-${groupId}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} group>#</Portrait><strong>{label}</strong>
                   {problem && <small className="mg-off">{problem}</small>}
-                  {!closed && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                  {!closed && !expanded && <Unread id={`${unreadId}-${groupId}`} open={unread} secret={channels.reduce((sum, c) => sum + (secret.get(c.channelId) ?? 0), 0)} />}
                 </button>
                 {!closed && (
                   <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
@@ -350,11 +372,11 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
                 <div className="mg-branches">
                   {channels.map(({ channelId, name, isGeneral, unread }) => (
                     <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
-                      <button className="mg-link" aria-label={`Open #${name}`}
+                      <button className="mg-link" aria-label={`Open #${name}`} aria-describedby={`${unreadId}-${groupId}-${channelId}`}
                         aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
                         onClick={() => show({ groupId, channelId })}>
                         {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
-                        <span>{name}</span>{unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                        <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unread} secret={secret.get(channelId) ?? 0} />
                       </button>
                       <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
                         <Info size={18} />
@@ -369,6 +391,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
                 </div>
               )}
             </section>
+            )}</WithPrivateUnread>
           )
         })}
       </div>
