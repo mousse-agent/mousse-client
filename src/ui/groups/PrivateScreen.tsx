@@ -144,7 +144,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   async function send(next: PrivateSending) {
     const { clientMessageId, text, mentions, audienceVersion } = next.input
     if (!await attempt(slot, next, () => request('groups.private.send', { groupId, conversationId, clientMessageId, text, mentions, audienceVersion }))) return
-    void dropDraft(request, { groupId, channelId }, slot, next.draftId)
+    void dropDraft(directory.session, { groupId, channelId }, slot, next.draftId)
     void read.again()
   }
   const again = (old: PrivateSending) => {
@@ -201,7 +201,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
         {!gone && (
           <div className="mg-chat__dock">
             <div className="mg-chat__notices">
-              <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(request, { groupId, channelId }, slot, draftId)} disabled={!writable || !audience}
+              <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(directory.session, { groupId, channelId }, slot, draftId)} disabled={!writable || !audience}
                 {...(text ? {} : { keep: ({ input }: PrivateSending) => fill(input.text, draftPicks(input, bots)) })} />
               <OtherDrafts drafts={draft.others} empty={!text} open={draft.open} remove={one => void draft.remove(one)} />
               {said && <Notice tone="info">{said}</Notice>}

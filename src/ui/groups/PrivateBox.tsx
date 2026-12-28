@@ -140,10 +140,10 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
 
   async function start(next: PrivateSending) {
     const { groupId: _, ...answer } = { groupId, ...next.input }
-    const { request } = directory!.session
-    const done = await attempt(slot, next, () => request('groups.private.start', { groupId, channelId, ...answer }))
+    const { session } = directory!
+    const done = await attempt(slot, next, () => session.request('groups.private.start', { groupId, channelId, ...answer }))
     if (!done) return
-    void dropDraft(request, { groupId, channelId }, slot, next.draftId)
+    void dropDraft(session, { groupId, channelId }, slot, next.draftId)
     if (live.current) privacy!.open(done.conversation)
   }
   /** What the box should say, or `true` when it was taken. */
@@ -180,7 +180,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
   const quoted = lock?.under ? quote(lock.under) : undefined
   const bar: ReactNode = (
     <>
-      <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(directory!.session.request, { groupId, channelId }, slot, draftId)} disabled={!writable || !offered || (sending?.state === 'changed' && !audience)}
+      <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(directory!.session, { groupId, channelId }, slot, draftId)} disabled={!writable || !offered || (sending?.state === 'changed' && !audience)}
         {...(text ? {} : { keep: ({ input }: PrivateSending) => { setLock(slot, { botIds: input.botIds, memberIds: input.memberIds, ...(input.under ? { under: input.under } : {}) }); putBack(input.text) } })} />
       {lock && (
         <div className="mg-lock-bar">
