@@ -27,7 +27,7 @@ const GROUP = 'Harbour Bakery'
 const WELCOME = 'Welcome to Harbour Bakery'
 const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
-const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
+const SHOWN = { app: 'Android app (screen)', files: process.env.BUILD === 'release' ? "Android app's own files (read as root)" : "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
 const facts = { build: RELEASE ? 'release-like (preview type: not debuggable, R8 shrunk, debug-signed; Rust PROFILE=release; x86_64)' : 'CI debug APK', simulated: [
   'The phone is an Android emulator (google_apis x86_64, KVM), not a real phone.',
