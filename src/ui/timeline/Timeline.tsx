@@ -948,7 +948,8 @@ const TurnView = memo(function TurnView({
   unfoldedRef.current = unfoldedIds
   const promptId = turn.user?.id
   useEffect(() => { if (unfold && unfold.itemId !== promptId && !unfoldedRef.current.has(unfold.itemId)) setWorkOpen(true) }, [unfold, promptId])
-  const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
+  // A compaction a person started comes after the turn, maybe hours later: it is no part of the turn's time.
+  const lastReplyAt = turn.replies.reduce((latest, item) => (item.compactionManual ? latest : Math.max(latest, item.createdAt)), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
   const renderGroup = (grouped: ChatItem[]) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
@@ -1311,9 +1312,13 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   }, [from, firstShown])
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
-  const stoppedAfterLast = display.phase === 'stopped' && !active
-  const failed = display.phase === 'failed' && !active && !lastHasError
   const waiting = display.phase === 'awaiting_input' || display.questions.length > 0
+  // A compaction a person started runs with no turn: the thread is at work, but the turn above it stays finished. Only
+  // one that waits on the person or on a usage limit still goes on.
+  const betweenTurns = !waiting && !display.pause && !!lastTurn?.replies.some((item) => item.compactionManual && item.status === 'streaming')
+  const turnRuns = active && !betweenTurns
+  const stoppedAfterLast = display.phase === 'stopped' && !turnRuns
+  const failed = display.phase === 'failed' && !turnRuns && !lastHasError
 
   return (
     <TimelineActionsContext.Provider value={actions}>
@@ -1332,12 +1337,12 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
             <TurnProvider key={turn.key} provider={ranOn[index]} started={started}>
               <TurnView
                 turn={turn}
-                live={last && active}
-                startedAt={last && active ? display.turnStartedAt : undefined}
+                live={last && turnRuns}
+                startedAt={last && turnRuns ? display.turnStartedAt : undefined}
                 endedBadly={last && (display.phase === 'failed' || display.phase === 'stopped')}
-                phase={last && active ? display.phase : undefined}
-                waiting={last && active && waiting}
-                {...(last && active && (display.setup || starting) ? { start: { ...(display.setup ? { setup: display.setup } : {}), starting } } : {})}
+                phase={last && turnRuns ? display.phase : undefined}
+                waiting={last && turnRuns && waiting}
+                {...(last && turnRuns && (display.setup || starting) ? { start: { ...(display.setup ? { setup: display.setup } : {}), starting } } : {})}
                 hideEnd={last && stoppedAfterLast}
                 unfold={unfolded.get(turn.key)}
                 readIn={readIn}

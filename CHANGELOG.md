@@ -283,6 +283,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a bot's chat, the line about a lost connection sits below the bot's face, and what you read no longer jumps.
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for". One you start stays in view.
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
+- Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
 
 ## 0.4.9-rc.2 (2026-12-13)
 
