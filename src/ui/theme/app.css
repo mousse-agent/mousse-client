@@ -804,7 +804,7 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   gap: 14px;
 }
 /* A short conversation can still scroll by the offline notice that came over it (useTopRoom). */
-.m-thread[data-notice-over] .m-transcript { min-height: calc(100% + var(--m-thread-over)); }
+.m-thread[data-notice-over] :is(.m-transcript, .bot-transcript) { min-height: calc(100% + var(--m-thread-over)); }
 .m-thread[data-notice-over] .m-start-hero { flex: none; }
 .m-thread__composer {
   flex: none;
