@@ -27,15 +27,20 @@ export const joinNames = (names: readonly string[]) =>
 
 /**
  * The readers in one line: "you, Scout, Sam (Scout’s owner) and Ana (Group owner)". With more than `most`, the rest are
- * counted, never cut off, and somebody who reads it for another reason than being in it is named first.
+ * counted, bots too, never cut off. Somebody who reads it for another reason than being in it is named first, then the bots.
  */
 export function readersWords(audience: GroupAudience, most = Infinity): string {
   const said = (r: GroupReader) => (r.why === 'you' ? 'you' : reasonWords(r, audience.bots) && r.why !== 'started' ? `${r.name} (${reasonWords(r, audience.bots)})` : r.name)
   const rank = (r: GroupReader) => (r.why === 'you' ? 0 : ['bot_owner', 'runs_computer', 'group_owner'].includes(r.why) ? 1 : 2)
-  const all = most === Infinity ? audience.readers : [...audience.readers].sort((a, b) => rank(a) - rank(b))
-  const you = all.filter(r => r.why === 'you'), others = all.filter(r => r.why !== 'you')
-  const names = [...you.map(said), ...(most === Infinity ? audience.bots.map(b => b.name) : []), ...others.map(said)]
+  const at = (...ranks: number[]) => audience.readers.filter(r => ranks.includes(rank(r))).map(said)
+  const bots = audience.bots.map(bot => bot.name)
+  const names = most === Infinity ? [...at(0), ...bots, ...at(1, 2)] : [...at(0), ...at(1), ...bots, ...at(2)]
   if (names.length <= most) return joinNames(names)
   const rest = names.length - most + 1
   return `${names.slice(0, most - 1).join(', ')} and ${rest} others`
+}
+
+/** The readers of a channel open to the whole Group: its people as one, and its bots by name, or counted. */
+export function everyoneWords(place: string, { bots }: Pick<GroupAudience, 'bots'>, most: number): string {
+  return joinNames([`everyone in ${place}`, ...(bots.length < most ? bots.map(bot => bot.name) : [`${bots.length} bots`])])
 }
