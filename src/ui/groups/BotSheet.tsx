@@ -5,6 +5,7 @@ import { Sheet } from '../components/Sheet'
 import type { HoldersOnly } from './permissionAnswers'
 import type { AbilityRight, BotRights, BotRightsChange, ChannelInfo, GroupInfo, GroupRole, JoinableBot, RightAgreement, RightHolder } from './contract'
 import { holderWords, isEveryone, type Whose } from './holders'
+import { ReceiptsSheet } from './Receipts'
 import { settled, useChange, useRead, type Features } from './permissionCalls'
 import { Switch } from './Roster'
 import type { Directory } from './useGroups'
@@ -143,6 +144,7 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   // What was changed here, for the version it was changed from.
   const [edit, setEdit] = useState<{ version: number; draft: Draft }>()
   const { busy, trouble, held, run } = useChange()
+  const [receipts, setReceipts] = useState(false)
   // A change with no answer may have been made: then the newer version is its own.
   const stale = !held && !!edit && !!rights && edit.version !== rights.version
   const draft = edit?.draft ?? (rights && draftOf(rights))
@@ -172,6 +174,8 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
               <AgreementCard key={one.agreementId} agreement={one} bot={bot?.name ?? 'the bot'} group={group} roles={roles} busy={busy} held={held} answer={yes => void agree(one, yes)} />
             ))}
             <RightsEditor whose={!rights.personal ? 'group' : bot?.ownerMemberId === group.myMemberId ? 'mine' : 'theirs'} rights={{ ...rights, canEdit: canSave }} draft={draft} set={next => setEdit({ version: edit?.version ?? rights.version, draft: next })} group={group} roles={roles} disabled={busy || !!held || stale} />
+            {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
+            {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} onClose={() => setReceipts(false)} />}
           </>
         )}
       </div>

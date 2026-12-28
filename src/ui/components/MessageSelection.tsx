@@ -7,7 +7,7 @@
 // replies with them, reads them aloud or copies them.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { Copy, Lock, Reply, SelectMessage, Share, TextSelect, X } from './icons'
+import { Copy, Lock, Reply, SelectMessage, Share, TextSelect, Users, X } from './icons'
 import { COMPOSER_QUOTE_EVENT } from '../lib/composerQuotes'
 import { joinMessages, shareText } from '../lib/messageShare'
 import { showToast } from '../toast/toastStore'
@@ -384,6 +384,8 @@ export interface MessageSelectionBarProps {
   onReply?: (message: SelectedMessage) => void
   /** Asks privately about one message (a Group's); missing where that is not possible. */
   onAskPrivately?: (message: SelectedMessage) => void
+  /** Brings the messages picked to more people than read them now (a Group's private conversation). */
+  onBring?: (ids: string[]) => void
   /** Whether a message's words can be opened for picking now (its row is shown, not folded away). */
   canPickText?: (id: string) => boolean
   /** The read aloud key and words of one message that can be read aloud (a bot's reply); undefined: no Read aloud. */
@@ -394,7 +396,7 @@ export interface MessageSelectionBarProps {
  * The bar over the top while messages are selected: close and how many, then Reply (one), Copy, Share and Select text
  * (one). While one message's words are open for picking it reads "Select text" with Done.
  */
-export function MessageSelectionBar({ selection, picked, onReply, onAskPrivately, canPickText, readAloud }: MessageSelectionBarProps) {
+export function MessageSelectionBar({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud }: MessageSelectionBarProps) {
   if (!selection.selecting && !selection.textOf) return null
   if (!selection.selecting) {
     return createPortal(
@@ -436,6 +438,11 @@ export function MessageSelectionBar({ selection, picked, onReply, onAskPrivately
       {one && onAskPrivately && (
         <button type="button" className="m-selection-bar__button" aria-label="Ask privately" onClick={() => { onAskPrivately(one); selection.clear() }}>
           <Lock size={18} aria-hidden />
+        </button>
+      )}
+      {onBring && picked.length > 0 && (
+        <button type="button" className="m-selection-bar__button" aria-label="Bring to the channel" onClick={() => { onBring(picked.map(({ id }) => id)); selection.clear() }}>
+          <Users size={18} aria-hidden />
         </button>
       )}
       <button
