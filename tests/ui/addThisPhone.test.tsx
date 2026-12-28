@@ -119,6 +119,25 @@ describe('when it is not known what became of it', () => {
     expect(new Set(one.adds().map(input => input.operationId)).size).toBe(1)
   })
 
+  it.each(['invalid_request', 'trust_failed', 'id_conflict'])('keeps the ID when what is pasted after a restart is another link (%s)', async code => {
+    const one = phone(pending)
+    one.open()
+    await ask()
+    await screen.findByText('0A1B 2C3D')
+    cleanup()
+    forgetPhoneAddsInMemoryOnly()
+    one.open()
+    one.state.add = fail(code)
+    await type('Link', 'something else')
+    press('Continue')
+    expect(await screen.findByText('This is not the link you used before. Paste that one.')).toBeVisible()
+    one.state.add = pending
+    await type('Link', LINK)
+    press('Continue')
+    await screen.findByText('0A1B 2C3D')
+    expect(new Set(one.adds().map(input => input.operationId)).size).toBe(1)
+  })
+
   it('asks for the first link when another one is given', async () => {
     const one = phone(pending)
     one.open()

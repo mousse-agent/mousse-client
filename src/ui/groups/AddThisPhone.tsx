@@ -65,6 +65,8 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
   const locator = saved?.locator ?? link
 
   async function ask(input: { operationId: string; locator: string }) {
+    // Typed in to go on with one from before: a wrong one says nothing of that.
+    const typedIn = !!saved && !saved.locator
     remember(profileId, input)
     setSaved(input)
     setBusy(true)
@@ -81,16 +83,17 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
       } else throw { code: 'invalid_answer' }
     } catch (reason) {
       const code = (reason as { code?: string } | null)?.code ?? ''
-      if (Object.hasOwn(ENDS, code)) {
-        remember(profileId)
-        if (live.current) setEnded(ENDS[code]!)
-      } else if (live.current && code === 'id_conflict') {
+      if (code === 'id_conflict' || (typedIn && (code === 'invalid_request' || code === 'trust_failed'))) {
         // Another link under this ID: nothing was sent.
         const again = { operationId: input.operationId }
         remember(profileId, again)
+        if (!live.current) return
         setSaved(again)
         setTyped('')
         setError('This is not the link you used before. Paste that one.')
+      } else if (Object.hasOwn(ENDS, code)) {
+        remember(profileId)
+        if (live.current) setEnded(ENDS[code]!)
       } else if (live.current) setError('Could not reach the Group. Check again.')
     } finally {
       if (live.current) setBusy(false)
