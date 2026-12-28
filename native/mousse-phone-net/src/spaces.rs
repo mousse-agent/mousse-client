@@ -578,7 +578,6 @@ fn bounded(op: Operation) -> bool {
             | Operation::PrivateList
             | Operation::PrivateOpen
             | Operation::PrivateHistory
-            | Operation::PrivatePeople
             | Operation::PrivatePreview
             | Operation::PrivateStatus
             | Operation::RequestsList
@@ -1590,7 +1589,6 @@ fn is_hosted_read(method: &str) -> bool {
             | "groups.private.list"
             | "groups.private.open"
             | "groups.private.history"
-            | "groups.private.people"
             | "groups.private.preview"
             | "groups.private.status"
             | "groups.requests.list"
