@@ -635,8 +635,8 @@ jobs:
       - name: The refusals
         timeout-minutes: 55
         env:
-          # Case 3 alone: the other cases ran in run 52338526319; case 3 stopped there in this check's own set-up.
-          CASES: '3'
+          # Case 4c alone (an approved link opened again); case 3 ran alone in run 52343133265, the rest in 52338526319.
+          CASES: '4c'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           node scripts/groups-fresh-live/refusals.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"

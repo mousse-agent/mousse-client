@@ -157,6 +157,47 @@ try {
     if (waits) for (const one of after) await kit.owner.request('groups.pending.decide', { groupId: kit.group.clientId, opId: opId(), expectedRevision: (await kit.owner.request('groups.info', { groupId: kit.group.clientId })).revision, requestId: one.requestId, approve: false }).catch(() => {})
   })
 
+  await runCase('4c', 'A link whose request the owner approved, opened again on a phone from a clean install: a plain refusal, no waiting request, nothing new at the server, no second member', async (picture) => {
+    await kit.clean()
+    const link = await kit.invite()
+    await kit.trustLink(link)
+    const first = await kit.askToJoin()
+    await kit.decide(first, true)
+    await kit.openChannel()
+    await picture('first-in', 'The first phone is in with this link')
+    const membersBefore = await memberNames()
+    check(`the first phone is in: the Group has ${NAME} once`, SHOWN.client, membersBefore.filter((one) => one === NAME).length === 1, { members: membersBefore })
+    const requestsBefore = (await kit.requests()).length
+    await kit.clean()
+    await kit.openJoinSheet()
+    await kit.paste('Invite link', link)
+    await phone.tap('Continue')
+    const seen = []
+    let said = await waitFor(['doesn’t know this server yet', 'Join a Group on', 'expired', 'closed', 'Could not', 'no record', 'not added', 'Nothing was sent'], 45_000)
+    seen.push(said ?? '(nothing)')
+    if (said?.includes('doesn’t know this server yet')) {
+      await phone.tap('Check this server')
+      await phone.look('"Trust this server"', 45_000, () => phone.find('Trust this server'))
+      await phone.tap('Trust this server')
+      await kit.answerPin()
+      said = await waitFor(['Join a Group on', 'expired', 'closed', 'Could not', 'no record', 'not added', 'Nothing was sent'], 45_000)
+      seen.push(said ?? '(nothing)')
+    }
+    if (said?.includes('Join a Group on')) {
+      await phone.typeInto('Your name in this Group', NAME)
+      await phone.tap('Ask to join')
+      said = await waitFor(['waiting for an admin', 'closed', 'expired', 'Could not', 'did not finish', 'no record', 'not added', 'invite'], 45_000)
+      seen.push(said ?? '(nothing)')
+    }
+    await picture('answer', 'What the second phone says when it opens the approved link')
+    check('the second phone gets a plain refusal, not a waiting request', SHOWN.app, !!said && !said.includes('waiting for an admin') && !said.includes('Join a Group on'), { onScreen: seen })
+    const requestsAfter = await kit.requests()
+    check('the server has no new join request', SHOWN.client, requestsAfter.length === requestsBefore, { before: requestsBefore, after: requestsAfter.length })
+    const membersAfter = await memberNames()
+    check('the Group has no second member', SHOWN.client, membersAfter.length === membersBefore.length, { before: membersBefore, after: membersAfter })
+    for (const one of requestsAfter) await kit.owner.request('groups.pending.decide', { groupId: kit.group.clientId, opId: opId(), expectedRevision: (await kit.owner.request('groups.info', { groupId: kit.group.clientId })).revision, requestId: one.requestId, approve: false }).catch(() => {})
+  })
+
   for (const [id, kill, about] of [['5a', 'at-prompt', 'while the OS asks for the PIN'], ['5b', 'after-pin', 'right after the PIN was given, before the app showed its answer']]) {
     await runCase(id, `The app is killed at the trust, ${about}: after the restart trusted or not, never half, and the person can go on`, async (picture) => {
       await kit.clean()
