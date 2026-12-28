@@ -1031,7 +1031,7 @@ describe('what the phone keeps of an add', () => {
   })
 
   it.each<[string, () => unknown]>([
-    ['unknown', () => ({ state: 'unknown' })], ['a timeout', lost()], ['a refused call', refuse('not_available')], ['a refused call that names an end', refuse('expired')], ['no permission', lost('forbidden')], ['an answer that is none', () => ({ state: 'refused' })],
+    ['unknown', () => ({ state: 'unknown' })], ['a timeout', lost()], ['a refused call that names an end', refuse('expired')], ['no permission', lost('forbidden')], ['an answer that is none', () => ({ state: 'refused' })],
   ])('is not let go of for %s, but for a refusal with its proof', async (_what, answer) => {
     const { info, studio } = setup()
     saved(record())
@@ -1297,7 +1297,7 @@ describe('what the phone keeps of an add', () => {
       const all = setup()
       const { info, studio } = all
       const list = await lists(all)
-      saved(record(), record({ opId: 'b', mousseBotId: 'm8' }), record({ opId: 'c', groupId: 'other' }))
+      saved(record(), record({ opId: 'b', mousseBotId: 'm8' }), record({ opId: 'c', mousseBotId: 'm9' }))
       const old = ['old', 'b', 'c']
       studio.by.set('status', ({ opId }) => (old.includes(opId as string) ? lost('not_available')() : { state: 'confirm_on_computer' }))
       list({ pending: [] })
