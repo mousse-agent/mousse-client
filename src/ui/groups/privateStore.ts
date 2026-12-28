@@ -9,9 +9,10 @@ export type Lock = PrivateWith & { /** The message it is about. */ under?: strin
 export type PrivateInput = PrivateWith & { clientMessageId: string; text: string; mentions: string[]; audienceVersion: number; under?: string }
 /**
  * A private message taken out of its box. `sending`; `maybe`: no answer, it may have gone, and Retry sends the same one
- * again; `changed`: others would read it now, and nothing was sent; `failed`: nothing was sent.
+ * again; `changed`: others would read it now, and nothing was sent; `failed`: nothing was sent. `why`: what the card says
+ * of a `failed` one beyond that, gone with it, and with a sign-out.
  */
-export type PrivateSending = { input: PrivateInput; /** Who would read it when it was written, people and bots. */ audience: Pick<GroupAudience, 'readers' | 'bots'>; state: 'sending' | 'maybe' | 'changed' | 'failed'; /** Its first try had no answer. */ tried?: boolean; /** The draft it was kept as for the other devices, until it went. */ draftId?: string }
+export type PrivateSending = { input: PrivateInput; /** Who would read it when it was written, people and bots. */ audience: Pick<GroupAudience, 'readers' | 'bots'>; state: 'sending' | 'maybe' | 'changed' | 'failed'; /** Its first try had no answer. */ tried?: boolean; /** The draft it was kept as for the other devices, until it went. */ draftId?: string; why?: 'readers_not_ready' }
 
 /** What is written in each private conversation's box, and the bots picked in it. */
 export const written = new Map<string, { text: string; picks: BotToken[] }>()
