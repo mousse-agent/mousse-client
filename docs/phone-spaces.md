@@ -101,6 +101,34 @@ Android and iOS read this from `profile.json` in the app's private
 `mousse-groups` folder. The app never writes that file. Its first server is at
 the top level. `servers` is optional, so a file from before still opens.
 
+### A local profile, from a fresh install
+
+Without `profile.json`, the phone makes a local profile only when the person
+opens a link to a private server or sets one up (`prepare()` of the
+`MousseGroups` plugin, no arguments), never at start. `prepare()` answers `{}`
+once a private session exists: an existing `profile.json`, a local profile from
+before, or a new one. Asked again, it changes nothing.
+
+- The app makes a random 16-byte profile ID once and keeps it as 32 lower-case
+  hex characters in `local-profile` in the same private folder: mode 0700, out
+  of backups, on iOS with complete file protection. It writes a new file and
+  moves it in place, so a crash leaves none or a whole one. Two calls at once
+  make one.
+- A `local-profile` that can't be read is never replaced, since that would lose
+  the Groups in its profile: `prepare()` fails with `broken_profile`. So does
+  a `profile.json` that is there but didn't open. When nothing could be saved
+  it fails with `storage_unavailable`.
+- An existing `profile.json` stays untouched and wins.
+- The client is opened with the private folder, the ID and the signer only
+  (proposed: `PhoneSpacesProfile.local(privateRoot, profileId, signer)`), with
+  no server. The servers the person trusts are kept by the client in its own
+  database, never by the app. Until the bindings have that constructor,
+  `prepare()` fails with `unavailable`.
+- When it opens a profile, the page hears `sessionChanged` once. At the next
+  start a local profile made before is opened again.
+- `groups.server.trust` always needs the person's confirmation on the phone;
+  `groups.server.review` never does.
+
 ```json
 {
   "profileId": "HEX", "address": "192.0.2.5:8443", "caDer": "BASE64",

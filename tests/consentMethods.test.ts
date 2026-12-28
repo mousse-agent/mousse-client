@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { needsConsent } from '../src/ui/groups/consent'
+import { needsConsent, PHONE_CONSENT_METHODS } from '../src/ui/groups/consent'
 import { GROUP_CONSENT_METHODS } from '../src/ui/groups/groupPermissions'
 import cases from './fixtures/consentCases.json'
 
@@ -47,7 +47,7 @@ it.each(phones)('asks for the person by the same rule as the page: $path', ({ pa
     throw Error(line)
   })
   expect(GROUP_CONSENT_METHODS.size).toBeGreaterThan(0)
-  expect(Object.fromEntries(rules)).toEqual(Object.fromEntries([...GROUP_CONSENT_METHODS].map(method => [method, pageRule(method)])))
+  expect(Object.fromEntries(rules)).toEqual(Object.fromEntries([...GROUP_CONSENT_METHODS, ...PHONE_CONSENT_METHODS].map(method => [method, pageRule(method)])))
 })
 
 it('takes no number for a no on iOS', () => {
