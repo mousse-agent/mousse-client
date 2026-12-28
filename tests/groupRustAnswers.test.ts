@@ -46,6 +46,22 @@ describe('the Groups client’s answers, in the form its Rust code makes them', 
     expect(permissionTrouble({ code: 'expired' })).toBe('This has ended. Nothing was sent.')
     expect(permissionTrouble({ code: 'not_available' })).toBe('This isn’t available.')
   })
+
+  it('says plainly that a full record stored nothing (`limit`, client 43d6aaa)', () => {
+    expect(permissionTrouble({ code: 'limit' })).toBe('There’s no room to save this in the Group right now. Nothing was changed.')
+  })
+
+  it('takes a void card without the time it had left (client 43d6aaa leaves `until` out)', () => {
+    const { until: _, ...voided } = { ...today, state: 'void' }
+    expect(checkedAnswer('groups.approvals.list', {}, { cards: [structuredClone(voided)], agreements: [] }).cards[0]).toEqual(voided)
+  })
+
+  it('takes receipts as `receipt_log.rs` pages them, with the cursor it makes', () => {
+    const line = (n: number, result: string) => ({ id: hexOf(20 + n), at: 1_000 + n, askerId: ids.kim, botIds: [ids.bot], ability: 'free_busy', result })
+    const page = { receipts: [line(1, 'read'), line(2, 'sent_with_ok')], next: `${'0'.repeat(14)}2a${'f'.repeat(32)}` }
+    expect(checkedAnswer('groups.receipts.list', { groupId: ids.group, botId: ids.bot }, structuredClone(page))).toEqual(page)
+    expect(checkedAnswer('groups.receipts.list', { groupId: ids.group, botId: ids.bot, cursor: page.next }, { receipts: [line(3, 'done')] })).toEqual({ receipts: [line(3, 'done')] })
+  })
 })
 
 describe('private conversations, from the client’s own rows', () => {

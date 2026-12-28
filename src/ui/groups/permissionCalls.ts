@@ -104,6 +104,8 @@ export function permissionTrouble(reason: unknown): string {
     case 'name_unavailable': return 'Choose a different name.'
     case 'id_conflict': return 'This was already done differently. Look at it again.'
     case 'expired': return 'This has ended. Nothing was sent.'
+    // The Group's record of this person's requests, rights or receipts is full: nothing was stored.
+    case 'limit': return 'There’s no room to save this in the Group right now. Nothing was changed.'
     // The phone's client did not send it: the Group's live watch is down.
     case 'no_watch': return 'Can’t check who may read this right now. Nothing was changed.'
     // Somebody chosen never opened the Group on a device, so nothing could be sealed for them. The answer names nobody.
@@ -125,7 +127,7 @@ const unsettledBy = (code: string) => unanswered(code) || code === 'cannot_check
  * never counted either. Any other refusal is about this try alone, such as a prompt that was closed or access that
  * is gone, and says nothing of the first.
  */
-const neverMade = (code: string) => ['stale_revision', 'readers_changed', 'approval_void', 'expired', 'id_conflict', 'invalid_name', 'name_unavailable', 'readers_not_ready'].includes(code)
+const neverMade = (code: string) => ['stale_revision', 'readers_changed', 'approval_void', 'expired', 'id_conflict', 'invalid_name', 'name_unavailable', 'readers_not_ready', 'limit'].includes(code)
 
 /** Whether a change goes out now. While the list is out of date it is refused here, also with `stale_revision`. */
 export const goesOut = (directory: Directory, groupId?: string) =>
