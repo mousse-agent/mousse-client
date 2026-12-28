@@ -268,44 +268,7 @@ impl PhoneSpacesProfile {
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
             .map_err(|_| failure("unsupported"))?;
-        if !matches!(
-            op,
-            Operation::List
-                | Operation::Info
-                | Operation::ChannelInfo
-                | Operation::Audience
-                | Operation::Features
-                | Operation::RolesList
-                | Operation::RolesSave
-                | Operation::RolesRemove
-                | Operation::RightsRead
-                | Operation::RightsSave
-                | Operation::Open
-                | Operation::History
-                | Operation::Send
-                | Operation::JoinPreview
-                | Operation::Join
-                | Operation::JoinStatus
-                | Operation::PendingList
-                | Operation::PendingDecide
-                | Operation::Leave
-                | Operation::Delete
-                | Operation::CommandStatus
-                | Operation::Protect
-                | Operation::Connect
-                | Operation::Confirm
-                | Operation::Create
-                | Operation::Status
-                | Operation::PrivateChannels
-                | Operation::PrivateList
-                | Operation::PrivateStart
-                | Operation::PrivateOpen
-                | Operation::PrivateHistory
-                | Operation::PrivateSend
-                | Operation::PrivatePeople
-                | Operation::PrivatePreview
-                | Operation::PrivateStatus
-        ) {
+        if !offered(op) {
             return Err(failure("unsupported"));
         }
         let left = READ_LIMIT.saturating_sub(Duration::from_millis(waited_ms));
@@ -318,21 +281,7 @@ impl PhoneSpacesProfile {
         } else {
             let request = async { ask(&mut *self.profile.lock().await, op, &input_json).await };
             match op {
-                Operation::List
-                | Operation::Info
-                | Operation::ChannelInfo
-                | Operation::Audience
-                | Operation::Features
-                | Operation::RolesList
-                | Operation::RightsRead
-                | Operation::Open
-                | Operation::PrivateChannels
-                | Operation::PrivateList
-                | Operation::PrivateOpen
-                | Operation::PrivateHistory
-                | Operation::PrivatePeople
-                | Operation::PrivatePreview
-                | Operation::PrivateStatus => {
+                op if bounded(op) => {
                     runtime.block_on(within(left, request))?
                 }
                 _ => runtime.block_on(request)?,
@@ -353,6 +302,81 @@ impl PhoneSpacesProfile {
         drop(profile);
         Ok(())
     }
+}
+
+/// What the app may ask of a profile. Never the owner's own requests, its
+/// commits or a wake: those belong to the owner's computer, not a phone.
+fn offered(op: Operation) -> bool {
+    matches!(
+        op,
+        Operation::List
+            | Operation::Info
+            | Operation::ChannelInfo
+            | Operation::Audience
+            | Operation::Features
+            | Operation::RolesList
+            | Operation::RolesSave
+            | Operation::RolesRemove
+            | Operation::RightsRead
+            | Operation::RightsSave
+            | Operation::Open
+            | Operation::History
+            | Operation::Send
+            | Operation::JoinPreview
+            | Operation::Join
+            | Operation::JoinStatus
+            | Operation::PendingList
+            | Operation::PendingDecide
+            | Operation::Leave
+            | Operation::Delete
+            | Operation::CommandStatus
+            | Operation::Protect
+            | Operation::Connect
+            | Operation::Confirm
+            | Operation::Create
+            | Operation::Status
+            | Operation::PrivateChannels
+            | Operation::PrivateList
+            | Operation::PrivateStart
+            | Operation::PrivateOpen
+            | Operation::PrivateHistory
+            | Operation::PrivateSend
+            | Operation::PrivatePeople
+            | Operation::PrivatePreview
+            | Operation::PrivateStatus
+            | Operation::RequestsList
+            | Operation::RequestsCancel
+            | Operation::RequestsConfirm
+            | Operation::RequestsMine
+            | Operation::ApprovalsList
+            | Operation::ApprovalsDecide
+            | Operation::ApprovalsRevise
+            | Operation::ApprovalsEnd
+    )
+}
+
+/// The reads, which the app waits for no longer than `READ_LIMIT`.
+fn bounded(op: Operation) -> bool {
+    matches!(
+        op,
+        Operation::List
+            | Operation::Info
+            | Operation::ChannelInfo
+            | Operation::Audience
+            | Operation::Features
+            | Operation::RolesList
+            | Operation::RightsRead
+            | Operation::Open
+            | Operation::PrivateChannels
+            | Operation::PrivateList
+            | Operation::PrivateOpen
+            | Operation::PrivateHistory
+            | Operation::PrivatePeople
+            | Operation::PrivatePreview
+            | Operation::PrivateStatus
+            | Operation::RequestsList
+            | Operation::ApprovalsList
+    )
 }
 
 /// One request on a profile that is still open.
