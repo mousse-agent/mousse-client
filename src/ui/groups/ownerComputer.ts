@@ -78,8 +78,14 @@ const AS: Readonly<Record<string, string>> = {
  * nothing of how it ended. Any other failure, `not_available` too, says nothing of the kind.
  */
 export const EARLIER_ACCESS = 'earlier_access'
+/**
+ * The codes the computer's own refusals of these calls come with, as the error's own code
+ * (`TOLD` in the computer's src/mms/bridge/routed/phoneGroups.ts). Every other refusal there is `not_available`.
+ */
+const TOLD = ['invalid_params', EARLIER_ACCESS, 'id_conflict', 'limit', 'stale_revision']
 function failure(error: unknown): { code: string } {
   const code = codeOf(error)
+  if (TOLD.includes(code)) return { code }
   const reason = (error as { reason?: unknown } | null)?.reason
   // A refusal of the call's own comes inside a `conflict`.
   if (code === 'conflict' && (reason === EARLIER_ACCESS || oneOf(CODES, reason))) return { code: reason }

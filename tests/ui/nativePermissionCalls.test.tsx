@@ -63,3 +63,24 @@ it.each([false, true])('keeps the latest answer when an earlier read fails after
   await expect(request('groups.roles.list', club)).resolves.toEqual(roles)
   expect(sent).toHaveBeenCalledTimes(3)
 })
+
+/** As client 43d6aaa's build names them (`roles.rs` `METHODS`): requests and approvals, no agreements or receipts yet. */
+const BUILT_43D6AAA = ['groups.features', 'groups.roles.list', 'groups.rights.read', 'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine',
+  'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end']
+
+it('asks for the owner’s cards with no Group once one of several Groups offers them, and not after it stopped', async () => {
+  const { request, sent } = await opened(false, BUILT_43D6AAA)
+  sent.mockResolvedValueOnce({ methods: ['groups.features', 'groups.audience'] })
+    .mockResolvedValueOnce({ methods: ['groups.features', 'groups.audience', 'groups.requests.list', 'groups.approvals.list', 'groups.approvals.decide'] })
+  expect((await request('groups.features', { groupId: 'other' })).methods).toEqual([])
+  expect((await request('groups.features', club)).methods).toEqual(['groups.requests.list', 'groups.approvals.list', 'groups.approvals.decide'])
+  sent.mockResolvedValueOnce({ cards: [], agreements: [] })
+  await expect(request('groups.approvals.list', {})).resolves.toEqual({ cards: [], agreements: [] })
+  expect(sent).toHaveBeenLastCalledWith({ sessionId: 's', method: 'groups.approvals.list', input: {} })
+  // Agreements and receipts: the Group may name them, this build does not.
+  sent.mockResolvedValueOnce({ methods: ['groups.features', 'groups.rights.agree', 'groups.receipts.list'] })
+  expect((await request('groups.features', club)).methods).toEqual([])
+  await expect(request('groups.approvals.list', {})).rejects.toEqual(refused)
+  await expect(request('groups.receipts.list', { ...club, botId: 'scout' })).rejects.toEqual(refused)
+  expect(sent).toHaveBeenCalledTimes(4)
+})

@@ -53,4 +53,93 @@ class MousseConsentTest {
         MousseConsent.ask(null) { answer = it }
         assertEquals(false, answer)
     }
+
+    // A field named twice can be read two ways, here, on Android, or in the client: never a plain no.
+    @Test fun aFieldNamedTwiceIsAlwaysAsked() {
+        for (input in listOf(
+            """{"decision":"reject","decision":"once"}""", """{"decision":"allow","decision":"reject"}""",
+            """{"decision":"reject","decision":"reject"}""", """{"decision":"reject","\u0064ecision":"allow"}""",
+            """{"requestId":"r1","yes":false,"yes":true}""", """{"yes":false,"x":{"a":1,"a":2}}""",
+        )) {
+            val method = if (input.contains("decision")) "groups.approvals.decide" else "groups.requests.confirm"
+            val checked = MousseConsent.check(method, input)
+            assertTrue(input, checked.asks)
+            assertEquals(input, checked.inputJson)
+        }
+    }
+
+    @Test fun findsNamesTwiceOnlyInTheSameObject() {
+        assertFalse(MousseConsent.namedTwice("""{"a":{"b":1},"c":{"b":2},"d":[{"b":3},{"b":4}],"e":"a:","f":"\"a\":"}"""))
+        assertTrue(MousseConsent.namedTwice("""{"a":1, "a" :2}"""))
+        assertTrue(MousseConsent.namedTwice("""[{"a":1,"b":{"c":1,"c":2}}]"""))
+        assertTrue(MousseConsent.namedTwice("""{"a\u":1}"""))
+    }
+
+    // What was checked is what goes: read again, it says the same, and names nothing twice.
+    @Test fun aPlainNoGoesAsItWasRead() {
+        for ((method, input) in listOf(
+            "groups.approvals.decide" to """{"requestId":"r1","opId":"o1","decision":"reject"}""",
+            "groups.requests.confirm" to """{"requestId":"r1","yes":false}""",
+            "groups.rights.agree" to """{"botId":"b1","yes":false}""",
+        )) {
+            val checked = MousseConsent.check(method, input)
+            assertFalse(input, checked.asks)
+            assertFalse(MousseConsent.namedTwice(checked.inputJson))
+            val sent = JSONObject(checked.inputJson)
+            if (method == "groups.approvals.decide") assertEquals("reject", sent.get("decision")) else assertEquals(false, sent.get("yes"))
+            assertEquals(JSONObject(input).keySet(), sent.keySet())
+        }
+    }
+
+    private class Prompts {
+        val shown = mutableListOf<String>()
+        val ends = mutableListOf<(Boolean) -> Unit>()
+        val turns = ConsentTurns<String> { target, end -> shown += target; ends += end }
+    }
+
+    @Test fun aSecondRequestWaitsItsTurnAndNobodysYesCountsForAnother() {
+        val prompts = Prompts()
+        val answers = mutableListOf<Pair<String, Boolean>>()
+        prompts.turns.ask("first") { answers += "first" to it }
+        prompts.turns.ask("second") { answers += "second" to it }
+        assertEquals(listOf("first"), prompts.shown)
+        prompts.ends[0](true)
+        // The first's yes, said again or late, counts for nobody.
+        prompts.ends[0](true)
+        assertEquals(listOf("first" to true), answers)
+        assertEquals(listOf("first", "second"), prompts.shown)
+        prompts.ends[1](false)
+        prompts.ends[1](true)
+        assertEquals(listOf("first" to true, "second" to false), answers)
+    }
+
+    @Test fun aPromptThatEndsAtOnceOrFailsStillLetsTheNextOneAsk() {
+        val answers = mutableListOf<Boolean>()
+        var calls = 0
+        val turns = ConsentTurns<String> { target, end ->
+            calls++
+            when (target) {
+                "no lock" -> end(true)
+                "broken" -> throw IllegalStateException()
+                "cancelled" -> { end(false); end(true) }
+            }
+        }
+        for (target in listOf("no lock", "broken", "cancelled", "no lock")) turns.ask(target) { answers += it }
+        assertEquals(4, calls)
+        assertEquals(listOf(true, false, false, true), answers)
+    }
+
+    @Test fun anActivityMadeAnewWhileItsPromptIsOpenEndsItWithANo() {
+        // As the prompt does it: the old activity's end says no once, its prompt's late answer counts for nothing.
+        val prompts = Prompts()
+        val answers = mutableListOf<Boolean>()
+        prompts.turns.ask("old activity") { answers += it }
+        prompts.turns.ask("new activity") { answers += it }
+        prompts.ends[0](false)
+        prompts.ends[0](true)
+        assertEquals(listOf(false), answers)
+        assertEquals(listOf("old activity", "new activity"), prompts.shown)
+        prompts.ends[1](true)
+        assertEquals(listOf(false, true), answers)
+    }
 }

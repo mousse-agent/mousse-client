@@ -101,6 +101,34 @@ Android and iOS read this from `profile.json` in the app's private
 `mousse-groups` folder. The app never writes that file. Its first server is at
 the top level. `servers` is optional, so a file from before still opens.
 
+### A local profile, from a fresh install
+
+Without `profile.json`, the phone makes a local profile only when the person
+opens a link to a private server or sets one up (`prepare()` of the
+`MousseGroups` plugin, no arguments), never at start. `prepare()` answers `{}`
+once a private session exists: an existing `profile.json`, a local profile from
+before, or a new one. Asked again, it changes nothing.
+
+- The app makes a random 16-byte profile ID once and keeps it as 32 lower-case
+  hex characters in `local-profile` in the same private folder: mode 0700, out
+  of backups, on iOS with complete file protection. It writes a new file and
+  moves it in place, so a crash leaves none or a whole one. Two calls at once
+  make one.
+- A `local-profile` that can't be read is never replaced, since that would lose
+  the Groups in its profile: `prepare()` fails with `broken_profile`. So does
+  a `profile.json` that is there but didn't open. When nothing could be saved
+  it fails with `storage_unavailable`.
+- An existing `profile.json` stays untouched and wins.
+- The client is opened with the private folder, the ID and the signer only
+  (proposed: `PhoneSpacesProfile.local(privateRoot, profileId, signer)`), with
+  no server. The servers the person trusts are kept by the client in its own
+  database, never by the app. Until the bindings have that constructor,
+  `prepare()` fails with `unavailable`.
+- When it opens a profile, the page hears `sessionChanged` once. At the next
+  start a local profile made before is opened again.
+- `groups.server.trust` always needs the person's confirmation on the phone;
+  `groups.server.review` never does.
+
 ```json
 {
   "profileId": "HEX", "address": "192.0.2.5:8443", "caDer": "BASE64",
@@ -116,6 +144,47 @@ the top level. `servers` is optional, so a file from before still opens.
 
 If any part of the file is wrong the profile does not open and Groups are
 unavailable. A server that is down or fails its pin only marks its own Groups.
+
+## Trusting a private server
+
+A Join or device link may lead to a server this phone has not used. The phone
+trusts it only after the person checks it and says yes. Joining and adding
+this phone (`src/ui/groups/JoinGroupSheet.tsx`, `TrustServer.tsx`) go the same
+way:
+
+1. `groups.join.preview {locator}` reads the link offline. `trust` is `known`
+   (go on as before), `new` (the steps below) or `changed` (the end). A
+   client without `trust` is taken as `known`. Any other word stops it.
+2. On a press, `groups.server.review {locator}` contacts the server and proves
+   its key against the link. It sends nothing about the person or the Group
+   and saves nothing.
+3. The phone shows the host, the fingerprint in fours, a line for a private
+   network address and what trust means. The person compares the fingerprint
+   with what the server's owner gives them.
+4. Only "Trust this server" sends `groups.server.trust {operationId,
+   candidateId, fingerprint}`, after the phone's own confirmation. A lost
+   answer sends the same call again. Only `trusted` goes on.
+5. The person then presses Ask to join or Add this phone. Trusting joins
+   nothing by itself.
+
+Never trusted: a server from the link alone, from pairing or from a Plus
+sign-in, or a review whose host or fingerprint differs from the preview's.
+
+What ends it: `changed` in the preview or the review, `trust_failed`,
+`blocked_address`, an expired link, and a client without these calls. A
+check that ran out (`expires`, in milliseconds) is checked again before any
+trust. `unavailable` may be checked again. `not_confirmed` (the confirmation
+was turned down) trusts nothing, and a later yes is a new call. Once trusted,
+a key or pin that changes is `trust_failed` at join or add.
+
+A server trusted by host name is held to the kind of network it was reviewed
+on. Reviewed on the internet, a private address for that name is refused later
+with `blocked_address`, on any call. The app says so and offers no way around
+it. A private server whose name leads to a home or office address only there
+(split DNS) is therefore not reached on that network.
+
+The client saves a trusted server. The app keeps no server, key or fingerprint
+of its own, and never writes `profile.json`.
 
 ## Requests
 

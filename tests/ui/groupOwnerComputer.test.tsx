@@ -15,6 +15,7 @@ import { fakeComputer } from '../connection/helpers'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
+import { BOT, CALENDAR, phoneListAnswer, SNAPSHOT, TOOL, validPhoneAdd } from './fixtures/phoneGroupAnswers'
 
 /** The phone's secure storage. `fails`: what it can't do now; `loses`: it says it saved, and did not; `waits`: what a read waits for. */
 const safe = vi.hoisted(() => ({ values: new Map<string, string>(), isProtected: true, fails: undefined as 'set' | 'get' | 'keys' | 'remove' | undefined, loses: false, waits: undefined as Promise<void> | undefined }))
@@ -51,6 +52,8 @@ type Call = 'list' | 'add' | 'status'
 const ADD = 'Add to #design', CONFIRM = 'Open Mousse on Studio Mac and confirm it there.', OPEN = 'Whether Pip was added isn’t known yet.'
 const MOVED = 'Something changed, so nothing was added. This is how it is now: go through it again.'
 const AWAY = 'Studio Mac can’t be reached now. Nothing is sent, and what you filled in stays here.'
+/** After the computer turned the add away with a code: what it said, and that how it ended isn't known yet. */
+const TURNED = (said: string) => `Studio Mac said that ${said}. It hasn’t said how this request ended, so whether Pip was added isn’t known yet. Nothing is sent again.`
 const lost = (code = 'deadline_exceeded') => () => { throw new NetError(code) }
 const MINE: Access = { level: 'full', isMe: true }
 /** The computer's own word that it ended without a bot. */
@@ -1058,21 +1061,25 @@ describe('what the phone keeps of an add', () => {
   it('stays, too, when the add itself is turned away without an end', async () => {
     const { begin, studio } = setup()
     await begin()
-    studio.by.set('add', refuse('stale_revision'))
+    // As the computer turns it away: the code is the error's own.
+    studio.by.set('add', lost('stale_revision'))
     studio.by.set('status', () => ({ state: 'unknown' }))
     press(ADD)
-    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(await screen.findByText(TURNED('the Group changed since this was chosen'))).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(keptIds()).toHaveLength(1)
   })
 
-  it.each([['there are too many', lost('limit')], ['the same bot waits already', refuse('limit')], ['the bot is here already', lost('not_available')]])('stays when the add fails since %s, until its status says that it is ruled out', async (_why, fails) => {
+  it.each([
+    ['there are too many', lost('limit'), 'too many requests wait there'], ['the Group changed meanwhile', lost('stale_revision'), 'the Group changed since this was chosen'],
+    ['the bot is here already', lost('not_available'), 'this isn’t possible right now'],
+  ])('stays when the add fails since %s, until its status says that it is ruled out', async (_why, fails, said) => {
     const { begin, studio } = setup()
     await begin()
     studio.by.set('add', fails)
     studio.by.set('status', () => ({ state: 'unknown' }))
     press(ADD)
-    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(await screen.findByText(TURNED(said))).toBeVisible()
     await wait(ASK_EVERY_MS)
     const [opId] = keptIds()
     expect(opId).toBeDefined()
@@ -1086,10 +1093,10 @@ describe('what the phone keeps of an add', () => {
   it('stays when its ID is held with other choices: that says nothing of what may still be added', async () => {
     const { begin, studio } = setup()
     await begin()
-    studio.by.set('add', refused('id_conflict'))
+    studio.by.set('add', lost('id_conflict'))
     studio.by.set('status', () => ({ state: 'unknown' }))
     press(ADD)
-    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(await screen.findByText(TURNED('another request has this ID'))).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(keptIds()).toHaveLength(1)
     expect(screen.queryByRole('button', { name: ADD })).toBeNull()
@@ -1513,5 +1520,59 @@ describe('what the phone keeps of an add', () => {
     expect(studio.sent('add')).toEqual([])
     expect(keptIds()).toEqual(['a', 'b', 'c', 'd', 'e'])
     expect(studio.sent('status').map(params => params.opId).sort()).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('a list as the computer makes it', () => {
+  /** The Group's own IDs here are the sample's: for the computer's rules they stand for IDs of their real form. */
+  const REAL: Record<string, string> = { atlas: 'a0', d: 'd0', jo: 'b0', sam: 'c0', lee: 'e0', kim: 'f0', design: '90' }
+  const real = (value: unknown) => JSON.parse(JSON.stringify(value), (_key, v: unknown) => (typeof v === 'string' && REAL[v] ? REAL[v]!.padEnd(32, '1') : v)) as unknown
+  function fromComputer(over?: Parameters<typeof phoneListAnswer>[1]) {
+    const all = setup()
+    const place = () => ({ groupId: 'atlas', groupOwner: 'lee', rolesVersion: all.roles.version, roles: all.roles.roles })
+    all.studio.by.set('list', () => phoneListAnswer(place(), over))
+    // The sample's own computer would compare it with the sample's list.
+    all.studio.by.set('add', () => all.studio.state.now)
+    return { ...all, place }
+  }
+
+  it('is taken as it is, from “Add your bot” to the add that goes, which the computer’s rules take', async () => {
+    const { begin, studio } = fromComputer()
+    await begin()
+    fireEvent.click(button(/^See when I’m free/))
+    flip(/^Work/)
+    flip('@Design')
+    press('Done')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    const [sent] = studio.sent('add')
+    expect(sent).toMatchObject({ groupId: 'atlas', channelId: 'd', memberId: 'jo', mousseBotId: BOT.pip, snapshotId: SNAPSHOT, about: '', skills: [], privateAnswers: [] })
+    const busy = (sent!.abilities as { abilityId: string }[]).find(one => one.abilityId === 'free_busy')
+    // One tool digest for each calendar chosen, exactly as listed.
+    expect(busy).toEqual({ abilityId: 'free_busy', version: 1, to: [{ kind: 'role', roleId: 'design' }], scope: [CALENDAR.work], tools: [{ id: CALENDAR.work, digest: TOOL.work }] })
+    expect(validPhoneAdd(real(sent))).toBeUndefined()
+    // The check itself turns away what the computer would.
+    expect(validPhoneAdd(real({ ...sent, rolesVersion: 3 }))).toBe('unexpected field rolesVersion')
+    expect(validPhoneAdd(real({ ...sent, abilities: [{ ...busy, tools: [] }] }))).toBe('invalid abilities')
+    expect(validPhoneAdd(real({ ...sent, snapshotId: 'short' }))).toBe('invalid snapshotId')
+  })
+
+  it.each<[string, (sample: ReturnType<typeof fromComputer>) => void, boolean]>([
+    ['another snapshot', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { snapshotId: 'f'.repeat(64) })), true],
+    ['other roles', ({ studio, place, roles }) => { roles.version = 4; studio.by.set('list', () => phoneListAnswer(place())) }, true],
+    ['a calendar whose tool changed', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { snapshotId: 'e'.repeat(64), workTool: 'b'.repeat(64) })), true],
+    ['the bot gone', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { bots: [{ mousseBotId: BOT.notes, name: 'Notes', joined: true }] })), false],
+    ['the bot joined', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { bots: [{ mousseBotId: BOT.pip, name: 'Pip', joined: true }] })), false],
+  ])('read again with %s: nothing is sent', async (_what, change, looks) => {
+    const sample = fromComputer()
+    const view = await sample.begin()
+    change(sample)
+    await view.again()
+    await wait()
+    if (looks) expect(await screen.findByText(MOVED)).toBeVisible()
+    expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+    await wait(ASK_EVERY_MS)
+    expect(sample.studio.sent('add')).toEqual([])
   })
 })

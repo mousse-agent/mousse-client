@@ -39,5 +39,17 @@
   { "method": "groups.roles.save", "input": "{\"decision\":\"reject\",\"yes\":false}", "asks": true },
   { "method": "groups.roles.remove", "input": "{\"decision\":\"reject\",\"yes\":false}", "asks": true },
   { "method": "groups.approvals.list", "input": "{}", "asks": false },
-  { "method": "groups.send", "input": "{\"yes\":true}", "asks": false }
+  { "method": "groups.send", "input": "{\"yes\":true}", "asks": false },
+  { "method": "groups.server.trust", "input": "{\"address\":\"203.0.113.7:4433\",\"spkiSha256\":\"AAAA\"}", "asks": true },
+  { "method": "groups.server.trust", "input": "{\"yes\":false}", "asks": true },
+  { "method": "groups.server.trust", "input": "{\"decision\":\"reject\"}", "asks": true },
+  { "method": "groups.server.trust", "input": "{}", "asks": true },
+  { "method": "groups.server.trust", "input": "", "asks": true },
+  { "method": "groups.server.review", "input": "{\"link\":\"mousse-groups://203.0.113.7:4433\"}", "asks": false },
+  { "method": "groups.server.review", "input": "{}", "asks": false },
+  { "method": "groups.approvals.decide", "input": "{\"decision\":\"allow\",\"decision\":\"reject\"}", "asks": true, "textOnly": true },
+  { "method": "groups.approvals.decide", "input": "{\"decision\":\"reject\",\"decision\":\"reject\"}", "asks": true, "textOnly": true },
+  { "method": "groups.approvals.decide", "input": "{\"decision\":\"reject\",\"d\\u0065cision\":\"once\"}", "asks": true, "textOnly": true },
+  { "method": "groups.requests.confirm", "input": "{\"yes\":true,\"yes\":false}", "asks": true, "textOnly": true },
+  { "method": "groups.rights.agree", "input": "{\"yes\":false,\"x\":{\"a\":1,\"a\":2}}", "asks": true, "textOnly": true }
 ]

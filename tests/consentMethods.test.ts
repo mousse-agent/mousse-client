@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { needsConsent } from '../src/ui/groups/consent'
+import { needsConsent, PHONE_CONSENT_METHODS } from '../src/ui/groups/consent'
 import { GROUP_CONSENT_METHODS } from '../src/ui/groups/groupPermissions'
 import cases from './fixtures/consentCases.json'
 
 // The phone's own prompt sits in native code, under the page. A call that is in one list only would go without it, or
-// be asked for where the page does not wait. CI builds the native code but runs no tests of it, so this is checked here.
+// be asked for where the page does not wait. CI runs the Android unit tests but builds iOS only, so both are checked here.
 // `MousseConsentTest.kt` runs the same cases.
 const java = 'android/app/src/main/java/com/ryspa/mousse/client/'
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
@@ -47,14 +47,16 @@ it.each(phones)('asks for the person by the same rule as the page: $path', ({ pa
     throw Error(line)
   })
   expect(GROUP_CONSENT_METHODS.size).toBeGreaterThan(0)
-  expect(Object.fromEntries(rules)).toEqual(Object.fromEntries([...GROUP_CONSENT_METHODS].map(method => [method, pageRule(method)])))
+  expect(Object.fromEntries(rules)).toEqual(Object.fromEntries([...GROUP_CONSENT_METHODS, ...PHONE_CONSENT_METHODS].map(method => [method, pageRule(method)])))
 })
 
 it('takes no number for a no on iOS', () => {
   expect(between(read(phones[1].path), 'private static func isFalse(', '\n    }\n')).toContain('CFGetTypeID(number) == CFBooleanGetTypeID()')
 })
 
-it.each(cases)('$method with $input asks: $asks', ({ method, input, asks }) => {
+// `textOnly`: a field named twice. The page hands the phone an object, which can't hold that, so these come only as text
+// (`inputJson` of a hosted request), which the phone itself reads (`MousseConsentTest.kt` runs them).
+it.each(cases.filter(one => !('textOnly' in one)))('$method with $input asks: $asks', ({ method, input, asks }) => {
   let params: unknown
   try { params = JSON.parse(input) } catch { params = undefined }
   expect(needsConsent(method, params)).toBe(asks)

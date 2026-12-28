@@ -303,8 +303,15 @@ fn a_page_names_the_send_it_was_asked_about_and_no_other_with_the_same_words() {
         assert_eq!(rows[0]["messageId"], receipt["messageId"], "{method}");
         assert!(rows[1].get("clientMessageId").is_none(), "{method}");
         let ids: Vec<_> = (0..65).map(|n| format!("t-{n}")).collect();
-        assert_eq!(read(method, json!(ids[..64])).unwrap()["messages"][1]["clientMessageId"], "t-2");
-        assert_eq!(read(method, json!(ids)), Err(failure("invalid_request")), "{method}");
+        assert_eq!(
+            read(method, json!(ids[..64])).unwrap()["messages"][1]["clientMessageId"],
+            "t-2"
+        );
+        assert_eq!(
+            read(method, json!(ids)),
+            Err(failure("invalid_request")),
+            "{method}"
+        );
     }
     phone.shutdown().unwrap();
 }
@@ -358,6 +365,47 @@ fn a_wrong_further_server_opens_nothing_or_fails_only_its_own_group() {
     profile.shutdown().unwrap();
 }
 
+/// A clean phone opens with no provisioned server. Reviewing and trusting a
+/// server need no Group, so they are there from the start.
+#[test]
+fn a_clean_phone_opens_without_a_server_and_can_trust_one() {
+    let none = |ca_der: Vec<u8>| SpacesServer {
+        address: String::new(),
+        ca_der,
+        spki_sha256: vec![],
+        server_public_key_sec1: vec![],
+        enrollments: vec![],
+    };
+    let root = Folder::new();
+    let profile = open(&root, none(vec![]), vec![], &[]).unwrap();
+    let methods = profile.permission_methods();
+    for m in ["groups.server.review", "groups.server.trust"] {
+        assert!(methods.contains(&m.to_owned()), "{m}");
+    }
+    // Each reaches its handler without a groupId: refused for what it was
+    // given, never as unsupported.
+    assert_eq!(
+        ask(&profile, "groups.server.review", json!({ "locator": "x" })),
+        Err(failure("invalid_request"))
+    );
+    assert_eq!(
+        ask(
+            &profile,
+            "groups.server.trust",
+            json!({"operationId":"trust-1","candidateId":"00".repeat(16),
+                "fingerprint":"ab".repeat(32)}),
+        ),
+        Err(failure("invalid_request"))
+    );
+    profile.shutdown().unwrap();
+    // Half a server is not a clean phone.
+    let other = Folder::new();
+    assert_eq!(
+        open(&other, none(vec![0]), vec![], &[]).err(),
+        Some(failure("invalid_request"))
+    );
+}
+
 #[test]
 fn a_profile_holds_more_than_16_groups() {
     let root = Folder::new();
@@ -394,7 +442,10 @@ impl Relay {
             .block_on(tokio::net::TcpListener::bind(format!("[::1]:{port}")))
             .unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let (holds, taken) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (holds, taken) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let (to, hold, count) = (to.to_owned(), holds.clone(), taken.clone());
         runtime.spawn(async move {
             while let Ok((mut phone, _)) = listener.accept().await {
@@ -411,7 +462,11 @@ impl Relay {
                 });
             }
         });
-        Self { address, holds, taken }
+        Self {
+            address,
+            holds,
+            taken,
+        }
     }
 
     fn taken(&self) -> usize {
@@ -441,7 +496,11 @@ fn until(done: impl Fn() -> bool) {
 fn soon<T>(work: impl FnOnce() -> T) -> T {
     let started = Instant::now();
     let done = work();
-    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "waited {:?}",
+        started.elapsed()
+    );
     done
 }
 
@@ -463,13 +522,23 @@ impl Chat {
         let root = Folder::new();
         let phone = open(
             &root,
-            SpacesServer { address: relay.address.clone(), ..server.server() },
+            SpacesServer {
+                address: relay.address.clone(),
+                ..server.server()
+            },
             vec![],
             &[&server],
         )
         .unwrap();
         let group = named(&listed(&phone), "Atlas");
-        let chat = Self { relay, phone, root, server, group, _runtime: runtime };
+        let chat = Self {
+            relay,
+            phone,
+            root,
+            server,
+            group,
+            _runtime: runtime,
+        };
         for n in 1..=3 {
             chat.send(n).unwrap();
         }
@@ -477,7 +546,12 @@ impl Chat {
     }
 
     fn send(&self, n: usize) -> Result<Value, SpacesError> {
-        send(&self.phone, (&self.group, &self.server), &format!("t-{n}"), &format!("m{n}"))
+        send(
+            &self.phone,
+            (&self.group, &self.server),
+            &format!("t-{n}"),
+            &format!("m{n}"),
+        )
     }
 
     fn texts(&self) -> Vec<String> {
@@ -525,9 +599,15 @@ fn shutdown_ends_a_read_of_older_pages_and_frees_the_database() {
     let older = chat.relay.held(chat.older());
     soon(|| chat.phone.shutdown()).unwrap();
     assert_eq!(older.join().unwrap(), Err(failure("closed")));
-    let server = SpacesServer { address: chat.relay.address.clone(), ..chat.server.server() };
+    let server = SpacesServer {
+        address: chat.relay.address.clone(),
+        ..chat.server.server()
+    };
     let again = open(&chat.root, server, vec![], &[&chat.server]).unwrap();
-    assert_eq!(texts(&again, (&chat.group, &chat.server)), ["m1", "m2", "m3"]);
+    assert_eq!(
+        texts(&again, (&chat.group, &chat.server)),
+        ["m1", "m2", "m3"]
+    );
     again.shutdown().unwrap();
 }
 
@@ -548,12 +628,17 @@ fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
     // Held once it runs: it ends with what is left of its time, and the next one is answered.
     let phone = chat.phone.clone();
     let stalled = chat.relay.held(move || soon(|| read(&phone, 29_000)));
-    assert_eq!(chat.phone.request("groups.list".into(), "{}".into(), 0), Err(failure("busy")));
+    assert_eq!(
+        chat.phone.request("groups.list".into(), "{}".into(), 0),
+        Err(failure("busy"))
+    );
     assert_eq!(stalled.join().unwrap(), Err(failure("timeout")));
     assert_eq!(soon(|| chat.texts()), ["m1", "m2", "m3"]);
     // A send always goes: the person's words are not dropped for a wait.
     let send = json!({"groupId": chat.group, "channelId": chat.server.general, "clientMessageId": "late", "text": "m4", "mentions": []});
-    chat.phone.request("groups.send".into(), send.to_string(), 90_000).unwrap();
+    chat.phone
+        .request("groups.send".into(), send.to_string(), 90_000)
+        .unwrap();
     assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
 }
 

@@ -160,7 +160,9 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         r#"{"groups":[]}"#
     );
     // A server that fails the pin marks its Group. The list still answers.
-    let page = profile.request("groups.list".into(), "{}".into(), 0).unwrap();
+    let page = profile
+        .request("groups.list".into(), "{}".into(), 0)
+        .unwrap();
     let page: serde_json::Value = serde_json::from_str(&page).unwrap();
     assert_eq!(page["groups"][0]["unreachable"], "trust_failed");
     let channel = "01010101010101010101010101010101";
@@ -269,7 +271,10 @@ fn history_is_refused_and_closed_exactly_like_open() {
     {
         // Older pages have a worker of their own, next to one other request.
         let _held = super::acquire(&profile.busy).unwrap();
-        assert_eq!(ask(&group), (Err(failure("busy")), Err(failure("trust_failed"))));
+        assert_eq!(
+            ask(&group),
+            (Err(failure("busy")), Err(failure("trust_failed")))
+        );
     }
     profile.shutdown().unwrap();
     assert_eq!(
@@ -400,7 +405,10 @@ fn hosted_key_adapter_creates_reopens_signs_and_cleans_up_invalid_keys() {
     };
     assert!(Login::open_body(&challenge, GROUP, [5; 16], reopened.as_ref()).is_ok());
     mousse_spaces_client::HostedKeyStore::delete(&adapter, &alias);
-    assert_eq!(store.deleted.lock().unwrap().as_slice(), std::slice::from_ref(&alias));
+    assert_eq!(
+        store.deleted.lock().unwrap().as_slice(),
+        std::slice::from_ref(&alias)
+    );
     assert!(mousse_spaces_client::HostedKeyStore::open(&adapter, &alias).is_err());
 
     let bad = Arc::new(FakeHostedKeyStore {
@@ -518,7 +526,12 @@ fn discovery_requires_enrollment_flag_uint_one_on_first_page() {
         .unwrap();
 
     // Absent, uint 0, uint 2, and text "1" all return empty complete sync without fetching page 2.
-    for flag in [None, Some(Value::Uint(0)), Some(Value::Uint(2)), Some(Value::Text("1".into()))] {
+    for flag in [
+        None,
+        Some(Value::Uint(0)),
+        Some(Value::Uint(2)),
+        Some(Value::Text("1".into())),
+    ] {
         let reply = make_page(flag, Some(s1));
         let calls = std::cell::Cell::new(0usize);
         let (rows, complete) = rt
@@ -579,9 +592,7 @@ fn hosted_sync_and_clear_persist_discovered_and_delete_keystore_aliases() {
     .to_string();
     rt.block_on(profile.request(Operation::HostedSync, &payload))
         .unwrap();
-    let listed = rt
-        .block_on(profile.request(Operation::List, "{}"))
-        .unwrap();
+    let listed = rt.block_on(profile.request(Operation::List, "{}")).unwrap();
     let entries = listed["groups"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["discovered"], true);
@@ -589,9 +600,7 @@ fn hosted_sync_and_clear_persist_discovered_and_delete_keystore_aliases() {
 
     rt.block_on(profile.request(Operation::HostedClear, "{}"))
         .unwrap();
-    let after = rt
-        .block_on(profile.request(Operation::List, "{}"))
-        .unwrap();
+    let after = rt.block_on(profile.request(Operation::List, "{}")).unwrap();
     assert!(after["groups"].as_array().unwrap().is_empty());
 }
 
@@ -716,7 +725,8 @@ struct Followed {
     network: tokio::sync::watch::Sender<()>,
     session: Option<tokio::sync::watch::Sender<()>>,
     /// The streams the loop started, and how many of them are up now.
-    streams: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<mousse_plus_client::GroupsStreamEvent>>>>,
+    streams:
+        Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<mousse_plus_client::GroupsStreamEvent>>>>,
     up: Arc<std::sync::atomic::AtomicUsize>,
     plus: Arc<Plus>,
     discovery: Arc<Discovery>,
@@ -740,13 +750,19 @@ impl Plus {
         *self.answer.lock().unwrap() = spaces_page(spaces, true);
     }
 
-    fn list(self: &Arc<Self>) -> impl FnMut(Vec<u8>) -> futures_util::future::BoxFuture<'static, Option<(u16, Vec<u8>)>> {
+    fn list(
+        self: &Arc<Self>,
+    ) -> impl FnMut(Vec<u8>) -> futures_util::future::BoxFuture<'static, Option<(u16, Vec<u8>)>>
+    {
         let plus = self.clone();
         move |_| {
             let plus = plus.clone();
             Box::pin(async move {
                 plus.asked.fetch_add(1, SeqCst);
-                let (answer, takes) = (plus.answer.lock().unwrap().clone(), *plus.takes.lock().unwrap());
+                let (answer, takes) = (
+                    plus.answer.lock().unwrap().clone(),
+                    *plus.takes.lock().unwrap(),
+                );
                 tokio::time::sleep(takes).await;
                 answer
             })
@@ -800,7 +816,11 @@ impl Followed {
             move || {
                 let (post, discovery, profile) = (plus.list(), discovery.clone(), profile.clone());
                 let open = open.clone();
-                async move { discovery.sync(&profile, post, || *open.borrow(), false).await }
+                async move {
+                    discovery
+                        .sync(&profile, post, || *open.borrow(), false)
+                        .await
+                }
             }
         };
         let task = {
@@ -813,18 +833,37 @@ impl Followed {
             })
         };
         let session = Some(session);
-        Self { open, network, session, streams, up, plus, discovery, profile, connected, task, _root: root }
+        Self {
+            open,
+            network,
+            session,
+            streams,
+            up,
+            plus,
+            discovery,
+            profile,
+            connected,
+            task,
+            _root: root,
+        }
     }
 
     async fn says(&self, state: mousse_plus_client::GroupsStreamState, seq: Option<u64>) {
         settle().await;
-        let _ = self.streams.lock().unwrap().last().unwrap().send(mousse_plus_client::GroupsStreamEvent { state, seq });
+        let _ = self
+            .streams
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .send(mousse_plus_client::GroupsStreamEvent { state, seq });
         settle().await;
     }
 
     /// Plus says that the account's Groups are at `seq`.
     async fn at(&self, seq: u64) {
-        self.says(mousse_plus_client::GroupsStreamState::Connected, Some(seq)).await;
+        self.says(mousse_plus_client::GroupsStreamState::Connected, Some(seq))
+            .await;
     }
 
     fn streams(&self) -> (usize, usize) {
@@ -1000,16 +1039,32 @@ async fn a_return_too_quick_to_notice_starts_a_new_stream() {
 
 #[tokio::test(start_paused = true)]
 async fn a_change_told_of_right_before_the_stream_breaks_is_read() {
-    use mousse_plus_client::{GroupsStreamEvent, GroupsStreamState::{Connected, Disconnected}};
+    use mousse_plus_client::{
+        GroupsStreamEvent,
+        GroupsStreamState::{Connected, Disconnected},
+    };
     let phone = Followed::start(&[GROUP]);
     *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
     phone.at(5).await;
     phone.plus.has(&[GROUP, [7; 16]]);
     for event in [
-        GroupsStreamEvent { state: Connected, seq: Some(6) },
-        GroupsStreamEvent { state: Disconnected, seq: None },
+        GroupsStreamEvent {
+            state: Connected,
+            seq: Some(6),
+        },
+        GroupsStreamEvent {
+            state: Disconnected,
+            seq: None,
+        },
     ] {
-        phone.streams.lock().unwrap().last().unwrap().send(event).unwrap();
+        phone
+            .streams
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .send(event)
+            .unwrap();
     }
     tokio::time::sleep(LONG).await;
     assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
@@ -1033,7 +1088,10 @@ async fn a_list_that_stopped_early_is_not_taken_for_all() {
     phone.plus.has(&[GROUP]);
     phone.network.send_modify(|_| {});
     phone.at(5).await;
-    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (asked + 1, 1));
+    assert_eq!(
+        (phone.plus.asked(), listed(&phone.profile).await),
+        (asked + 1, 1)
+    );
     assert!(phone.discovery.marks.current());
 }
 
@@ -1044,7 +1102,11 @@ async fn group_sync_turned_off_during_a_read_wins_over_its_answer() {
     // A list of the app is on its way with the answer from before.
     *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(9);
     let app = {
-        let (discovery, profile, post) = (phone.discovery.clone(), phone.profile.clone(), phone.plus.list());
+        let (discovery, profile, post) = (
+            phone.discovery.clone(),
+            phone.profile.clone(),
+            phone.plus.list(),
+        );
         tokio::spawn(async move { discovery.sync(&profile, post, || true, true).await })
     };
     settle().await;
@@ -1149,11 +1211,7 @@ fn plus_page(rows: &[([u8; 16], &str)], next: Option<[u8; 16]>, enrollment: bool
 }
 
 /// Plus answers each read with these pages in turn; `None` is a read that fails.
-fn read_with(
-    discovery: &Discovery,
-    profile: &Turns<Profile>,
-    pages: Vec<Option<Vec<u8>>>,
-) {
+fn read_with(discovery: &Discovery, profile: &Turns<Profile>, pages: Vec<Option<Vec<u8>>>) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1199,14 +1257,34 @@ fn a_group_plus_no_longer_lists_whole_leaves_the_list_and_nothing_else_does() {
     let discovery = Discovery::at(&root.0);
     // No whole list yet (first start, offline): nothing is dropped.
     assert_eq!(listed_ids(&discovery), None);
-    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(), 2);
+    assert_eq!(
+        shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(),
+        2
+    );
 
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "deleted")], None, true))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(
+            &[(KEPT, "active"), (DELETED, "deleted")],
+            None,
+            true,
+        ))],
+    );
     assert_eq!(listed_ids(&discovery), Some(vec![hex(&KEPT)]));
-    let enrolled = serde_json::json!({ "groupId": "g", "name": "Atlas", "revision": "3", "channels": [] });
+    let enrolled =
+        serde_json::json!({ "groupId": "g", "name": "Atlas", "revision": "3", "channels": [] });
     // Not opened here and not reachable right now: no `discovered`, so never dropped.
     let unreachable = serde_json::json!({ "groupId": "u", "spaceId": hex(&DELETED), "name": "Beta", "unreachable": "unavailable", "channels": [] });
-    let left = shown(&discovery, vec![enrolled.clone(), unreachable.clone(), discovered(KEPT), discovered(DELETED)]);
+    let left = shown(
+        &discovery,
+        vec![
+            enrolled.clone(),
+            unreachable.clone(),
+            discovered(KEPT),
+            discovered(DELETED),
+        ],
+    );
     assert_eq!(left, vec![enrolled, unreachable, discovered(KEPT)]);
     // Upper-case IDs compare the same.
     let mut upper = discovered(KEPT);
@@ -1219,7 +1297,15 @@ fn a_list_that_is_not_whole_or_failed_or_says_nothing_drops_nothing() {
     let root = Root::new();
     let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "active")], None, true))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(
+            &[(KEPT, "active"), (DELETED, "active")],
+            None,
+            true,
+        ))],
+    );
     let both = Some({
         let mut ids = vec![hex(&KEPT), hex(&DELETED)];
         ids.sort();
@@ -1227,19 +1313,34 @@ fn a_list_that_is_not_whole_or_failed_or_says_nothing_drops_nothing() {
     });
     assert_eq!(listed_ids(&discovery), both);
     // The second page fails: the read changes nothing.
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], Some(KEPT), true)), None]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], Some(KEPT), true)), None],
+    );
     assert_eq!(listed_ids(&discovery), both);
     // Plus repeats a cursor: the list stops early and is not whole.
     let looping = plus_page(&[(KEPT, "active")], Some(KEPT), true);
-    read_with(&discovery, &profile, vec![Some(looping.clone()), Some(looping.clone()), Some(looping)]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(looping.clone()), Some(looping.clone()), Some(looping)],
+    );
     assert_eq!(listed_ids(&discovery), both);
     // Offline: the first page fails.
     read_with(&discovery, &profile, vec![None]);
     assert_eq!(listed_ids(&discovery), both);
     // New-device enrollment off: Plus lists nothing, which says nothing of the Groups opened here.
-    read_with(&discovery, &profile, vec![Some(plus_page(&[], None, false))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[], None, false))],
+    );
     assert_eq!(listed_ids(&discovery), both);
-    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(), 2);
+    assert_eq!(
+        shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(),
+        2
+    );
 }
 
 #[test]
@@ -1247,12 +1348,19 @@ fn what_plus_listed_whole_outlives_a_relaunch_but_not_the_sign_in() {
     let root = Root::new();
     let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], None, true))],
+    );
     assert!(root.0.join(LISTED_FILE).exists());
     // Relaunched, offline: the deletion seen before still applies, with no read.
     let relaunched = Discovery::at(&root.0);
     assert_eq!(listed_ids(&relaunched), Some(vec![hex(&KEPT)]));
-    assert_eq!(shown(&relaunched, vec![discovered(KEPT), discovered(DELETED)]), vec![discovered(KEPT)]);
+    assert_eq!(
+        shown(&relaunched, vec![discovered(KEPT), discovered(DELETED)]),
+        vec![discovered(KEPT)]
+    );
     // Another sign-in has its own folder, and starts with nothing.
     let other = Root::new();
     assert_eq!(listed_ids(&Discovery::at(&other.0)), None);
@@ -1271,16 +1379,30 @@ fn a_group_joined_again_or_made_anew_shows_again() {
     let root = Root::new();
     let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], None, true))],
+    );
     assert!(shown(&discovery, vec![discovered(DELETED)]).is_empty());
     // Joined again (Plus lists it again), and one made anew with the same name (a new Space).
     let anew = [0x43; 16];
     read_with(
         &discovery,
         &profile,
-        vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "active")], Some(DELETED), true)), Some(plus_page(&[(anew, "active")], None, true))],
+        vec![
+            Some(plus_page(
+                &[(KEPT, "active"), (DELETED, "active")],
+                Some(DELETED),
+                true,
+            )),
+            Some(plus_page(&[(anew, "active")], None, true)),
+        ],
     );
-    assert_eq!(shown(&discovery, vec![discovered(DELETED), discovered(anew)]).len(), 2);
+    assert_eq!(
+        shown(&discovery, vec![discovered(DELETED), discovered(anew)]).len(),
+        2
+    );
     assert_eq!(listed_ids(&Discovery::at(&root.0)).unwrap().len(), 3);
 }
 
@@ -1306,17 +1428,35 @@ fn a_partial_list_adds_the_groups_it_has_and_takes_none_away() {
     let root = Root::new();
     let profile = Turns::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
     let discovery = Discovery::at(&root.0);
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], None, true))],
+    );
     let _ = discovery.take_untold();
     // A Group joined since shows up in a read that stops early: it is the account's, so it shows.
     let joined = [0x44; 16];
     let looping = plus_page(&[(joined, "active")], Some(joined), true);
-    read_with(&discovery, &profile, vec![Some(looping.clone()), Some(looping)]);
-    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(joined)]).len(), 2);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(looping.clone()), Some(looping)],
+    );
+    assert_eq!(
+        shown(&discovery, vec![discovered(KEPT), discovered(joined)]).len(),
+        2
+    );
     assert!(discovery.take_untold());
     // Only a whole list takes one away.
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
-    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(joined)]), vec![discovered(KEPT)]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], None, true))],
+    );
+    assert_eq!(
+        shown(&discovery, vec![discovered(KEPT), discovered(joined)]),
+        vec![discovered(KEPT)]
+    );
 }
 
 #[test]
@@ -1326,11 +1466,62 @@ fn a_list_that_could_not_be_kept_on_disk_is_kept_with_the_next_read() {
     let discovery = Discovery::at(&root.0);
     // Something in the way of the file: the list holds in memory but not on disk.
     std::fs::create_dir(root.0.join(LISTED_FILE)).unwrap();
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
-    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(), 1);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], None, true))],
+    );
+    assert_eq!(
+        shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(),
+        1
+    );
     assert_eq!(listed_ids(&Discovery::at(&root.0)), None);
     // Storage is back: the same answer is written this time, so an offline relaunch has it.
     std::fs::remove_dir(root.0.join(LISTED_FILE)).unwrap();
-    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active")], None, true))],
+    );
     assert_eq!(listed_ids(&Discovery::at(&root.0)), Some(vec![hex(&KEPT)]));
+}
+
+/// A phone adds itself to its member and manages that member's devices. A
+/// device change is a write, so the app waits for its outcome.
+#[test]
+fn a_profile_offers_its_member_devices_and_waits_for_their_changes() {
+    assert!(offered(Operation::Devices));
+    assert!(!bounded(Operation::Devices));
+}
+
+/// A clean phone adds the private servers it uses, each confirmed by the person.
+#[test]
+fn a_profile_offers_adding_a_confirmed_server() {
+    for op in [Operation::ServerReview, Operation::ServerTrust] {
+        assert!(offered(op), "{op:?}");
+        assert!(!bounded(op), "{op:?}");
+    }
+}
+
+/// A clean phone opens with no server, from its root and profile ID alone,
+/// and opens again from the same two; any other ID length is refused.
+#[test]
+fn a_local_profile_opens_with_no_server_and_reopens() {
+    let root = Root::new();
+    let path = root.0.to_string_lossy().into_owned();
+    for bad in [vec![7; 15], vec![7; 17], Vec::new()] {
+        assert!(matches!(
+            PhoneSpacesProfile::local(path.clone(), bad, Box::new(Key::new())),
+            Err(e) if e == failure("invalid_request")
+        ));
+    }
+    let open = || PhoneSpacesProfile::local(path.clone(), vec![7; 16], Box::new(Key::new()));
+    let profile = open().unwrap();
+    assert!(profile
+        .request("groups.list".into(), "{}".into(), 0)
+        .is_ok());
+    profile.shutdown().unwrap();
+    let again = open().unwrap();
+    assert!(again.request("groups.list".into(), "{}".into(), 0).is_ok());
+    again.shutdown().unwrap();
 }
