@@ -20,11 +20,10 @@ concurrency:
 
 env:
   DESKTOP_REPOSITORY: mousse-agent/mousse
-  # groups-joint-bench, exactly.
-  DESKTOP_COMMIT: 04f771a582c04165cd1bcdf462b232e6b5d07d23
+  # groups-joint-bench, exactly: the lead's 608fa395b0 with the bench, Spaces bd0bb691.
+  DESKTOP_COMMIT: fca3fa6d51e5f71e2d56e25b9b5b30faf7efb778
   AVD: joint
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
-  PRIVATE_SCENARIOS: private-start,private-phone-removed,private-other-removed,private-lost-send-answer,private-reconnect,private-restart
 
 jobs:
   joint:
@@ -79,12 +78,24 @@ jobs:
           path: desktop
           persist-credentials: false
 
-      - name: The desktop is the commit named, and both pin the same Spaces and Net
+      # Seconds, before any build: the pair belongs together and every commit it names can be fetched.
+      - name: The desktop is the commit named, both pin the same Spaces and Net, and the pins can be fetched
         run: |
-          test "$(git -C desktop rev-parse HEAD)" = "$DESKTOP_COMMIT"
-          for pin in $(cat desktop/native/spaces-client/SPACES_COMMIT desktop/native/spaces-client/NET_COMMIT); do
-            grep -q "$pin" client/scripts/prepare-spaces.mjs || { echo "the phone does not pin $pin"; exit 1; }
-          done
+          test "$(git -C desktop rev-parse HEAD)" = "$DESKTOP_COMMIT" || { echo "The desktop checkout is not $DESKTOP_COMMIT."; exit 1; }
+          spaces=$(cat desktop/native/spaces-client/SPACES_COMMIT)
+          net=$(cat desktop/native/spaces-client/NET_COMMIT)
+          echo "desktop $DESKTOP_COMMIT, phone $(git -C client rev-parse HEAD), Spaces $spaces, Net $net"
+          grep -q "'mousse-spaces', 'sha256', '$spaces'" client/scripts/prepare-spaces.mjs || { echo "The desktop pins Spaces $spaces and the phone does not: they are no pair."; exit 1; }
+          grep -q "'mousse-net', 'sha1', '$net'" client/scripts/prepare-spaces.mjs || { echo "The desktop pins Net $net and the phone does not: they are no pair."; exit 1; }
+          fetch() { # repository, object format, commit
+            dir=$(mktemp -d)
+            git -C "$dir" init -q --object-format="$2"
+            git -C "$dir" -c credential.helper= fetch -q --depth=1 "https://github.com/mousse-agent/$1" "$3" || { echo "mousse-agent/$1 has no commit $3 that can be fetched."; exit 1; }
+            rm -rf "$dir"
+          }
+          fetch mousse-spaces sha256 "$spaces"
+          fetch mousse-net sha1 "$net"
+          echo "every commit can be fetched"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -195,13 +206,23 @@ jobs:
         working-directory: desktop
         run: |
           set +e
-          node scripts/groups-bench.mjs joint --phone ../client --avd "$AVD" --only pair-and-talk
-          talk=$?
-          node scripts/groups-bench.mjs joint --phone ../client --avd "$AVD" --only "$PRIVATE_SCENARIOS"
-          private=$?
-          echo "pair-and-talk exited $talk, private conversations exited $private"
-          echo "talk=$talk" >> "$GITHUB_OUTPUT"
-          echo "private=$private" >> "$GITHUB_OUTPUT"
+          # The rest of the default set: pair-and-talk and every scenario of the phone half, less the two run first and the
+          # fresh-install ones (those run only when named, not here).
+          rest=$(node --input-type=module -e "
+            const { SCENARIOS, NAMED_ONLY = [] } = await import('$GITHUB_WORKSPACE/client/scripts/joint-check/steps.mjs')
+            const fresh = new Set(NAMED_ONLY.map((one) => one.name))
+            const first = new Set(['private-start-desktop', 'private-start'])
+            console.log(['pair-and-talk', ...SCENARIOS.map((one) => one.name).filter((name) => !first.has(name) && !fresh.has(name))].join(','))
+          ")
+          codes=''
+          # Each its own run: one that fails does not stop the next.
+          for only in private-start-desktop private-start "$rest"; do
+            node scripts/groups-bench.mjs joint --phone ../client --avd "$AVD" --only "$only"
+            code=$?
+            echo "--only $only exited $code"
+            codes="$codes $code"
+          done
+          echo "codes=$codes" >> "$GITHUB_OUTPUT"
           exit 0
 
       - name: Summary
@@ -230,7 +251,8 @@ jobs:
       - name: Fail unless every run passed
         if: always()
         run: |
-          [ "${{ steps.bench.outputs.talk }}" = 0 ] && [ "${{ steps.bench.outputs.private }}" = 0 ] || { echo "not every run passed (see the summary)"; exit 1; }
+          codes="${{ steps.bench.outputs.codes }}"
+          [ -n "$codes" ] && [ -z "$(echo $codes | tr -d ' 0')" ] || { echo "not every run passed (exit codes:${codes:- none}; see the summary)"; exit 1; }
 
       # Whatever happened: no emulator, adb server or AVD of this job is left.
       - name: Clean up
