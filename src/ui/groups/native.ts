@@ -50,13 +50,22 @@ type Built = { audienceV1?: boolean; permissionMethods?: unknown }
 const asksOwner = ({ permissionMethods: built }: Built) => Array.isArray(built) && built.includes('groups.approvals.list')
 
 /**
+ * A private Groups server's identity, looked at and then trusted by the person before a Group there is joined. Like
+ * approvals they belong to no Group. They go only when this build names both, and never through Mousse Plus.
+ */
+const SERVER_TRUST: readonly string[] = ['groups.server.review', 'groups.server.trust']
+/** Waits for the person: the phone shows the server's fingerprint and asks. */
+const asksPerson = (method: string) => method === 'groups.server.trust'
+
+/**
  * Both native routes carry any operation name, so what may go is decided here: only what this build of the client has and
  * the Group last said works in it. Approvals belong to the person, not to a Group. They go only once some Group offers
  * them, and never with a Group's name. Private conversations also need the Group's live watch (`standing.watched`). What a
  * Group offered holds until access there may have changed (`standing.at`), and so does each read: a late answer shows nothing.
  */
-function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, { audienceV1, permissionMethods: built }: Built, standing: Standing): Request {
+function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, { audienceV1, permissionMethods: built }: Built, standing: Standing, plus = false): Request {
   const names = Array.isArray(built) ? built as unknown[] : []
+  const trusts = !plus && SERVER_TRUST.every(method => names.includes(method))
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
   const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
   const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
@@ -84,6 +93,10 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     return [...new Set([...channels, ...methods])]
   }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
+    if (SERVER_TRUST.includes(method)) {
+      if (!trusts) throw { code: 'not_available' }
+      return send(method, input)
+    }
     if (!permissionMethods.has(method)) return send(method, input)
     const { groupId, channelId } = input as { groupId?: unknown; channelId?: unknown }
     if (method === 'groups.features') {
@@ -210,8 +223,39 @@ function liveWatches() {
 }
 const hostedWatches = liveWatches(), privateWatches = liveWatches()
 
+/**
+ * A fresh phone has no Groups profile of its own, and so no session. A build that can open one without any server, only
+ * when the person asks for it, says so (`prepareV1`) in the answer that has no session: then "Join a Group with a link"
+ * is offered. Never with Mousse Plus, and never by an older build.
+ */
+let preparable = false
+const preparableWatchers = new Set<() => void>()
+function setPreparable(next: boolean) {
+  if (preparable === next) return
+  preparable = next
+  for (const watcher of [...preparableWatchers]) watcher()
+}
+export const canPrepare = () => preparable
+export const watchPreparable = (watcher: () => void) => { preparableWatchers.add(watcher); return () => { preparableWatchers.delete(watcher) } }
+/** The phone's Groups as they are listened to now: each one is asked for its session again once a profile was opened. */
+const resets = new Set<() => void>()
+let opens: (() => Promise<unknown>) | undefined
+/**
+ * Opens this phone's own Groups profile, as the person asked. The session that comes of it is read at once, as after a
+ * sign-in. Refused (`not_available`) where the build cannot, or where there is a session already.
+ */
+export async function prepareGroups(): Promise<void> {
+  if (!preparable || !opens) throw { code: 'not_available' }
+  await opens()
+  setPreparable(false)
+  privateWatches.clear()
+  for (const reset of [...resets]) reset()
+}
+
 const hosted: GroupsSource = {
   async session() {
+    // Signed in to Plus: the phone's own profile is not offered.
+    setPreparable(false)
     const { profileId, sessionId, pending, audienceV1, permissionMethods } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
@@ -222,7 +266,7 @@ const hosted: GroupsSource = {
     })
     return {
       profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
-      request: phoneRequests(send, { audienceV1, permissionMethods }, standing), ...session,
+      request: phoneRequests(send, { audienceV1, permissionMethods }, standing, true), ...session,
       creation: {
         pending: pending ? { request: pending } : undefined,
         port: {
@@ -257,7 +301,9 @@ const hosted: GroupsSource = {
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean; permissionMethods?: string[]; /** It can keep a live watch of a Group. */ watchV1?: boolean }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean; permissionMethods?: string[]; /** It can keep a live watch of a Group. */ watchV1?: boolean; /** With no session: `prepare` opens a profile. */ prepareV1?: boolean }>
+  /** Opens this phone's own Groups profile without any server, kept for later starts of the app. Only on the person's ask. */
+  prepare(): Promise<unknown>
   watch(args: { sessionId: string; groupId: string; channelIds: string[] }): Promise<unknown>
   unwatch(args: { sessionId: string; groupId: string }): Promise<unknown>
   request<T>(args: { sessionId: string; method: string; input: object }): Promise<T>
@@ -275,6 +321,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
   if (!Capacitor.isPluginAvailable?.('MousseGroups')) return
   if (source) return source
   const plugin = registerPlugin<PhoneGroups>('MousseGroups')
+  opens = () => plugin.prepare()
   async function request<T>(sessionId: string, method: string, input: object): Promise<T> {
     let timer: number | undefined
     try {
@@ -282,7 +329,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         plugin.request<T>({ sessionId, method, input }),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
-          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
+          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) || asksPerson(method) ? 5 * 60_000 : 30_000)
         }),
       ])
     } finally {
@@ -291,8 +338,17 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, permissionMethods, watchV1, writable } = await plugin.session()
-      if (channelsV1 !== true || !profileId || !sessionId) return
+      let said: Awaited<ReturnType<PhoneGroups['session']>>
+      try {
+        said = await plugin.session()
+      } catch (error) {
+        setPreparable(false)
+        throw error
+      }
+      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, permissionMethods, watchV1, writable, prepareV1 } = said
+      const usable = channelsV1 === true && !!profileId && !!sessionId
+      setPreparable(prepareV1 === true && !usable)
+      if (!usable) return
       function send<T>(method: string, input: object) {
         return plugin.request<T>({ sessionId, method, input })
       }
@@ -319,7 +375,8 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
     async listen(change, reset, availability) {
       const listeners: PluginListenerHandle[] = []
       const watches = privateWatches.hears(change)
-      const stop = () => { watches.stop(); for (const listener of listeners) void listener.remove() }
+      resets.add(reset)
+      const stop = () => { resets.delete(reset); watches.stop(); for (const listener of listeners) void listener.remove() }
       try {
         listeners.push(await plugin.addListener('sessionChanged', () => {
           privateWatches.clear()
