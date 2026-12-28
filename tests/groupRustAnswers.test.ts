@@ -63,7 +63,7 @@ describe('private conversations, from the client’s own rows', () => {
       if (method === 'groups.private.preview') return structuredClone(privateRow.audience)
       if (method === 'groups.private.status') return structuredClone(done)
       if (method === 'groups.private.start') {
-        if (startFails === 'reader_not_ready') throw { code: startFails }
+        if (startFails === 'readers_not_ready') throw { code: startFails }
         rows.push({ ...structuredClone(privateRow), conversationId: started, count: 1, head: '1', repliers: [{ memberId: ids.me }] })
         // `private.rs` `confirmed`, with `unsealed`.
         done = { intent: { kind: 'start', input: structuredClone(about) }, conversationId: started,
@@ -91,7 +91,37 @@ describe('private conversations, from the client’s own rows', () => {
     expect(checked.receipt).toEqual({ ...place, clientMessageId: 'op5', messageId: hexOf(16), sequence: '1' })
   })
 
-  it('passes on the refusal of a reader whose device is not ready, as it is', async () => {
-    await expect(client({ startFails: 'reader_not_ready' }).request('groups.private.start', input)).rejects.toEqual({ code: 'reader_not_ready' })
+  it('passes on the refusal of a reader with no device that can read it, as it is', async () => {
+    await expect(client({ startFails: 'readers_not_ready' }).request('groups.private.start', input)).rejects.toEqual({ code: 'readers_not_ready' })
+  })
+
+  it('says plainly that adding people was refused for it, naming nobody', () => {
+    expect(permissionTrouble({ code: 'readers_not_ready' })).toBe('Somebody you chose hasn’t opened this Group on a device yet, so they can’t read it. Nothing was changed.')
+  })
+})
+
+describe('people added to a conversation', () => {
+  it('passes on the refusal of a reader with no device that can read it, as it is', async () => {
+    const send = vi.fn(async (method: string): Promise<any> => {
+      if (method === 'groups.private.channels') return structuredClone(privateChannels)
+      if (method === 'groups.private.list') return { conversations: [structuredClone(privateRow)] }
+      if (method === 'groups.private.status') return null
+      if (method === 'groups.private.people') throw { code: 'readers_not_ready' }
+      throw { code: 'not_available' }
+    })
+    const input = { groupId: ids.group, conversationId: ids.conversation, opId: 'op6', audienceVersion: 1, memberIds: [ids.kim], botIds: [] }
+    await expect(privateClient(send as never).request('groups.private.people', input)).rejects.toEqual({ code: 'readers_not_ready' })
+  })
+})
+
+describe('one’s own messages', () => {
+  it('are never unread: a conversation where all were one’s own lists none unread', async () => {
+    const send = vi.fn(async (method: string): Promise<any> => {
+      if (method === 'groups.private.channels') return structuredClone(privateChannels)
+      if (method === 'groups.private.list') return { conversations: [{ ...structuredClone(privateRow), repliers: [{ memberId: ids.me }], unread: 0 }] }
+      throw { code: 'not_available' }
+    })
+    const answer = await privateClient(send as never).request('groups.private.list', { groupId: ids.group })
+    expect(checkedAnswer('groups.private.list', { groupId: ids.group }, answer).conversations[0]!.unread).toBe(0)
   })
 })
