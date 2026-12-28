@@ -37,6 +37,8 @@ export type Directory = {
   groups: GroupSummary[]
   /** A watch changed while we still have an older list. No readers are current until the list catches up. */
   permissionsPending?: ReadonlySet<string>
+  /** Counts each word that something may wait for this person's yes, also while they are elsewhere: it marks nothing as read. */
+  approvalsHeard?: number
   /** By Group: the channels whose messages do not show by themselves until its server is updated. */
   notLive?: ReadonlyMap<string, readonly string[]>
   status: 'loading' | 'ready' | 'failed'
@@ -376,7 +378,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (revision > previous) revisions.set(event.groupId, revision)
         permissionsPending.set(event.groupId, started)
         const pending = new Set(permissionsPending.keys())
-        setDirectory(shown => shown && { ...shown, permissionsPending: pending })
+        const asks = event.reason === 'permissions' && event.what === 'approvals'
+        setDirectory(shown => shown && { ...shown, permissionsPending: pending, ...(asks ? { approvalsHeard: (shown.approvalsHeard ?? 0) + 1 } : {}) })
       }
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
       // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the

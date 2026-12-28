@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Lock } from '../components/icons'
 import { IconButton } from '../components/primitives'
 import type { ChannelInfo, GroupInfo, Message } from './contract'
@@ -16,8 +16,10 @@ type Ask = { current?: (messageId: string, memberIds?: string[]) => void }
  * What a channel shows of private conversations and requests: only those the Group gave this person. Of any other there
  * is no row, no count and no gap.
  */
-export function useChannelPrivacy({ directory, features, group, channel, writable }: {
+export function useChannelPrivacy({ directory, features, group, channel, writable, first }: {
   directory: Directory; features: Features; group?: GroupInfo; channel?: ChannelInfo; writable: boolean
+  /** The private conversation to open at once, for something that waits in it. */
+  first?: string
 }) {
   const groupId = group?.groupId ?? '', channelId = channel?.channelId ?? ''
   const [opened, setOpened] = useState<string>()
@@ -40,6 +42,12 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     void again().finally(() => setChecking(false))
   }, [again])
   const privacy = useMemo((): Privacy => ({ directory, features, open: ({ conversationId }) => open(conversationId) }), [directory, features, open])
+  const came = useRef(false)
+  useEffect(() => {
+    if (!first || came.current || !group || !features.has('groups.private.open')) return
+    came.current = true
+    open(first)
+  }, [first, group, features, open])
   const outer = useContext(UnderMessage)
   function under(message: Message): ReactNode {
     const mine = conversations?.filter(one => one.under === message.messageId) ?? []

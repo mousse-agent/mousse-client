@@ -73,5 +73,6 @@ export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
     }
   }) as Request
   session.request = request
+  session.manage = true
   return { ...sample, request, roles, bots, cards, card, change: state }
 }

@@ -10,9 +10,10 @@ import { CreateGroupSheet } from './CreateGroupSheet'
 import { hasText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
+import { useWaiting, WaitingList } from './Waiting'
 
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
-type Route = Target & { info?: boolean; fromChat?: boolean }
+type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: string; botId?: string }
 import { Portrait } from './Roster'
 import { shortly, whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
@@ -124,6 +125,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const revalidation = useRef<{ opId: string; version: number }>()
   const [target, setTarget] = useState<Route>()
   const [message, setMessage] = useState('')
+  const waiting = useWaiting(directory, !target)
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
   const keyOf = (group: GroupSummary) => navigationKey(session.profileId, group)
@@ -316,6 +318,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       {failure}
       {session.manage && status === 'ready' && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
+      {waiting.value && !needle && <WaitingList directory={directory} waiting={waiting.value} failed={!!waiting.failed} show={show} />}
       {empty && (
         <NoGroups others={children} title="Start a Group" body={ways.length ? '' : ON_COMPUTER} line={ways.length ? 'A Group is a shared chat for people.' : ON_COMPUTER}
           actions={ways.length > 0 && ways.map((way, index) => <Button key={way} variant={index ? 'secondary' : 'primary'} onClick={() => setAdding(way)}>{names[way]}</Button>)} />

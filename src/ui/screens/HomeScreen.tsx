@@ -20,6 +20,8 @@ import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Set
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
 import { waysIn } from '../groups/GroupsTree'
 import { useGroups } from '../groups/useGroups'
+import { WaitingWatch } from '../groups/Waiting'
+import { listenToNotice, mayBeAsked, OPEN_GROUPS_EVENT } from '../groups/waitingNotices'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
@@ -142,7 +144,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
   // Discover phone Groups even when there is no computer to supply the dock.
   // The Groups tab keeps this same subscription and sheet as computer lists come and go.
-  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
+  // A bot of this person's may wait for a yes: then Groups is read on every tab.
+  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists) || mayBeAsked(), undefined, plusLinked(plus.status))
   async function signIn() {
     if (plus.api && plusLinked(plus.status)) {
       // Plus no longer takes this link. While it is held, the sign-in screen would see it and say it is done.
@@ -187,6 +190,21 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     saveTab(next)
     if (next === 'projects' || next === 'threads') saveListView(next)
   }, [stopSelecting])
+  // What waits in Groups is opened from a toast or a notification, on whatever screen the person is.
+  const openGroups = useRef(() => {})
+  openGroups.current = () => {
+    changeTab('groups')
+    router.reset()
+  }
+  useEffect(() => {
+    const open = () => openGroups.current()
+    window.addEventListener(OPEN_GROUPS_EVENT, open)
+    const stop = listenToNotice()
+    return () => {
+      window.removeEventListener(OPEN_GROUPS_EVENT, open)
+      stop()
+    }
+  }, [])
   // The bar's Threads tab opens the list or the projects, whichever it showed last.
   const pickDockTab = useCallback((next: DockTab) => {
     if (next === 'threads') {
@@ -433,6 +451,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
             : computerState}
         </div>
       </div>
+      {directory && tab !== 'groups' && <WaitingWatch directory={directory} />}
       {showDock && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )

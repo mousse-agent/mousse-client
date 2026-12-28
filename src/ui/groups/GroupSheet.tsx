@@ -15,7 +15,8 @@ import { codeOf, isRefusal, whyFailed } from './problems'
 import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
-export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
+/** `botId`: with Group info, the bot whose sheet opens over it. */
+export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string; botId?: string }
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
@@ -294,7 +295,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
-        {!channel && !editing && <RolesAndBots directory={directory} group={group} />}
+        {!channel && !editing && <RolesAndBots directory={directory} group={group} first={target.botId} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
           <>
             <div className="mg-card">

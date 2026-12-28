@@ -18,7 +18,7 @@ const NO_ACCESS = 'You no longer have access to this channel.'
 export function ChannelScreen({ directory, summary, target, show, reload }: {
   directory: Directory
   summary: GroupSummary
-  target: Target & { channelId: string }
+  target: Target & { channelId: string; conversationId?: string }
   show(target?: Target & { info?: boolean; fromChat?: boolean }): void
   reload(target?: Target, message?: string, quiet?: boolean): void
 }) {
@@ -234,7 +234,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
   const features = useFeatures(directory, groupId, confirmed)
   const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
-  const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed })
+  const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId })
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<>{hidden.action}<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton></>}>

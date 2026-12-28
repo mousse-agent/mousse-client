@@ -9,11 +9,11 @@ import { Portrait } from './Roster'
 import type { Directory } from './useGroups'
 
 /** Roles, and one sheet for each bot, in Group info. Only the parts this Group has. */
-export function RolesAndBots({ directory, group }: { directory: Directory; group: GroupInfo }) {
+export function RolesAndBots({ directory, group, first }: { directory: Directory; group: GroupInfo; first?: string }) {
   const { groupId } = group
   const features = useFeatures(directory, groupId, true)
   const read = useRead(directory, features.has('groups.roles.list') ? groupId : undefined, () => directory.session.request('groups.roles.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
-  const [botId, setBotId] = useState<string>()
+  const [botId, setBotId] = useState(first)
   const [adding, setAdding] = useState(false)
   const roles = read.value
   const canAdd = features.has('groups.personal.list') && features.has('groups.personal.add')
@@ -35,7 +35,7 @@ export function RolesAndBots({ directory, group }: { directory: Directory; group
           {canAdd && <div className="mg-actions mg-after"><Button onClick={() => setAdding(true)}>Add your bot</Button></div>}
         </section>
       )}
-      {botId && <BotSheet directory={directory} features={features} group={group} roles={roles?.roles ?? []} botId={botId} onClose={() => setBotId(undefined)} />}
+      {botId && sheets && <BotSheet directory={directory} features={features} group={group} roles={roles?.roles ?? []} botId={botId} onClose={() => setBotId(undefined)} />}
       {adding && <AddBotSheet directory={directory} group={group} roles={roles?.roles ?? []} channels={group.channels} onClose={() => setAdding(false)}
         done={() => { setAdding(false); if (directory.reread) directory.reread(); else directory.refresh() }} />}
     </>

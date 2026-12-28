@@ -284,3 +284,6 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-approval .mg-actions { justify-content: flex-end; }
 .mg-loose { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; padding: 0 8px; }
 .mg-sheet .mg-mark { margin: 2px 0 0; font-size: 12.5px; line-height: 18px; color: var(--text-secondary); }
+.mg-waiting { margin-bottom: 12px; }
+.mg-waiting h3 { margin: 0 0 8px; padding-inline: 4px; font-size: 15px; font-weight: 600; }
+.mg-waiting .mg-row > svg:first-child { flex: none; color: var(--accent); }
