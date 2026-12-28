@@ -15,9 +15,9 @@ function formatAdded(addedAt?: number) {
   return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-/** A refusal of `list`: this client keeps no devices for the person here, so nothing is shown. Anything else is tried again. */
 /** The label of a revoke of this device. */
 const CURRENT = 'this device'
+/** A refusal of `list`: this client keeps no devices for the person here, so nothing is shown. Anything else is tried again. */
 const REFUSED = new Set(['unsupported', 'unknown_method', 'not_supported', 'method_not_found', 'access_denied', 'not_found'])
 
 // The person's own devices in a Group, hosted or private, where the client answers `list`. They can revoke one with a
