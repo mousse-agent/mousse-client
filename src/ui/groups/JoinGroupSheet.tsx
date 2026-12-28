@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { AddThisPhone, savedPhoneAdd } from './AddThisPhone'
 import { operationId, validName, type Input, type JoinState, type Reply, type Request } from './contract'
 
 type Attempt = Input<'groups.join'>
@@ -62,6 +63,9 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
+  // An add of this phone from before goes on, unless there is a join to finish first.
+  const [adding, setAdding] = useState(() => !attempt && !!savedPhoneAdd(profileId))
+  const device = !attempt && (adding || preview?.kind === 'device')
 
   function track(next?: Saved) {
     remember(profileId, next)
@@ -142,7 +146,9 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   }
 
   let body
-  if (state?.state === 'pending') {
+  if (device) {
+    body = <AddThisPhone profileId={profileId} request={request} added={joined} stop={() => { setAdding(false); setPreview(undefined); setLink('') }} {...(preview ? { link: link.trim(), host: preview.host } : {})} />
+  } else if (state?.state === 'pending') {
     body = (
       <>
         <p>Your request is waiting for an admin. Check that they see the same code:</p>
@@ -187,7 +193,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   }
 
   return (
-    <Sheet open title="Join a Group" onClose={close} dismissible={!busy}>
+    <Sheet open title={device ? 'Add this phone' : 'Join a Group'} onClose={close} dismissible={!busy}>
       <div className="mg-sheet mg-stack">
         {error && <Notice>{error}</Notice>}
         {body}

@@ -64,9 +64,15 @@ type Methods = GroupPermissionCalls & {
   'groups.bots': [Edit & { action: 'bot.remove'; botId: string }, Revision]
   'groups.devices': [
     | { action: 'list'; groupId: string; cursor?: string; revoked?: boolean }
-    | (Edit & { action: 'revoke'; deviceId: string }),
+    | (Edit & { action: 'revoke'; deviceId: string })
+    // Of this phone, by the link of a device that is in the Group. The same call again, under the same ID, goes on with it.
+    | { action: 'add'; operationId: string; locator: string },
     {
       groupId: string
+      /** Of `add`: `pending` has the code to compare, `added` the Group's ID. */
+      operationId?: string
+      state?: 'pending' | 'added'
+      comparison?: string
       group?: string
       memberId?: string
       devices?: DeviceEntry[]
@@ -76,6 +82,7 @@ type Methods = GroupPermissionCalls & {
       deviceId?: string
     },
   ]
+  // `kind` is `device` for a link that adds one more device of somebody who is in the Group.
   'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number }]
   'groups.join': [{ operationId: string; locator: string; displayName: string }, JoinState]
   'groups.join.status': [{ operationId: string }, JoinState]
