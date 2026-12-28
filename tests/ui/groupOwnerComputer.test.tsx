@@ -16,13 +16,13 @@ import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
 
-/** The phone's secure storage. `fails`: what it can't do now; `loses`: it says it saved, and did not. */
-const safe = vi.hoisted(() => ({ values: new Map<string, string>(), isProtected: true, fails: undefined as 'set' | 'get' | 'keys' | 'remove' | undefined, loses: false }))
+/** The phone's secure storage. `fails`: what it can't do now; `loses`: it says it saved, and did not; `waits`: what a read waits for. */
+const safe = vi.hoisted(() => ({ values: new Map<string, string>(), isProtected: true, fails: undefined as 'set' | 'get' | 'keys' | 'remove' | undefined, loses: false, waits: undefined as Promise<void> | undefined }))
 vi.mock('../../src/storage', async original => {
   const able = (call: typeof safe.fails) => { if (safe.fails === call) throw new Error('unavailable') }
   return { ...await original<typeof import('../../src/storage')>(), groupAddStorage: {
     isProtected: () => safe.isProtected,
-    get: async (id: string) => { able('get'); return safe.values.get(id) ?? null },
+    get: async (id: string) => { await safe.waits; able('get'); return safe.values.get(id) ?? null },
     set: async (id: string, text: string) => { able('set'); if (!safe.loses) safe.values.set(id, text) },
     remove: async (id: string) => { able('remove'); safe.values.delete(id) },
     keys: async () => { able('keys'); return [...safe.values.keys()] },
@@ -33,7 +33,7 @@ let visibility: DocumentVisibilityState = 'visible'
 beforeEach(() => {
   visibility = 'visible'
   safe.values.clear()
-  Object.assign(safe, { isProtected: true, fails: undefined, loses: false })
+  Object.assign(safe, { isProtected: true, fails: undefined, loses: false, waits: undefined })
   vi.useFakeTimers({ shouldAdvanceTime: true })
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
 })
@@ -134,7 +134,6 @@ function setup() {
   return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = methods } }
 }
 const offered = () => screen.queryByRole('button', { name: 'Add your bot' })
-const offeredSoon = () => screen.findByRole('button', { name: 'Add your bot' })
 const sheet = () => screen.queryByRole('dialog')
 
 describe('what the computer is asked', () => {
@@ -676,33 +675,70 @@ describe('what the phone keeps of an add', () => {
     expect(studio.calls).toEqual([])
   })
 
-  it('is asked about after the app was killed between saving and sending, with nothing pending, and never sent', async () => {
-    const { info, own, studio } = setup()
+  it('outlives a crash after the ID was saved and before anything was sent, until the computer rules it out', async () => {
+    const { begin, info, own, studio } = setup()
     own.bots.push({ mousseBotId: 'm3', name: 'Rex', about: '', joined: false })
-    saved(record())
-    studio.state.now = { state: 'unknown' }
-    info()
-    await offeredSoon()
+    const view = await begin()
+    // It is written. The phone reads it back, and the app dies there.
+    const back = held<void>()
+    safe.waits = back.promise
+    press(ADD)
+    await waitFor(() => expect(keptIds()).toHaveLength(1))
+    expect(studio.sent('add')).toEqual([])
+    kill(view)
+    // What was running then does nothing more to the storage.
+    safe.fails = 'remove'
+    await act(async () => back.done())
     await wait()
-    // Without the sheet: every connection is asked once.
-    expect(studio.sent('status')).toEqual([{ groupId: 'atlas', memberId: 'jo', opId: 'old' }])
+    Object.assign(safe, { fails: undefined, waits: undefined })
+    const [old] = keptIds()
+    expect(old).toBeDefined()
+
+    // The computer never saw it. That proves nothing, so it says no more than that it is not known.
+    let ruledOut = false
+    studio.by.set('status', ({ opId }) => (opId !== old ? { state: 'confirm_on_computer' } : ruledOut ? { state: 'refused', code: 'expired' } : { state: 'unknown' }))
+    info()
+    await screen.findByRole('button', { name: 'Add your bot' })
+    await wait()
+    // Without the sheet, and with nothing in the computer's list: each connection is asked once.
+    expect(studio.sent('status')).toEqual([{ groupId: 'atlas', memberId: 'jo', opId: old }])
     expect(sheet()).toBeNull()
     await openSheet()
     expect(await screen.findByRole('button', { name: /^Pip/ })).toHaveTextContent('Not confirmed yet')
-    expect(button(/^Pip/)).toBeDisabled()
     await wait(15 * 60_000)
+    expect(button(/^Pip/)).toBeDisabled()
     expect(screen.getByText(OPEN)).toBeVisible()
-    expect(keptIds()).toEqual(['old'])
+    // Only the question can be asked again: neither the add nor a way to drop it is offered.
+    expect(within(screen.getByRole('region', { name: 'Adding Pip' })).getAllByRole('button').map(one => one.textContent)).toEqual(['Ask again'])
+    expect(keptIds()).toEqual([old])
     expect(studio.sent('add')).toEqual([])
-    // It holds up no other bot.
+
+    // Every other bot can be added meanwhile.
     press(/^Rex/)
     flip('#design')
     await waitFor(() => expect(button(ADD)).toBeEnabled())
-    studio.state.now = { state: 'confirm_on_computer' }
     press(ADD)
     expect(await screen.findByText(CONFIRM)).toBeVisible()
     expect(studio.sent('add')).toEqual([expect.objectContaining({ mousseBotId: 'm3' })])
     expect(keptIds()).toHaveLength(2)
+    fireEvent.click(within(sheet()!).getByRole('button', { name: 'Close' }))
+
+    // Ruled out for good: a new look, and an add of its own.
+    ruledOut = true
+    await openSheet()
+    expect(await screen.findByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
+    expect(keptIds()).not.toContain(old)
+    await waitFor(() => expect(button(/^Pip/)).toBeEnabled())
+    press(/^Pip/)
+    expect(screen.getByRole('switch', { name: '#design' })).not.toBeChecked()
+    flip('#design')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    const again = studio.sent('add').at(-1)!
+    expect(again).toMatchObject({ mousseBotId: 'm1' })
+    expect(again.opId).not.toBe(old)
+    expect(studio.sent('add')).toHaveLength(2)
   })
 
   it('finds the end of one that was sent before the app was killed', async () => {
