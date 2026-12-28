@@ -67,6 +67,12 @@ export const FRESH_WORDS = {
   // The owner's own phone: src/ui/groups/AddThisPhone.tsx.
   addThisPhoneOn: { text: 'Add this phone to your Group on', from: 'src/ui/groups/AddThisPhone.tsx' },
   addThisPhone: { text: 'Add this phone', from: 'src/ui/groups/AddThisPhone.tsx' },
+  // Losing access: a refused read (ChannelScreen.tsx, GroupSheet.tsx) and a refused Group (problems.ts, shown after the
+  // Group's name and "can’t be opened right now." in ChannelScreen.tsx and GroupSheet.tsx).
+  lostAccess: { text: 'You no longer have access.', from: 'src/ui/groups/ChannelScreen.tsx' },
+  lostChannel: { text: 'You no longer have access to this channel.', from: 'src/ui/groups/ChannelScreen.tsx' },
+  groupRefused: { text: '{group} can’t be opened right now. This device is no longer allowed in this Group.', from: 'src/ui/groups/problems.ts',
+    inSource: 'This device is no longer allowed in this Group.' },
   deviceWaiting: { text: 'On your computer, open the Group’s settings and find Your devices. Press Add only if it shows this code:', from: 'src/ui/groups/AddThisPhone.tsx' },
 }
 
@@ -155,9 +161,41 @@ export const FRESH_ACTIONS = {
   },
   /** Types into the field with these words as its label. */
   'fresh.type'(world, { field, text }) {
-    return world.phone.typeInto(freshSay(world, field), text)
+    return world.phone.typeInto(freshSay(world, field), fill(text, { me: world.place.me }))
   },
   'fresh.approve': async (world, { kind = 'join' } = {}) => fresh(world).approve({ kind }),
+  /** The owner removes the phone's person in the desktop (People & requests), or the phone itself in Your devices. */
+  'fresh.remove-member': async (world) => fresh(world).removeMember(world.place.me),
+  'fresh.remove-device': async (world) => fresh(world).removeDevice(),
+  /** The phone alone loses or gets back its network (airplane mode), so the owner's desktop stays connected. */
+  'fresh.phone-offline': async (world) => world.phone.setAirplane(true),
+  'fresh.phone-online': async (world) => world.phone.setAirplane(false),
+  /** Writes in the channel where the message box takes words; with none offered, nothing waits to be sent. */
+  async 'fresh.write-if-offered'(world, { text }) {
+    const box = (await world.phone.screen()).find((node) => node.enabled && /EditText|TextField/i.test(node.kind ?? ''))
+    if (box) await world.phone.write(text)
+    memo(world).set('wrote', !!box)
+  },
+  /** These words are on no node of the screen, for the whole of `settle`: what the phone read is gone from it. */
+  async 'fresh.text-gone'(world, { text }) {
+    const { long, settle, every } = timing(world)
+    await until(`"${text}" leaves the phone`, long, async () => !(await world.phone.screen()).some((node) => node.name.includes(text)) || undefined, every)
+    const end = Date.now() + settle
+    while (Date.now() < end) {
+      if ((await world.phone.screen()).some((node) => node.name.includes(text))) throw new StepFailed(`"${text}" came back on the phone`)
+      await sleep(every)
+    }
+  },
+  /** No message box takes words, for the whole of `settle`: the phone offers no way to send. */
+  async 'fresh.no-message-box'(world) {
+    const { settle, every } = timing(world)
+    const end = Date.now() + settle
+    while (Date.now() < end) {
+      const box = (await world.phone.screen()).find((node) => node.enabled && /EditText|TextField/i.test(node.kind ?? ''))
+      if (box) throw new StepFailed(`the phone still offers a message box ("${box.name}")`)
+      await sleep(every)
+    }
+  },
   /** Another server behind the phone's server address, for the rest of the scenario. */
   async 'fresh.impostor'(world, { key = 'same', cert = 'same' }) {
     memo(world).set('impostor', await fresh(world).impostor({ key, cert }))
@@ -176,11 +214,17 @@ export const FRESH_ACTIONS = {
   /** The server served the phone's device `count` message reads since the scenario began. */
   'server.reads': (world, { count }) =>
     holds(world, `the server served the phone ${count} more read(s)`, async () => (await fresh(world).reads()) - memo(world).get('reads'), (more) => more === count),
-  /** The channel holds exactly these messages from the phone, once each. */
-  'server.messages': (world, { texts }) =>
+  /** The channel holds exactly these messages from the phone's person (`by: 'owner'` for the owner's own phone), once each. */
+  'server.messages': (world, { texts, by }) =>
     holds(world, `the server holds ${JSON.stringify(texts)} from the phone`,
-      async () => (await world.server.messages({ groupId: world.place.groupId, channelId: world.place.channelId })).filter((one) => one.by === world.place.me).map((one) => one.text),
+      async () => (await world.server.messages({ groupId: world.place.groupId, channelId: world.place.channelId })).filter((one) => one.by === (by === 'owner' ? world.place.owner : world.place.me)).map((one) => one.text),
       (held) => JSON.stringify(held) === JSON.stringify(texts)),
+  /** The server lists the phone's person as a member of the Group, or not, and still does after `settle`. */
+  'server.member': (world, { present }) =>
+    holds(world, `the server ${present ? 'lists' : 'no longer lists'} ${world.place.me} in the Group`, () => fresh(world).memberPresent(world.place.me), (listed) => listed === present),
+  /** The owner's other device (the desktop) still reads the Group. */
+  'owner.keeps-access': (world) =>
+    holds(world, "the owner's other device still reads the Group", () => fresh(world).ownerReads(), (reads) => reads === true),
   /** The other server was sent nothing beyond the handshake: no review it could keep, no join. */
   'impostor.contacts': (world, { count }) => {
     const impostor = memo(world).get('impostor') ?? (() => { throw new StepFailed('no impostor in this scenario') })()
@@ -201,10 +245,10 @@ export const FRESH_ACTIONS = {
 }
 
 /** The truth a fresh-install scenario ends on. */
-export const FRESH_TRUTH = new Set(['server.join-requests', 'server.devices', 'server.reads', 'server.messages', 'impostor.contacts', 'phone.kept'])
+export const FRESH_TRUTH = new Set(['server.join-requests', 'server.devices', 'server.reads', 'server.messages', 'server.member', 'owner.keeps-access', 'impostor.contacts', 'phone.kept'])
 
 /** The actions of steps.mjs (ACTIONS) these scenarios use as they are; the test checks that each is there. */
-export const SHARED = ['phone.write', 'phone.says-once', 'phone.restart', 'phone.kill', 'phone.open', 'phone.system-check',
+export const SHARED = ['phone.write', 'phone.says-once', 'phone.restart', 'phone.kill', 'phone.open', 'phone.system-check', 'phone.retry-if-offered',
   'link.hold', 'link.drop', 'link.release', 'link.cut', 'link.refuse', 'link.allow']
 const KNOWN = new Set([...SHARED, ...Object.keys(FRESH_ACTIONS)])
 
@@ -212,7 +256,7 @@ const server = { via: 'server' }
 const begin = (link = {}) => [['fresh.clean-app'], ['fresh.open-link', link]]
 const review = [['fresh.sees', { words: 'unknownServer' }], ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: 'trustQuestion' }], ['server.join-requests', { count: 0 }]]
 const trust = [['fresh.press', { words: 'trust' }], ['phone.system-check', { yes: true }]]
-const join = [['fresh.sees', { words: 'joinOn' }], ['server.join-requests', { count: 0 }], ['fresh.type', { field: 'nameField', text: 'Ana' }],
+const join = [['fresh.sees', { words: 'joinOn' }], ['server.join-requests', { count: 0 }], ['fresh.type', { field: 'nameField', text: '{me}' }],
   ['fresh.press', { words: 'askToJoin' }], ['fresh.sees', { words: 'waitingApproval' }], ['server.join-requests', { count: 1 }]]
 const joined = [...begin(), ...review, ...trust, ...join, ['fresh.approve'], ['fresh.sees-group']]
 const nothingKept = [['server.join-requests', { count: 0 }], ['phone.kept', { profile: false, trusted: 0 }]]
@@ -318,6 +362,34 @@ export const FRESH_SCENARIOS = [
       ['fresh.approve', { kind: 'device' }], ['fresh.sees-group'],
       ['server.devices', { added: 1 }], ['server.join-requests', { count: 0 }], ['phone.kept', { profile: true, trusted: 1 }]],
   },
+  {
+    name: 'fresh-removed', about: 'A fresh phone joins; the owner removes that person in the desktop. The open phone loses the Group\'s content and can\'t send, also after a restart, and the server holds nothing sent after the removal.',
+    needs: ['pin'],
+    steps: [...joined, ['fresh.open-channel'], ['phone.write', { text: 'Before the removal' }], ['phone.says-once', { text: 'Before the removal' }],
+      ['fresh.remove-member'], ['server.member', { present: false }],
+      ['fresh.sees', { words: ['groupRefused', 'lostAccess', 'lostChannel'] }], ['fresh.text-gone', { text: 'Before the removal' }], ['fresh.no-message-box'],
+      ['phone.restart'], ['fresh.text-gone', { text: 'Before the removal' }], ['fresh.no-message-box'],
+      ['server.messages', { texts: ['Before the removal'] }], ['server.member', { present: false }], ['phone.kept', { profile: true, trusted: 1 }]],
+  },
+  {
+    name: 'fresh-device-removed', about: 'The owner adds a fresh phone as their device, then removes it in Your devices: the phone loses the Group, and the owner\'s other device keeps it.',
+    needs: ['pin'],
+    steps: [...begin({ kind: 'device' }), ...review, ...trust, ['fresh.sees', { words: 'addThisPhoneOn' }], ['fresh.press', { words: 'addThisPhone' }], ['fresh.sees', { words: 'deviceWaiting' }],
+      ['fresh.approve', { kind: 'device' }], ['fresh.sees-group'], ['server.devices', { added: 1 }],
+      ['fresh.open-channel'], ['phone.write', { text: 'From the added phone' }], ['phone.says-once', { text: 'From the added phone' }],
+      ['fresh.remove-device'], ['server.devices', { added: 0 }],
+      ['fresh.sees', { words: ['groupRefused', 'lostAccess', 'lostChannel'] }], ['fresh.text-gone', { text: 'From the added phone' }], ['fresh.no-message-box'],
+      ['server.devices', { added: 0 }], ['server.messages', { texts: ['From the added phone'], by: 'owner' }], ['owner.keeps-access'], ['phone.kept', { profile: true, trusted: 1 }]],
+  },
+  {
+    name: 'fresh-removed-while-away', about: 'Removed while the phone has no network: back online it shows no stale content as current, and sends nothing that waited (where its box took words while away).',
+    needs: ['pin'],
+    steps: [...joined, ['fresh.open-channel'], ['phone.write', { text: 'Before going away' }], ['phone.says-once', { text: 'Before going away' }],
+      ['fresh.phone-offline'], ['fresh.write-if-offered', { text: 'Written while away' }], ['fresh.remove-member'], ['server.member', { present: false }],
+      ['fresh.phone-online'], ['fresh.sees', { words: ['groupRefused', 'lostAccess', 'lostChannel'] }], ['fresh.text-gone', { text: 'Before going away' }],
+      ['phone.retry-if-offered'], ['fresh.text-gone', { text: 'Before going away' }], ['fresh.no-message-box'],
+      ['server.messages', { texts: ['Before going away'] }], ['server.member', { present: false }], ['phone.kept', { profile: true, trusted: 1 }]],
+  },
 ].map((one) => ({ kind: 'fresh', needs: [], ...one }))
 
 const PRESS_WORDS = (steps) => steps.flatMap(([action, args]) => (action === 'fresh.type' ? [args.field] : action === 'fresh.sees' || action === 'fresh.press' || action === 'fresh.not-offered' ? [].concat(args.words) : []))
@@ -371,6 +443,13 @@ export function missingFor(world, scenario) {
   if (scenario.steps.some(([action]) => action === 'fresh.rotate-key') && typeof world.fresh?.rotateKey !== 'function') missing.push('fresh.rotateKey')
   if (scenario.steps.some(([action]) => action === 'fresh.wait-review') && !(world.fresh?.reviewTtlMs > 0)) missing.push('fresh.reviewTtlMs')
   if (scenario.steps.some(([action]) => action === 'server.messages') && typeof world.server?.messages !== 'function') missing.push('server.messages')
+  const uses = (action) => scenario.steps.some(([one]) => one === action)
+  if (uses('fresh.remove-member') && typeof world.fresh?.removeMember !== 'function') missing.push('fresh.removeMember')
+  if (uses('fresh.remove-device') && typeof world.fresh?.removeDevice !== 'function') missing.push('fresh.removeDevice')
+  if (uses('server.member') && typeof world.fresh?.memberPresent !== 'function') missing.push('fresh.memberPresent')
+  if (uses('owner.keeps-access') && typeof world.fresh?.ownerReads !== 'function') missing.push('fresh.ownerReads')
+  if (uses('fresh.phone-offline') && typeof world.phone?.setAirplane !== 'function') missing.push('phone.setAirplane')
+  if ((uses('fresh.write-if-offered') || uses('phone.write')) && typeof world.phone?.write !== 'function') missing.push('phone.write')
   for (const key of placeholders([...new Set(PRESS_WORDS(scenario.steps))])) missing.push(`the words "${key}" (not on the screens yet)`)
   return missing
 }

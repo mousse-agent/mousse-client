@@ -53,3 +53,8 @@ test('no bench at all is named before its module', async () => {
   const problems = await prerequisites({ desktop: '/d', check: true }, { ...mac, run, exists: () => false })
   assert.deepEqual(problems.map((one) => one.slice(0, 20)), ['no Groups bench in /'.slice(0, 20)])
 })
+
+test('run-ios offers no fresh-install scenario, named or not, and says so', () => {
+  assert.throws(() => parseArgs(['--check', '--desktop', 'd', '--scenarios', 'confirm,fresh-join']), /run-ios does not offer fresh-join: a fresh install/)
+  assert.ok(!chosen({ scenarios: [], slow: true }).some((one) => one.name.startsWith('fresh-')))
+})

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { ACTIONS, checkScenario, confirmationLine, lineReport, runScenario, SCENARIOS, SIMULATED, StepFailed, WORDS } from './steps.mjs'
+import { ACTIONS, checkScenario, confirmationLine, lineReport, NAMED_ONLY, NotOffered, runScenario, SCENARIOS, SIMULATED, StepFailed, WORDS } from './steps.mjs'
 import { sourceText, WORD_FILES } from './words.mjs'
 
 const fast = { short: 300, long: 300, settle: 30, every: 1 }
@@ -164,4 +164,20 @@ test('the line report says first what is simulated, and marks a failure', async 
   await assert.rejects(report.step('two', 'the desktop app', async () => { throw new Error('no') }))
   assert.match(lines[1], /^ok {3}one \(phone screen, \d+ ms\)$/)
   assert.equal(lines[2], 'FAIL two (the desktop app): no')
+})
+
+test('fresh-install scenarios run only when named: none in the default set, each fit to run by its own check', () => {
+  assert.ok(NAMED_ONLY.length > 0)
+  assert.ok(NAMED_ONLY.every((one) => one.kind === 'fresh'))
+  assert.ok(!SCENARIOS.some((one) => one.kind === 'fresh' || NAMED_ONLY.some((named) => named.name === one.name)))
+  assert.deepEqual(NAMED_ONLY.flatMap(checkScenario), [])
+  assert.match(checkScenario({ name: 'x', kind: 'fresh', steps: [['server.join-requests', { count: 0 }], ['phone.kept', { trusted: 0 }]] }).join(), /clean app/)
+})
+
+test('a fresh-install scenario this world does not offer throws NotOffered before any step, and never passes', async () => {
+  const { world } = toyWorld()
+  const report = recorder()
+  const scenario = NAMED_ONLY.find((one) => one.name === 'fresh-join')
+  await assert.rejects(runScenario(world, scenario, { report }), (error) => error instanceof NotOffered && error.missing.length > 0 && /not offered yet/.test(error.message))
+  assert.deepEqual(report.lines, [])
 })

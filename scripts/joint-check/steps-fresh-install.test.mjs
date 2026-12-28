@@ -22,7 +22,8 @@ test('the eight cases of #502 are each covered, with the checks the bench can\'t
   const names = FRESH_SCENARIOS.map((one) => one.name)
   for (const name of ['fresh-join', 'fresh-declined', 'fresh-other-key', 'fresh-other-cert', 'fresh-wrong-fingerprint', 'fresh-key-changed',
     'fresh-server-away', 'fresh-link-expired', 'fresh-review-expired', 'fresh-killed-at-check', 'fresh-trust-answer-lost', 'fresh-killed-before-join',
-    'fresh-second-link', 'fresh-own-device', 'fresh-other-key-sent-nothing', 'fresh-key-changed-no-reads']) assert.ok(names.includes(name), name)
+    'fresh-second-link', 'fresh-own-device', 'fresh-other-key-sent-nothing', 'fresh-key-changed-no-reads',
+    'fresh-removed', 'fresh-device-removed', 'fresh-removed-while-away']) assert.ok(names.includes(name), name)
   assert.equal(new Set(names).size, names.length)
 })
 
@@ -30,9 +31,9 @@ test('every scenario is fit to run: clean start, known actions and words, ends o
   for (const scenario of FRESH_SCENARIOS) assert.deepEqual(checkFreshScenario(scenario), [], scenario.name)
 })
 
-test('the shared actions these scenarios use are in steps.mjs, and none of their own clashes with one there', () => {
+test('the shared actions these scenarios use are in steps.mjs, which runs their own as they are', () => {
   for (const name of SHARED) assert.equal(typeof ACTIONS[name], 'function', name)
-  for (const name of Object.keys(FRESH_ACTIONS)) assert.equal(ACTIONS[name], undefined, `${name} is in steps.mjs already`)
+  for (const name of Object.keys(FRESH_ACTIONS)) assert.equal(ACTIONS[name], FRESH_ACTIONS[name], `${name} is another action in steps.mjs`)
 })
 
 test('a scenario that skips the clean start, the truth, the system check or the press of Ask to join is refused', () => {
@@ -51,7 +52,8 @@ test('the words on the screens now are still in the app', () => {
   for (const [key, entry] of Object.entries(FRESH_WORDS)) {
     if (entry.text.startsWith(PLACEHOLDER)) { assert.equal(entry.from, undefined, `${key}: a placeholder names no file`); continue }
     assert.ok(entry.from, `${key}: names the file it comes from`)
-    assert.ok(sourceOf(entry.from).includes(entry.text.replace(/\{(\w+)\}/g, '${$1}')), `${key}: "${entry.text}" is not in ${entry.from}`)
+    const text = entry.inSource ?? entry.text.replace(/\{(\w+)\}/g, '${$1}')
+    assert.ok(sourceOf(entry.from).includes(text), `${key}: "${text}" is not in ${entry.from}`)
   }
 })
 
@@ -77,8 +79,8 @@ function fullWorld(over = {}) {
   const fn = async () => {}
   return {
     place, timing: fast, links: { server: {} },
-    phone: { clearData: fn, openUrl: fn, kept: async () => ({ profile: false, trusted: [], benchPlaced: false }), screen: async () => [], touch: fn, typeInto: fn, killApp: fn, openApp: fn, restart: fn, confirmSystem: fn, confirmation: 'pin' },
-    fresh: { host: 'spaces.example', link: async () => 'mousse://join/x', fingerprint: async () => 'f1', joinRequests: async () => 0, approve: fn, devices: async () => 1, reads: async () => 0, impostor: fn, rotateKey: fn, reviewTtlMs: 10 },
+    phone: { clearData: fn, openUrl: fn, kept: async () => ({ profile: false, trusted: [], benchPlaced: false }), screen: async () => [], touch: fn, typeInto: fn, write: fn, setAirplane: fn, killApp: fn, openApp: fn, restart: fn, confirmSystem: fn, confirmation: 'pin' },
+    fresh: { host: 'spaces.example', removeMember: fn, removeDevice: fn, memberPresent: async () => false, ownerReads: async () => true, link: async () => 'mousse://join/x', fingerprint: async () => 'f1', joinRequests: async () => 0, approve: fn, devices: async () => 1, reads: async () => 0, impostor: fn, rotateKey: fn, reviewTtlMs: 10 },
     server: { messages: async () => [] },
     ...over,
   }
@@ -136,4 +138,24 @@ test('a check the bench cannot make yet stands in a scenario of its own, never i
     const later = scenario.steps.filter(([action]) => action === 'server.reads' || action === 'impostor.contacts')
     if (later.length) assert.match(scenario.name, /-(no-reads|sent-nothing)$/, scenario.name)
   }
+})
+
+test('losing access ends on the server or the owner\'s other device, after the phone showed it and offered no box', () => {
+  for (const name of ['fresh-removed', 'fresh-device-removed', 'fresh-removed-while-away']) {
+    const { steps } = FRESH_SCENARIOS.find((one) => one.name === name)
+    const actions = steps.map(([action]) => action)
+    const removed = actions.findIndex((action) => action === 'fresh.remove-member' || action === 'fresh.remove-device')
+    assert.ok(removed > 0, name)
+    assert.ok(actions.slice(removed).includes('fresh.no-message-box'), `${name}: offers no way to send afterwards`)
+    assert.ok(actions.slice(removed).includes('fresh.text-gone'), `${name}: what it read leaves the screen`)
+    assert.ok(actions.slice(-3).some((action) => ['server.messages', 'server.member', 'server.devices', 'owner.keeps-access'].includes(action)), `${name}: ends on the server or the owner's device`)
+  }
+})
+
+test('a message box still offered after the removal fails the step, and what was read coming back fails it too', async () => {
+  const box = fullWorld({ phone: { ...fullWorld().phone, screen: async () => [{ name: 'Message #general', kind: 'android.widget.EditText', enabled: true }] } })
+  await assert.rejects(FRESH_ACTIONS['fresh.no-message-box'](box), /still offers a message box/)
+  let looks = 0
+  const back = fullWorld({ phone: { ...fullWorld().phone, screen: async () => (looks++ === 0 ? [] : [{ name: 'Before the removal', enabled: true }]) } })
+  await assert.rejects(FRESH_ACTIONS['fresh.text-gone'](back, { text: 'Before the removal' }), /came back/)
 })

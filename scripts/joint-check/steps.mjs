@@ -20,6 +20,7 @@
 /** Said at the top of every report. A simulated confirmation is never evidence of real OS authentication. */
 import { APPROVAL_ACTIONS, APPROVAL_SCENARIOS, checkDecisions } from './steps-approval.mjs'
 import { PRIVATE_ACTIONS, PRIVATE_SCENARIOS } from './steps-private.mjs'
+import { checkFreshScenario, FRESH_ACTIONS, FRESH_SCENARIOS, missingFor } from './steps-fresh-install.mjs'
 import { allLinks, linkOf, say, shown, sleep, StepFailed, timing, TRUTH, until } from './step-tools.mjs'
 import { WORDS } from './words.mjs'
 
@@ -136,7 +137,7 @@ const BOT_ACTIONS = {
   },
 }
 
-export const ACTIONS = { ...BOT_ACTIONS, ...PRIVATE_ACTIONS, ...APPROVAL_ACTIONS }
+export const ACTIONS = { ...BOT_ACTIONS, ...PRIVATE_ACTIONS, ...APPROVAL_ACTIONS, ...FRESH_ACTIONS }
 
 const ask = [['phone.ask'], ['phone.sees', { words: 'confirm' }], ['computer.requests', { count: 1 }]]
 const confirm = [['computer.system-check', { yes: true }], ['computer.add']]
@@ -187,6 +188,20 @@ const BOT_SCENARIOS = [
 
 export const SCENARIOS = [...BOT_SCENARIOS.map((one) => ({ kind: 'bot', ...one })), ...PRIVATE_SCENARIOS, ...APPROVAL_SCENARIOS]
 
+/**
+ * Scenarios that run only when named, never in the default set: a fresh install (steps-fresh-install.mjs) needs a world
+ * of its own, with no Groups profile on the phone, which only the desktop bench's `joint --only fresh-…` gives.
+ */
+export const NAMED_ONLY = FRESH_SCENARIOS
+
+/** A scenario this world can't run, with what is missing. It is reported as not offered yet, never as passed. */
+export class NotOffered extends Error {
+  constructor(name, missing) {
+    super(`${name}: not offered yet: ${missing.join('; ')}`)
+    this.missing = missing
+  }
+}
+
 const OTHERS = new Set(['people.private', 'people.requests'])
 
 /**
@@ -195,6 +210,7 @@ const OTHERS = new Set(['people.private', 'people.requests'])
  * a link is released, and an OK on the phone is followed by its system check.
  */
 export function checkScenario({ name, kind = 'bot', steps }) {
+  if (kind === 'fresh') return checkFreshScenario({ name, steps })
   const problems = []
   for (const [action] of steps) if (!ACTIONS[action]) problems.push(`${name}: unknown action ${action}`)
   const tail = []
@@ -220,6 +236,10 @@ const SEEN_BY = { server: 'the Spaces server', link: 'the fault proxy', people: 
 export async function runScenario(world, scenario, { report, reset = async () => {}, pictures } = {}) {
   const problems = checkScenario(scenario)
   if (problems.length) throw new StepFailed(problems.join('; '))
+  if (scenario.kind === 'fresh') {
+    const missing = missingFor(world, scenario)
+    if (missing.length) throw new NotOffered(scenario.name, missing)
+  }
   world.memo = new Map()
   let failure
   try {

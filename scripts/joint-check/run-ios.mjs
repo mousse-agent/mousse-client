@@ -24,7 +24,7 @@ import { pathToFileURL } from 'node:url'
 import { FaultProxy } from './fault-proxy.mjs'
 import { IosPhone } from './ios/phone.mjs'
 import { pickRuntime } from './ios/parse.mjs'
-import { lineReport, runScenario, SCENARIOS, StepFailed } from './steps.mjs'
+import { lineReport, NAMED_ONLY, runScenario, SCENARIOS, StepFailed } from './steps.mjs'
 
 const BENCH_WORLD = 'scripts/groups-bench/joint.mjs'
 
@@ -50,6 +50,8 @@ export function parseArgs(argv) {
   }
   if (!options.desktop) throw new Error('--desktop is needed: the desktop checkout with the Groups bench')
   if (!options.check) for (const name of ['app', 'xctestrun', 'out']) if (!options[name]) throw new Error(`--${name} is needed`)
+  const fresh = options.scenarios.filter((name) => NAMED_ONLY.some((one) => one.name === name))
+  if (fresh.length) throw new Error(`run-ios does not offer ${fresh.join(', ')}: a fresh install needs a phone with no Groups profile, which only the desktop bench's Android run gives (groups-bench joint --only fresh-…)`)
   const unknown = options.scenarios.filter((name) => !SCENARIOS.some((one) => one.name === name))
   if (unknown.length) throw new Error(`Unknown scenarios: ${unknown.join(', ')}`)
   return options
