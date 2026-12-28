@@ -88,8 +88,8 @@ export interface ThreadViewOptions {
   lingerMs?: number
   /**
    * Whose browser: a thread agent's (the default, a `mousse.rpc` stream whose watch is `browser.watch`), or a bot's (a
-   * `mousse.botview` stream of its own whose watch is `watch` with the bot's id, `RemoteBotBrowsers`). A bot's view never
-   * lays the bot's page out at the viewer's size: its watch carries no `page`.
+   * `mousse.botview` stream of its own whose watch is `watch` with the bot's id). Both watches say the same otherwise: the
+   * computer lays the page out at the watch's `page` only while this view holds it.
    */
   target?: 'thread' | 'bot'
 }
@@ -171,16 +171,15 @@ export class ThreadViewStream {
       }, this.options.answerMs ?? THREAD_VIEW_ANSWER_MS)
       this.answers.push({ resolve, reject, timer })
       try {
-        const sized = { width: Math.max(1, Math.round(need.width)), fps: Math.max(1, Math.round(need.fps)), acks: 1, ...(need.viewId ? { viewId: need.viewId } : {}) }
-        this.channel.send(this.options.target === 'bot'
-          ? { t: 'watch', botId: this.threadId, watchId: this.watchId, ...sized }
-          : {
-              t: 'browser.watch',
-              threadId: this.threadId,
-              watchId: this.watchId,
-              ...sized,
-              ...(need.page ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
-            })
+        this.channel.send({
+          ...(this.options.target === 'bot' ? { t: 'watch', botId: this.threadId } : { t: 'browser.watch', threadId: this.threadId }),
+          watchId: this.watchId,
+          width: Math.max(1, Math.round(need.width)),
+          fps: Math.max(1, Math.round(need.fps)),
+          acks: 1,
+          ...(need.viewId ? { viewId: need.viewId } : {}),
+          ...(need.page ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
+        })
       } catch {
         this.end('peer_offline')
       }

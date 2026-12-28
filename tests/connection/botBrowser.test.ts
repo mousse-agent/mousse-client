@@ -40,13 +40,13 @@ function computer(versions: Record<string, unknown> = { 'bots.browser.get': 1, '
 }
 
 describe('a bot’s browser on the phone', () => {
-  it('opens its own mousse.botview stream on the bulk lane, watching the bot, with no page size', async () => {
+  it('opens its own mousse.botview stream on the bulk lane, watching the bot, with the page size it is given', async () => {
     vi.useFakeTimers()
     const { connection, browsers, views, seen, listen } = computer()
     const watch = browsers.watchBrowser('bot-chat', { width: 1080, fps: 15, page: { width: 360, height: 640, scale: 3 } }, listen)
     await vi.advanceTimersByTimeAsync(0)
     expect(connection.opened.map((open) => [open.label, open.priority])).toEqual([['mousse.botview', PIPE_PRIORITY.BULK]])
-    expect(views()[0]!.received[0]!.header).toEqual({ t: 'watch', botId: 'bot-chat', watchId: expect.stringMatching(/^w/), width: 1080, fps: 15, acks: 1, viewId: watch.viewId })
+    expect(views()[0]!.received[0]!.header).toEqual({ t: 'watch', botId: 'bot-chat', watchId: expect.stringMatching(/^w/), width: 1080, fps: 15, acks: 1, viewId: watch.viewId, page: { width: 360, height: 640, scale: 3 } })
     expect(seen.at(-1)).toMatchObject({ live: true, state: { open: true, tab: { title: 'Kaveri' } } })
     watch.stop()
   })
