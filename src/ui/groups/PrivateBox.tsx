@@ -25,8 +25,11 @@ const NEEDED = ['groups.private.preview', 'groups.private.start', 'groups.privat
 export const canWritePrivately = (features?: Features) => !!features && NEEDED.every(method => features.has(method))
 
 const CANT_CHECK = 'Can’t check who may read this right now. What you wrote is saved.'
-/** No answer says nothing of whether it went. */
-const lostAnswer = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
+/**
+ * Refused before anything went. Of any other code it is not known, also of `cannot_check`: that is said too of a message
+ * that went and could not be confirmed after. Nor does a refusal say anything of an earlier try of the same message.
+ */
+const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_found', 'unsupported', 'stale_revision', 'invalid_request', 'update_required', 'busy'])
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
 export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
@@ -47,7 +50,7 @@ export async function attempt<T>(slot: string, sending: PrivateSending, request:
   } catch (reason) {
     if (sendingOf(slot) !== mine) return undefined
     const code = codeOf(reason)
-    const state = code === 'readers_changed' ? 'changed' : lostAnswer(code) ? 'maybe' : 'failed'
+    const state = code === 'readers_changed' ? 'changed' : !mine.tried && NOT_SENT.has(code) ? 'failed' : 'maybe'
     setSending(slot, { ...mine, state, tried: mine.tried || state === 'maybe' })
     return undefined
   }
