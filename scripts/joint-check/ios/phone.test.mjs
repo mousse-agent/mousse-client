@@ -241,3 +241,19 @@ test('pairWithIp stops when the phone says pairing failed', async (t) => {
   await assert.rejects(p.pairWithIp({ host: '127.0.0.1', port: 1, code: 'X' }), /pairing failed/)
   assert.ok(Date.now() - began < 5000, 'a failure ends the wait at once')
 })
+
+test('connections reads where the app process is connected, and nothing while it does not run', async (t) => {
+  const { phone: p, runs } = phone(t, {
+    simctl: { spawn: () => '4321\t0\tUIKitApplication:com.ryspa.mousse.client[ab][rb-legacy]' },
+  })
+  const simctl = p.tools.run
+  p.tools.run = async (command, args) => {
+    if (command !== 'lsof') return simctl(command, args)
+    runs.push('lsof ' + args.join(' '))
+    return 'App 4321 me 12u IPv4 0x1 0t0 TCP 127.0.0.1:50211->127.0.0.1:47101 (ESTABLISHED)'
+  }
+  assert.deepEqual(await p.connections(), [{ host: '127.0.0.1', port: 47101 }])
+  assert.ok(runs.includes('lsof -nP -a -p 4321 -iTCP -sTCP:ESTABLISHED'))
+  const { phone: q } = phone(t)
+  assert.deepEqual(await q.connections(), [])
+})

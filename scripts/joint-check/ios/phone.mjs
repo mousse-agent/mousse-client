@@ -18,7 +18,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { appPid, crashReports, deviceState, fieldOf, pickDeviceType, pickRuntime, readTree } from './parse.mjs'
+import { appPid, crashReports, deviceState, fieldOf, pickDeviceType, pickRuntime, readTree, tcpPeers } from './parse.mjs'
 
 export const APP = 'com.ryspa.mousse.client'
 const DRIVER_PORT = 22087
@@ -221,6 +221,14 @@ export class IosPhone {
 
   async pid() {
     return appPid(await this.simctl(['spawn', this.udid, 'launchctl', 'list']), this.app)
+  }
+
+  /** Where the app's open TCP connections lead. A simulator app is a Mac process, so the Mac's lsof sees them. */
+  async connections() {
+    const pid = await this.pid()
+    if (pid === undefined) return []
+    const text = await this.tools.run('lsof', ['-nP', '-a', '-p', String(pid), '-iTCP', '-sTCP:ESTABLISHED']).catch((error) => error.stdout ?? '')
+    return tcpPeers(text)
   }
 
   async openApp() {

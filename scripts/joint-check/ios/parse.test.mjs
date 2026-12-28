@@ -101,3 +101,15 @@ test('finds only this app\'s crash reports since the run began', () => {
   ]
   assert.deepEqual(crashReports(files, 'com.ryspa.mousse.client', since).map((file) => file.name), ['App-2026-12-28-100500.ips', 'broken.ips'])
 })
+
+test('reads the peers of established TCP connections from lsof', async () => {
+  const { tcpPeers } = await import('./parse.mjs')
+  const text = [
+    'COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME',
+    'App     4321 me    12u  IPv4 0x1      0t0  TCP 127.0.0.1:50211->127.0.0.1:47101 (ESTABLISHED)',
+    'App     4321 me    13u  IPv6 0x2      0t0  TCP [::1]:50212->[::1]:4433 (ESTABLISHED)',
+    'App     4321 me    14u  IPv4 0x3      0t0  TCP 127.0.0.1:61000 (LISTEN)',
+  ].join('\n')
+  assert.deepEqual(tcpPeers(text), [{ host: '127.0.0.1', port: 47101 }, { host: '::1', port: 4433 }])
+  assert.deepEqual(tcpPeers(''), [])
+})

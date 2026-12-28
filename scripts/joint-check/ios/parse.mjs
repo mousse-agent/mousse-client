@@ -100,3 +100,16 @@ export function crashReports(files, bundleId, since) {
     return !Number.isFinite(when) || when >= since.getTime()
   })
 }
+
+/**
+ * The TCP peers `host:port` of open connections in `lsof -nP -a -p PID -iTCP -sTCP:ESTABLISHED` output. The joint check
+ * uses it to see that the phone reaches its computer only through the fault proxy.
+ */
+export function tcpPeers(text) {
+  const peers = []
+  for (const line of text.split('\n')) {
+    const match = /\s(\S+?):(\d+)->(\S+?):(\d+)\s+\(ESTABLISHED\)/.exec(line)
+    if (match) peers.push({ host: match[3].replace(/^\[|\]$/g, ''), port: Number(match[4]) })
+  }
+  return peers
+}
