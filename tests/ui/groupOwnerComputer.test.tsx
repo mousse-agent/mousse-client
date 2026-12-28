@@ -37,7 +37,14 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
 })
-afterEach(() => { cleanup(); forgetOwnerAdds(); forgetUnsettled(); vi.useRealTimers(); vi.restoreAllMocks() })
+/** The ID of every add that reached a computer, in the test that runs. */
+const sentIds: string[] = []
+afterEach(() => {
+  cleanup(); forgetOwnerAdds(); forgetUnsettled(); vi.useRealTimers(); vi.restoreAllMocks()
+  // In every test here: an add goes once, and never again under its ID.
+  const ids = sentIds.splice(0)
+  expect(ids).toEqual([...new Set(ids)])
+})
 
 const PREFIX = 'routed.groups.phone.personal.'
 type Call = 'list' | 'add' | 'status'
@@ -81,6 +88,7 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
         const call = method.slice(PREFIX.length) as Call
         expect(method.startsWith(PREFIX)).toBe(true)
         calls.push({ call, params: params as Record<string, any> })
+        if (call === 'add') sentIds.push((params as { opId: string }).opId)
         return answer(call, params as Record<string, any>)
       },
     }),
@@ -165,11 +173,11 @@ describe('what the computer is asked', () => {
       studio.by.set('list', () => ({ ...good, ...bad }))
       await expect(link!.list(place)).rejects.toMatchObject({ code: 'cannot_check' })
     }
-    for (const bad of [{}, { state: 'done' }, { state: 'refused' }, { state: 'refused', code: 'because' }, { state: 'added' }, { state: 'added', botId: 7 }, { state: 'unknown', code: 'expired' }]) {
+    for (const [n, bad] of [{}, { state: 'done' }, { state: 'refused' }, { state: 'refused', code: 'because' }, { state: 'added' }, { state: 'added', botId: 7 }, { state: 'unknown', code: 'expired' }].entries()) {
       studio.by.set('status', () => bad)
       await expect(link!.status({ ...place, opId: 'o1' })).rejects.toMatchObject({ code: 'cannot_check' })
       studio.by.set('add', () => bad)
-      await expect(link!.add('jo', input)).rejects.toMatchObject({ code: 'cannot_check' })
+      await expect(link!.add('jo', { ...input, opId: `o${n}` })).rejects.toMatchObject({ code: 'cannot_check' })
     }
   })
 
@@ -299,7 +307,7 @@ describe('Add your bot', () => {
 })
 
 describe('an answer that is lost', () => {
-  it('to the add: it is not known, and only the very same can go again', async () => {
+  it('to the add: it is not known, and nothing sends it again', async () => {
     const { begin, studio } = setup()
     await begin()
     studio.by.set('add', lost())
@@ -308,21 +316,13 @@ describe('an answer that is lost', () => {
     expect(await screen.findByText(OPEN)).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(screen.getByText(OPEN)).toBeVisible()
-    // Not offered for a moment says nothing of the first try either.
-    studio.by.set('add', refuse('not_available'))
-    press('Try again')
-    await wait()
-    expect(screen.getByText(OPEN)).toBeVisible()
-    studio.by.clear()
-    press('Try again')
-    expect(await screen.findByText(CONFIRM)).toBeVisible()
-    const [first, ...rest] = studio.sent('add')
-    expect(rest).toEqual([first, first])
-    // Nothing of it is kept on the phone.
-    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(first!.opId)
+    expect(within(sheet()!).queryByRole('button', { name: /again|add to/i })).toBeNull()
+    expect(studio.sent('add')).toHaveLength(1)
+    // Nothing of it is kept where it is not safe.
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(studio.sent('add')[0]!.opId)
   })
 
-  it('is only asked about once the computer knows of it, however long nobody can say', async () => {
+  it('or that says nothing: it is only asked about, however long nobody can say', async () => {
     const { begin, studio } = setup()
     await begin()
     studio.state.now = { state: 'unknown' }
@@ -331,8 +331,7 @@ describe('an answer that is lost', () => {
     await wait(15 * 60_000)
     // The phone never decides that it is over, and shows no time of its own.
     expect(screen.getByText(OPEN)).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-    expect(button('Ask again')).toBeEnabled()
+    expect(button('Check status')).toBeEnabled()
     expect(studio.sent('add')).toHaveLength(1)
     expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([studio.sent('add')[0]!.opId]))
   })
@@ -343,10 +342,10 @@ describe('an answer that is lost', () => {
     studio.by.set('add', lost())
     press(ADD)
     await screen.findByText(OPEN)
-    expect(button('Try again')).toBeVisible()
+    expect(button('Check status')).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(screen.getByText(CONFIRM)).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Check status' })).toBeNull()
     expect(studio.sent('add')).toHaveLength(1)
   })
 
@@ -432,7 +431,7 @@ describe('an add that the computer refuses', () => {
     ['expired', 'Nobody confirmed this on Studio Mac in time, so nothing was added.'],
     ['cannot_check', 'Studio Mac couldn’t check who may read this, so nothing was added.'],
     ['not_available', 'This isn’t possible right now. Nothing was added.'],
-  ] as const)('says why (%s), and the next press is a new one', async (code, words) => {
+  ] as const)('says why (%s), and another takes a new look and is a new one', async (code, words) => {
     const { begin, studio } = setup()
     await begin()
     press(ADD)
@@ -440,6 +439,11 @@ describe('an add that the computer refuses', () => {
     studio.state.now = { state: 'refused', code }
     await wait(ASK_EVERY_MS)
     expect(screen.getByText(words)).toBeVisible()
+    expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+    expect(screen.getByRole('switch', { name: '#design' })).toBeDisabled()
+    await waitFor(() => expect(button('Look again')).toBeEnabled())
+    press('Look again')
+    expect(screen.queryByText(words)).toBeNull()
     await waitFor(() => expect(button(ADD)).toBeEnabled())
     expect(studio.sent('add')).toHaveLength(1)
     studio.state.now = { state: 'confirm_on_computer' }
@@ -538,10 +542,9 @@ describe('an add that is not settled', () => {
     await waitFor(() => expect(row).toHaveTextContent('Not confirmed yet'))
     expect(row).toBeDisabled()
     expect(screen.getByText(OPEN)).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-    await waitFor(() => expect(button('Ask again')).toBeEnabled())
+    await waitFor(() => expect(button('Check status')).toBeEnabled())
     const before = studio.sent('status').length
-    press('Ask again')
+    press('Check status')
     await wait()
     expect(studio.sent('status').length).toBeGreaterThan(before)
     expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set(['old']))
@@ -627,6 +630,84 @@ describe('what the phone keeps of an add', () => {
   const kill = (view: { unmount(): void }) => { view.unmount(); forgetOwnerAdds() }
   const openSheet = async () => fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
 
+  describe('Check status', () => {
+    /** One press, or two at once: one question about that ID, and no add. */
+    async function checks({ studio }: ReturnType<typeof setup>, presses = 1) {
+      const asked = studio.sent('status').length, added = studio.sent('add').length, [opId] = keptIds()
+      const check = button('Check status')
+      for (let n = 0; n < presses; n++) fireEvent.click(check)
+      await wait()
+      expect(studio.sent('status').slice(asked)).toEqual([{ groupId: 'atlas', memberId: 'jo', opId }])
+      expect(studio.sent('add')).toHaveLength(added)
+      expect(keptIds()).toEqual([opId])
+    }
+
+    it('asks once after a lost answer, also pressed twice quickly', async () => {
+      const sample = setup()
+      await sample.begin()
+      sample.studio.by.set('add', lost())
+      sample.studio.by.set('status', () => ({ state: 'unknown' }))
+      press(ADD)
+      await screen.findByText(OPEN)
+      await checks(sample)
+      await checks(sample, 2)
+    })
+
+    it('asks once after the computer said that it is not known', async () => {
+      const sample = setup()
+      await sample.begin()
+      sample.studio.state.now = { state: 'unknown' }
+      press(ADD)
+      await screen.findByText(OPEN)
+      await checks(sample)
+    })
+
+    it('is there while a known step could not be asked about', async () => {
+      const sample = setup()
+      await sample.begin()
+      press(ADD)
+      await screen.findByText(CONFIRM)
+      expect(screen.queryByRole('button', { name: 'Check status' })).toBeNull()
+      sample.studio.by.set('status', lost())
+      await wait(ASK_EVERY_MS)
+      expect(screen.getByText(CONFIRM)).toBeVisible()
+      sample.studio.by.clear()
+      await checks(sample)
+      expect(screen.queryByRole('button', { name: 'Check status' })).toBeNull()
+    })
+
+    it('is off while the computer is away, and asks once when it is back', async () => {
+      const sample = setup()
+      const { studio } = sample
+      const view = await sample.begin()
+      studio.by.set('add', lost())
+      studio.by.set('status', () => ({ state: 'unknown' }))
+      press(ADD)
+      await screen.findByText(OPEN)
+      await view.again({ computers: [studio.away] })
+      expect(screen.getByText('Studio Mac can’t be reached now. Whether Pip was added isn’t known yet.')).toBeVisible()
+      expect(button('Check status')).toBeDisabled()
+      const before = studio.calls.length
+      press('Check status')
+      await wait(ASK_EVERY_MS)
+      expect(studio.calls).toHaveLength(before)
+      await view.again({ computers: [studio.connect()] })
+      await checks(sample)
+    })
+
+    it('asks once after a restart', async () => {
+      const sample = setup()
+      saved(record())
+      sample.studio.state.now = { state: 'unknown' }
+      sample.info()
+      await openSheet()
+      await screen.findByText(OPEN)
+      await wait()
+      await checks(sample, 2)
+      expect(sample.studio.sent('add')).toEqual([])
+    })
+  })
+
   it('is saved before anything goes out, and is only the way back', async () => {
     const { begin, studio } = setup()
     await begin()
@@ -709,7 +790,7 @@ describe('what the phone keeps of an add', () => {
     expect(button(/^Pip/)).toBeDisabled()
     expect(screen.getByText(OPEN)).toBeVisible()
     // Only the question can be asked again: neither the add nor a way to drop it is offered.
-    expect(within(screen.getByRole('region', { name: 'Adding Pip' })).getAllByRole('button').map(one => one.textContent)).toEqual(['Ask again'])
+    expect(within(screen.getByRole('region', { name: 'Adding Pip' })).getAllByRole('button').map(one => one.textContent)).toEqual(['Check status'])
     expect(keptIds()).toEqual([old])
     expect(studio.sent('add')).toEqual([])
 
@@ -799,7 +880,7 @@ describe('what the phone keeps of an add', () => {
     await act(async () => answer.done(late))
     await wait(ASK_EVERY_MS)
     expect(screen.getByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
-    expect(button(ADD)).toBeEnabled()
+    expect(button('Look again')).toBeEnabled()
     expect(reread).not.toHaveBeenCalled()
     expect(keptIds()).toEqual([])
     expect(studio.sent('add')).toHaveLength(1)
@@ -908,7 +989,6 @@ describe('what the phone keeps of an add', () => {
     expect(await screen.findByText(OPEN)).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(keptIds()).toHaveLength(1)
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     expect(screen.queryByRole('button', { name: ADD })).toBeNull()
     expect(studio.sent('add')).toHaveLength(1)
   })
@@ -963,9 +1043,8 @@ describe('what the phone keeps of an add', () => {
     studio.state.now = { state: 'unknown' }
     await view.again({ computers: [studio.connect({ grant: 1 })] })
     await wait(ASK_EVERY_MS)
-    // Neither the choices nor a way to send them again.
+    // None of the choices.
     expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([opId]))
     studio.state.now = { state: 'refused', code: 'not_available' }
     await wait(ASK_EVERY_MS)
