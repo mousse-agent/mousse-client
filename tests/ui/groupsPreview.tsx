@@ -24,6 +24,13 @@ const sample = mode ? undefined : atlasChat({ dated: !query.has('undated'), send
 if (sample && query.has('private')) {
   const secret = atlasPrivate(sample)
   const { requests } = secret
+  // `&branches`: more private conversations, with bots of different looks and more authors than there is room for.
+  if (query.has('branches')) {
+    secret.group.bots.forEach((bot, i) => { bot.look = ['v1|teal|glasses|mousse|round|dark', 'v1|orange|none|mouse|pill|dark'][i] })
+    const say = (memberId: string, text: string, botId?: string) => ({ memberId, text, ...(botId ? { botId } : {}) })
+    secret.add('p2', 'd-5', ['scout'], ['lee'], [say('jo', 'Which one is cheaper to print?'), say('sam', 'The boats, by 6 euros.', 'scout'), say('sam', 'Then the boats.'), say('lee', 'Fine by me.'), say('kim', 'And quicker.', 'notes')])
+    requests.push(asked({ messageId: 'd-9', notice: 'waiting_for_owner', owner: 'sam', can: ['cancel'] }))
+  }
   // `&draft`: something private was written on another device.
   if (query.has('draft')) secret.drafts.push({ id: 'far', draft: { locked: true, text: 'Which printer was cheaper in spring?', mentions: [], memberIds: [], botIds: ['scout'], audienceVersion: 0 } })
   // `&permissions`: roles, rights and an approval too (`=changed`, `=today`).
