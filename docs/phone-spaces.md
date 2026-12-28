@@ -207,8 +207,12 @@ client does, and the Group's server. The screens show what they are told and sen
   `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. A
   lost answer is looked up by its ID (`groups.private.status`). The last words of a conversation are never passed on.
 - **The Group's server must be updated** before it has private conversations, on Plus and on a private server alike: one
-  that does not offer `private-v0`, with its keeper and witness verified, names none of the nine calls. The phone then
-  shows nothing of them. Channels, roles and rights go on as the server supports them.
+  that does not offer `private-v0` names none of the nine calls. The phone then shows nothing of them. Channels, roles and
+  rights go on as the server supports them. The phone goes by what the client and the Group offer, and asks for no service
+  beside the Group's own server.
+- **Putting an old backup of a server back is not supported yet.** An old copy may not know of access that was taken away,
+  or of an approval that was used, since it was made. The phone can't find that out for certain: the server it asks is the
+  one that forgot. Don't put one back into use for a Group with private conversations, approvals or personal bots.
 - **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch. The phone
   keeps one only for the Group whose chat is open, so the list shows none until it keeps more.
 - **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
