@@ -1,5 +1,7 @@
-// The joint phone + computer check of adding a bot of one's own (docs/phone-spaces.md, "Adding a bot of one's own"; the
-// desktop's docs/plans/groups-phone-admission.md). The scenarios are data: lists of named actions. The actions use the
+// The joint phone + computer checks, on a Group of one plain server with no recovery services. This file has the runner,
+// the actions every set shares, and adding a bot of one's own (docs/phone-spaces.md, "Adding a bot of one's own"; the
+// desktop's docs/plans/groups-phone-admission.md). Private conversations are in steps-private.mjs, a bot owner's OK in
+// steps-approval.mjs. The scenarios are data: lists of named actions. The actions use the
 // phone only through `screen()`, `touch()`, `tap()`, `openApp()`, `closeApp()`, `killApp()`, `picture()` and
 // `crashes()`, so the iOS driver (./ios/phone.mjs) and the bench's Android `Phone` both run them.
 //
@@ -16,44 +18,30 @@
 //   timing    optional { short, long, settle } in ms
 
 /** Said at the top of every report. A simulated confirmation is never evidence of real OS authentication. */
+import { APPROVAL_ACTIONS, APPROVAL_SCENARIOS, checkDecisions } from './steps-approval.mjs'
+import { PRIVATE_ACTIONS, PRIVATE_SCENARIOS } from './steps-private.mjs'
+import { allLinks, linkOf, say, shown, sleep, StepFailed, timing, TRUTH, until } from './step-tools.mjs'
+import { WORDS } from './words.mjs'
+
+export { StepFailed, WORDS }
+
 export const SIMULATED = [
   "SIMULATED: the computer's system confirmation (Touch ID, or its dialog). The bench's own entry file answers it; the app has no bypass.",
-  "SIMULATED: the phone's device keys are software keys on the simulator (Secure Enclave on a real phone); its biometrics are not asked in this flow.",
-  'NOT USED: the Mousse Plus stand-in. These scenarios run on a private (direct) server only; Plus Groups are blocked on the phone (see README).',
-  'REAL: the desktop app, the phone app, the Spaces server, the pairing and the routed calls between phone and computer.',
+  'SIMULATED: on an iOS simulator the device keys are software keys (Secure Enclave on a real phone). On an Android emulator they are in its Keystore, with no secure hardware behind it.',
+  'NOT USED: the Mousse Plus stand-in, and any recovery service (keeper, witness). One plain Spaces server; Plus Groups are blocked on the phone (see README).',
+  'REAL: the desktop app, the phone app, the Spaces server, other members\' own clients, the pairing, and the calls between them.',
 ]
 
-/**
- * What the phone says, word for word as `addWords` in src/ui/groups/ownerAdds.ts has it (a test holds the two together).
- * `{bot}` and `{computer}` are filled in.
- */
-export const WORDS = {
-  confirm: 'Open Mousse on {computer} and confirm it there.',
-  added: '{bot} was added.',
-  notConfirmed: 'This wasn’t confirmed on {computer}, so nothing was added.',
-  expired: 'Nobody confirmed this on {computer} in time, so nothing was added.',
-  notAvailable: 'This isn’t possible right now. Nothing was added.',
-  away: '{computer} can’t be reached now. Whether {bot} was added isn’t known yet.',
-  unknown: 'Whether {bot} was added isn’t known yet.',
-}
-const REFUSED = ['notConfirmed', 'expired', 'notAvailable']
-
-export class StepFailed extends Error {}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-async function until(what, ms, check, every) {
-  const end = Date.now() + ms
-  for (;;) {
-    const found = await check()
-    if (found !== undefined && found !== false) return found
-    if (Date.now() >= end) throw new StepFailed(`${what}: not within ${Math.round(ms / 1000)} s`)
-    await sleep(every)
+/** What the phone's own system check is, for the report: real only with a screen lock the steps type into. */
+export function confirmationLine(phone) {
+  switch (phone?.confirmation) {
+    case 'pin': return "REAL: the phone's own system check is the OS screen-lock PIN prompt; the steps type the PIN into it."
+    case 'none': return "NO PROMPT: the phone has no screen lock or passcode, so the app approves its own system check by itself. No OK here proves a prompt."
+    default: return "UNKNOWN: the phone driver does not say what its system check is."
   }
 }
 
-const fill = (template, { bot, computer }) => template.replaceAll('{bot}', bot).replaceAll('{computer}', computer)
-const timing = (world) => ({ short: 30_000, long: 90_000, settle: 5000, every: 500, ...world.timing })
-const shown = (screen, test) => screen.findLast((node) => node.enabled && (typeof test === 'string' ? node.name === test : test(node.name)))
+const REFUSED = ['notConfirmed', 'expired', 'notAvailable']
 
 /** Opens the bot sheet of the place's Group: from wherever the app is, through the list of Groups and Group info. */
 async function openSheet(world) {
@@ -67,7 +55,7 @@ async function openSheet(world) {
   }, every)
 }
 
-export const ACTIONS = {
+const BOT_ACTIONS = {
   /** The person asks for the bot on the phone: bot sheet, the bot, the channel, Add. */
   async 'phone.ask'(world) {
     const { phone, place } = world
@@ -86,7 +74,7 @@ export const ACTIONS = {
   /** The phone shows these words (a key of WORDS, or several: any of them). */
   async 'phone.sees'(world, { words, ms }) {
     const keys = [].concat(words)
-    const wanted = keys.map((key) => fill(WORDS[key], { bot: world.place.bot, computer: world.computer.name }))
+    const wanted = keys.map((key) => say(world, key))
     const { long, every } = timing(world)
     await until(`the phone says "${wanted.join('" or "')}"`, ms ?? long, async () => (await world.phone.screen()).some((node) => wanted.includes(node.name)) || undefined, every)
   },
@@ -123,16 +111,17 @@ export const ACTIONS = {
   /** Waits out the fixed deadline of a request (ten minutes on the computer), and a little more. */
   'computer.wait-deadline': (world) => sleep(world.computer.deadlineMs + 15_000),
 
-  'link.hold': (world, { direction }) => world.link.hold(direction),
-  'link.drop': (world, { direction }) => world.link.drop(direction),
-  'link.release': (world, { direction }) => world.link.release(direction),
-  'link.cut': (world) => world.link.cut(),
-  'link.refuse': (world) => world.link.refuse(true),
-  'link.allow': (world) => world.link.refuse(false),
+  // `via`: the link to the computer (the default) or to the Spaces server.
+  'link.hold': async (world, { direction, via }) => linkOf(world, via).hold(direction),
+  'link.drop': async (world, { direction, via }) => linkOf(world, via).drop(direction),
+  'link.release': async (world, { direction, via }) => linkOf(world, via).release(direction),
+  'link.cut': async (world, { via } = {}) => linkOf(world, via).cut(),
+  'link.refuse': async (world, { via } = {}) => linkOf(world, via).refuse(true),
+  'link.allow': async (world, { via } = {}) => linkOf(world, via).refuse(false),
   /** Something is held in that direction: the phone sent it, and it has not arrived. */
-  async 'link.held'(world, { direction }) {
+  async 'link.held'(world, { direction, via }) {
     const { short, every } = timing(world)
-    await until(`the phone's bytes wait at the link (${direction})`, short, () => world.link.waiting(direction) > 0 || undefined, every)
+    await until(`the phone's bytes wait at the link to the ${via ?? 'computer'} (${direction})`, short, () => linkOf(world, via).waiting(direction) > 0 || undefined, every)
   },
 
   /** The server has this many of the person's bots in the channel, and still has after `settle`. */
@@ -147,11 +136,13 @@ export const ACTIONS = {
   },
 }
 
+export const ACTIONS = { ...BOT_ACTIONS, ...PRIVATE_ACTIONS, ...APPROVAL_ACTIONS }
+
 const ask = [['phone.ask'], ['phone.sees', { words: 'confirm' }], ['computer.requests', { count: 1 }]]
 const confirm = [['computer.system-check', { yes: true }], ['computer.add']]
 
 /** Each: `name`, what it shows (`about`), `steps` as `[action, args]`. The last step is always a server check. */
-export const SCENARIOS = [
+const BOT_SCENARIOS = [
   { name: 'confirm', about: 'Asked on the phone, confirmed on the computer: one bot.', steps: [...ask, ...confirm, ['phone.sees', { words: 'added' }], ['server.bots', { count: 1 }]] },
   { name: 'decline', about: 'Declined on the computer: none, and the phone says so.', steps: [...ask, ['computer.decline'], ['phone.sees', { words: 'notConfirmed' }], ['computer.requests', { count: 0 }], ['server.bots', { count: 0 }]] },
   { name: 'system-check-refused', about: 'Add pressed, but the system confirmation fails: none.', steps: [...ask, ['computer.system-check', { yes: false }], ['computer.add'], ['phone.sees', { words: 'notConfirmed' }], ['server.bots', { count: 0 }]] },
@@ -194,30 +185,48 @@ export const SCENARIOS = [
   },
 ]
 
-/** Problems with a scenario's shape, none when it is fit to run. */
-export function checkScenario({ name, steps }) {
+export const SCENARIOS = [...BOT_SCENARIOS.map((one) => ({ kind: 'bot', ...one })), ...PRIVATE_SCENARIOS, ...APPROVAL_SCENARIOS]
+
+const OTHERS = new Set(['people.private', 'people.requests'])
+
+/**
+ * Problems with a scenario's shape, none when it is fit to run. It ends on the truth: the server or the bot's computer,
+ * and, where other members take part, what their own devices show. It checks what the phone says on the way. Every hold of
+ * a link is released, and an OK on the phone is followed by its system check.
+ */
+export function checkScenario({ name, kind = 'bot', steps }) {
   const problems = []
   for (const [action] of steps) if (!ACTIONS[action]) problems.push(`${name}: unknown action ${action}`)
-  if (steps.at(-1)?.[0] !== 'server.bots') problems.push(`${name}: does not end with a server check`)
-  if (!steps.some(([action]) => action === 'phone.sees')) problems.push(`${name}: never checks what the phone says`)
+  const tail = []
+  for (let at = steps.length - 1; at >= 0 && TRUTH.has(steps[at][0]); at--) tail.unshift(steps[at][0])
+  if (!tail.some((action) => !OTHERS.has(action))) problems.push(`${name}: does not end with a server check`)
+  if (kind !== 'bot' && !tail.some((action) => OTHERS.has(action))) problems.push(`${name}: does not end with what another member sees`)
+  if (!steps.some(([action]) => action === 'phone.sees' || action === 'phone.says-once')) problems.push(`${name}: never checks what the phone says`)
   for (const [action, args] of steps) if (action === 'phone.sees') for (const key of [].concat(args.words)) if (!WORDS[key]) problems.push(`${name}: no words "${key}"`)
-  const holds = steps.filter(([action]) => action === 'link.hold').map(([, args]) => args.direction)
-  for (const direction of holds) if (!steps.some(([action, args]) => action === 'link.release' && args.direction === direction)) problems.push(`${name}: holds ${direction} and never releases it`)
+  const where = (args) => `${args.via ?? 'computer'} ${args.direction}`
+  const holds = steps.filter(([action]) => action === 'link.hold').map(([, args]) => where(args))
+  for (const held of holds) if (!steps.some(([action, args]) => action === 'link.release' && where(args) === held)) problems.push(`${name}: holds ${held.split(' ').reverse().join(' to the ')} and never releases it`)
+  problems.push(...checkDecisions({ name, steps }))
   return problems
 }
+
+const SEEN_BY = { server: 'the Spaces server', link: 'the fault proxy', people: "another member's own device", admin: 'the Group owner', computer: 'the desktop app' }
 
 /**
  * Runs one scenario. `report.step(name, seenBy, act)` as the bench's report.mjs has it. On a failure it keeps a picture
  * and the app's crash reports, and `reset` runs whatever happened. A crash of the app fails the scenario even when every
- * step passed.
+ * step passed. Each system check on the phone says in its line whether a real prompt was answered.
  */
 export async function runScenario(world, scenario, { report, reset = async () => {}, pictures } = {}) {
   const problems = checkScenario(scenario)
   if (problems.length) throw new StepFailed(problems.join('; '))
+  world.memo = new Map()
   let failure
   try {
     for (const [index, [action, args = {}]] of scenario.steps.entries()) {
-      const seenBy = action.startsWith('phone.') ? world.phone.seenBy : action.startsWith('server.') ? 'the Spaces server' : action.startsWith('link.') ? 'the fault proxy' : 'the desktop app'
+      const side = action.split('.')[0]
+      let seenBy = side === 'phone' ? world.phone.seenBy : SEEN_BY[side] ?? side
+      if (action === 'phone.system-check') seenBy += `; ${confirmationLine(world.phone)}`
       await report.step(`${scenario.name} ${index + 1}: ${action} ${JSON.stringify(args)}`, seenBy, () => ACTIONS[action](world, args))
     }
     const crashes = await world.phone.crashes()
@@ -226,16 +235,18 @@ export async function runScenario(world, scenario, { report, reset = async () =>
     failure = error
     if (pictures) await world.phone.picture(`${pictures}/${scenario.name}.png`).catch(() => {})
   } finally {
-    world.link?.refuse(false)
-    for (const direction of ['up', 'down']) world.link?.release(direction)
+    for (const link of allLinks(world)) {
+      link.refuse(false)
+      for (const direction of ['up', 'down']) link.release(direction)
+    }
     try { await reset(world, scenario) } catch (error) { failure ??= error }
   }
   if (failure) throw failure
 }
 
 /** A reporter for running outside the bench: each step on a line, with how it ended. */
-export function lineReport(write = (line) => process.stdout.write(line + '\n')) {
-  write(SIMULATED.join('\n'))
+export function lineReport(write = (line) => process.stdout.write(line + '\n'), { phone } = {}) {
+  write([...SIMULATED, confirmationLine(phone)].join('\n'))
   return {
     async step(name, seenBy, act) {
       const began = Date.now()

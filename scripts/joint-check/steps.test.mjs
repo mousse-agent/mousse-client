@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { ACTIONS, checkScenario, lineReport, runScenario, SCENARIOS, SIMULATED, StepFailed, WORDS } from './steps.mjs'
+import { ACTIONS, checkScenario, confirmationLine, lineReport, runScenario, SCENARIOS, SIMULATED, StepFailed, WORDS } from './steps.mjs'
+import { inSource, WORD_FILES } from './words.mjs'
 
 const fast = { short: 300, long: 300, settle: 30, every: 1 }
 const place = { group: 'Garden', groupId: 'g1', channel: 'general', channelId: 'c1', bot: 'Researcher' }
@@ -76,16 +77,17 @@ test('a scenario of the wrong shape is refused before anything runs', () => {
     'bad: unknown action phone.fly',
     'bad: does not end with a server check',
     'bad: no words "nope"',
-    'bad: holds up and never releases it',
+    'bad: holds up to the computer and never releases it',
   ])
   assert.deepEqual(checkScenario({ name: 'quiet', steps: [['server.bots', { count: 0 }]] }), ['quiet: never checks what the phone says'])
 })
 
-test('the words are those the app says, as src/ui/groups/ownerAdds.ts has them', () => {
-  const source = readFileSync(new URL('../../src/ui/groups/ownerAdds.ts', import.meta.url), 'utf8')
+test('the words are those the app says, each in the file it names', () => {
   for (const [key, template] of Object.entries(WORDS)) {
-    const inApp = template.replaceAll('{bot}', '${bot}').replaceAll('{computer}', '${computer}')
-    assert.ok(source.includes(inApp), `${key}: "${inApp}" is not in ownerAdds.ts`)
+    const file = WORD_FILES[key]
+    assert.ok(file, `${key} names no file`)
+    const source = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+    assert.ok(source.includes(inSource(template)), `${key}: "${inSource(template)}" is not in ${file}`)
   }
 })
 
@@ -154,8 +156,9 @@ test('phone.sees takes any of several words', async () => {
 
 test('the line report says first what is simulated, and marks a failure', async () => {
   const lines = []
-  const report = lineReport((line) => lines.push(line))
-  assert.equal(lines[0], SIMULATED.join('\n'))
+  const report = lineReport((line) => lines.push(line), { phone: { confirmation: 'none' } })
+  assert.equal(lines[0], [...SIMULATED, confirmationLine({ confirmation: 'none' })].join('\n'))
+  assert.match(lines[0], /NO PROMPT: the phone has no screen lock/)
   assert.match(lines[0], /SIMULATED: the computer's system confirmation/)
   await report.step('one', 'phone screen', async () => 1)
   await assert.rejects(report.step('two', 'the desktop app', async () => { throw new Error('no') }))
