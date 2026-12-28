@@ -148,7 +148,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down. After a real failure what the computer was last doing may be over, so nothing shows it as going on: a
   running reply reads "Was working when Studio Mac went offline" and nothing counts up (`OfflineComputerContext` in a
-  thread, `withoutUnknownWork` in the lists).
+  thread, `withoutUnknownWork` in the lists). In a thread it floats over the conversation: when it comes or goes,
+  what is being read stays where it is on screen (`useTopRoom`).
 
 ## Writing a screen
 

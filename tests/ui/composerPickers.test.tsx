@@ -15,7 +15,7 @@ const model = (id: string, label: string, efforts: string[] = [], extra: Partial
 
 function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
   const settings = useThreadSettings(session, threadId)
-  return <ThreadTitleBar header={{ title: threadId }} settings={settings} onFork={vi.fn()} wide={false} />
+  return <ThreadTitleBar header={{ title: threadId }} scroller={{ current: null }} settings={settings} onFork={vi.fn()} wide={false} />
 }
 
 async function studio() {

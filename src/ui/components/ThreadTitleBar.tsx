@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ContextUsage, ModelChoice, PermissionMode, RunState } from '../../connection/types'
 import { errorMessage } from '../hooks/useAsync'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
+import { useTopRoom } from '../hooks/useTopRoom'
 import { describeChoice, type ChoiceView } from '../lib/modelChoice'
 import { ContextRing, ContextSheet, ModelSheet, SelectionMark, SheetOption, isPlanless, reasoningLevelLabel, PERMISSION_META } from './ComposerSheets'
 import { AlertTriangle, ChevronDown, CircleAlert, Pencil, ShieldCheck, ShieldOff, SignalFull, SignalLow, SignalMedium, SignalNone, Wand2 } from './icons'
@@ -19,6 +20,8 @@ export interface ThreadHeader {
   trailing?: ReactNode
   /** A bar under the title bar (the bot that started the thread). */
   below?: ReactNode
+  /** Why the computer can't be reached (`ConnectionNotice`): it comes and goes without moving the conversation. */
+  notice?: ReactNode
   /** The thread's state in the computer's lists, for Needs you and Failed when this screen has not seen them itself. */
   status?: { state: RunState; error?: string; secret?: true }
 }
@@ -131,7 +134,7 @@ export type ForkInMode = (mode: PermissionMode, clientRequestId: string, model?:
  * the Thread sheet (ThreadSettings.kt): Model and Access rows, each showing its value. Model opens the model
  * sheet, whose Reasoning row sets the effort; Access forks the thread in another mode, or picks a fork's until its first message. On a wide screen the context ring sits beside the button.
  */
-export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }: { header: ThreadHeader; settings: ThreadSettings; onFork: ForkInMode; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
+export function ThreadTitleBar({ header, scroller, settings, onFork, usage, state, wide }: { header: ThreadHeader; scroller: RefObject<HTMLElement>; settings: ThreadSettings; onFork: ForkInMode; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
   const close = () => setOpen(undefined)
   const { options, choice, access } = settings
@@ -149,23 +152,9 @@ export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }:
   const ring = wide && usage && !isPlanless(view.account?.id)
   const disabled = !settings.ready
 
-  // The bar floats over the conversation: the transcript scrolls under it, and starts below it by the height written
-  // here on the thread around it (the bar, plus the bot's bar under it when there is one).
+  // The bar floats over the conversation, which scrolls under it and starts below it.
   const top = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const element = top.current
-    const thread = element?.parentElement
-    if (!element || !thread) return undefined
-    const update = () => thread.style.setProperty('--m-thread-top', `${element.offsetHeight}px`)
-    update()
-    if (typeof ResizeObserver === 'undefined') return () => thread.style.removeProperty('--m-thread-top')
-    const observer = new ResizeObserver(update)
-    observer.observe(element)
-    return () => {
-      observer.disconnect()
-      thread.style.removeProperty('--m-thread-top')
-    }
-  }, [])
+  useTopRoom(top, scroller)
 
   const summary = [view.fast ? `${modelName} Fast` : modelName, view.level ? `${effortName} effort` : '', access ? accessName : ''].filter(Boolean).join(', ')
   return (
@@ -202,6 +191,7 @@ export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }:
         </div>
       </header>
       {header.below}
+      <div className="m-thread-notice">{header.notice}</div>
       </div>
       {options && (
         <>

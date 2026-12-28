@@ -165,7 +165,7 @@ h1, h2, h3, p { margin: 0; }
 }
 /* The title bar and the bar under it lie over the top of the conversation, which scrolls under them. A scrim from the
    page colour fades out a little below them (the --edge-fade tokens, mirrored above the composer), so the title stays
-   readable over a reply without a hard edge. The transcript starts below them by their height (--m-thread-top, set from the bar). */
+   readable over a reply without a hard edge. The transcript starts below them (useTopRoom). */
 .m-thread-top {
   position: absolute;
   top: 0;
@@ -175,6 +175,10 @@ h1, h2, h3, p { margin: 0; }
   pointer-events: none;
 }
 .m-thread-top > * { pointer-events: auto; }
+/* The offline notice, margins and all. */
+.m-thread-notice { display: flow-root; }
+/* Over a saved copy there is only the notice, so no scrim without it. */
+.m-thread-top:has(> .m-thread-notice:only-child:empty) { display: none; }
 .m-thread-top::before {
   content: '';
   position: absolute;
@@ -794,11 +798,14 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   max-width: 760px;
   margin: 0 auto;
   /* At the end the last line sits just above the composer, clear of its fade; at the start, below the title bar. */
-  padding: calc(16px + var(--m-thread-top, 0px)) 16px var(--edge-fade-reach);
+  padding: calc(16px + var(--m-thread-room, 0px)) 16px var(--edge-fade-reach);
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
+/* A short conversation can still scroll by the offline notice that came over it (useTopRoom). */
+.m-thread[data-notice-over] .m-transcript { min-height: calc(100% + var(--m-thread-over)); }
+.m-thread[data-notice-over] .m-start-hero { flex: none; }
 .m-thread__composer {
   flex: none;
   max-width: 760px;

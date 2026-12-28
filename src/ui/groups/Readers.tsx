@@ -3,7 +3,7 @@ import { ChevronRight, Eye, Lock } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import type { GroupAudience } from './groupPermissions'
 import { settled, useRead, type Features } from './permissionCalls'
-import { isAudience, readersWords, reasonWords } from './audience'
+import { everyoneWords, isAudience, readersWords, reasonWords } from './audience'
 import { Portrait } from './Roster'
 import type { Directory } from './useGroups'
 
@@ -44,7 +44,7 @@ export function ReadersLine({ shown: { audience, loading, checked, again }, plac
       <button type="button" className="mg-readers" aria-haspopup="dialog" onClick={() => { again?.(); setOpen(true) }}>
         {isPrivate ? <Lock size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
         <span className="mg-readers__words">{checked ? `Could read at ${checked}: ` : 'Can read: '}
-          {audience.everyone ? `everyone in ${place}` : readersWords(audience, 4)}{audience.laterReadEarlier && ', and people added later'}
+          {audience.everyone ? everyoneWords(place, audience, 4) : readersWords(audience, 4)}{audience.laterReadEarlier && ', and people added later'}
         </span>
         <ChevronRight size={16} aria-hidden />
       </button>

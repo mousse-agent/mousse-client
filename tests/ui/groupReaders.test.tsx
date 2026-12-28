@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { ChannelInfo, GroupAudience, GroupInfo, GroupReader, GroupSummary, Session } from '../../src/ui/groups/contract'
-import { isAudience, readersWords } from '../../src/ui/groups/audience'
+import { everyoneWords, isAudience, readersWords } from '../../src/ui/groups/audience'
 import type { Directory } from '../../src/ui/groups/useGroups'
 
 afterEach(() => {
@@ -51,7 +51,7 @@ describe('who can read a channel', () => {
     expect(screen.getByText('Checking who can read this…')).toBeTruthy()
     await act(async () => asked[0]!.resolve(audience([me, sam, kim], { bots: [{ botId: 'scout', name: 'Scout' }] })))
     const line = screen.getByRole('button', { name: /Can read/ })
-    expect(line.textContent).toBe('Can read: you, Kim (Scout’s owner) and Sam, and people added later')
+    expect(line.textContent).toBe('Can read: you, Kim (Scout’s owner), Scout and Sam, and people added later')
     fireEvent.click(line)
     expect(screen.getByRole('dialog', { name: 'Who can read' })).toBeTruthy()
     expect(screen.getByText('Scout’s owner')).toBeTruthy()
@@ -82,6 +82,26 @@ describe('who can read a channel', () => {
     await act(async () => asked.at(-1)!.resolve(audience([me, sam, { ...sam, memberId: 'jo', name: 'Jo' }])))
     for (const late of asked.slice(1, -1)) await act(async () => late.resolve(audience()))
     expect(screen.getByText(/you, Sam and Jo/)).toBeTruthy()
+  })
+
+  it('names a bot whose owner is in the channel too, and drops it with the next list once it left', async () => {
+    const { asked, update } = setup()
+    await flush()
+    // The client gives Sam once, as a member, though Scout is Sam's.
+    await act(async () => asked[0]!.resolve(audience([me, sam], { bots: [{ botId: 'scout', name: 'Scout' }] })))
+    expect(screen.getByRole('button', { name: /Can read/ }).textContent).toBe('Can read: you, Scout and Sam, and people added later')
+    await update({ version: 2 })
+    expect(screen.queryByText(/Scout/)).toBeNull()
+    await flush()
+    await act(async () => asked.at(-1)!.resolve(audience([me, sam])))
+    expect(screen.getByRole('button', { name: /Can read/ }).textContent).toBe('Can read: you and Sam, and people added later')
+  })
+
+  it('names the bots of a channel open to everyone', async () => {
+    const { asked } = setup()
+    await flush()
+    await act(async () => asked[0]!.resolve(audience([me, sam], { everyone: true, bots: [{ botId: 'scout', name: 'Scout' }] })))
+    expect(screen.getByRole('button', { name: /Can read/ }).textContent).toBe('Can read: everyone in Atlas and Scout, and people added later')
   })
 
   it('names nobody while a change is not read yet or the Group is out of reach, and reads again after', async () => {
@@ -134,7 +154,15 @@ it('says you for this person, also when the client names everybody alike', async
 
 it('counts readers it has no room for, and names first those who read it for another reason', () => {
   const many = audience([me, sam, ...['Ana', 'Leo', 'Priya'].map((name): GroupReader => ({ memberId: name, name, why: 'member' })), kim], { bots: [{ botId: 'scout', name: 'Scout' }] })
-  expect(readersWords(many, 4)).toBe('you, Kim (Scout’s owner), Sam and 3 others')
+  expect(readersWords(many, 4)).toBe('you, Kim (Scout’s owner), Scout and 4 others')
   expect(readersWords(many)).toBe('you, Scout, Sam, Ana, Leo, Priya and Kim (Scout’s owner)')
+  // Every reader is counted once, each bot too: three named and the rest make all of them.
+  const bots = ['Scout', 'Notes', 'Pip'].map(name => ({ botId: name.toLowerCase(), name }))
+  expect(readersWords({ ...many, bots }, 4)).toBe('you, Kim (Scout’s owner), Scout and 6 others')
+  expect(many.readers.length + bots.length).toBe(3 + 6)
+  expect(readersWords(audience([me, sam], { bots: bots.slice(0, 2) }), 4)).toBe('you, Scout, Notes and Sam')
+  expect(everyoneWords('Atlas', { bots }, 4)).toBe('everyone in Atlas, Scout, Notes and Pip')
+  expect(everyoneWords('Atlas', { bots: [...bots, { botId: 'x', name: 'X' }] }, 4)).toBe('everyone in Atlas and 4 bots')
+  expect(everyoneWords('Atlas', { bots: [] }, 4)).toBe('everyone in Atlas')
   expect(isAudience({ ...many, readers: [{ ...sam, why: 'admin' }] })).toBe(false)
 })
