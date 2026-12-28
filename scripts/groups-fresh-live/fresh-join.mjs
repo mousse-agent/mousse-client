@@ -122,6 +122,28 @@ async function pasteInto(label, text) {
   } finally { page.close() }
 }
 
+/** groups.join.preview of `locator`, asked of the app's MousseGroups plugin from its page; the phone's clock beside it. */
+async function previewOf(locator) {
+  const page = await phone.page()
+  try {
+    const answer = await page.evaluate(`(async () => {
+      const plugin = window.Capacitor?.Plugins?.MousseGroups
+      if (!plugin) return { error: 'no MousseGroups plugin on the page' }
+      const session = await plugin.session().catch((error) => ({ error: String(error?.code ?? error?.message ?? error) }))
+      if (!session?.sessionId) return { session }
+      try {
+        return { answer: await plugin.request({ sessionId: session.sessionId, method: 'groups.join.preview', input: { locator: ${JSON.stringify(locator)} } }) }
+      } catch (error) {
+        return { code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) }
+      }
+    })()`)
+    const phoneNow = Number((await phone.shell('date +%s%3N')).trim())
+    return { ...answer, phoneClock: phoneNow, runnerClock: Date.now(), linkExpires: joinLinkFacts(locator).expires }
+  } catch (error) {
+    return { unknown: String(error.message ?? error).slice(0, 300) }
+  } finally { page.close() }
+}
+
 /** Types `text` by key input into the Invite link field and reads its value back; then empties the field. Never fails. */
 async function keyInputArrives(text) {
   try {
@@ -210,6 +232,10 @@ async function freshJoin(attempt) {
   // Noted, not judged: whether the link typed in by key input, through the phone's keyboard, arrives as it is.
   const typed = await keyInputArrives(locator)
   record('noted: the link typed by key input into "Invite link" arrives unchanged', SHOWN.app, true, typed)
+  // Noted, not judged: what the app's own native Groups plugin answers to groups.join.preview of the untouched link, asked
+  // from the page over the debug socket. It is offline and saves nothing. A refusal names its code, which the screen's
+  // "Could not read this invite." may hide.
+  record('noted: the app\'s plugin answers groups.join.preview of the untouched link', 'Android app (its native plugin, asked over the debug socket)', true, await previewOf(locator))
   await step('the link, put in as a paste would and read back unchanged, leads to "This phone doesn’t know this server yet", with no connection yet', SHOWN.app, async () => {
     await pasteInto('Invite link', locator)
     await phone.tap('Continue')
