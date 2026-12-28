@@ -21,9 +21,9 @@ class MousseConsentTest {
     /** The list the page knows and the one asked for here are the same but for an end: neither may gain a call alone. */
     @Test fun sameCallsAsThePage() {
         val contract = source("src/ui/groups/groupPermissions.ts")
-        val listed = Regex("'(groups\\.[a-z.]+)'").findAll(contract.substringAfter("GROUP_CONSENT_METHODS").substringBefore("])")).map { it.groupValues[1] }.toSet()
+        val listed = Regex("'(groups\\.[A-Za-z.]+)'").findAll(contract.substringAfter("GROUP_CONSENT_METHODS").substringBefore("])")).map { it.groupValues[1] }.toSet()
         assertTrue(listed.isNotEmpty())
-        val every = Regex("'(groups\\.[a-z.]+)'").findAll(contract).map { it.groupValues[1] }.toSet()
+        val every = Regex("'(groups\\.[A-Za-z.]+)'").findAll(contract).map { it.groupValues[1] }.toSet()
         assertEquals(listed - "groups.approvals.end", every.filter { asks(it) }.toSet())
     }
 
