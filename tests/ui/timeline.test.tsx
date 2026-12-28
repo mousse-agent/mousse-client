@@ -1178,8 +1178,40 @@ describe('timeline', () => {
     expect(answer()).not.toHaveTextContent('Thinking')
     for (const end of ['Context compacted', 'Compaction failed · full history kept']) {
       rerender(<Timeline items={[items[0], compaction(end, 'done')]} display={idle} active={false} />)
+      const worked = screen.getByRole('button', { name: /Worked/ })
+      if (worked.getAttribute('aria-expanded') === 'false') fireEvent.click(worked)
       expect(container.querySelector('[data-role="system"]')!.textContent).toBe(end)
     }
+  })
+
+  it('folds a compaction the agent made by itself into the work, in the order it happened, and leaves the others in view', () => {
+    const row = (id: string, second: number, more: Partial<ChatItem>): ChatItem => ({ id, role: 'assistant', kind: 'message', text: id, createdAt: at + second * 1000, status: 'done', ...more })
+    const compaction = (id: string, second: number, more: Partial<ChatItem> = {}) => row(id, second, { role: 'system', kind: 'compaction', ...more })
+    const show = (...replies: ChatItem[]) => {
+      cleanup()
+      const { container } = render(<Timeline items={[items[0], ...replies]} display={idle} active={false} />)
+      return () => [...container.querySelectorAll('.m-tl-answer [data-testid="chat-item"]')].filter((element) => !element.closest('[inert], [hidden]')).map((element) => element.textContent)
+    }
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /Worked for|Stopped/ }))
+    // A steered turn: each part's compactions fold, and no reply is counted for them.
+    let rows = show(row('Reading', 1, {}), compaction('Compacted one', 2), row('First answer', 3, {}), row('Also the tests', 4, { role: 'user', steered: true }), compaction('Full history kept', 5), row('Second answer', 6, {}))
+    expect(rows().join('|')).toMatch(/^First answer.*Also the tests.*Second answer/)
+    expect(rows().join('|')).not.toMatch(/Compacted one|Full history kept/)
+    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveTextContent('1 reply inside')
+    open()
+    expect(rows().join('|')).toMatch(/Reading.*Compacted one.*First answer.*Also the tests.*Full history kept.*Second answer/)
+    // A turn whose only work is a compaction still has a line that opens it, a stopped one too.
+    rows = show(compaction('Compacted one', 2), row('The answer', 3, {}))
+    expect(rows().join('|')).not.toContain('Compacted one')
+    open()
+    expect(rows().join('|')).toMatch(/Compacted one.*The answer/)
+    rows = show(compaction('Compacted one', 2), row('end', 3, { role: 'system', turnEnd: { cause: 'user' } }))
+    expect(rows()).toEqual([])
+    open()
+    expect(rows()).toEqual(['Compacted one'])
+    // One that runs, or that a person started, stays under the answer.
+    rows = show(items[2], row('The answer', 3, {}), compaction('Compacted by me', 9000, { compactionManual: true }), compaction('Running', 9001, { status: 'streaming' }))
+    expect(rows().join('|')).toMatch(/^The answer.*Compacted by me.*Compacting context…$/)
   })
 
   it('stops the compaction row when the computer goes offline, and says it was compacting then', () => {

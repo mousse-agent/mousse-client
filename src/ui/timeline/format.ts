@@ -971,6 +971,13 @@ export function isWorkNotice(item: ChatItem): boolean {
   return !!notice.background?.length
 }
 
+/**
+ * A compaction the agent made by itself in its turn, once it is over: part of the turn's work, it folds with it
+ * (assistant-blocks.ts isWorkCompaction). One that runs, or that a person started (which can be hours after the
+ * answer), stays in view.
+ */
+export const isWorkCompaction = (item: ChatItem): boolean => item.kind === 'compaction' && item.status !== 'streaming' && !item.compactionManual
+
 function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   let answer = -1
   for (let index = replies.length - 1; index >= 0; index--) {
@@ -983,7 +990,10 @@ function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   const after = replies.slice(answer + 1)
   if (!after.some(isActivity)) return replies
   if (cutOff) return replies
-  return [...replies.slice(0, answer), ...after.filter(isActivity), replies[answer], ...after.filter((item) => !isActivity(item))]
+  // The compactions made before that work go with it, in the order they happened.
+  const lastWork = after.map(isActivity).lastIndexOf(true)
+  const isWork = (item: ChatItem, index: number) => isActivity(item) || (index < lastWork && isWorkCompaction(item))
+  return [...replies.slice(0, answer), ...after.filter(isWork), replies[answer], ...after.filter((item, index) => !isWork(item, index))]
 }
 
 /** What `foldTurnWork` knows of one segment of a finished turn. */
@@ -996,7 +1006,7 @@ export type FoldRow = {
   text?: boolean
   /** Stays in view whatever the fold: an error, a question, a plan, a notice, a marker, an unrecovered failure. */
   keep?: boolean
-  /** A notice of the turn's own background work (`isWorkNotice`): it folds with the work and is never the answer. */
+  /** A notice of the turn's own background work (`isWorkNotice`) or a compaction the agent made (`isWorkCompaction`): it folds with the work and is never the answer. */
   work?: boolean
   /** A subagent still working. */
   running?: boolean

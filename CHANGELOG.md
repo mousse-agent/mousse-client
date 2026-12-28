@@ -275,6 +275,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - What you read in a thread no longer jumps when the line about a lost connection comes or goes.
 - What you hand back from an applet goes straight into your message, with nothing to confirm first.
 - In a bot's chat, the line about a lost connection sits below the bot's face, and what you read no longer jumps.
+- After a turn, its "Context compacted" lines fold into the work behind "Worked for". One you start stays in view.
+- An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 
 ## 0.4.9-rc.2 (2026-12-13)
 
