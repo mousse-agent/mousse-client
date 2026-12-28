@@ -79,7 +79,7 @@ import { lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { ReadAloudBar, ReadAloudButton, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
-import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
+import { TimelineActionsContext, type AddToDraftOptions, type TimelineActions } from '../timeline/context'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { PersonMarkdown } from '../timeline/PersonText'
@@ -1004,10 +1004,10 @@ export function BotChat({
   secrets,
 }: BotChatProps) {
 
-  // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
-  const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
+  // What an applet hands back goes to the end of the message being written, as in a thread.
+  const [addition, setAddition] = useState<AddToDraftOptions & { text: string; key: number; append: true }>()
   const appletActions = useMemo<TimelineActions>(
-    () => ({ busy: false, approvedPlans: NO_PLANS, addToDraft: (text) => setAddition((last) => ({ text, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true })) }),
+    () => ({ busy: false, approvedPlans: NO_PLANS, addToDraft: (text, options) => setAddition((last) => ({ text, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true, ...options })) }),
     [],
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
