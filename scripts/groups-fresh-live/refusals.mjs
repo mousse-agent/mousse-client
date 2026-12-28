@@ -21,7 +21,10 @@ function check(what, shownBy, ok, detail) {
   console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what} [${shownBy}]${detail === undefined ? '' : ' ' + JSON.stringify(detail).slice(0, 300)}`)
 }
 class NotRun extends Error {}
+/** CASES=3,4b: only those cases run this time; the others are left out of this run's report. */
+const ONLY = process.env.CASES ? process.env.CASES.split(',').map((one) => one.trim()) : undefined
 async function runCase(id, title, act) {
+  if (ONLY && !ONLY.includes(String(id))) return
   current = { id, title, checks: [], pictures: [] }
   console.log(`== ${id} ${title}`)
   const picture = async (name, about) => { await phone.picture(`b${id}-${name}`, about).catch(() => {}); current.pictures.push(`b${id}-${name}.png`) }
@@ -218,6 +221,9 @@ try {
     try {
       await phone.close()
       await phone.start()
+      // The owner's own native client, which pins the first key as the phone does, is asked too.
+      const ownerSays = await (async () => { try { await kit.openOwner(); return 'reaches the Group' } catch (error) { return String(error.message).slice(0, 200) } finally { await kit.stopOwner() } })()
+      check('the owner\'s native client, pinned to the first key, does not reach the Group either', SHOWN.client, ownerSays !== 'reaches the Group', { says: ownerSays })
       const said = await waitFor(['could not prove', 'not reachable right now', 'isn’t the one', 'identity changed', 'can’t be opened'], 90_000, 'Open Groups')
       await picture('refused', 'After the server came back with another key')
       check('the app refuses the server, saying so', SHOWN.app, !!said, { says: said ?? null })

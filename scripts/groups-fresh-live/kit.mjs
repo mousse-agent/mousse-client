@@ -78,14 +78,14 @@ export function createKit({ serverBinary, clientBinary, out: outArg, apk, pin })
      * Something done with the server's own command line under the owner's key, as the client README's standalone setup
      * does. The command line needs the server stopped: the owner's client stops first, and both start again after.
      */
-    async withServerStopped(act) {
+    async withServerStopped(act, { reopen = true } = {}) {
       await kit.stopOwner()
       await server.stop()
       try {
         return await act()
       } finally {
         await server.start()
-        await kit.openOwner()
+        if (reopen) await kit.openOwner()
       }
     },
     /** The Group as the server's own records show it: revision and members by name. Only while it is stopped. */
@@ -113,7 +113,8 @@ export function createKit({ serverBinary, clientBinary, out: outArg, apk, pin })
         server.key = await server.keygen('server.key.next')
         copyFileSync(server.file('server.key.next'), server.file('server.key'))
         return { first, now: server.key }
-      })
+      // The owner's own client pins the first key too: it stays closed until the first key is back.
+      }, { reopen: false })
     },
     async restoreKey(first) {
       return kit.withServerStopped(async () => {

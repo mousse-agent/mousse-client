@@ -448,6 +448,8 @@ jobs:
   # Diagnosis: what the app's own plugin and the owner's native client answer to features and audience, timed.
   diagnose:
     name: Diagnosis of features and audience on a private server
+    # Ran in run 52342008275; off while case 3 of the refusals runs again alone.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
@@ -557,8 +559,6 @@ jobs:
   # The refusals of #502, each from a clean install; independent of the diagnosis.
   refusals:
     name: "The refusals of #502"
-    # Ran in run 52338526319; off while the diagnosis runs again alone.
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     defaults:
@@ -634,6 +634,9 @@ jobs:
           echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
       - name: The refusals
         timeout-minutes: 55
+        env:
+          # Case 3 alone: the other cases ran in run 52338526319; case 3 stopped there in this check's own set-up.
+          CASES: '3'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           node scripts/groups-fresh-live/refusals.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
