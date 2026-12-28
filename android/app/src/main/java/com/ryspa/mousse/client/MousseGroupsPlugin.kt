@@ -58,6 +58,15 @@ internal object MousseGroupsStore {
  */
 internal object MousseLocalProfile {
     const val NAME = "local-profile"
+
+    /** Whether the bundled client can open a profile without a server. Its class is not known to this source set. */
+    val opens: Boolean by lazy {
+        try {
+            Class.forName("uniffi.mousse_phone_net.PhoneSpacesProfile").getField("Companion").type.methods.any { it.name == "local" }
+        } catch (_: Throwable) {
+            false
+        }
+    }
     private val ID = Regex("[0-9a-f]{32}")
 
     sealed class Kept {
@@ -260,6 +269,8 @@ class MousseGroupsPlugin : Plugin() {
             put("chatV1", holder.backend != null)
             put("audienceV1", holder.backend != null)
             put("watchV1", holder.backend != null)
+            // No session yet, and `prepare` can make one.
+            put("prepareV1", holder.backend == null && MousseLocalProfile.opens)
             put("permissionMethods", JSArray(holder.backend?.permissionMethods() ?: emptyList<String>()))
             // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)

@@ -237,6 +237,8 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 "chatV1": ready,
                 "audienceV1": ready,
                 "watchV1": ready,
+                // No session yet, and `prepare` can make one.
+                "prepareV1": !ready && MousseGroupsBackend.opensLocal,
                 "permissionMethods": opened.backend?.permissionMethods() ?? [],
                 "manageV1": ready,
                 // Group edits are not mapped yet; chatV1 gates sending on its own.
@@ -433,6 +435,8 @@ final class MousseGroupsBackend {
     /// A local profile: only its private folder, its ID and the signer. Nil until the client has
     /// `PhoneSpacesProfile.local(privateRoot:profileId:signer:)`; the call that goes here is a patch for then.
     static func openLocal(root: URL, profileId: String) -> MousseGroupsBackend? { nil }
+    /// Whether `openLocal` can work in this build.
+    static let opensLocal = false
 
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? {
         guard let id = record["profileId"] as? String, let profileId = hex(id), let first = server(record) else { return nil }
@@ -576,6 +580,8 @@ final class MousseGroupsKeys: PlatformSpacesSigner {
 final class MousseGroupsBackend {
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? { nil }
     static func openLocal(root: URL, profileId: String) -> MousseGroupsBackend? { nil }
+    /// Whether `openLocal` can work in this build.
+    static let opensLocal = false
     func permissionMethods() -> [String] { [] }
     func listen(_ changed: @escaping (String) -> Void) {}
     func watch(_ groupId: String, _ channelIds: [String]) throws { throw MousseGroupsFailure(code: "unavailable") }

@@ -54,8 +54,6 @@ const asksOwner = ({ permissionMethods: built }: Built) => Array.isArray(built) 
  * approvals they belong to no Group. They go only when this build names both, and never through Mousse Plus.
  */
 const SERVER_TRUST: readonly string[] = ['groups.server.review', 'groups.server.trust']
-/** Waits for the person: the phone shows the server's fingerprint and asks. */
-const asksPerson = (method: string) => method === 'groups.server.trust'
 
 /**
  * Both native routes carry any operation name, so what may go is decided here: only what this build of the client has and
@@ -95,7 +93,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
     if (SERVER_TRUST.includes(method)) {
       if (!trusts) throw { code: 'not_available' }
-      return send(method, input)
+      return needsConsent(method, input) ? confirming(() => send(method, input)) : send(method, input)
     }
     if (!permissionMethods.has(method)) return send(method, input)
     const { groupId, channelId } = input as { groupId?: unknown; channelId?: unknown }
@@ -329,7 +327,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         plugin.request<T>({ sessionId, method, input }),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
-          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) || asksPerson(method) ? 5 * 60_000 : 30_000)
+          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
         }),
       ])
     } finally {
