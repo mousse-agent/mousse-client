@@ -141,6 +141,9 @@ html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); }
   transition: background-color 100ms;
   -webkit-tap-highlight-color: transparent;
 }
+/* The thread used last (lastThread.ts): a faint, still fill, weaker than the open thread's; a press shows over it. */
+.m-sb-card.is-last,
+.m-sb-row.is-last { background: var(--ui-last-row); }
 .m-sb-card:active { background: var(--ui-pressed); }
 .m-sb-card.is-active { background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised)); }
 .m-sb-card.is-settled .m-sb-card__title,

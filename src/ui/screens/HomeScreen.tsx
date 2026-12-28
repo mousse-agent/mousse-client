@@ -24,6 +24,7 @@ import { useGroups } from '../groups/useGroups'
 import { WaitingWatch } from '../groups/Waiting'
 import { listenToNotice, mayBeAsked, OPEN_GROUPS_EVENT } from '../groups/waitingNotices'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
+import { useLastThread } from '../sidebar/lastThread'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
 import { DOCK_TABS, dockTabOf, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
@@ -143,6 +144,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     [enrolled, views],
   )
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
+  const selectedKey = selected && mergedKey(selected.nodeId, selected.threadId)
+  const lastThread = useLastThread(selectedKey, lists ?? emptyLists)
   // Discover phone Groups even when there is no computer to supply the dock.
   // The Groups tab keeps this same subscription and sheet as computer lists come and go.
   // A bot of this person's may wait for a yes: then Groups is read on every tab.
@@ -300,7 +303,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         lists={lists ?? emptyLists}
         directory={directory}
         tab={tab}
-        selectedId={selected ? mergedKey(selected.nodeId, selected.threadId) : undefined}
+        selectedId={selectedKey}
+        lastThread={lastThread}
         onOpenThread={openThread}
         onOpenChat={openChat}
         onNewThread={newThreadIn}

@@ -73,6 +73,8 @@
      to the accent (see the light block), so its greys belong to the accent-tinted page instead of reading as grey. */
   --ui-ink: var(--text-primary);
   --ui-hover: color-mix(in srgb, var(--ui-ink) 6%, transparent);
+  /* The thread used last, in the thread list: neutral and under hover's step. */
+  --ui-last-row: color-mix(in srgb, var(--ui-ink) 7%, transparent);
   --ui-pressed: color-mix(in srgb, var(--ui-ink) 10%, transparent);
   --ui-selected: var(--accent-tint);
   --ui-line: color-mix(in srgb, var(--ui-ink) 8%, transparent);
