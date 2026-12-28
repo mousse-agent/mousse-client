@@ -21,6 +21,8 @@ internal object MousseConsent {
         "groups.personal.add", "groups.approvals.decide", "groups.approvals.revise", "groups.approvals.end",
         "groups.requests.confirm", "groups.requests.mine",
         "groups.tools.signIn", "groups.tools.remove",
+        // The phone's own: trusting a private server, always. Its review asks nothing.
+        "groups.server.trust",
     )
 
     /** Whether the person is asked first, and the input to send. */
