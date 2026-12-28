@@ -340,7 +340,9 @@ pub(crate) async fn keep<W, S, R>(
                     change["groupId"] = json!(group);
                     tell(change);
                 }
-                let mut held: BTreeMap<(String, String), Value> = BTreeMap::new();
+                // The newest of each kind: by reason, channel and, for one of
+                // the whole Group such as `permissions`, what changed.
+                let mut held: BTreeMap<(String, String, String), Value> = BTreeMap::new();
                 let mut due = up;
                 let mut renewing = pin!(None);
                 let end = 'live: loop {
@@ -386,7 +388,7 @@ pub(crate) async fn keep<W, S, R>(
                         due = Instant::now() + TOGETHER;
                     }
                     let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
-                    held.insert((of("reason"), of("channelId")), event);
+                    held.insert((of("reason"), of("channelId"), of("what")), event);
                     if more {
                         break None;
                     }

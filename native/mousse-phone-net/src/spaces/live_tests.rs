@@ -120,6 +120,8 @@ struct Phone {
     word: watch::Sender<()>,
     channels: watch::Sender<Vec<String>>,
     up: live::Up,
+    /// Whether the watch was up as each event was told, by its reason.
+    up_when_told: Arc<Mutex<Vec<(String, bool)>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -179,11 +181,16 @@ impl Phone {
                 }
             }
         };
-        let tell = {
-            let told = told.clone();
-            move |event| told.lock().unwrap().push(event)
-        };
         let up = live::Up::default();
+        let up_when_told = Arc::new(Mutex::new(Vec::new()));
+        let tell = {
+            let (told, up, at) = (told.clone(), up.clone(), up_when_told.clone());
+            move |event: Value| {
+                let reason = event["reason"].as_str().unwrap_or_default().to_owned();
+                at.lock().unwrap().push((reason, up.is_up()));
+                told.lock().unwrap().push(event)
+            }
+        };
         let task = tokio::spawn(live::keep(
             GROUP.into(),
             up.clone(),
@@ -201,6 +208,7 @@ impl Phone {
             word,
             channels,
             up,
+            up_when_told,
             task,
         };
         settle().await;
@@ -689,4 +697,47 @@ async fn the_watch_is_up_only_from_an_answer_until_any_gap() {
     phone.task.abort();
     settle().await;
     assert!(!phone.up.is_up());
+}
+
+/// A change of what this member may do in the whole Group goes to the app as
+/// the engine gave it, and a gap takes the watch down before `ended` is told.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_rights_is_told_as_it_came() {
+    let phone = Phone::start(5, |_| {}).await;
+    let rights = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "rights"});
+    let other = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "features"});
+    phone.node().push(rights.clone());
+    phone.node().push(other.clone());
+    phone.sends("c1");
+    settle().await;
+    let told: Vec<Value> = std::mem::take(&mut *phone.told.lock().unwrap());
+    let told: Vec<&Value> = told
+        .iter()
+        .filter(|event| event["reason"] != "coverage")
+        .collect();
+    assert!(
+        told.contains(&&rights) && told.contains(&&other),
+        "{told:?}"
+    );
+    assert_eq!(told.len(), 3);
+
+    // Down before the app hears of the gap, up again before it hears `resumed`.
+    phone.breaks("unavailable");
+    settle().await;
+    phone.open.send_replace(false);
+    settle().await;
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(
+        phone.told(),
+        ["ended restarting", "resumed", "ended restarting", "resumed"]
+    );
+    let at = phone.up_when_told.lock().unwrap().clone();
+    for (reason, up) in at {
+        match reason.as_str() {
+            "ended" => assert!(!up),
+            "coverage" | "resumed" => assert!(up),
+            _ => {}
+        }
+    }
 }
