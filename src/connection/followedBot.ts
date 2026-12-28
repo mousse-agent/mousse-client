@@ -8,6 +8,18 @@ import { joinPage, savedChat, upsertMessages, type BotChatCacheScope } from './b
 import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotTalkUsage, type ListBot } from './bots'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
+/** A message the bot's chat turn writes: voice chat says it before it is posted, if it ever is (`botVoiceMessages`). */
+export interface BotLine {
+  id: string
+  text: string
+  /** The turn that writes it. */
+  turn: string
+  /** The newest message of the chat when it began. */
+  after: number
+  /** The chat's message it was posted as. */
+  posted?: string
+}
+
 /** A bot's chat as it shows. */
 export interface BotChatShown {
   /** Undefined while the phone has nothing of it, and once it may not read it (any more). */
@@ -18,6 +30,8 @@ export interface BotChatShown {
   missing?: true
   /** The bot's row as the computer has it now; only while the view is live. */
   bot?: ListBot
+  /** What the bot's last chat turn wrote so far, oldest first. */
+  lines?: readonly BotLine[]
   state: LiveState
   /** The computer answered but did not give the chat, or is offline. */
   failed?: true
@@ -40,6 +54,7 @@ export class FollowedBot implements LiveModel {
   private hasMore = false
   /** The bot's row as sent, with the status its activity last said. */
   private row: Record<string, unknown> = {}
+  private lines: readonly BotLine[] = []
   private confirmed = false
   private live: LiveState = 'loading'
   private error?: NetError
@@ -88,8 +103,13 @@ export class FollowedBot implements LiveModel {
   }
 
   apply(batch: LiveBatch): void {
-    if ('full' in batch) this.replace(batch.full)
-    else for (const { type, data } of batch.changes) if (isObject(data)) this.change(type, data)
+    if ('full' in batch) {
+      this.replace(batch.full)
+      // What was posted and written while the phone was away.
+      this.messages?.forEach((message) => this.landed(message))
+      const { replies } = batch.full as { replies?: unknown }
+      if (Array.isArray(replies)) for (const reply of replies) if (isObject(reply)) this.write(reply)
+    } else for (const { type, data } of batch.changes) if (isObject(data)) this.change(type, data)
     this.live = 'live'
     this.error = undefined
     this.confirmed = true
@@ -268,6 +288,7 @@ export class FollowedBot implements LiveModel {
 
   private empty(): void {
     this.generation += 1
+    this.lines = []
     this.messages = undefined
     this.hasMore = false
     this.apart = undefined
@@ -282,6 +303,9 @@ export class FollowedBot implements LiveModel {
       if (!message) return
       this.take(message)
       this.unseen.delete(message.id)
+      this.landed(message)
+    } else if (type === 'bots.reply') {
+      this.write(data)
     } else if (type === 'bots.changed' && isObject(data.bot)) {
       this.row = { ...data.bot, status: turn(data.bot.chat) === turn(row.chat) ? row.status : undefined }
       // A bot with no last message has an empty chat: it was cleared on the computer.
@@ -293,6 +317,24 @@ export class FollowedBot implements LiveModel {
     } else if (type === 'bots.activity') {
       this.row = { ...row, activity: data.chip, status: data.status ?? (data.chip ? row.status : undefined) }
     }
+  }
+
+  /** Words of the bot's chat turn as it writes them (`bots.reply`); a turn that answers another bot is not for the owner. */
+  private write({ messageId: id, text, role, kind = 'message', botMessageActivationId }: Record<string, unknown>): void {
+    const turn = isObject(this.row.chat) ? this.row.chat.activationId : undefined
+    if (typeof id !== 'string' || typeof text !== 'string' || !text.trim() || typeof turn !== 'string') return
+    if (role !== 'assistant' || kind !== 'message' || botMessageActivationId) return
+    const lines = this.lines.filter((line) => line.turn === turn)
+    this.lines = lines.some((line) => line.id === id)
+      ? lines.map((line) => (line.id === id ? { ...line, text } : line))
+      : [...lines, { id, text, turn, after: this.messages?.at(-1)?.seq ?? 0 }]
+  }
+
+  /** A reply was posted: it is the last line its turn wrote. */
+  private landed({ id, author, kind, activationId }: BotChatMessage): void {
+    const last = this.lines.at(-1)
+    if (author !== 'bot' || kind !== 'text' || !last || last.posted || last.turn !== activationId || this.lines.some((line) => line.posted === id)) return
+    this.lines = [...this.lines.slice(0, -1), { ...last, posted: id }]
   }
 
   private show(messages: BotChatMessage[], hasMore: boolean): void {
@@ -317,7 +359,7 @@ export class FollowedBot implements LiveModel {
     const bot = state === 'live' ? parseBot(this.row) : undefined
     const failed = !messages && (state === 'refused' || state === 'offline' || this.error !== undefined)
     const problem = !messages ? undefined : state === 'refused' ? TOO_OLD : viewFailed(this.error) ? 'The computer could not read this chat.' : undefined
-    return { ...(messages ? { messages } : {}), hasMore, ...(apart ? { missing: true as const } : {}), state, ...(bot ? { bot } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
+    return { ...(messages ? { messages } : {}), hasMore, ...(apart ? { missing: true as const } : {}), state, ...(bot ? { bot } : {}), ...(this.lines.length ? { lines: this.lines } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
   }
 
   private emit(): void {
