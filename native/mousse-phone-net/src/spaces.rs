@@ -302,44 +302,7 @@ impl PhoneSpacesProfile {
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
             .map_err(|_| failure("unsupported"))?;
-        if !matches!(
-            op,
-            Operation::List
-                | Operation::Info
-                | Operation::ChannelInfo
-                | Operation::Audience
-                | Operation::Features
-                | Operation::RolesList
-                | Operation::RolesSave
-                | Operation::RolesRemove
-                | Operation::RightsRead
-                | Operation::RightsSave
-                | Operation::Open
-                | Operation::History
-                | Operation::Send
-                | Operation::JoinPreview
-                | Operation::Join
-                | Operation::JoinStatus
-                | Operation::PendingList
-                | Operation::PendingDecide
-                | Operation::Leave
-                | Operation::Delete
-                | Operation::CommandStatus
-                | Operation::Protect
-                | Operation::Connect
-                | Operation::Confirm
-                | Operation::Create
-                | Operation::Status
-                | Operation::PrivateChannels
-                | Operation::PrivateList
-                | Operation::PrivateStart
-                | Operation::PrivateOpen
-                | Operation::PrivateHistory
-                | Operation::PrivateSend
-                | Operation::PrivatePeople
-                | Operation::PrivatePreview
-                | Operation::PrivateStatus
-        ) {
+        if !offered(op) {
             return Err(failure("unsupported"));
         }
         let left = READ_LIMIT.saturating_sub(Duration::from_millis(waited_ms));
@@ -365,21 +328,7 @@ impl PhoneSpacesProfile {
                 answer
             };
             match op {
-                Operation::List
-                | Operation::Info
-                | Operation::ChannelInfo
-                | Operation::Audience
-                | Operation::Features
-                | Operation::RolesList
-                | Operation::RightsRead
-                | Operation::Open
-                | Operation::PrivateChannels
-                | Operation::PrivateList
-                | Operation::PrivateOpen
-                | Operation::PrivateHistory
-                | Operation::PrivatePeople
-                | Operation::PrivatePreview
-                | Operation::PrivateStatus => {
+                op if bounded(op) => {
                     runtime.block_on(within(left, request))?
                 }
                 _ => runtime.block_on(request)?,
@@ -560,6 +509,81 @@ fn note_opened(
     if let (Ok(at), Ok(mut opened)) = (at.parse(), opened.lock()) {
         opened.insert((text("groupId").into(), channel.into()), at);
     }
+}
+
+/// What the app may ask of a profile. Never the owner's own requests, its
+/// commits or a wake: those belong to the owner's computer, not a phone.
+fn offered(op: Operation) -> bool {
+    matches!(
+        op,
+        Operation::List
+            | Operation::Info
+            | Operation::ChannelInfo
+            | Operation::Audience
+            | Operation::Features
+            | Operation::RolesList
+            | Operation::RolesSave
+            | Operation::RolesRemove
+            | Operation::RightsRead
+            | Operation::RightsSave
+            | Operation::Open
+            | Operation::History
+            | Operation::Send
+            | Operation::JoinPreview
+            | Operation::Join
+            | Operation::JoinStatus
+            | Operation::PendingList
+            | Operation::PendingDecide
+            | Operation::Leave
+            | Operation::Delete
+            | Operation::CommandStatus
+            | Operation::Protect
+            | Operation::Connect
+            | Operation::Confirm
+            | Operation::Create
+            | Operation::Status
+            | Operation::PrivateChannels
+            | Operation::PrivateList
+            | Operation::PrivateStart
+            | Operation::PrivateOpen
+            | Operation::PrivateHistory
+            | Operation::PrivateSend
+            | Operation::PrivatePeople
+            | Operation::PrivatePreview
+            | Operation::PrivateStatus
+            | Operation::RequestsList
+            | Operation::RequestsCancel
+            | Operation::RequestsConfirm
+            | Operation::RequestsMine
+            | Operation::ApprovalsList
+            | Operation::ApprovalsDecide
+            | Operation::ApprovalsRevise
+            | Operation::ApprovalsEnd
+    )
+}
+
+/// The reads, which the app waits for no longer than `READ_LIMIT`.
+fn bounded(op: Operation) -> bool {
+    matches!(
+        op,
+        Operation::List
+            | Operation::Info
+            | Operation::ChannelInfo
+            | Operation::Audience
+            | Operation::Features
+            | Operation::RolesList
+            | Operation::RightsRead
+            | Operation::Open
+            | Operation::PrivateChannels
+            | Operation::PrivateList
+            | Operation::PrivateOpen
+            | Operation::PrivateHistory
+            | Operation::PrivatePeople
+            | Operation::PrivatePreview
+            | Operation::PrivateStatus
+            | Operation::RequestsList
+            | Operation::ApprovalsList
+    )
 }
 
 /// One request on a profile that is still open.
@@ -1385,6 +1409,9 @@ impl PhoneNetEngine {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
+        if !hosted_offered(&method) {
+            return Err(failure("unsupported"));
+        }
         let hosted = self.hosted_snapshot(&session_id)?;
         if !watch_allows(&hosted.watches, &method, &input_json) {
             return Err(failure("no_watch"));
@@ -1475,7 +1502,7 @@ impl PhoneNetEngine {
             let mut profile = hosted.profile.lock().await;
             ask_as(&mut profile, hosted, method, input, current).await
         };
-        if is_private_read(method) {
+        if is_hosted_read(method) {
             return Box::pin(within(READ_LIMIT, request));
         }
         if method != "groups.open" {
@@ -1545,8 +1572,18 @@ impl PhoneNetEngine {
     }
 }
 
-/// The private-chat reads, which the app waits for no longer than any read.
-fn is_private_read(method: &str) -> bool {
+/// What the app may ask on a hosted session: what it may ask of a private
+/// server, the devices of a Group, and a Group's creation and usage, which
+/// Plus answers. Nothing else reaches the embedded client.
+fn hosted_offered(method: &str) -> bool {
+    matches!(method, "groups.usage" | "groups.create" | "groups.cancel")
+        || serde_json::from_value(serde_json::Value::String(method.into()))
+            .is_ok_and(|op| matches!(op, Operation::Devices) || offered(op))
+}
+
+/// The reads on a hosted session that the app waits for no longer than any
+/// read. A channel opened and older pages have their own rules.
+fn is_hosted_read(method: &str) -> bool {
     matches!(
         method,
         "groups.private.channels"
@@ -1556,6 +1593,8 @@ fn is_private_read(method: &str) -> bool {
             | "groups.private.people"
             | "groups.private.preview"
             | "groups.private.status"
+            | "groups.requests.list"
+            | "groups.approvals.list"
     )
 }
 
