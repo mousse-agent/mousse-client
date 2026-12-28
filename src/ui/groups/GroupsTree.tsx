@@ -1,20 +1,23 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { EmptyState } from '../components/EmptyState'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { useHeldFor } from '../hooks/useHeldFor'
 import { JoinGroupSheet } from './JoinGroupSheet'
+import { canPrepare, prepareGroups, watchPreparable } from './native'
 import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { hasText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
+import { usePrivateUnread, type PrivateUnread } from './privateUnread'
+import { useWaiting, WaitingList } from './Waiting'
 
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
-type Route = Target & { info?: boolean; fromChat?: boolean }
+type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: string; botId?: string }
 import { Portrait } from './Roster'
-import { shortly, whyFailed } from './problems'
+import { codeOf, shortly, whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
@@ -66,18 +69,42 @@ function NoGroups({ title, body, line, actions, others }: { title: string; body:
 
 const ON_COMPUTER = 'You can make Groups in Mousse on your computer.'
 
+/** Asked for with "Join a Group with a link": the tree of the session that comes of it opens the join sheet once. */
+let joinOnceOpened = false
+
 /** Groups are still loading, or this phone has none to open. `children`: the Groups listed here all the same. */
 export function NoGroupsHere({ searching, onSignIn, children }: { searching?: boolean; onSignIn?(): void; children?: ReactNode }) {
   const loaded = useHeldFor(true, 1_500)
+  // Only a build that can open this phone's own Groups, and only while it has none: never beside Mousse Plus Groups.
+  const preparable = useSyncExternalStore(watchPreparable, canPrepare)
+  // `failed`: the code it was refused with.
+  const [opening, setOpening] = useState<{ failed?: string }>()
   if (searching) return <>{children}</>
+  // Until the session it opened is read, and then its list: nothing in between says Groups aren't here.
+  if (opening && !opening.failed) return <>{children}<p className="m-sb-empty" role="status">Opening Groups on this phone…</p></>
   if (!loaded) return <>{children}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  return onSignIn
-    ? <NoGroups others={children} title="Chat in Groups" body="Sign in to see yours or make one." line="Sign in to see your own Groups or make one."
-        actions={<Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>} />
-    : <NoGroups others={children} title="No Groups on this phone yet" body={ON_COMPUTER} line={ON_COMPUTER} />
+  const open = () => {
+    joinOnceOpened = true
+    setOpening({})
+    prepareGroups().catch(reason => { joinOnceOpened = false; setOpening({ failed: codeOf(reason) }) })
+  }
+  // What is saved there can't be read, and is never replaced: another try changes nothing.
+  const broken = opening?.failed === 'broken_profile'
+  const join = preparable && !broken && <Button variant={onSignIn ? 'secondary' : 'primary'} onClick={open}>Join a Group with a link</Button>
+  const failed = opening?.failed && <Notice>{broken ? 'Groups saved on this phone can’t be read, so they can’t be opened. Nothing was changed.'
+    : opening.failed === 'storage_unavailable' ? 'This phone can’t save Groups right now. Try again later.' : 'Couldn’t open Groups on this phone. Try again.'}</Notice>
+  return <>
+    {failed}
+    {onSignIn
+      ? <NoGroups others={children} title="Chat in Groups" body="Sign in to see yours or make one." line="Sign in to see your own Groups or make one."
+          actions={<><Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>{join}</>} />
+      : <NoGroups others={children} title="No Groups on this phone yet" body={ON_COMPUTER} line={ON_COMPUTER} actions={join || undefined} />}
+  </>
 }
 
 type Way = 'create' | 'join'
+/** On Mousse Plus, a link to a private Groups server: words, never a sheet that can't join it. */
+type Offer = Way | 'link'
 /** How a Group gets onto this phone: made here, or joined by its link. */
 export const waysIn = ({ creation, manage }: Session): Way[] =>
   [...(creation ? ['create' as const] : []), ...(manage && creation?.port.kind !== 'hosted' ? ['join' as const] : [])]
@@ -92,6 +119,22 @@ type TreeProps = { directory: Directory; needle?: string; add?: number; onSignIn
 export function GroupsTree(props: TreeProps) {
   const { session, sessionVersion } = props.directory
   return <SessionTree key={JSON.stringify([session.profileId, session.sessionId, sessionVersion])} {...props} />
+}
+
+/** One Group of the tree, with the private messages in it that this person has not read. */
+function WithPrivateUnread({ directory, group, covered, children }: { directory: Directory; group: GroupSummary; covered: boolean; children(secret: PrivateUnread): ReactNode }) {
+  return <>{children(usePrivateUnread(directory, group, covered))}</>
+}
+
+/** What is unread in a channel, or in a folded Group. Private messages count apart, with a lock: the channel's own count leaves them out. */
+function Unread({ id, open, secret }: { id: string; open: number; secret: number }) {
+  if (!open && !secret) return null
+  return (
+    <span className="mg-unread" id={id}>
+      {secret > 0 && <small aria-label={`${secret} unread private`}><Lock size={12} aria-hidden />{secret}</small>}{' '}
+      {open > 0 && <small aria-label={`${open} unread`}>{open}</small>}
+    </span>
+  )
 }
 
 type CreateInput = Input<'groups.channels.create'>
@@ -113,7 +156,7 @@ type Creation = {
 }
 
 function SessionTree({ directory, needle = '', add, onSignIn, children }: TreeProps) {
-  const [adding, setAdding] = useState<Way | 'pick'>()
+  const [adding, setAdding] = useState<Offer | 'pick'>()
   const added = useRef(add)
   useEffect(() => {
     if (added.current !== add) setAdding('pick')
@@ -124,6 +167,10 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const revalidation = useRef<{ opId: string; version: number }>()
   const [target, setTarget] = useState<Route>()
   const [message, setMessage] = useState('')
+  const waiting = useWaiting(directory, !target)
+  const unreadId = useId()
+  // A chat covers the tree, also with the info opened from it.
+  const covered = !!target?.channelId && (!target.info || !!target.fromChat)
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
   const keyOf = (group: GroupSummary) => navigationKey(session.profileId, group)
@@ -256,6 +303,12 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const ways = waysIn(session)
   const names = { create: session.creation?.pending ? 'Check Group status' : 'New Group', join: 'Join a Group' }
   const opened = adding === 'pick' && ways.length === 1 ? ways[0] : adding
+  // The way in that a fresh phone asked for: once its own session is here.
+  useEffect(() => {
+    if (!joinOnceOpened) return
+    joinOnceOpened = false
+    if (waysIn(session).includes('join')) setAdding('join')
+  }, [session])
   const close = () => setAdding(undefined)
   const empty = add !== undefined && status === 'ready' && !groups.length && !needle
   // Keep the sheet mounted while a post-create read replaces the directory.
@@ -288,6 +341,15 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
             setTarget({ groupId: group.groupId, channelId })
           }} />
       )}
+      {opened === 'link' && (
+        <Sheet open title="A link to a private Groups server" onClose={close}>
+          <div className="mg-sheet mg-stack">
+            <p>This phone is signed in to Mousse Plus, so it shows Groups on Mousse Plus only. A link to a private Groups server can’t be opened here.</p>
+            <p>On a phone that isn’t signed in to Mousse Plus, the link works with “Join a Group with a link”.</p>
+            <Button variant="primary" onClick={close}>OK</Button>
+          </div>
+        </Sheet>
+      )}
       {opened === 'join' && (
         <JoinGroupSheet profileId={session.profileId} request={session.request} close={close}
           joined={() => {
@@ -316,6 +378,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       {failure}
       {session.manage && status === 'ready' && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
+      {waiting.value && !needle && <WaitingList directory={directory} waiting={waiting.value} failed={!!waiting.failed} show={show} />}
       {empty && (
         <NoGroups others={children} title="Start a Group" body={ways.length ? '' : ON_COMPUTER} line={ways.length ? 'A Group is a shared chat for people.' : ON_COMPUTER}
           actions={ways.length > 0 && ways.map((way, index) => <Button key={way} variant={index ? 'secondary' : 'primary'} onClick={() => setAdding(way)}>{names[way]}</Button>)} />
@@ -329,12 +392,14 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
-            <section key={groupId} aria-label={label}>
+            <WithPrivateUnread key={groupId} directory={directory} group={group} covered={covered}>{secret => (
+            <section aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`} onClick={() => show({ groupId })}>
+                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`}
+                  aria-describedby={closed || expanded ? undefined : `${unreadId}-${groupId}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} group>#</Portrait><strong>{label}</strong>
                   {problem && <small className="mg-off">{problem}</small>}
-                  {!closed && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                  {!closed && !expanded && <Unread id={`${unreadId}-${groupId}`} open={unread} secret={channels.reduce((sum, c) => sum + (secret.get(c.channelId) ?? 0), 0)} />}
                 </button>
                 {!closed && (
                   <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
@@ -347,11 +412,11 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
                 <div className="mg-branches">
                   {channels.map(({ channelId, name, isGeneral, unread }) => (
                     <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
-                      <button className="mg-link" aria-label={`Open #${name}`}
+                      <button className="mg-link" aria-label={`Open #${name}`} aria-describedby={`${unreadId}-${groupId}-${channelId}`}
                         aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
                         onClick={() => show({ groupId, channelId })}>
                         {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
-                        <span>{name}</span>{unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                        <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unread} secret={secret.get(channelId) ?? 0} />
                       </button>
                       <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
                         <Info size={18} />
@@ -366,9 +431,12 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
                 </div>
               )}
             </section>
+            )}</WithPrivateUnread>
           )
         })}
       </div>
+      {/* Plus lists Plus Groups only: a private server's link gets plain words, not a sheet that can't join it. */}
+      {hosted && status === 'ready' && !needle && <button className="mg-link" onClick={() => setAdding('link')}>Have a link to a private Groups server?</button>}
       {!empty && children}
       {creation && !creation.retry && (creation.version !== directory.version || creation.saved) ? (
         <Sheet open title="Create channel" onClose={() => show()}>

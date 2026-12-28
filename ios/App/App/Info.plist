@@ -42,6 +42,8 @@
 	<string>Choose photos to send in a message.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Mousse does not save photos to your library; the camera asks for this reason all the same.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Confirm who may use a bot in your Group, and answers from your private notes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dictate messages and talk in voice chat.</string>
 	<key>UIMainStoryboardFile</key>

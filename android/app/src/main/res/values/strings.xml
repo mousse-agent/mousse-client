@@ -4,4 +4,5 @@
     <string name="title_activity_main">Mousse</string>
     <string name="package_name">com.ryspa.mousse.client</string>
     <string name="custom_url_scheme">com.ryspa.mousse.client</string>
+    <string name="groups_consent_title">Confirm this change in your Group</string>
 </resources>

@@ -190,7 +190,12 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
     @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
     @PluginMethod fun hostedSession(call: PluginCall) = run(call, "hostedSession")
-    @PluginMethod fun hostedRequest(call: PluginCall) = run(call, "hostedRequest")
+    @PluginMethod fun hostedRequest(call: PluginCall) {
+        val checked = MousseConsent.check(call.getString("method"), call.getString("inputJson") ?: "")
+        call.data.put("inputJson", checked.inputJson)
+        if (!checked.asks) return run(call, "hostedRequest")
+        MousseConsent.ask(activity) { if (it) run(call, "hostedRequest") else call.reject("not_confirmed", "not_confirmed") }
+    }
     @PluginMethod fun hostedWatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedWatch") }
     @PluginMethod fun hostedUnwatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedUnwatch") }
     @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")

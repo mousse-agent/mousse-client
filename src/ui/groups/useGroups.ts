@@ -1,9 +1,12 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
-import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
+import { mayTakeAccess, type Availability, type Changed, type GroupSummary, type GroupsSource, type Input, type Method, type Reply, type Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
 import { nativeGroups } from './native'
+import { isConfirming, onConfirmed } from './consent'
+import { isPermissionMethod } from './permissionCalls'
+import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
@@ -36,6 +39,10 @@ export type Directory = {
   groups: GroupSummary[]
   /** A watch changed while we still have an older list. No readers are current until the list catches up. */
   permissionsPending?: ReadonlySet<string>
+  /** Counts each word that something may wait for this person's yes, also while they are elsewhere: it marks nothing as read. */
+  approvalsHeard?: number
+  /** Counts each word that may have taken access away in some Group (`mayTakeAccess`): nothing read before it shows. */
+  accessHeard?: number
   /** By Group: the channels whose messages do not show by themselves until its server is updated. */
   notLive?: ReadonlyMap<string, readonly string[]>
   status: 'loading' | 'ready' | 'failed'
@@ -164,6 +171,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
      * then. That list, and those before it, may still have them. */
     const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
     const permissionsPending = new Map<string, number>()
+    let accessHeard = 0
     // A list and an audience at the same revision may both be older than a change this sign-in already saw.
     const revisions = new Map<string, bigint>()
     let sessionVersion = 0
@@ -375,7 +383,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (revision > previous) revisions.set(event.groupId, revision)
         permissionsPending.set(event.groupId, started)
         const pending = new Set(permissionsPending.keys())
-        setDirectory(shown => shown && { ...shown, permissionsPending: pending })
+        const asks = event.reason === 'permissions' && event.what === 'approvals'
+        if (mayTakeAccess(event)) ++accessHeard
+        setDirectory(shown => shown && { ...shown, permissionsPending: pending, ...(asks ? { approvalsHeard: (shown.approvalsHeard ?? 0) + 1 } : {}), accessHeard })
       }
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
       // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the
@@ -405,7 +415,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // stopped, and why the list says so, or went on.
       if (event?.reason === 'resumed') toldGroupAnswered(event.groupId)
       if (event?.reason && ['discovery', 'ended', 'resumed'].includes(event.reason)) return silentRefresh()
-      if (event?.reason === 'connected') return owed ? silentRefresh() : undefined
+      if (event?.reason === 'connected') {
+        if (listed?.current()) leaveThrough(listed.session)
+        return owed ? silentRefresh() : undefined
+      }
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
         if ((notLive.get(event.groupId) ?? []).join() !== left.join()) {
@@ -446,26 +459,39 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // completed list gets a writable session, never a loading or failed view.
       function scopedSession(groups?: GroupSummary[]): Session {
         const ready = !!groups
+        /**
+         * Who may ask or read is decided by the client. Here only what is known to be out of date is held back: nothing
+         * is asked of a Group whose change is not read yet, and an answer to an older list never shows. A change that
+         * was made is made, whatever came meanwhile: its answer is given, unless somebody else signed in.
+         */
+        const permission = <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
+          const stale = { code: 'stale_revision' }
+          const { groupId, channelId } = input as { groupId?: string; channelId?: string }
+          const group = groupId === undefined ? undefined : groups?.find(item => item.groupId === groupId)
+          const valid = () => ready && current() && (groupId === undefined || (!!group && !group.unreachable && !group.discovered
+            && !refused.has(groupId) && !permissionsPending.has(groupId)))
+          const writes = 'opId' in input || 'clientMessageId' in input
+          if (!valid()) return Promise.reject(stale)
+          // As for a channel: to read them marks them as read, so not while nobody sees them.
+          if (method === 'groups.private.open' && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
+          if (writes && !sourceSession.manage) return Promise.reject({ code: 'offline' })
+          if (channelId !== undefined && !group?.channels.some(c => c.channelId === channelId)) return Promise.reject({ code: 'access_denied' })
+          return sourceSession.request(method, input).then(answer => {
+            if (writes) {
+              if (!live || session?.sessionId !== sourceSession.sessionId) throw { code: 'closed' }
+              return answer
+            }
+            // The readers of a channel belong to one revision of the Group; a private conversation counts its own.
+            const ofChannel = method === 'groups.audience' && !('conversationId' in input) && !('proposed' in input)
+            if (!valid() || (ofChannel && String((answer as { version?: number }).version) !== group?.revision)) throw stale
+            return answer
+          })
+        }
         const scoped: Session = {
           ...sourceSession,
           writable: ready && canWrite(),
           request(method, input) {
-            if (method === 'groups.audience' || method === 'groups.features') {
-              const groupId = 'groupId' in input ? input.groupId : undefined
-              const group = groups?.find(item => item.groupId === groupId)
-              const valid = () => current() && !!group && !group.unreachable && !group.discovered
-                && !refused.has(group.groupId) && !permissionsPending.has(group.groupId)
-              const stale = { code: 'stale_revision' }
-              if (!valid() || !group) return Promise.reject(stale)
-              if (method === 'groups.audience' && !group.channels.some(c => 'channelId' in input && c.channelId === input.channelId)) {
-                return Promise.reject({ code: 'access_denied' })
-              }
-              return sourceSession.request(method, input).then(answer => {
-                if (!valid() || (method === 'groups.audience' && (!('version' in answer)
-                  || String(answer.version) !== group.revision))) throw stale
-                return answer
-              })
-            }
+            if (isPermissionMethod(method)) return permission(method, input)
             // Join requests, leave, delete, devices and their status run through manageV1, not the edit flag.
             const managed = sourceSession.manage === true && MANAGED.has(method)
             if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
@@ -478,7 +504,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return scoped
       }
       const directory = {
-        session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current,
+        session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current, accessHeard,
         canWrite: () => false,
         hear,
         // Not for another sign-in than the one that read.
@@ -535,13 +561,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
         const ready: Directory = {
           ...directory, session: scopedSession(groups), canWrite, groups, notLive, status: 'ready',
-          permissionsPending: new Set(permissionsPending.keys()),
+          permissionsPending: new Set(permissionsPending.keys()), accessHeard,
           reread: () => { if (current()) silentRefresh() },
         }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = permissionsPending.size > 0
         listed = ready
         setDirectory(ready)
+        leaveThrough(ready.session)
         void nameDiscovered()
         return ready
       } catch (error) {
@@ -668,9 +695,19 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         : previous)
     }
 
+    // The phone's own prompt before a change is not leaving the app. Somebody who really left meanwhile came back: that
+    // is checked once the change is over.
+    let cameBack = false
     function foreground() {
-      if (document.visibilityState === 'visible') identify(true)
+      if (document.visibilityState !== 'visible') return
+      if (isConfirming()) cameBack = true
+      else identify(true)
     }
+    const unconfirm = onConfirmed(() => {
+      if (!live || !cameBack) return
+      cameBack = false
+      identify(true)
+    })
     let appHandle: { remove(): Promise<void> } | undefined
     void source.listen(onChanged, reset, availability).then(remove => {
       if (!live) return remove()
@@ -678,7 +715,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       document.addEventListener('visibilitychange', foreground)
       void Promise.resolve()
         .then(() => CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-          if (live && isActive) identify(true)
+          if (live && isActive && !isConfirming()) identify(true)
         }))
         .then(handle => {
           if (!live) void handle.remove()
@@ -688,6 +725,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
+      unconfirm()
       if (optIn) previous.current = undefined
       stop?.()
       void appHandle?.remove()

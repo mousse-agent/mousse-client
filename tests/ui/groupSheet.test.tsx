@@ -6,6 +6,10 @@ import { atlas, design } from './atlas'
 
 afterEach(cleanup)
 
+/** What works in the Group is asked beside the calls a test answers in order: here, none of the newer parts. */
+const apart = (request: ReturnType<typeof vi.fn>) => ((method: string, input: unknown) =>
+  (method === 'groups.features' ? Promise.resolve({ methods: [] }) : request(method, input))) as Request
+
 function open(group = atlas(), channel?: ChannelInfo, chat = false, manage = false) {
   if (channel && !channel.isGeneral) group.channels.push(channel)
   const request = vi.fn().mockResolvedValueOnce(group)
@@ -14,7 +18,7 @@ function open(group = atlas(), channel?: ChannelInfo, chat = false, manage = fal
   const canWrite = vi.fn(() => true)
   render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
     create={vi.fn()} directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite,
-      session: { profileId: 'p', sessionId: 's', writable: true, chat, manage, request: request as Request } }}
+      session: { profileId: 'p', sessionId: 's', writable: true, chat, manage, request: apart(request) } }}
     show={vi.fn()} reload={reload} />)
   return { request, reload, canWrite }
 }
@@ -129,6 +133,14 @@ it('lays out Group info like the desktop panel: tile, totals, actions, then coun
   expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
+it.each([true, false])('names the owner of a bot here who can read the channel without being chosen (not chosen: %s)', async apartFrom => {
+  const group = atlas()
+  const bot = group.bots[0]!
+  const owner = group.members.find(m => m.memberId === bot.ownerMemberId)!
+  open(group, { ...design(group), memberIds: group.members.filter(m => m !== owner || !apartFrom).map(m => m.memberId), botIds: [bot.botId] })
+  expect(await screen.findByText(`Only these people and bots have access.${apartFrom ? ` ${owner.name} can read it too, as the owner of a bot here.` : ''}`)).toBeInTheDocument()
+})
+
 it('names bots only where there are some', async () => {
   const group = atlas()
   open(group, { ...design(group), botIds: [] })
@@ -160,7 +172,7 @@ function sheet(group: ReturnType<typeof atlas>, channel?: ChannelInfo) {
   const view = (writable: boolean) => (
     <GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }} create={vi.fn()}
       directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => writable,
-        session: { profileId: 'p', sessionId: 's', writable, chat: false, manage: true, request: request as Request } }}
+        session: { profileId: 'p', sessionId: 's', writable, chat: false, manage: true, request: apart(request) } }}
       show={vi.fn()} reload={vi.fn()} />
   )
   const { rerender } = render(view(true))

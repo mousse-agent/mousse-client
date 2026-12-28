@@ -40,6 +40,8 @@ struct Node {
     renewed: usize,
     /// How long Plus takes to answer.
     takes: Duration,
+    /// Private chat is on in the Group.
+    private: bool,
 }
 
 impl Node {
@@ -103,11 +105,16 @@ fn message(channel: &str, head: u64) -> Value {
     json!({"ev": "groups.changed", "groupId": GROUP, "channelId": channel, "reason": "message", "head": head.to_string()})
 }
 
-struct Stream(mpsc::UnboundedReceiver<Result<Value, SpacesError>>);
+/// The events of one watch, and whether private chat is on in its Group.
+struct Stream(mpsc::UnboundedReceiver<Result<Value, SpacesError>>, bool);
 
 impl live::Live for Stream {
     async fn next(&mut self) -> Result<Value, SpacesError> {
         self.0.recv().await.unwrap_or_else(|| Err(failure("unavailable")))
+    }
+
+    fn private(&self) -> bool {
+        self.1
     }
 }
 
@@ -119,6 +126,9 @@ struct Phone {
     session: Option<watch::Sender<()>>,
     word: watch::Sender<()>,
     channels: watch::Sender<Vec<String>>,
+    up: live::Up,
+    /// Whether the watch was up as each event was told, by its reason.
+    up_when_told: Arc<Mutex<Vec<(String, bool)>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -154,7 +164,7 @@ impl Phone {
                     let (opened, known) = (node.opened, node.known);
                     live::after_opened(&mut input, known, |id| (id == "c1").then_some(opened));
                     let ack = node.watch(&input, events)?;
-                    Ok((input, ack, Stream(stream)))
+                    Ok((input, ack, Stream(stream, node.private)))
                 }
             }
         };
@@ -178,12 +188,36 @@ impl Phone {
                 }
             }
         };
+        let up = live::Up::default();
+        let up_when_told = Arc::new(Mutex::new(Vec::new()));
         let tell = {
-            let told = told.clone();
-            move |event| told.lock().unwrap().push(event)
+            let (told, up, at) = (told.clone(), up.clone(), up_when_told.clone());
+            move |event: Value| {
+                let reason = event["reason"].as_str().unwrap_or_default().to_owned();
+                at.lock().unwrap().push((reason, up.is_up()));
+                told.lock().unwrap().push(event)
+            }
         };
-        let task = tokio::spawn(live::keep(GROUP.into(), signals, start, renew, tell));
-        let phone = Self { node, told, open, network, session: Some(session), word, channels, task };
+        let task = tokio::spawn(live::keep(
+            GROUP.into(),
+            up.clone(),
+            signals,
+            start,
+            renew,
+            tell,
+        ));
+        let phone = Self {
+            node,
+            told,
+            open,
+            network,
+            session: Some(session),
+            word,
+            channels,
+            up,
+            up_when_told,
+            task,
+        };
         settle().await;
         phone
     }
@@ -575,6 +609,164 @@ async fn the_end_of_the_session_ends_the_watch() {
         drop(phone.session.take());
         settle().await;
         assert!(phone.task.is_finished());
-        assert_eq!(phone.connections(), 0);
+        assert_eq!((phone.connections(), phone.up.is_up()), (0, false));
+    }
+}
+
+/// The phone allows what needs the watch only while it is up, and the app is
+/// told of each gap: also one the watch starts again from at once.
+#[tokio::test(start_paused = true)]
+async fn the_watch_is_up_only_from_an_answer_until_any_gap() {
+    let phone = Phone::start(5, |node| {
+        (node.refuses, node.private) = (Some("unavailable"), true)
+    })
+    .await;
+    assert!(!phone.up.is_up());
+    phone.node().refuses = None;
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert!(phone.up.is_up());
+    assert_eq!(phone.told(), ["ended unavailable", "resumed"]);
+
+    // A silent restart: down at once, and told, until the next answer.
+    phone.node().stale = 1_000;
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(
+        (phone.up.is_up(), phone.told().first().cloned()),
+        (false, Some("ended restarting".to_owned()))
+    );
+    phone.node().stale = 0;
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert!(phone.up.is_up());
+    assert_eq!(phone.told(), ["resumed"]);
+
+    // Each other gap: the app goes away, a lost connection that is tried again at once.
+    phone.open.send_replace(false);
+    settle().await;
+    assert!(!phone.up.is_up());
+    phone.open.send_replace(true);
+    settle().await;
+    assert!(phone.up.is_up());
+    // A good connection: the next try is at once.
+    sleep(Duration::from_secs(11)).await;
+    phone.breaks("unavailable");
+    sleep(Duration::from_millis(2)).await;
+    assert!(!phone.up.is_up());
+    settle().await;
+    assert!(phone.up.is_up());
+    assert_eq!(
+        phone.told(),
+        ["ended restarting", "resumed", "ended restarting", "resumed"]
+    );
+
+    // A refusal, and the end of the watch.
+    phone.node().refuses = Some("access_denied");
+    phone.breaks("access_denied");
+    settle().await;
+    assert!(!phone.up.is_up());
+    phone.node().refuses = None;
+    phone.word.send_replace(());
+    settle().await;
+    assert!(phone.up.is_up());
+    phone.task.abort();
+    settle().await;
+    assert!(!phone.up.is_up());
+}
+
+/// A change of what this member may do in the whole Group goes to the app as
+/// the engine gave it, and a gap takes the watch down before `ended` is told.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_rights_is_told_as_it_came() {
+    let phone = Phone::start(5, |node| node.private = true).await;
+    let rights = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "rights"});
+    let other = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "features"});
+    phone.node().push(rights.clone());
+    phone.node().push(other.clone());
+    phone.sends("c1");
+    settle().await;
+    let told: Vec<Value> = std::mem::take(&mut *phone.told.lock().unwrap());
+    let told: Vec<&Value> = told
+        .iter()
+        .filter(|event| event["reason"] != "coverage")
+        .collect();
+    assert!(
+        told.contains(&&rights) && told.contains(&&other),
+        "{told:?}"
+    );
+    assert_eq!(told.len(), 3);
+
+    // Down before the app hears of the gap, up again before it hears `resumed`.
+    phone.breaks("unavailable");
+    settle().await;
+    phone.open.send_replace(false);
+    settle().await;
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(
+        phone.told(),
+        ["ended restarting", "resumed", "ended restarting", "resumed"]
+    );
+    let at = phone.up_when_told.lock().unwrap().clone();
+    for (reason, up) in at {
+        match reason.as_str() {
+            "ended" => assert!(!up),
+            "coverage" | "resumed" => assert!(up),
+            _ => {}
+        }
+    }
+}
+
+/// A change of rights, and one that ends private chat, are not held with
+/// others for a moment: the app may no longer do what it shows.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_rights_is_told_at_once() {
+    let phone = Phone::start(5, |_| {}).await;
+    phone.told.lock().unwrap().clear();
+    let rights = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "rights"});
+    let private = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "private"});
+    let features = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "features"});
+    phone.sends("c1");
+    phone.node().push(rights.clone());
+    phone.node().push(private.clone());
+    phone.node().push(features.clone());
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(*phone.told.lock().unwrap(), [rights, private]);
+    settle().await;
+    let told = phone.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 4);
+    assert!(told.contains(&features));
+}
+
+/// Only in a Group with private chat does the app hear of a gap that the
+/// watch starts again from at once: elsewhere it goes on as it always did.
+#[tokio::test(start_paused = true)]
+async fn only_a_group_with_private_chat_is_told_of_each_gap() {
+    for private in [false, true] {
+        let phone = Phone::start(5, |node| node.private = private).await;
+        assert_eq!(phone.told().len(), 0);
+        // A return, another network, and a connection lost and tried again at once.
+        phone.open.send_replace(false);
+        settle().await;
+        phone.open.send_replace(true);
+        settle().await;
+        phone.network.send_modify(|_| {});
+        settle().await;
+        phone.breaks("unavailable");
+        settle().await;
+        let gaps = if private { 3 } else { 0 };
+        let told: Vec<String> = ["ended restarting", "resumed"]
+            .repeat(gaps)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            (phone.told(), phone.connections()),
+            (told, 1),
+            "private: {private}"
+        );
+        // Up again either way.
+        assert!(phone.up.is_up());
     }
 }

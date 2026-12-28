@@ -79,6 +79,7 @@ html[data-keyboard='open'] .m-dock {
   gap: 2px;
 }
 .m-sidebar-tab {
+  position: relative;
   display: grid;
   place-items: center;
   flex: 1 1 0;
@@ -153,3 +154,6 @@ html[data-keyboard='open'] .m-dock {
 /* The home screen's top bar: the logo, Usage limits and Settings, no visible title (the open tab is read, not shown) and no line
    under it at rest. */
 .m-home-screen .m-topbar { border-bottom-color: transparent; }
+
+/* Something in Groups waits for a yes. */
+.m-sidebar-tab__mark { position: absolute; top: 10px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
