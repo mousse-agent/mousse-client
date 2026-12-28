@@ -250,3 +250,193 @@ jobs:
           timeout 20 "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
           timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
           pkill -f qemu-system-x86_64 || true
+
+  # A build made like the release, from the same head: the preview build type (not debuggable, R8 shrunk, debug-signed)
+  # with the Rust library built as release. It is arm64 only in build.gradle; here, on the runner alone, it is built for
+  # x86_64 to run on the emulator. Nothing in the repository's build.gradle changes. Built while the debug APK is tested.
+  release-apk:
+    name: Release-like APK of the same head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: The head in target.env
+        id: target
+        run: |
+          set -a; . scripts/groups-fresh-live/target.env; set +a
+          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.head }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: app/android/**/*.gradle*
+      - name: Rust with the x86_64 Android target
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-linux-android
+          cd app && rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/mousse-phone-net/target
+          key: release-like-rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('app/native/mousse-phone-net/Cargo.lock', 'app/scripts/build-rust-android.sh', 'app/scripts/prepare-spaces.mjs') }}
+      - name: The Rust library, release, x86_64
+        timeout-minutes: 30
+        working-directory: app
+        env:
+          PROFILE: release
+          ABIS: x86_64
+        run: bash scripts/build-rust-android.sh
+      - name: The web bundle and the Android project
+        timeout-minutes: 8
+        working-directory: app
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx cap sync android
+      - name: The preview build type for x86_64, on this runner only
+        run: |
+          f=app/android/app/build.gradle
+          sed -i "s/ndk { abiFilters.clear(); abiFilters 'arm64-v8a' }/ndk { abiFilters.clear(); abiFilters 'x86_64' }/" "$f"
+          grep -n "abiFilters 'x86_64' }" "$f" | head -3
+          git -C app diff --stat
+      - name: Build the preview APK
+        timeout-minutes: 15
+        working-directory: app/android
+        run: sh ./gradlew assemblePreview --no-daemon --stacktrace
+      - name: What the APK is
+        run: |
+          apk=app/android/app/build/outputs/apk/preview/app-preview.apk
+          test -s "$apk"
+          unzip -l "$apk" | grep -q 'lib/x86_64/libmousse_phone_net.so' || { echo "the APK has no x86_64 engine library"; exit 1; }
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$aapt2" dump badging "$apk" | grep -E "^package|debuggable" || true
+          if "$aapt2" dump badging "$apk" | grep -q "application-debuggable"; then echo "the preview APK is debuggable"; exit 1; fi
+          sha256sum "$apk"
+          mkdir -p "$RUNNER_TEMP/preview" && cp "$apk" "$RUNNER_TEMP/preview/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-apk
+          path: ${{ runner.temp }}/preview/app-preview.apk
+          retention-days: 7
+          if-no-files-found: error
+
+  # fresh-join once more on the release-like APK, only after it passed on the debug one.
+  phone-release:
+    name: fresh-join on the release-like build
+    needs: [phone, release-apk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    env:
+      AVD: fresh
+      SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+      PIN: '2580'
+      BUILD: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-apk
+          path: ${{ runner.temp }}/apk
+      - name: The APK
+        run: |
+          set -a; . scripts/groups-fresh-live/target.env; set +a
+          { echo "PR=$PR"; echo "HEAD_SHA=$HEAD_SHA"; echo "APK=$RUNNER_TEMP/apk/app-preview.apk"; echo "APK_SHA256=$(sha256sum "$RUNNER_TEMP/apk/app-preview.apk" | cut -d' ' -f1)"; } >> "$GITHUB_ENV"
+      - name: The mousse-spaces and mousse-net revisions the phone pins
+        timeout-minutes: 3
+        run: |
+          node scripts/prepare-spaces.mjs
+          { echo "SPACES_COMMIT=$(git -C native/spaces-sources/mousse-spaces rev-parse HEAD)"; echo "NET_COMMIT=$(git -C native/spaces-sources/mousse-net rev-parse HEAD)"; } >> "$GITHUB_ENV"
+      - name: Cached server and native client of those revisions
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/spaces-bin
+          key: spaces-bin-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.SPACES_COMMIT }}-${{ env.NET_COMMIT }}
+          fail-on-cache-miss: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+      - name: The emulator, booted, with a screen-lock PIN, adb as root
+        timeout-minutes: 10
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/phone"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          bash scripts/groups-fresh-live/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/phone/logcat-1.txt"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 30 "$adb" root
+          timeout 60 "$adb" wait-for-device
+          test "$(timeout 20 "$adb" shell id -u | tr -d '\r')" = 0
+          timeout 20 "$adb" shell locksettings set-pin "$PIN"
+          echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
+      - name: fresh-join on the release-like build
+        timeout-minutes: 25
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
+          node scripts/groups-fresh-live/fresh-join.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
+      - name: Summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/phone/fresh-join.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no fresh-join report" >> "$GITHUB_STEP_SUMMARY"
+          echo "App: release-like build of pull request ${PR:-?}, head ${HEAD_SHA:-?}, APK sha256 ${APK_SHA256:-?}. Server: mousse-spaces ${SPACES_COMMIT:-?}. Emulator: ${SYSTEM_IMAGE}, Android ${ANDROID_RELEASE:-?}." >> "$GITHUB_STEP_SUMMARY"
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/phone/logcat.txt" 2>/dev/null || true
+      - name: Keep the report, pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-join-release
+          path: |
+            ${{ runner.temp }}/phone/*.png
+            ${{ runner.temp }}/phone/*.txt
+            ${{ runner.temp }}/phone/fresh-join.json
+            ${{ runner.temp }}/phone/fresh-join.md
+            ${{ runner.temp }}/phone/server.log
+            ${{ runner.temp }}/emulator.log
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Clean up
+        if: always()
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 20 "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
+          timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true

@@ -18,7 +18,10 @@ const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
 if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
 const out = resolve(outArg)
 mkdirSync(out, { recursive: true })
-const phone = new Phone({ out, apk })
+// BUILD=release: a release-like build (not debuggable): no run-as and no WebView debug socket. The app's files are read
+// as root (adb root), and the link is typed by key input in pieces.
+const RELEASE = process.env.BUILD === 'release'
+const phone = new Phone({ out, apk, root: RELEASE })
 const PROMPT = 'Confirm this change in your Group'
 const GROUP = 'Harbour Bakery'
 const WELCOME = 'Welcome to Harbour Bakery'
@@ -26,10 +29,14 @@ const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
-const facts = { simulated: [
+const facts = { build: RELEASE ? 'release-like (preview type: not debuggable, R8 shrunk, debug-signed; Rust PROFILE=release; x86_64)' : 'CI debug APK', simulated: [
   'The phone is an Android emulator (google_apis x86_64, KVM), not a real phone.',
-  'The app is the CI debug APK of the head under test: run-as and adb only work on such a build. A person has a release build.',
-  "Screen input is adb's `input tap` and `input text` at the places Android's accessibility tree gives; the screen is read from that tree. The Join link is put in as a paste would, through the WebView's debug socket (DevTools Input.insertText), which only a debug build has.",
+  ...(RELEASE
+    ? ['The app is a release-like build of the head under test, made in this workflow: the preview build type for x86_64 (not debuggable, R8 shrunk, debug-signed) with the Rust library built as release. Its files are read as root through adb root on the google_apis image.']
+    : ['The app is the CI debug APK of the head under test: run-as and the WebView debug socket only work on such a build. A person has a release build.']),
+  "Screen input is adb's `input tap` and `input text` at the places Android's accessibility tree gives; the screen is read from that tree. " + (RELEASE
+    ? 'The Join link is typed by key input a few characters at a time.'
+    : "The Join link is put in as a paste would, through the WebView's debug socket (DevTools Input.insertText), which only a debug build has."),
   "The PIN is the emulator's real OS screen lock, typed by adb, with no secure hardware behind it.",
 ], steps: [], losses: [] }
 const record = (what, shownBy, ok, detail) => {
@@ -85,7 +92,7 @@ async function trusted() {
   const listed = (await phone.asApp(`ls ${where} 2>/dev/null; true`)).split(/\s+/)
   if (!listed.includes('client.sqlite')) return []
   const copy = join(out, 'kept-client.sqlite')
-  for (const suffix of ['', '-wal']) if (listed.includes('client.sqlite' + suffix)) writeFileSync(copy + suffix, await phone.run(['exec-out', `run-as com.ryspa.mousse.client cat ${where}/client.sqlite${suffix}`], { binary: true }))
+  for (const suffix of ['', '-wal']) if (listed.includes('client.sqlite' + suffix)) writeFileSync(copy + suffix, await phone.appFile(`${where}/client.sqlite${suffix}`))
   const db = new DatabaseSync(copy)
   try {
     return db.prepare('SELECT origin, lower(hex(fingerprint)) AS fingerprint FROM trusted_servers ORDER BY added').all().map((row) => ({ origin: row.origin, fingerprint: row.fingerprint }))
@@ -229,15 +236,22 @@ async function freshJoin(attempt) {
     const open = await connections()
     if (open) throw new Failed(`${open} connection(s)`)
   })
-  // Noted, not judged: whether the link typed in by key input, through the phone's keyboard, arrives as it is.
-  const typed = await keyInputArrives(locator)
-  record('noted: the link typed by key input into "Invite link" arrives unchanged', SHOWN.app, true, typed)
-  // Noted, not judged: what the app's own native Groups plugin answers to groups.join.preview of the untouched link, asked
-  // from the page over the debug socket. It is offline and saves nothing. A refusal names its code, which the screen's
-  // "Could not read this invite." may hide.
-  record('noted: the app\'s plugin answers groups.join.preview of the untouched link', 'Android app (its native plugin, asked over the debug socket)', true, await previewOf(locator))
-  await step('the link, put in as a paste would and read back unchanged, leads to "This phone doesn’t know this server yet", with no connection yet', SHOWN.app, async () => {
-    await pasteInto('Invite link', locator)
+  if (!RELEASE) {
+    // Noted, not judged: whether the link typed in by key input, through the phone's keyboard, arrives as it is.
+    const typed = await keyInputArrives(locator)
+    record('noted: the link typed by key input into "Invite link" arrives unchanged', SHOWN.app, true, typed)
+    // Noted, not judged: what the app's own native Groups plugin answers to groups.join.preview of the untouched link,
+    // asked from the page over the debug socket. It is offline and saves nothing. A refusal names its code, which the
+    // screen's "Could not read this invite." may hide.
+    record('noted: the app\'s plugin answers groups.join.preview of the untouched link', 'Android app (its native plugin, asked over the debug socket)', true, await previewOf(locator))
+  }
+  await step(RELEASE
+    ? 'the link, typed by key input in pieces, leads to "This phone doesn’t know this server yet", with no connection yet'
+    : 'the link, put in as a paste would and read back unchanged, leads to "This phone doesn’t know this server yet", with no connection yet', SHOWN.app, async () => {
+    if (RELEASE) {
+      const shown = await phone.typeInPieces('Invite link', locator)
+      record('noted: what the field shows after typing the link in pieces', SHOWN.app, true, { unchanged: shown === locator, length: shown?.length ?? null, expected: locator.length })
+    } else await pasteInto('Invite link', locator)
     await phone.tap('Continue')
     await phone.look('"This phone doesn’t know this server yet"', 30_000, () => phone.says('This phone doesn’t know this server yet'))
     await phone.picture('03-unknown-server', 'The server is unknown to this phone; nothing was sent yet')
@@ -386,7 +400,7 @@ try {
   await server.stop().catch(() => {})
   facts.server = { address: server.address, fingerprint: server.key && server.fingerprint }
   writeFileSync(join(out, 'fresh-join.json'), JSON.stringify({ ...facts, pictures: phone.pictures }, null, 2))
-  const lines = ['## fresh-join on the emulator', '', '| | Step | Shown by |', '| --- | --- | --- |',
+  const lines = [`## fresh-join on the emulator (${facts.build})`, '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
     '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),
     ...(facts.othersWaitedFor.length ? ['', `Waited out (Wait) on the emulator: ${[...new Set(facts.othersWaitedFor)].join(', ')}.`] : []),

@@ -36,10 +36,12 @@ export function nodesOf(xml) {
 }
 
 export class Phone {
-  constructor({ out, adb = 'adb', apk }) {
+  /** `root`: the app's files are read as root (`adb root` on a google_apis image), for a build that is not debuggable. */
+  constructor({ out, adb = 'adb', apk, root = false }) {
     this.out = out
     this.adb = adb
     this.apk = apk
+    this.root = root
     this.pictures = []
   }
 
@@ -177,8 +179,32 @@ export class Phone {
     await this.run(['install', this.apk], { timeout: 180_000 })
   }
 
-  /** A command run as the app (a debug build allows it), inside its own folder. */
-  asApp(command, options) { return this.shell(`run-as ${APP} sh -c '${command}'`, options) }
+  /** A command run in the app's own folder: as the app (run-as, a debug build's) or as root (adb root). */
+  asApp(command, options) {
+    return this.root ? this.shell(`sh -c 'cd /data/data/${APP} && ${command}'`, options) : this.shell(`run-as ${APP} sh -c '${command}'`, options)
+  }
+
+  /** One of the app's files, by its path in the app's folder, as bytes. */
+  appFile(path) {
+    return this.run(['exec-out', this.root ? `cat /data/data/${APP}/${path}` : `run-as ${APP} cat ${path}`], { binary: true })
+  }
+
+  /**
+   * Types `text` into the field labelled `label` by key input, a few characters at a time: adb's key input lost all but
+   * the first 44 characters of a 256-character link typed at once. Gives what the field shows afterwards.
+   */
+  async typeInPieces(label, text, size = 16) {
+    if (/['"\\ ]/.test(text)) throw new Error('only text without spaces or quotes is typed in pieces')
+    const field = await this.look(`the field "${label}"`, 20_000, async () => this.field(label, await this.screen()))
+    await this.shell(`input tap ${field.x} ${field.y}`)
+    await sleep(600)
+    for (let at = 0; at < text.length; at += size) {
+      await this.shell(`input text '${text.slice(at, at + size)}'`)
+      await sleep(250)
+    }
+    await sleep(800)
+    return this.field(label, await this.screen())?.text ?? null
+  }
 
   /** The page in the app's WebView, over its debug socket (a debug build's). */
   async page() {
