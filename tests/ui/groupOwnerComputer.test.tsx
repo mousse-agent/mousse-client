@@ -15,6 +15,7 @@ import { fakeComputer } from '../connection/helpers'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
+import { BOT, CALENDAR, phoneListAnswer, SNAPSHOT, TOOL, validPhoneAdd } from './fixtures/phoneGroupAnswers'
 
 /** The phone's secure storage. `fails`: what it can't do now; `loses`: it says it saved, and did not; `waits`: what a read waits for. */
 const safe = vi.hoisted(() => ({ values: new Map<string, string>(), isProtected: true, fails: undefined as 'set' | 'get' | 'keys' | 'remove' | undefined, loses: false, waits: undefined as Promise<void> | undefined }))
@@ -1519,5 +1520,57 @@ describe('what the phone keeps of an add', () => {
     expect(studio.sent('add')).toEqual([])
     expect(keptIds()).toEqual(['a', 'b', 'c', 'd', 'e'])
     expect(studio.sent('status').map(params => params.opId).sort()).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('a list as the computer makes it', () => {
+  /** The Group's own IDs here are the sample's: for the computer's rules they stand for IDs of their real form. */
+  const REAL: Record<string, string> = { atlas: 'a0', d: 'd0', jo: 'b0', sam: 'c0', lee: 'e0', kim: 'f0', design: '90' }
+  const real = (value: unknown) => JSON.parse(JSON.stringify(value), (_key, v: unknown) => (typeof v === 'string' && REAL[v] ? REAL[v]!.padEnd(32, '1') : v)) as unknown
+  function fromComputer(over?: Parameters<typeof phoneListAnswer>[1]) {
+    const all = setup()
+    const place = () => ({ groupId: 'atlas', groupOwner: 'lee', rolesVersion: all.roles.version, roles: all.roles.roles })
+    all.studio.by.set('list', () => phoneListAnswer(place(), over))
+    return { ...all, place }
+  }
+
+  it('is taken as it is, from “Add your bot” to the add that goes, which the computer’s rules take', async () => {
+    const { begin, studio } = fromComputer()
+    await begin()
+    fireEvent.click(button(/^See when I’m free/))
+    flip(/^Work/)
+    flip('@Design')
+    press('Done')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    const [sent] = studio.sent('add')
+    expect(sent).toMatchObject({ groupId: 'atlas', channelId: 'd', memberId: 'jo', mousseBotId: BOT.pip, snapshotId: SNAPSHOT, about: '', skills: [], privateAnswers: [] })
+    const busy = (sent!.abilities as { abilityId: string }[]).find(one => one.abilityId === 'free_busy')
+    // One tool digest for each calendar chosen, exactly as listed.
+    expect(busy).toEqual({ abilityId: 'free_busy', version: 1, to: [{ kind: 'role', roleId: 'design' }], scope: [CALENDAR.work], tools: [{ id: CALENDAR.work, digest: TOOL.work }] })
+    expect(validPhoneAdd(real(sent))).toBeUndefined()
+    // The check itself turns away what the computer would.
+    expect(validPhoneAdd(real({ ...sent, rolesVersion: 3 }))).toBe('unexpected field rolesVersion')
+    expect(validPhoneAdd(real({ ...sent, abilities: [{ ...busy, tools: [] }] }))).toBe('invalid abilities')
+    expect(validPhoneAdd(real({ ...sent, snapshotId: 'short' }))).toBe('invalid snapshotId')
+  })
+
+  it.each<[string, (sample: ReturnType<typeof fromComputer>) => void, boolean]>([
+    ['another snapshot', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { snapshotId: 'f'.repeat(64) })), true],
+    ['other roles', ({ studio, place, roles }) => { roles.version = 4; studio.by.set('list', () => phoneListAnswer(place())) }, true],
+    ['a calendar whose tool changed', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { snapshotId: 'e'.repeat(64), workTool: 'b'.repeat(64) })), true],
+    ['the bot gone', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { bots: [{ mousseBotId: BOT.notes, name: 'Notes', joined: true }] })), false],
+    ['the bot joined', ({ studio, place }) => studio.by.set('list', () => phoneListAnswer(place(), { bots: [{ mousseBotId: BOT.pip, name: 'Pip', joined: true }] })), false],
+  ])('read again with %s: nothing is sent', async (_what, change, looks) => {
+    const sample = fromComputer()
+    const view = await sample.begin()
+    change(sample)
+    await view.again()
+    await wait()
+    if (looks) expect(await screen.findByText(MOVED)).toBeVisible()
+    expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+    await wait(ASK_EVERY_MS)
+    expect(sample.studio.sent('add')).toEqual([])
   })
 })
