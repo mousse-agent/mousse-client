@@ -80,13 +80,13 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const action = !!conversations?.length && (
     <IconButton label={`Private conversations${unread ? `, ${unread} unread` : ''}`} onClick={() => setListing(true)}><Lock size={20} />{unread > 0 && <span className="mg-dot" />}</IconButton>
   )
-  const shown = conversations?.find(one => one.conversationId === opened)
+  const current = conversations?.find(one => one.conversationId === opened)
   const screens = group && channel && (
     <>
       {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
       {opened && canOpenPrivate(features) && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
-        about={shown?.under ? held?.find(message => message.messageId === shown.under) : undefined}
-        conversation={shown} listing={checking || list.loading || !!list.failed} bring={words => {
+        about={current?.under ? held?.find(message => message.messageId === current.under) : undefined}
+        conversation={current} listing={checking || list.loading || !!list.failed} bring={words => {
           if (!door.current?.bring(words)) return false
           setOpened(undefined)
           return true
