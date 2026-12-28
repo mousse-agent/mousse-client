@@ -319,9 +319,11 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   // Of the bot whose sheet this is. One of another bot holds up nothing here.
   const add = asks.of(opened?.bot.mousseBotId)
   const open = isOpen(add)
+  // The ID that what is filled in here was sent under.
+  const [sentAs, setSentAs] = useState<string>()
   const there = opened && list?.bots.find(one => one.mousseBotId === opened.bot.mousseBotId)
   // One that was sent stays as it was sent. Else it may have gone, or be here already.
-  const sent = open && !!add?.input
+  const sent = open && add?.opId === sentAs
   const bot = open ? (sent ? opened?.bot : undefined) : there && !there.joined ? there : undefined
   const start = bot && list && startOf(list.template, bot.about)
   // Nobody and no role that is gone is carried along, nor one that can't be looked up.
@@ -330,6 +332,8 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const channel = channels.find(one => one.channelId === channelId)
   const moved = !open && !!bot && !!list && !!opened && (list.snapshotId !== opened.snapshotId || list.rolesVersion !== opened.rolesVersion
     || (add?.state === 'refused' && add.code === 'stale_revision'))
+  // A yes that was refused is used up as well: also then the owner looks again before another.
+  const looks = moved || (!!bot && add?.state === 'refused')
   // The Group's roles as this phone reads them are those the list was made with. If not, both are read once more, and
   // again when asked to.
   const apart = !!list && !!listing.value && list.rolesVersion !== listing.value.version
@@ -363,12 +367,12 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   }, [added])
   const stuck = !open && !!link && settled(directory, groupId) && (unread(listing) || (apart && !read.loading && !listing.loading))
   // A yes is to what is on screen, which is what there is now.
-  const ready = !!link && offered && !open && !!form && !moved && !apart && !!listing.value && !listing.failed && !missing && !!channel
-    && (!refused || readAfter === refused) && !read.loading && !read.failed && settled(directory, groupId)
+  const ready = !!link && offered && !open && !!form && !looks && !apart && !!listing.value && !listing.failed && !missing && !!channel
+    && !read.loading && !read.failed && settled(directory, groupId)
   function press() {
     if (!ready || !form || !opened) return
     setChanged(form)
-    void asks.send({ groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) })
+    setSentAs(asks.send({ groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) }))
   }
   // What a refusal said was read.
   const close = () => { asks.forget(); asks.leave(); onClose() }
@@ -383,15 +387,12 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
     setChanged(form)
   }
   const nameOf = (mousseBotId: string) => (list?.bots.find(one => one.mousseBotId === mousseBotId) ?? (opened?.bot.mousseBotId === mousseBotId ? opened.bot : undefined))?.name ?? 'your bot'
-  // Only what is not known is asked for by hand. A step that is known goes on by itself.
-  const retryOf = (one: Add) => one.state === 'unknown' && (one.input && !one.heard
-    ? <Button variant="primary" busy={!!one.via} disabled={!link} onClick={() => asks.again(one.mousseBotId)}>Try again</Button>
-    : <Button disabled={!link} onClick={() => asks.check(one.mousseBotId)}>Ask again</Button>)
-  const retry = add && retryOf(add)
+  // The add itself never goes again. Where it stands is asked by hand, too, while that is not known.
+  const checkOf = (one: Add) => isOpen(one) && (one.state === 'unknown' || one.unanswered) && <Button disabled={!link} onClick={() => asks.check(one.mousseBotId)}>Check status</Button>
   // In the sheet of a bot only what is about it; in the list all there is to say.
   const told = (bot ? (add && !moved ? [add] : []) : asks.adds).filter(one => one.state !== 'added')
-  const footer = sent ? retry
-    : moved ? <Button variant="primary" disabled={!link || apart || (!!refused && readAfter !== refused) || read.loading || !!read.failed} onClick={look}>Look again</Button>
+  const footer = sent ? add && checkOf(add)
+    : looks ? <Button variant="primary" disabled={!link || apart || (!!refused && readAfter !== refused) || read.loading || !!read.failed} onClick={look}>Look again</Button>
       : bot && <Button variant="primary" disabled={!ready} onClick={press}>{channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button>
   return (
     <Sheet open title={bot ? `Add ${bot.name}` : 'Add your bot'} onClose={close} onBack={back} footer={footer ? <div className="mg-actions">{footer}</div> : undefined}>
@@ -401,7 +402,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
           return (
             <section key={one.opId} className="mg-stack" aria-label={`Adding ${name}`}>
               <Notice {...(isOpen(one) ? { tone: 'info' as const } : {})}>{addWords(one, name, where, !link)}</Notice>
-              {!sent && retryOf(one)}
+              {!sent && checkOf(one)}
             </section>
           )
         })}
@@ -432,10 +433,10 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
         {bot && list && form && (
           <>
             <p>{`You confirm it on ${where}.`}</p>
-            <RightsEditor whose="mine" rights={{ ...list.template, personal: true, canEdit: true }} form={form} set={setChanged} group={group} roles={roles} disabled={open || moved} />
+            <RightsEditor whose="mine" rights={{ ...list.template, personal: true, canEdit: true }} form={form} set={setChanged} group={group} roles={roles} disabled={open || looks} />
             <section aria-label="Where">
               <h3>Where?</h3>
-              <div className="mg-card">{channels.map(one => <Switch key={one.channelId} label={`#${one.name}`} disabled={open || moved} checked={one.channelId === channelId} toggle={() => setChannelId(one.channelId === channelId ? '' : one.channelId)} />)}</div>
+              <div className="mg-card">{channels.map(one => <Switch key={one.channelId} label={`#${one.name}`} disabled={open || looks} checked={one.channelId === channelId} toggle={() => setChannelId(one.channelId === channelId ? '' : one.channelId)} />)}</div>
               <p>You will read every conversation in the Group that {bot.name} is in.</p>
             </section>
           </>

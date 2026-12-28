@@ -36,7 +36,7 @@ export interface GroupBotsLink {
   /** Whether this computer has all three calls. False when it can't be known. */
   offered(): Promise<boolean>
   list(place: Place): Promise<OwnBots>
-  /** Again with the same `opId` and the same input, it is the same add. */
+  /** Goes once for each `opId`, never again: where it stands is asked with `status`. */
   add(memberId: string, input: AddInput & { opId: string }): Promise<AddState>
   status(place: Place & { opId: string }): Promise<AddState>
 }
