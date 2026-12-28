@@ -741,6 +741,102 @@ describe('what the phone keeps of an add', () => {
     expect(studio.sent('add')).toHaveLength(2)
   })
 
+  it('is told again of a refusal that was lost on the way, and sends nothing for it', async () => {
+    const { info, studio } = setup()
+    saved(record())
+    // Ruled out on the computer, and the answer that says so does not arrive.
+    studio.by.set('status', lost())
+    info()
+    await openSheet()
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(keptIds()).toEqual(['old'])
+    expect(button(/^Pip/)).toBeDisabled()
+    studio.by.set('status', refused('expired'))
+    await wait(ASK_EVERY_MS)
+    expect(screen.getByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
+    expect(keptIds()).toEqual([])
+    // It ended: nothing asks about it any more, and nothing goes by itself.
+    const count = studio.sent('status').length
+    await wait(ASK_EVERY_MS * 3)
+    expect(studio.sent('status')).toHaveLength(count)
+    expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set(['old']))
+    expect(studio.sent('add')).toEqual([])
+  })
+
+  it('follows one whose add did arrive after all', async () => {
+    const { info, reread, studio } = setup()
+    saved(record())
+    info()
+    await openSheet()
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    studio.state.now = { state: 'adding' }
+    await wait(ASK_EVERY_MS)
+    expect(screen.getByText('Adding…')).toBeVisible()
+    expect(keptIds()).toEqual(['old'])
+    expect(reread).not.toHaveBeenCalled()
+    studio.state.now = { state: 'added', botId: 'pip' }
+    await wait(ASK_EVERY_MS)
+    expect(sheet()).toBeNull()
+    expect(reread).toHaveBeenCalled()
+    expect(keptIds()).toEqual([])
+    expect(studio.sent('add')).toEqual([])
+  })
+
+  it.each<AddState & { botId?: string }>([{ state: 'confirm_on_computer' }, { state: 'unknown' }, { state: 'added', botId: 'pip' }])('is not brought back by a late answer to the add itself (%o)', async late => {
+    const { begin, reread, studio } = setup()
+    const view = await begin()
+    const answer = held<unknown>()
+    studio.by.set('add', () => answer.promise)
+    press(ADD)
+    await waitFor(() => expect(studio.sent('add')).toHaveLength(1))
+    // Another connection: there the computer says that it ended.
+    studio.by.set('status', refused('expired'))
+    await view.again({ computers: [studio.connect()] })
+    expect(await screen.findByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
+    await wait()
+    expect(keptIds()).toEqual([])
+    reread.mockClear()
+    await act(async () => answer.done(late))
+    await wait(ASK_EVERY_MS)
+    expect(screen.getByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
+    expect(button(ADD)).toBeEnabled()
+    expect(reread).not.toHaveBeenCalled()
+    expect(keptIds()).toEqual([])
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
+  it('is each phone’s own, also under the same ID', async () => {
+    const { info, studio } = setup()
+    // The computer tells them apart by the phone that asks. Here one phone is used after the other, each with its storage.
+    const use = (kept: Map<string, string>) => { safe.values.clear(); for (const [id, text] of kept) safe.values.set(id, text) }
+    saved(record({ opId: 'same' }))
+    studio.by.set('status', () => ({ state: 'unknown' }))
+    const first = info()
+    await openSheet()
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    kill(first)
+    const firstPhone = new Map(safe.values)
+
+    use(new Map([['same', JSON.stringify(record({ opId: 'same' }))]]))
+    studio.by.set('status', refused('not_confirmed'))
+    const second = info()
+    await openSheet()
+    expect(await screen.findByText('This wasn’t confirmed on Studio Mac, so nothing was added.')).toBeVisible()
+    await wait()
+    expect(keptIds()).toEqual([])
+    kill(second)
+
+    // The end of the one is not the end of the other.
+    use(firstPhone)
+    studio.by.set('status', () => ({ state: 'confirm_on_computer' }))
+    info()
+    await openSheet()
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    expect(button(/^Pip/)).toBeDisabled()
+    expect(keptIds()).toEqual(['same'])
+    expect(studio.sent('add')).toEqual([])
+  })
+
   it('finds the end of one that was sent before the app was killed', async () => {
     const { begin, info, reread, studio } = setup()
     const view = await begin()
