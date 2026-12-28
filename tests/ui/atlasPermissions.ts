@@ -9,7 +9,9 @@ export const calendar = (id: string, digest?: string, over: Partial<AbilityResou
   ({ id, name: `${id[0]!.toUpperCase()}${id.slice(1)}`, on: false, ...(digest ? { tool: { name: 'Example Calendar', account: 'jo@example.com', digest } } : {}), ...over })
 /** Free and busy times, through these calendars. */
 export const freeBusy = (scope: AbilityResource[], over: Partial<AbilityRight> = {}): AbilityRight => ({
-  abilityId: 'free_busy', name: 'See when I’m free', about: 'Start, end, free or busy. Never what it is.', kind: 'read', version: 1, to: [], scope,
+  abilityId: 'free_busy', name: 'See when I’m free', about: 'Start, end, free or busy. Never what it is.', kind: 'read', version: 1, to: [],
+  // Its own copy: the sample changes it when it is saved.
+  scope: structuredClone(scope),
   fields: { input: ['start', 'end'], output: ['free or busy'] }, ...over,
 })
 
