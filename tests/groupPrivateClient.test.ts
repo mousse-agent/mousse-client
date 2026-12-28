@@ -10,12 +10,12 @@ function client() {
     version, everyone: false, laterReadEarlier: false, bots: [{ botId: 'scout', name: 'Scout' }],
     readers: [{ memberId: 'jo', name: 'Jo', why: 'you' }, { memberId: 'sam', name: 'Sam', why: 'group_owner' }],
   })
-  const row = { groupId: 'club', channelId: 'dev', conversationId: 'c1', startedBy: 'jo', under: 'm1', audience: audience(), head: '2', count: 2, unread: 1,
+  const row = { groupId: 'club', channelId: 'dev', conversationId: 'c1', startedBy: 'jo', under: 'm1', audience: audience(), head: '2', count: 2, unread: 1, floor: '0', sealedUnder: 'k1',
     repliers: [{ memberId: 'jo' }, { memberId: 'sam', botId: 'scout' }], last: { memberId: 'sam', botId: 'scout', text: 'the words' } }
   const state = {
     channels: { groupId: 'club', memberId: 'jo', ownerId: 'sam', channelIds: ['dev', 'ops'] } as Record<string, unknown>,
     rows: { dev: [row], ops: [] } as Record<string, any[]>, extra: {} as Record<string, unknown>,
-    page: { conversationId: 'c1', audienceVersion: 1, excludedThrough: '0', page: { groupId: 'club', channelId: 'dev', head: '2', messages: [{ messageId: 'p1', sequence: '1', memberId: 'jo', text: 'Hi' }, { messageId: 'p2', sequence: '2', memberId: 'sam', botId: 'scout', text: 'Hello' }] } } as any,
+    page: { conversationId: 'c1', audienceVersion: 1, excludedThrough: '0', page: { groupId: 'club', channelId: 'dev', head: '2', floor: '0', messages: [{ messageId: 'p1', sequence: '1', memberId: 'jo', text: 'Hi' }, { messageId: 'p2', sequence: '2', memberId: 'sam', botId: 'scout', text: 'Hello' }] } } as any,
     done: new Map<string, any>(), lose: 'none' as 'none' | 'before' | 'after', whileRead: () => {}, preview: audience(), edits: [] as unknown[],
   }
   const asked: { method: string; input: any }[] = []
@@ -45,18 +45,21 @@ const starting = { groupId: 'club', channelId: 'dev', under: 'm9', memberIds: []
 const code = (value: string) => ({ code: value })
 
 describe('what is offered', () => {
-  const offers = (group: string[], built = NATIVE) => (method: string) => privatelyOffered(group, built)(method as GroupPermissionMethod)
-  it('needs the calls it is made of, from the build and from the Group', () => {
+  const offers = (group: string[], { built = NATIVE, watched = true } = {}) => privatelyOffered(group, built, watched)
+  it('is all of it or nothing: each of the nine calls, from the build and from the Group', () => {
+    expect(NATIVE.length).toBe(9)
     expect(offers(NATIVE)('groups.private.list')).toBe(true)
-    expect(offers(NATIVE.filter(one => !one.endsWith('.channels')))('groups.private.list')).toBe(false)
-    expect(offers(NATIVE, NATIVE.filter(one => !one.endsWith('.channels')))('groups.private.open')).toBe(false)
+    for (const gone of NATIVE) {
+      const others = NATIVE.filter(one => one !== gone)
+      expect(offers(others)('groups.private.list'), gone).toBe(false)
+      expect(offers(NATIVE, { built: others })('groups.private.open'), gone).toBe(false)
+    }
   })
-  it('sends nothing where a lost answer could not be looked up, and still reads', () => {
-    const offered = offers(NATIVE.filter(one => !one.endsWith('.status')))
-    for (const one of ['start', 'send', 'people']) expect(offered(`groups.private.${one}`)).toBe(false)
-    expect(offered('groups.private.open')).toBe(true)
+  it('is nothing without a live watch', () => expect(offers(NATIVE, { watched: false })('groups.private.list')).toBe(false))
+  it('says nothing of drafts, or of other calls', () => {
+    expect(offers([])('groups.private.drafts.list')).toBe(true)
+    expect(offers([])('groups.roles.list')).toBe(true)
   })
-  it('says nothing of other calls', () => expect(offers([])('groups.roles.list')).toBe(true))
 })
 
 describe('the list', () => {
@@ -66,9 +69,9 @@ describe('the list', () => {
     expect(one.asked.map(({ method, input }) => [method, input.channelId])).toEqual([['groups.private.channels', undefined], ['groups.private.list', 'dev'], ['groups.private.list', 'ops']])
     expect(conversations).toMatchObject([{ conversationId: 'c1', count: 2, unread: 1, repliers: [{ memberId: 'jo' }, { memberId: 'sam', botId: 'scout' }] }])
   })
-  it('never passes on the last words', async () => {
+  it('passes on neither the last words nor anything the contract does not name', async () => {
     const answer = await client().request('groups.private.list', { groupId: 'club', channelId: 'dev' })
-    expect(JSON.stringify(answer)).not.toContain('the words')
+    expect(JSON.stringify(answer)).not.toMatch(/the words|floor|sealedUnder/)
   })
   it.each([
     ['only a part', (s: any) => { s.extra = { partial: true } }],
@@ -81,6 +84,8 @@ describe('the list', () => {
     ['readers not confirmed', (s: any) => { s.rows.dev[0].audience.unconfirmed = true }],
     ['more unread than there are', (s: any) => { s.rows.dev[0].unread = 3 }],
     ['more than were ever sent', (s: any) => { s.rows.dev[0].count = 3 }],
+    ['more than there are since the person came', (s: any) => { s.rows.dev[0].floor = '1' }],
+    ['no word of where the reading starts', (s: any) => { delete s.rows.dev[0].floor }],
   ])('is no answer with %s', async (_, spoil) => {
     const one = client()
     spoil(one.state)
@@ -111,6 +116,8 @@ describe('reading one', () => {
     ['read for other readers', (s: any) => { s.page.audienceVersion = 2 }],
     ['of another conversation', (s: any) => { s.page.conversationId = 'c9' }],
     ['with what was said before the person came', (s: any) => { s.page.excludedThrough = '1' }],
+    ['from below where the list says the reading starts', (s: any) => { s.rows.dev[0] = { ...s.rows.dev[0], floor: '1', count: 1, unread: 0 } }],
+    ['when that moved meanwhile', (s: any) => { s.page.page.floor = '1'; s.page.page.messages.shift(); s.rows.dev[0] = { ...s.rows.dev[0], count: 1, unread: 0 }; s.whileRead = () => { s.rows.dev[0].floor = '1' } }],
     ['with the channel’s own message in it', (s: any) => { s.page.page.messages[0].messageId = 'm1' }],
     ['of another channel', (s: any) => { s.page.page.channelId = 'ops' }],
     ['behind what the list says', (s: any) => { s.page.page.head = '1' }],

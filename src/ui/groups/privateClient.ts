@@ -3,7 +3,8 @@ import type { PrivateDraft, PrivateDraftBody } from './groupPrivateDrafts'
 import { codeOf } from './problems'
 
 type Send = <T>(method: string, input: object) => Promise<T>
-type Listed = PrivateConversation & { partial?: boolean }
+/** `floor`: the last message this person may not read, for the client's use alone. */
+type Listed = PrivateConversation & { partial?: boolean; floor: string }
 type Kind = 'start' | 'send' | 'people'
 /** What became of one change, by its ID. */
 type Change = { intent: { kind: Kind; input: unknown }; conversationId: string; receipt?: unknown }
@@ -11,15 +12,17 @@ type Channels = { groupId: string; memberId: string; ownerId: string; channelIds
 
 /** Calls of the client below the contract, which only this file makes. */
 const CHANNELS = 'groups.private.channels', STATUS = 'groups.private.status'
-const READS = ['groups.private.preview', 'groups.private.list', 'groups.private.open', 'groups.private.history'] as const
-const WRITES = ['groups.private.start', 'groups.private.send', 'groups.private.people'] as const
-const DRAFTS = ['groups.private.drafts.list', 'groups.private.drafts.save'] as const
-const HANDLED = new Set<string>([...READS, ...WRITES, ...DRAFTS])
+const CONVERSATIONS = ['groups.private.preview', 'groups.private.list', 'groups.private.open', 'groups.private.history', 'groups.private.start', 'groups.private.send', 'groups.private.people'] as const
+/** They come together or not at all. */
+export const PRIVATE_NATIVE: readonly string[] = [CHANNELS, STATUS, ...CONVERSATIONS]
+const CONVERSATION = new Set<string>(CONVERSATIONS)
+const HANDLED = new Set<string>([...CONVERSATIONS, 'groups.private.drafts.list', 'groups.private.drafts.save'])
 
 const cannotCheck = { code: 'cannot_check' }
 const refuse = (code = 'cannot_check'): never => { throw { code } }
 function check(ok: unknown): asserts ok { if (!ok) throw cannotCheck }
 const counter = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9]\d{0,18})$/.test(value)
+const whole = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 
 /** The same value whatever the order of its keys. One that is undefined is not there, as in what was sent. */
@@ -30,10 +33,14 @@ function canonical(value: unknown): unknown {
 }
 const alike = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 
-/** Of what both the build and the Group name: a private call only with those it is made of. */
-export function privatelyOffered(methods: readonly string[], built: readonly unknown[]): (method: GroupPermissionMethod) => boolean {
-  const has = (method: string) => methods.includes(method) && built.includes(method)
-  return method => !HANDLED.has(method) || (has(CHANNELS) && has('groups.private.list') && (!(WRITES as readonly string[]).includes(method) || (has('groups.private.preview') && has(STATUS))))
+/**
+ * Private conversations work only with every call they are made of, from the build and from the Group (`methods`), and
+ * only while the Group's live watch says at once when somebody may no longer read (`watched`). Drafts are another matter:
+ * they are in this person's own stream, and offered by their own names alone.
+ */
+export function privatelyOffered(methods: readonly string[], built: readonly unknown[], watched: boolean): (method: string) => boolean {
+  const whole = watched && PRIVATE_NATIVE.every(method => methods.includes(method) && built.includes(method))
+  return method => !CONVERSATION.has(method) || whole
 }
 
 /** The readers as the contract has them: everybody by name, with this person and the Group's owner among them. */
@@ -42,7 +49,12 @@ function audienceOf({ memberId, ownerId }: Channels, value: GroupAudience, chose
   const people = new Set(value.readers.map(reader => reader.memberId)), bots = new Set(value.bots.map(bot => bot.botId))
   check(people.has(memberId) && people.has(ownerId) && people.size === value.readers.length && bots.size === value.bots.length)
   check(!chosen || (chosen.memberIds.every(id => people.has(id)) && chosen.botIds.length === bots.size && chosen.botIds.every(id => bots.has(id))))
-  return value
+  // Only what the contract names goes on, here and below: nothing else that the client says of a conversation.
+  return {
+    version: value.version, everyone: false, laterReadEarlier: false,
+    readers: value.readers.map(({ memberId, name, why, botId }) => ({ memberId, name, why, ...(botId && { botId }) })),
+    bots: value.bots.map(({ botId, name }) => ({ botId, name })),
+  }
 }
 
 /**
@@ -51,33 +63,45 @@ function audienceOf({ memberId, ownerId }: Channels, value: GroupAudience, chose
  * that does not add up is none. `checkedAnswer` then checks the fields.
  */
 export function privateClient(send: Send) {
-  async function group(groupId: string): Promise<Channels> {
+  async function group(groupId: string): Promise<Own> {
     const found = await send<Channels>(CHANNELS, { groupId })
     check(found?.groupId === groupId && text(found.memberId) && text(found.ownerId))
     check(Array.isArray(found.channelIds) && found.channelIds.every(text) && new Set(found.channelIds).size === found.channelIds.length)
-    return found
+    const { memberId, ownerId, channelIds } = found
+    return { groupId, memberId, ownerId, channelIds, floors: new Map() }
   }
-  async function inChannel(own: Channels, channelId: string): Promise<PrivateConversation[]> {
+  /** By conversation, where this person's reading starts: the same through the whole of one call. */
+  type Own = Channels & { floors: Map<string, string> }
+  async function inChannel(own: Own, channelId: string): Promise<PrivateConversation[]> {
     if (!own.channelIds.includes(channelId)) refuse('not_available')
     const { groupId } = own
     const answer = await send<{ conversations: Listed[]; partial?: boolean; next?: unknown }>('groups.private.list', { groupId, channelId })
     // A part of them would make every count wrong.
     check(answer && Array.isArray(answer.conversations) && !answer.partial && answer.next === undefined)
-    return answer.conversations.map(({ partial, last, ...one }) => {
-      check(!partial && one.groupId === groupId && one.channelId === channelId && text(one.conversationId))
-      check(counter(one.head) && Number.isSafeInteger(one.count) && one.unread <= one.count && BigInt(one.count) <= BigInt(one.head))
-      audienceOf(own, one.audience)
-      // Who wrote last, never the words: the row has no place for them.
-      return { ...one, ...(last && { last: { memberId: last.memberId, ...(last.botId && { botId: last.botId }), text: '' } }) }
+    return answer.conversations.map(one => {
+      const { conversationId, startedBy, under, head, count, unread, floor, repliers, last, readsFrom } = one
+      check(!one.partial && one.groupId === groupId && one.channelId === channelId && text(conversationId))
+      check(counter(head) && counter(floor) && whole(count) && whole(unread) && unread <= count && BigInt(floor) + BigInt(count) <= BigInt(head))
+      const before = own.floors.get(conversationId)
+      check(before === undefined || before === floor)
+      own.floors.set(conversationId, floor)
+      return {
+        groupId, channelId, conversationId, startedBy, head, count, unread, audience: audienceOf(own, one.audience),
+        ...(under !== undefined && { under }),
+        ...(repliers && { repliers: repliers.map(({ memberId, botId }) => ({ memberId, ...(botId && { botId }) })) }),
+        // Who wrote last, never the words: the row has no place for them.
+        ...(last && { last: { memberId: last.memberId, ...(last.botId && { botId: last.botId }), text: '' } }),
+        ...(readsFrom && { readsFrom: { reason: readsFrom.reason, at: readsFrom.at } }),
+      }
     })
   }
-  async function list(own: Channels, channelId?: string) {
+  async function list(own: Own, channelId?: string) {
     const all: PrivateConversation[] = []
     for (const one of channelId === undefined ? own.channelIds : [channelId]) all.push(...await inChannel(own, one))
     check(new Set(all.map(one => one.conversationId)).size === all.length)
     return all
   }
-  async function conversation(own: Channels, conversationId: string, channelId?: string): Promise<PrivateConversation> {
+  async function conversation(own: Own, conversationId: string, channelId?: string): Promise<PrivateConversation> {
     const found = (await list(own, channelId)).find(one => one.conversationId === conversationId)
     return found ?? refuse('not_available')
   }
@@ -91,8 +115,9 @@ export function privateClient(send: Send) {
     const { page } = answer
     check(page && page.groupId === place.groupId && page.channelId === place.channelId && counter(page.head) && counter(page.floor ?? '0') && Array.isArray(page.messages))
     const head = BigInt(place.head), floor = BigInt(page.floor ?? '0')
-    // Nothing from before this person could read here, and not the channel's message it hangs under.
-    check(floor >= BigInt(answer.excludedThrough) && page.messages.every(one => counter(one.sequence) && BigInt(one.sequence) > floor && one.messageId !== place.under))
+    // Nothing from before this person could read here, as the page and as the list say it, and not the channel's message
+    // it hangs under.
+    check(floor >= BigInt(answer.excludedThrough) && floor >= BigInt(own.floors.get(place.conversationId)!) && page.messages.every(one => counter(one.sequence) && BigInt(one.sequence) > floor && one.messageId !== place.under))
     if (input.before !== undefined) {
       const end = BigInt(input.before) - 1n
       check(page.head === place.head && end <= head && (page.messages.length > 0 || end <= floor))
@@ -105,7 +130,7 @@ export function privateClient(send: Send) {
   }
 
   /** One change, at most once: what became of its ID is asked before it goes, and again when no answer came. */
-  async function change(kind: Kind, input: PrivateChangeInput): Promise<{ own: Channels; done: Change }> {
+  async function change(kind: Kind, input: PrivateChangeInput): Promise<{ own: Own; done: Change }> {
     const own = await group(input.groupId)
     const opId = 'opId' in input ? input.opId : input.clientMessageId
     const lookup = () => send<Change | null>(STATUS, { groupId: input.groupId, opId })
@@ -130,7 +155,7 @@ export function privateClient(send: Send) {
     check(text(done.conversationId) && (!('conversationId' in input) || done.conversationId === input.conversationId))
     return { own, done }
   }
-  const preview = async (own: Channels, { groupId, channelId, under, memberIds, botIds }: GroupPermissionCalls['groups.private.preview'][0]) =>
+  const preview = async (own: Own, { groupId, channelId, under, memberIds, botIds }: GroupPermissionCalls['groups.private.preview'][0]) =>
     audienceOf(own, await send<GroupAudience>('groups.private.preview', { groupId, channelId, ...(under ? { under } : {}), memberIds, botIds }), { memberIds, botIds })
   /** The change was made: whatever cannot be read of it now is no word that it was not. */
   const made = <T>(answer: Promise<T>) => answer.catch((): never => refuse('unknown'))
