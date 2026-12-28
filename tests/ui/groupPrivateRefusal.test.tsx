@@ -29,3 +29,18 @@ it('says no more than "not sent" once the next try was refused for another reaso
   render(<SendingCard slot="club:dev" again={vi.fn()} drop={vi.fn()} disabled={false} />)
   expect(screen.getByText('This was not sent.')).toBeInTheDocument()
 })
+
+it('keeps why it was refused with the message itself, so a sign-out forgets it', async () => {
+  await attempt('club:dev', sending, () => Promise.reject({ code: 'readers_not_ready' }))
+  expect(sendingOf('club:dev')).toMatchObject({ state: 'failed', why: 'readers_not_ready' })
+  forgetPrivate()
+  expect(sendingOf('club:dev')).toBeUndefined()
+})
+
+it('forgets why the try before was refused once it goes again', async () => {
+  await attempt('club:dev', sending, () => Promise.reject({ code: 'readers_not_ready' }))
+  let during: unknown
+  await attempt('club:dev', sendingOf('club:dev')!, async () => { during = sendingOf('club:dev'); return {} })
+  expect(during).toMatchObject({ state: 'sending' })
+  expect(during).not.toHaveProperty('why')
+})

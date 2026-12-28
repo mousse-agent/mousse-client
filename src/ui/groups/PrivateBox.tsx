@@ -35,8 +35,6 @@ const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_fou
  * Group on one. Nothing went. The answer names nobody, so neither does this.
  */
 export const READERS_NOT_READY = 'Somebody you chose hasn’t opened this Group on a device yet, so they can’t read it. Nothing was sent.'
-/** Why a send was refused, by slot, where the card has more to say than that it was not sent. */
-const refused = new Map<string, string>()
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
 export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
@@ -46,8 +44,9 @@ export function addedReaders(before: PrivateSending['audience'], now?: GroupAudi
 
 /** Sends once. Another attempt of the same message goes under the same ID, so it never posts twice. */
 export async function attempt<T>(slot: string, sending: PrivateSending, request: () => Promise<T>): Promise<T | undefined> {
-  const mine: PrivateSending = { ...sending, state: 'sending' }
-  refused.delete(slot)
+  // What an earlier try was refused with says nothing of this one.
+  const { why: _, ...before } = sending
+  const mine: PrivateSending = { ...before, state: 'sending' }
   setSending(slot, mine)
   try {
     const answer = await request()
@@ -59,8 +58,7 @@ export async function attempt<T>(slot: string, sending: PrivateSending, request:
     if (sendingOf(slot) !== mine) return undefined
     const code = codeOf(reason)
     const state = code === 'readers_changed' ? 'changed' : !mine.tried && NOT_SENT.has(code) ? 'failed' : 'maybe'
-    if (state === 'failed' && code === 'readers_not_ready') refused.set(slot, READERS_NOT_READY)
-    setSending(slot, { ...mine, state, tried: mine.tried || state === 'maybe' })
+    setSending(slot, { ...mine, state, tried: mine.tried || state === 'maybe', ...(state === 'failed' && code === 'readers_not_ready' ? { why: code } : {}) })
     return undefined
   }
 }
@@ -84,7 +82,7 @@ export function SendingCard({ slot, now, again, keep, drop, disabled }: {
   const words = {
     sending: 'Sending privately…',
     maybe: 'This may not have been sent.',
-    failed: refused.get(slot) ?? 'This was not sent.',
+    failed: sending.why === 'readers_not_ready' ? READERS_NOT_READY : 'This was not sent.',
     changed: added.length ? `${names} ${added.length === 1 ? 'was' : 'were'} added. Nothing was sent. ${names} would read this too.` : 'Who can read this changed. Nothing was sent.',
   }[sending.state]
   return (
