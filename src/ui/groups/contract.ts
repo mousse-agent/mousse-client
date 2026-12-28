@@ -82,8 +82,13 @@ type Methods = GroupPermissionCalls & {
       deviceId?: string
     },
   ]
-  // `kind` is `device` for a link that adds one more device of somebody who is in the Group.
-  'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number }]
+  // `kind` is `device` for a link that adds one more device of somebody who is in the Group. Offline. `trust` is whether
+  // this phone knows the link's server: `new` needs a review and a yes first, `changed` ends it. Without it, as `known`.
+  'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number; trust?: 'known' | 'new' | 'changed' }]
+  // Contacts the link's server and proves its key against the link. Saves nothing and sends nothing of the person.
+  'groups.server.review': [{ locator: string }, { candidateId: string; host: string; fingerprint: string; network: 'public' | 'private'; expires: number }]
+  // After the phone's own confirmation. The same call again gives the same answer.
+  'groups.server.trust': [{ operationId: string; candidateId: string; fingerprint: string }, { state: 'trusted' }]
   'groups.join': [{ operationId: string; locator: string; displayName: string }, JoinState]
   'groups.join.status': [{ operationId: string }, JoinState]
   'groups.pending.list': [Group, { groupId: string; requests: JoinRequest[] }]
