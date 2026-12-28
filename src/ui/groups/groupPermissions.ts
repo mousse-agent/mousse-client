@@ -7,7 +7,19 @@
  * `opId`, and the version it was made for: sent again after a lost answer it is the same change, and an old version is
  * refused (`stale_revision`). Browser-safe.
  *
- * A copy of the desktop's `src/shared/groupPermissions.ts`, the same from `// ——— Who can read ———
+ * A copy of the desktop's `src/shared/groupPermissions.ts`, the same from `// ——— Who can read ———` on. Change it there first.
+ */
+import type { Page, Reply } from './contract'
+import type { GroupDraftCalls } from './groupPrivateDrafts'
+
+type GroupPage = Omit<Page, 'maxRead'> & { maxRead?: string }
+type GroupReceipt = Reply<'groups.send'>
+
+type Group = { groupId: string }
+type Channel = Group & { channelId: string }
+type Change = { opId: string; expectedVersion: number }
+
+// ——— Who can read ———
 
 /** Why somebody is among the readers. The first that holds is given, in this order. */
 export type ReaderReason = 'you' | 'started' | 'chosen' | 'member' | 'bot_owner' | 'runs_computer' | 'group_owner'
@@ -151,10 +163,7 @@ export type BotRights = Group & {
   botId: string
   version: number
   personal: boolean
-  /**
-   * False: nobody chose here yet, so nobody can use it, in every Group alike. No list from elsewhere counts.
-   * Absent or true: what is said here holds.
-   */
+  /** False: nothing was granted yet. That is the same as granted to nobody: no other list ever stands in for it. */
   set?: boolean
   /** The words the Group sees: what it can help with. */
   about: string
@@ -227,7 +236,14 @@ export type GroupReceiptLine = {
 
 export type GroupPermissionCalls = GroupDraftCalls & {
   /** What works in this Group now, for this person. Anything missing or not proven is absent, and is then not offered. */
-  'groups.features': [Group, { methods: GroupPermissionMethod[] }]
+  'groups.features': [Group, {
+    methods: GroupPermissionMethod[]
+    /**
+     * Whether this Group has private conversations, also while they can't be used now: with the watch lost, `methods` leaves
+     * them out and this stays true. False: it never had them, or they were stopped. Absent: not known.
+     */
+    private?: boolean
+  }]
 
   /**
    * Of a channel, or of a private conversation in it. `proposed`: who would read this channel (or, with `new`, a new

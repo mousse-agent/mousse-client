@@ -220,7 +220,7 @@ describe('an approval without an answer', () => {
 
   it('9: offers no yes or no where the Group takes none, and no box or answer where it takes none', async () => {
     const { show, channel, requests } = withCard({}, ['groups.approvals.decide', 'groups.private.send', 'groups.requests.confirm', 'groups.requests.cancel'])
-    requests.push(asked({ notice: 'confirm_passing_on', can: ['confirm', 'cancel'], confirm: { digest: 'd1', ability: 'See when I’m free', input: [], receivers: [], toBotId: 'notes', expires: 1, as: 'asker' } }))
+    requests.push(asked({ notice: 'confirm_passing_on', can: ['confirm', 'cancel'], confirm: { digest: 'd1', ability: 'See when I’m free', input: [], receivers: [{ memberId: 'kim', name: 'Kim', why: 'bot_owner', botId: 'notes' }], toBotId: 'notes', expires: Date.now() + 60_000, as: 'asker' } }))
     show(channel)
     const one = within(await card())
     for (const name of ['Reject', 'Allow Once', 'Allow for Today']) expect(one.queryByRole('button', { name })).toBeNull()
