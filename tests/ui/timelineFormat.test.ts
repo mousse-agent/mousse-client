@@ -144,6 +144,9 @@ describe('timeline format', () => {
     const after = call('z', 'Read')
     expect(settleFinishedTurn([answer, after]).map((entry) => entry.id)).toEqual(['z', 'ans'])
     expect(settleFinishedTurn([answer, after], true).map((entry) => entry.id)).toEqual(['ans', 'z'])
+    // A compaction the agent made before that work goes with it; one after it, or a person's own, stays below the answer.
+    const compaction = (id: string, more = {}) => item(id, { role: 'system', kind: 'compaction', ...more })
+    expect(settleFinishedTurn([answer, compaction('c1'), compaction('mine', { compactionManual: true }), after, compaction('c2')]).map((entry) => entry.id)).toEqual(['c1', 'z', 'ans', 'mine', 'c2'])
   })
 
   it('says what a running turn does now', () => {

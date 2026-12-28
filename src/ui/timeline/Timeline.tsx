@@ -28,6 +28,7 @@ import {
   isActivity,
   isLiveThought,
   isRunningCall,
+  isWorkCompaction,
   isWorkNotice,
   liveRunOf,
   liveThoughtText,
@@ -829,9 +830,11 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   if (segment.kind === 'steers') return { kind: 'steer' }
   const item = segment.item
   if (isActivity(item)) return { kind: 'message', toolsOnly: true, keep: unrecovered(item) }
-  // What the thread's monitors, background commands and holds reported folds with the work (message-list.tsx foldRowOf).
-  if (isWorkNotice(item)) return { kind: 'message', work: true }
-  // Errors, questions, plans, quick actions, other notices, Mousse's own markers and applets stay in view.
+  // What the thread's monitors, background commands and holds reported folds with the work, as does a compaction the
+  // agent made by itself (message-list.tsx foldRowOf).
+  if (isWorkNotice(item) || isWorkCompaction(item)) return { kind: 'message', work: true }
+  // Errors, questions, plans, quick actions, other notices, compactions a person started, Mousse's own markers and
+  // applets stay in view.
   if (item.role !== 'assistant' || item.kind !== 'message' || item.error || item.parts) return { kind: 'message', keep: true }
   return { kind: 'message', text: !!item.text.trim() }
 }
