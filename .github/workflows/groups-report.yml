@@ -75,6 +75,16 @@ jobs:
           sha=$(sha256sum "$apk" | cut -d' ' -f1)
           echo "APK sha256 $sha"
           { echo "APK=$apk"; echo "APK_SHA256=$sha"; } >> "$GITHUB_ENV"
+          # The generated bindings in this APK check every exported function of the native library when it loads, the
+          # Groups ones too: their checksum functions and the check's own message are in its code.
+          mkdir -p "$RUNNER_TEMP/report"
+          unzip -p "$apk" 'classes*.dex' | strings > "$RUNNER_TEMP/dex-strings.txt"
+          {
+            echo "checksum check message: $(grep -c 'UniFFI API checksum mismatch' "$RUNNER_TEMP/dex-strings.txt")"
+            echo "Groups (PhoneSpacesProfile) checksum functions: $(grep -c 'uniffi_mousse_phone_net_checksum_.*phonespacesprofile' "$RUNNER_TEMP/dex-strings.txt")"
+            grep -o 'uniffi_mousse_phone_net_checksum_[a-z_]*phonespacesprofile_[a-z_]*' "$RUNNER_TEMP/dex-strings.txt" | sort -u | head -40
+          } | tee "$RUNNER_TEMP/report/a-bindings-checks.txt"
+          grep -q 'UniFFI API checksum mismatch' "$RUNNER_TEMP/dex-strings.txt" || { echo "the APK's bindings have no checksum check"; exit 1; }
 
       - uses: actions/setup-node@v4
         with:

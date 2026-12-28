@@ -10,6 +10,8 @@ const run = read('run.json', {})
 const a = read('a-steps.json', { steps: [], pictures: [] })
 const b = read('b-steps.json', { steps: [], pictures: [] })
 const session = read('a-session.json', undefined)
+const bindings = existsSync(join(out, 'a-bindings-checks.txt')) ? readFileSync(join(out, 'a-bindings-checks.txt'), 'utf8').split('\n').slice(0, 2).join('; ') : ''
+const loaded = a.steps.find(one => /plusStatus/.test(one.name))?.ok
 
 const table = (steps) => [
   '| | Step | What is real | What happened |',
@@ -55,7 +57,7 @@ ${pictures(b.pictures)}
 ## What could not be checked
 
 - Anything between devices: delivery to another phone or computer, a real Groups server, Mousse Plus. This report proves nothing about them.
-- That the native Groups library loads and talks to a server: a fresh install never calls it, and making a profile (\`prepare\`, a join link, trusting a server) is out of this report's scope.
+- ${loaded ? 'The native library loads and its exported functions match the bindings (the real \`MousseNet.plusStatus()\` answered, and the bindings check every function when the library loads: ' + bindings + '). No Groups call was answered by it' : 'That the native library loads: the real \`MousseNet.plusStatus()\` step did not pass'}. A Groups call needs a profile, and making one (\`prepare\`, a join link, trusting a server) is out of this report's scope.
 - Real secure hardware: the emulator has none behind its screen lock or keystore, and no fingerprint was used.
 - The made-up answers are the sample's: a real client may answer in ways the sample never does.
 

@@ -81,6 +81,28 @@ try {
     } finally { page.close() }
   })
 
+  // The native library behind Groups is `mousse-phone-net`, which the networking plugin uses too. Its signed-out Plus
+  // status goes through it (MousseNetUniffiBackend.kt, `plusStatus`), and the first use of the generated bindings checks
+  // the contract version and the checksum of every exported function, the Groups ones included (uniffi 0.32.2,
+  // NamespaceLibraryTemplate.kt). So an answer shows that the library loads and that its functions match the bindings.
+  // No Groups call is answered by it here.
+  await step('The real native library answers MousseNet.plusStatus()', 'real app, real native library (no Groups call)', async () => {
+    const page = await phone.page()
+    try {
+      const answer = await page.evaluate(`(async () => {
+        const timeout = new Promise((resolve) => setTimeout(() => resolve({ kind: 'timeout' }), 20000))
+        const asked = window.Capacitor.nativePromise('MousseNet', 'plusStatus', {}).then(
+          (value) => ({ kind: 'answer', linked: value?.linked ?? null, keys: Object.keys(value ?? {}).sort() }),
+          (error) => ({ kind: 'refused', code: error?.code ?? null, message: String(error?.message ?? error) }),
+        )
+        return Promise.race([asked, timeout])
+      })()`)
+      writeFileSync(join(out, 'a-plus-status.json'), JSON.stringify(answer, null, 2) + '\n')
+      if (answer?.kind !== 'answer') throw new Error(`the engine did not answer: ${JSON.stringify(answer)}`)
+      return `answered (linked: ${answer.linked}); fields ${answer.keys.join(', ')}`
+    } finally { page.close() }
+  })
+
   // Whether the app has the native library mapped now, read as the app itself. An observation for the report: on a fresh
   // install `session()` reads only the plugin's own state, so it does not by itself show that the library loaded.
   await step('Native libraries mapped in the app (observation only)', 'real app', async () => {
