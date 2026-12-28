@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a Group you can make roles and choose who can ask each bot, where the Group’s server supports it.
 - A change in a Group, like who can use a bot or an Allow, first asks for your fingerprint, face or screen lock.
 - Turn on a notification for when a bot needs your OK while the app runs. It never says what it is about.
+- A picture in a reply stands on its own line, whole and as wide as the words, and nothing moves when it loads.
 - Take control of a bot's browser and its page now fits your phone. Desktop site makes it wide again.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.

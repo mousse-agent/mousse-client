@@ -198,6 +198,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
         defaultLabel: 'Flat A',
       },
       reminder: { expiresAt: '2026-11-12T12:00:00.000Z' },
+      pictures: { 'plan.png': { width: 1200, height: 800, hash: 'a' }, 'odd.png': { width: 0, height: 'x' } },
       cards: [
         { type: 'facts', title: 'Invoice', rows: [{ label: 'Total', value: '$42' }] },
         { type: 'progress', done: 2, total: 4, label: 'Halfway' },
@@ -210,6 +211,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
     expect(msg?.question?.choices[0]?.detail).toBe('Near park')
     expect(msg?.reminder?.expiresAt).toBe('2026-11-12T12:00:00.000Z')
     expect(msg?.cards).toHaveLength(2)
+    expect(msg?.pictures).toEqual({ 'plan.png': { width: 1200, height: 800 } })
 
     const detail = parseDetail({
       summary: { id: 'b1', name: 'Pip', state: 'idle', createdAt: '2026-11-01T00:00:00.000Z' },

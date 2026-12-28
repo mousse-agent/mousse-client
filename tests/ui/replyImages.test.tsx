@@ -201,6 +201,32 @@ describe('a reply’s picture file', () => {
     expect(screen.getByRole('img', { name: 'Web' })).toHaveAttribute('src', 'https://example.com/a.png')
   })
 
+  it('gives a web picture a box from the start, and a tiny one its place in the line once it is known', () => {
+    const box = (name: string) => screen.getByRole('img', { name }).closest('.m-md-picture')!
+    const arrives = (name: string, width: number, height: number) => {
+      const image = screen.getByRole('img', { name })
+      Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } })
+      fireEvent.load(image)
+    }
+    const text = '![Photo](https://example.com/photo.png) ![Tick](https://example.com/tick.png) ![Build](https://example.com/badge.svg)'
+    renderReply(text, source())
+    expect(box('Photo')).not.toHaveClass('is-in-line')
+    expect(box('Build')).toHaveClass('is-in-line')
+    arrives('Photo', 1600, 900)
+    arrives('Tick', 24, 24)
+    // The photo is fitted into the box it had, so the words under it stay.
+    expect(box('Photo')).not.toHaveClass('is-sized')
+    expect(box('Tick')).toHaveClass('is-in-line')
+    cleanup()
+    // Seen again, it has its own shape before a byte arrives.
+    renderReply(text, source())
+    expect(box('Photo')).toHaveClass('is-sized')
+    expect(box('Tick')).toHaveClass('is-in-line')
+    // One that can't be shown says so in its box.
+    fireEvent.error(screen.getByRole('img', { name: 'Photo' }))
+    expect(box("Photo (can't be shown)")).toHaveClass('is-sized')
+  })
+
   it('steps to a read picture file in the viewer', async () => {
     const replyImage = vi.fn(async () => ({ mimeType: 'image/png', bytes: PNG }))
     const text = '![Web](https://example.com/a.png) ![Usage tab](/tmp/usage-tab.png)'
