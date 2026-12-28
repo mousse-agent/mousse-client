@@ -134,3 +134,15 @@ it('says plainly that a link to a server this phone does not know yet ends there
   expect(localStorage.getItem('mousse.groups.join.p')).toBeNull()
   expect(localStorage.getItem('mousse.groups.device.p')).toBeNull()
 })
+
+it('keeps the join and its status when the server’s address now leads somewhere it was not trusted at', async () => {
+  const request = vi.fn().mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: 'blocked_address' })
+  open(request)
+  const input = await apply(request)
+  expect(await screen.findByText(/leads somewhere this phone was not told to trust, so Mousse did not connect/)).toBeVisible()
+  // Asked before under this ID, perhaps: only its status goes next, never another join.
+  request.mockResolvedValueOnce(pending(input.operationId))
+  fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
+  expect(await screen.findByText(/0a1b/)).toBeVisible()
+  expect(request.mock.calls.map(call => call[0])).toEqual(['groups.join.preview', 'groups.join', 'groups.join.status'])
+})

@@ -49,6 +49,7 @@ const failures: Record<string, string> = {
   closed: 'The Group closed this request.',
   // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
   trust_failed: 'This phone doesn’t know this server, or its identity changed. Nothing was sent.',
+  blocked_address: 'This server’s address leads somewhere this phone was not told to trust, so Mousse did not connect. Try another network, then check again.',
   unsupported: 'This phone cannot join that kind of Group yet.',
 }
 

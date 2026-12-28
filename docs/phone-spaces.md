@@ -177,6 +177,12 @@ trust. `unavailable` may be checked again. `not_confirmed` (the confirmation
 was turned down) trusts nothing, and a later yes is a new call. Once trusted,
 a key or pin that changes is `trust_failed` at join or add.
 
+A server trusted by host name is held to the kind of network it was reviewed
+on. Reviewed on the internet, a private address for that name is refused later
+with `blocked_address`, on any call. The app says so and offers no way around
+it. A private server whose name leads to a home or office address only there
+(split DNS) is therefore not reached on that network.
+
 The client saves a trusted server. The app keeps no server, key or fingerprint
 of its own, and never writes `profile.json`.
 
