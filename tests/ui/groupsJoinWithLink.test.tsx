@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NoGroupsHere } from '../../src/ui/groups/GroupsTree'
 
@@ -9,7 +9,7 @@ vi.mock('../../src/ui/groups/native', async importOriginal => ({
   watchPreparable: () => () => {},
   prepareGroups: native.prepare,
 }))
-afterEach(() => { native.preparable = false; vi.resetAllMocks() })
+afterEach(() => { cleanup(); native.preparable = false; vi.resetAllMocks() })
 
 const offer = () => screen.queryByRole('button', { name: 'Join a Group with a link' })
 
