@@ -61,6 +61,11 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
         let id = call.callbackId ?? UUID().uuidString
         let options = call.options as? [String: Any] ?? [:]
         let task = Task { [weak self] in
+            if method == "hostedRequest", MousseConsent.needs(options["method"] as? String), !(await MousseConsent.ask()) {
+                call.reject("not_confirmed", "not_confirmed")
+                self?.finished(id)
+                return
+            }
             do {
                 let json = try await MousseNetHost.shared.call(method, options)
                 if Task.isCancelled { throw CancellationError() }

@@ -1,5 +1,28 @@
 import Capacitor
 import Foundation
+import LocalAuthentication
+
+/// A change of who may use a bot, and an answer from private notes, need the person: Face ID, Touch ID or the passcode,
+/// asked for here, under the page. The page can neither skip it nor say it was given. A phone without a passcode has
+/// nothing to ask for. The same calls as `GROUP_CONSENT_METHODS` in src/ui/groups/groupPermissions.ts.
+enum MousseConsent {
+    private static let methods: Set<String> = [
+        "groups.roles.save", "groups.roles.remove", "groups.rights.save", "groups.rights.agree",
+        "groups.personal.add", "groups.approvals.decide", "groups.approvals.revise", "groups.approvals.end",
+        "groups.requests.confirm", "groups.requests.mine",
+    ]
+
+    static func needs(_ method: String?) -> Bool { method.map(methods.contains) ?? false }
+
+    static func ask() async -> Bool {
+        let context = LAContext()
+        var problem: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
+            return problem?.code == LAError.passcodeNotSet.rawValue
+        }
+        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Confirm this change in your Group.")) ?? false
+    }
+}
 
 /// The phone-local Groups capability (`PhoneGroups` in `src/ui/groups/native.ts`), backed by an enrolled Spaces
 /// profile (`PhoneSpacesProfile`, docs/phone-spaces.md). Never reached through a paired computer. Without an
@@ -58,6 +81,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 "channelsV1": ready,
                 "chatV1": ready,
                 "audienceV1": ready,
+                "permissionMethods": opened.backend?.permissionMethods() ?? [],
                 "manageV1": ready,
                 // Group edits are not mapped yet; chatV1 gates sending on its own.
                 "writable": false,
@@ -69,6 +93,14 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         let sessionId = call.getString("sessionId")
         let method = call.getString("method") ?? ""
         let input = call.getObject("input") ?? [:]
+        guard MousseConsent.needs(method) else { return ask(call, sessionId, method, input) }
+        Task {
+            guard await MousseConsent.ask() else { return call.reject("not_confirmed", "not_confirmed") }
+            self.ask(call, sessionId, method, input)
+        }
+    }
+
+    private func ask(_ call: CAPPluginCall, _ sessionId: String?, _ method: String, _ input: JSObject) {
         let asked = DispatchTime.now().uptimeNanoseconds
         (method == "groups.history" ? older : worker).async {
             let opened = self.opened.value
@@ -200,6 +232,9 @@ final class MousseGroupsBackend {
         }
     }
 
+    /// The permission calls this build of the client has. None until the library says so.
+    func permissionMethods() -> [String] { [] }
+
     func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String {
         do {
             return try profile.request(operation: operation, inputJson: inputJson, waitedMs: waitedMs)
@@ -287,6 +322,7 @@ final class MousseGroupsKeys: PlatformSpacesSigner {
 /// Builds without the Rust bindings: Groups stay unavailable.
 final class MousseGroupsBackend {
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? { nil }
+    func permissionMethods() -> [String] { [] }
     func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String { throw MousseGroupsFailure(code: "unavailable") }
     func shutdown() {}
 }

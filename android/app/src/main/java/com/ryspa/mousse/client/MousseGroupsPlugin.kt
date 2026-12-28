@@ -1,6 +1,7 @@
 package com.ryspa.mousse.client
 
 import android.content.Context
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -19,6 +20,8 @@ import java.util.concurrent.TimeUnit
 internal interface MousseGroupsBackend {
     /** The client's JSON reply to [operation], asked for [waitedMs] ago. Throws [MousseGroupsFailure]. */
     fun request(operation: String, inputJson: String, waitedMs: Long): String
+    /** The permission calls this build of the client has. None until the library says so. */
+    fun permissionMethods(): List<String> = emptyList()
     fun shutdown()
 }
 
@@ -101,6 +104,7 @@ class MousseGroupsPlugin : Plugin() {
             put("manageV1", holder.backend != null)
             put("chatV1", holder.backend != null)
             put("audienceV1", holder.backend != null)
+            put("permissionMethods", JSArray(holder.backend?.permissionMethods() ?: emptyList<String>()))
             // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)
         })
@@ -109,6 +113,11 @@ class MousseGroupsPlugin : Plugin() {
     @PluginMethod
     fun request(call: PluginCall) {
         val operation = call.getString("method") ?: return call.reject("unsupported", "unsupported")
+        if (!MousseConsent.needs(operation)) return ask(call, operation)
+        MousseConsent.ask(activity) { if (it) ask(call, operation) else call.reject("not_confirmed", "not_confirmed") }
+    }
+
+    private fun ask(call: PluginCall, operation: String) {
         holder.calls.run(operation) { waitedMs ->
             val current = holder.backend
             if (current == null || call.getString("sessionId") != holder.sessionId) return@run call.reject("closed", "closed")
