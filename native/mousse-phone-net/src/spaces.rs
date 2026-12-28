@@ -52,6 +52,8 @@ pub enum SpacesPurpose {
     Open,
     Message,
     Command,
+    /// A device binding its seal key for private conversations.
+    Enroll,
 }
 
 /// Resolve the enrolled key for this Group and verify its public key before
@@ -88,6 +90,7 @@ impl SpaceSigner for Device {
             Purpose::Open => SpacesPurpose::Open,
             Purpose::Message => SpacesPurpose::Message,
             Purpose::Command => SpacesPurpose::Command,
+            Purpose::Enroll => SpacesPurpose::Enroll,
         };
         let der = self
             .platform
