@@ -141,7 +141,7 @@ it('stops when the review answers with another key than the link has', async () 
   expect(one.of('groups.server.trust')).toEqual([])
 })
 
-it.each([['trust_failed', /could not prove/], ['changed', /isn’t the one this phone knows/], ['expired', /has expired/], ['blocked_address', /doesn’t connect to that address/], ['unknown_method', /can’t check a new server/]])('ends at a refused review (%s)', async (code, words) => {
+it.each([['trust_failed', /could not prove/], ['fingerprint_mismatch', /could not prove/], ['identity_changed', /isn’t the one this phone knows/], ['trust_material_missing', /doesn’t say enough/], ['changed', /isn’t the one this phone knows/], ['expired', /has expired/], ['blocked_address', /doesn’t connect to that address/], ['unknown_method', /can’t check a new server/]])('ends at a refused review (%s)', async (code, words) => {
   const one = client('new')
   one.answers['groups.server.review'] = fail(code)
   one.open()

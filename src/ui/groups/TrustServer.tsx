@@ -6,9 +6,14 @@ import { operationId, type Input, type Reply, type Request } from './contract'
 export const CHANGED = 'This server isn’t the one this phone knows under that address. Nothing was sent.'
 
 /** What ends a review or a trust. Anything else may be tried again. */
+const UNPROVEN = 'This server could not prove that it is the one in the link. Nothing was sent.'
 const ENDS: Record<string, string> = {
   changed: CHANGED,
-  trust_failed: 'This server could not prove that it is the one in the link. Nothing was sent.',
+  trust_failed: UNPROVEN,
+  // The same, in the words of a client from before the names were agreed.
+  identity_changed: CHANGED,
+  fingerprint_mismatch: UNPROVEN,
+  trust_material_missing: 'This link doesn’t say enough about its server to check it. Ask for a new one.',
   blocked_address: 'This phone doesn’t connect to that address. Nothing was sent.',
   unknown_method: 'This phone can’t check a new server yet.',
   unsupported: 'This phone can’t check a new server yet.',
