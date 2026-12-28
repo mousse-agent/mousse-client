@@ -56,13 +56,15 @@ try {
   })
   await step(`the native client lists ${group.name}, read from the server`, 'native client', async () => {
     const { groups = [] } = await owner.request('groups.list', {})
-    const listed = groups.find((one) => one.groupId === group.group)
-    if (!listed || listed.unreachable) throw new Failed(`listed ${JSON.stringify(groups.map((one) => ({ name: one.name, unreachable: one.unreachable })))}`)
-    if (listed.name !== group.name) throw new Failed(`named ${listed.name}`)
+    // The client names a Group by its own ID, which need not be the server's wire ID; both are kept.
+    const listed = groups.filter((one) => one.name === group.name)
+    if (listed.length !== 1 || listed[0].unreachable) throw new Failed(`listed ${JSON.stringify(groups.map((one) => ({ name: one.name, unreachable: one.unreachable })))}`)
+    group.clientId = listed[0].groupId
+    return { clientId: group.clientId, sameAsServer: group.clientId === group.group }
   })
   const locator = await step('the native client issues a member invitation for an hour', 'native client', async () => {
-    const answer = await owner.request('groups.invite', { groupId: group.group, opId: opId(), action: 'invite.issue', purpose: 'member', expires: Date.now() + 60 * 60_000 })
-    if (answer?.groupId !== group.group || answer.purpose !== 'member' || typeof answer.locator !== 'string') throw new Failed(`answered ${JSON.stringify({ ...answer, locator: answer?.locator ? '(given)' : undefined })}`)
+    const answer = await owner.request('groups.invite', { groupId: group.clientId, opId: opId(), action: 'invite.issue', purpose: 'member', expires: Date.now() + 60 * 60_000 })
+    if (answer?.groupId !== group.clientId || answer.purpose !== 'member' || typeof answer.locator !== 'string') throw new Failed(`answered ${JSON.stringify({ ...answer, locator: answer?.locator ? '(given)' : undefined })}`)
     group.inviteId = answer.inviteId
     return answer.locator
   })
@@ -72,7 +74,7 @@ try {
     if (link.prefix !== 'mousse://spaces/join#msj2_' && link.prefix !== 'msj2_') problems.push(`prefix ${link.prefix}`)
     if (link.origin !== `https://${server.address}`) problems.push(`origin ${link.origin}, not https://${server.address}`)
     if (link.fingerprint !== server.fingerprint) problems.push(`fingerprint ${link.fingerprint}, not ${server.fingerprint}`)
-    if (link.group !== group.group) problems.push(`Group ${link.group}`)
+    if (link.group !== group.group) problems.push(`Group ${link.group}, not the server's ${group.group}`)
     if (!(link.expires > Date.now())) problems.push(`expires ${link.expires}`)
     if (link.purpose !== 'join') problems.push(`purpose ${link.purpose}`)
     if (problems.length) throw new Failed(problems.join('; '))
@@ -84,7 +86,7 @@ try {
     return { kind: preview.kind, host: preview.host, fingerprint: preview.fingerprint, expires: preview.expires }
   })
   await step('nobody has asked to join yet', 'native client', async () => {
-    const { requests = [] } = await owner.request('groups.pending.list', { groupId: group.group })
+    const { requests = [] } = await owner.request('groups.pending.list', { groupId: group.clientId })
     if (requests.length) throw new Failed(`${requests.length} request(s)`)
   })
   // The link is kept for the phone's steps: a made-up Group on a throwaway server, never a real person's.
