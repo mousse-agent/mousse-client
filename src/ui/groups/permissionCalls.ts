@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { operationId } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionMethod } from './groupPermissions'
-import { codeOf, isRefusal } from './problems'
+import { codeOf } from './problems'
 import type { Directory } from './useGroups'
 
 const METHODS = new Set<string>(GROUP_PERMISSION_METHODS)
@@ -21,7 +21,7 @@ export const settled = (directory: Directory & { permissionsPending?: ReadonlySe
  * What `read` answers for `subject`, read anew with every new list of Groups. Only the newest read counts, so a late
  * answer never brings back what a newer one replaced. Nothing shows of another subject or sign-in, nor once a read failed.
  * What was read under an older list is gone too, unless `keep`: what the person has open and may be changing stays while
- * it is read again, or while that has to wait (`ready` false), and goes only once a read is refused.
+ * it is read again, or while that has to wait (`ready` false) or the connection is away.
  */
 export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true }: { keep?: boolean; ready?: boolean } = {}) {
   const stamp = stampOf(directory) + ready
@@ -40,7 +40,8 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
       if (current()) setHeld({ subject, stamp, value })
     } catch (reason) {
       const failed = codeOf(reason)
-      const stays = keep && !isRefusal(failed) && failed !== 'not_available'
+      // Only while it cannot be asked. Refused, or an answer that is not one: nothing older counts as current.
+      const stays = keep && (unanswered(failed) || failed === 'stale_revision')
       if (current()) setHeld(before => ({ subject, stamp, failed, ...(stays && before.subject === subject ? { value: before.value } : {}) }))
     }
   }, [keep])
@@ -76,6 +77,7 @@ export function permissionTrouble(reason: unknown): string {
     case 'stale_revision': return 'Someone else changed this. Nothing was saved.'
     case 'readers_changed':
     case 'approval_void': return 'Something changed, so this was not sent. Check it again.'
+    case 'not_confirmed': return 'You didn’t confirm it, so nothing was changed.'
     case 'id_conflict': return 'This was already done differently. Look at it again.'
     case 'expired': return 'This has ended. Nothing was sent.'
     case 'cannot_check': return 'Can’t check who may read this right now. Nothing was changed.'

@@ -1,6 +1,7 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { GROUP_PERMISSION_METHODS, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
+import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
 
@@ -82,7 +83,8 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     const allowed = method.startsWith('groups.approvals.') ? [...offered.values()].some(methods => methods.has(method)) : text(groupId) && offered.get(groupId)?.has(method)
     if (!allowed) throw { code: 'not_available' }
     const asked = method as GroupPermissionMethod
-    return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], await send(method, input)) as Reply<M>
+    const answer = needsConsent(method) ? await confirming(() => send(method, input)) : await send(method, input)
+    return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], answer) as Reply<M>
   }
 }
 
@@ -165,7 +167,8 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       return await Promise.race([
         plugin.request<T>({ sessionId, method, input }),
         new Promise<never>((_, reject) => {
-          timer = window.setTimeout(() => reject({ code: 'timeout' }), 30_000)
+          // The person may take their time over the phone's own prompt.
+          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method) ? 5 * 60_000 : 30_000)
         }),
       ])
     } finally {

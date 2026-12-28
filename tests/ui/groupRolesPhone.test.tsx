@@ -26,6 +26,14 @@ vi.mock('@capacitor/core', async original => ({
   }),
 }))
 
+const app = vi.hoisted(() => ({ listeners: [] as ((state: { isActive: boolean }) => void)[] }))
+vi.mock('@capacitor/app', () => ({ App: {
+  addListener: async (name: string, listener: (state: { isActive: boolean }) => void) => {
+    if (name === 'appStateChange') app.listeners.push(listener)
+    return { remove: async () => {} }
+  },
+} }))
+
 const STAGE3 = ['groups.features', 'groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save']
 let club: ReturnType<typeof setup>
 function setup() {
@@ -36,13 +44,14 @@ function setup() {
     channels: [{ channelId: 'g', name: 'general', isGeneral: true, unread: 0 }],
   }
   const state = {
-    group, offered: STAGE3.slice(1), roles: [{ roleId: 'fin', name: 'Finance', memberIds: ['jo'] }], to: [] as unknown[], set: false, canEdit: true,
+    group, offered: STAGE3.slice(1), roles: [{ roleId: 'fin', name: 'Finance', memberIds: ['jo'] }], to: [] as unknown[], set: false, canEdit: true, mayAsk: false, leak: [] as unknown[],
     extra: [] as unknown[], fail: undefined as string | undefined, done: new Map<string, string>(),
   }
   const next = () => { group.revision = String(Number(group.revision) + 1) }
   const roles = () => ({ groupId: 'club', version: Number(group.revision), canEdit: state.canEdit, roles: structuredClone(state.roles) })
+  /** Whoever may not change it is told whether they may ask, never who may. */
   const rights = () => ({ groupId: 'club', botId: 'scout', version: Number(group.revision), personal: false, set: state.set, groupOwner: 'jo', canEdit: state.canEdit,
-    abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to: structuredClone(state.to) }, ...state.extra] })
+    abilities: [...(state.canEdit || !state.set || state.mayAsk ? [{ abilityId: 'answer', kind: 'answer', version: 1, to: state.canEdit ? structuredClone(state.to) : state.leak }] : []), ...state.extra] })
   const refuse = (code: string): never => { throw { code } }
   /** As the client: the same change again is one change, another under its ID is refused, and an old version changes nothing. */
   function change(input: { opId: string; expectedVersion: number }, make: () => void, answer: () => unknown) {
@@ -73,6 +82,7 @@ function setup() {
   return { group, state, next }
 }
 beforeEach(() => {
+  app.listeners = []
   Object.assign(engine, { methods: STAGE3, asked: [], listeners: {} })
   club = setup()
 })
@@ -198,7 +208,54 @@ describe('roles and Group bot rights on a hosted Group', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Add role' })).toBeNull())
     expect(screen.getByText('@Finance')).toBeVisible()
     await scout()
-    expect(within(await screen.findByRole('region', { name: 'Who can use it' })).queryAllByRole('button')).toEqual([])
+    const mine = await screen.findByRole('region', { name: 'What you can use' })
+    // Never set: the bot's own list decides, which the Group can't say.
+    expect(mine).toHaveTextContent('Not set here. The bot’s own computer decides.')
+    const again = async (change: object) => { Object.assign(club.state, change); club.next(); await tell({ reason: 'revision', revision: club.group.revision }) }
+    await again({ set: true })
+    expect(await screen.findByText('Nothing of this bot is open to you here.')).toBeVisible()
+    await again({ mayAsk: true })
+    expect(await screen.findByText('Answer a mention in the channel.')).toBeVisible()
+    // An answer that says who else may is no answer: nothing of it shows.
+    await again({ leak: [{ kind: 'person', memberId: 'kim' }] })
+    await waitFor(() => expect(screen.queryByText('Answer a mention in the channel.')).toBeNull())
+    expect(screen.getByRole('dialog', { name: 'Scout' }).textContent).not.toContain('Kim')
+  })
+
+  it('says so when the person does not confirm it, and changes nothing', async () => {
+    await info()
+    fireEvent.click(await screen.findByRole('button', { name: /@Finance/ }))
+    fireEvent.click(screen.getByRole('switch', { name: /^Sam/ }))
+    const answer = engine.answer
+    engine.answer = (m, i) => (m === 'groups.roles.save' ? Promise.reject({ code: 'not_confirmed' }) : answer(m, i))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('You didn’t confirm it, so nothing was changed.')).toBeVisible()
+    expect(screen.getByRole('switch', { name: /^Sam/ })).toBeEnabled()
+    engine.answer = answer
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '@Finance' })).toBeNull())
+    expect(club.group.revision).toBe('43')
+  })
+
+  it('keeps what is being changed while the phone asks for the person, and checks the sign-in only after they really left', async () => {
+    await info()
+    fireEvent.click(await screen.findByRole('button', { name: /@Finance/ }))
+    fireEvent.click(screen.getByRole('switch', { name: /^Sam/ }))
+    const answer = engine.answer
+    let confirm!: () => void
+    engine.answer = (m, i) => (m === 'groups.roles.save' ? new Promise((resolve, reject) => { confirm = () => { try { resolve(answer(m, i)) } catch (e) { reject(e) } } }) : answer(m, i))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const lists = sent('groups.list').length
+    // The prompt covers the app, and goes.
+    await act(async () => { for (const listener of app.listeners) { listener({ isActive: false }); listener({ isActive: true }) } })
+    expect(screen.getByRole('dialog', { name: '@Finance' })).toBeVisible()
+    expect(sent('groups.list')).toHaveLength(lists)
+    // On some phones it is a screen of its own, which hides the page.
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(sent('groups.list')).toHaveLength(lists)
+    await act(async () => confirm())
+    await waitFor(() => expect(club.state.roles[0]!.memberIds).toEqual(['jo', 'sam']))
+    await waitFor(() => expect(sent('groups.list').length).toBeGreaterThan(lists), { timeout: 3000 })
   })
 
   it('shows no sheet to save when the Group has an ability this app does not know', async () => {

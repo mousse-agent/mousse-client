@@ -4,6 +4,7 @@ import type { Availability, Changed, GroupSummary, GroupsSource, Input, Method, 
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
 import { nativeGroups } from './native'
+import { isConfirming, onConfirmed } from './consent'
 import { isPermissionMethod } from './permissionCalls'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -683,9 +684,19 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         : previous)
     }
 
+    // The phone's own prompt before a change is not leaving the app. Somebody who really left meanwhile came back: that
+    // is checked once the change is over.
+    let cameBack = false
     function foreground() {
-      if (document.visibilityState === 'visible') identify(true)
+      if (document.visibilityState !== 'visible') return
+      if (isConfirming()) cameBack = true
+      else identify(true)
     }
+    const unconfirm = onConfirmed(() => {
+      if (!live || !cameBack) return
+      cameBack = false
+      identify(true)
+    })
     let appHandle: { remove(): Promise<void> } | undefined
     void source.listen(onChanged, reset, availability).then(remove => {
       if (!live) return remove()
@@ -693,7 +704,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       document.addEventListener('visibilitychange', foreground)
       void Promise.resolve()
         .then(() => CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-          if (live && isActive) identify(true)
+          if (live && isActive && !isConfirming()) identify(true)
         }))
         .then(handle => {
           if (!live) void handle.remove()
@@ -703,6 +714,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
+      unconfirm()
       if (optIn) previous.current = undefined
       stop?.()
       void appHandle?.remove()

@@ -101,12 +101,15 @@ describe('a bot’s sheet', () => {
   it('shows somebody else’s bot only to read, with nothing of its private notes', async () => {
     const { info, bots, group } = setup()
     group.bots.find(bot => bot.botId === 'notes')!.ownerMemberId = 'kim'
-    bots.get('notes')!.canEdit = false
+    // Somebody who may not change it is given only what they can use, and never who else can.
+    const notes = bots.get('notes')!
+    Object.assign(notes, { canEdit: false, abilities: notes.abilities.slice(0, 1).map(one => ({ ...one, to: [] })) })
     info()
     fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
-    const abilities = await screen.findByRole('region', { name: 'Who can use it' })
+    const abilities = await screen.findByRole('region', { name: 'What you can use' })
     expect(within(abilities).queryAllByRole('button')).toEqual([])
-    expect(abilities).toHaveTextContent('Create eventsOnly its owner')
+    expect(abilities).toHaveTextContent('Answer questionsIt answers from what it reads here.')
+    expect(document.body.textContent).not.toMatch(/Nobody yet|Only its owner|Everyone$/)
     expect(screen.queryByRole('region', { name: 'Private notes' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   })

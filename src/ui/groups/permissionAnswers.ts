@@ -47,7 +47,10 @@ const rightsBase: Fields = {
     scope: maybe(choice), alone: maybe(flag), paused: maybe(one('changed')),
   }),
 }
-const rights = shape({ ...rightsBase, botId: id, version: count })
+const rightsShape = shape({ ...rightsBase, botId: id, version: count })
+/** Who may not change a bot is told what they can use themselves, and never who else can. */
+const rights: Check = value => rightsShape(value) && ((value as { canEdit: boolean }).canEdit
+  || ((value as { abilities: { to: unknown[] }[] }).abilities.every(ability => !ability.to.length) && !(value as { privateAnswers?: unknown[] }).privateAnswers?.length))
 
 const cardShape = shape({
   ...place, approvalId: id, conversationId: maybe(id), botId: id, botName: maybe(id), messageId: id, askerId: id, askerName: id, question: text,

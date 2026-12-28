@@ -48,7 +48,9 @@ function HolderSheet({ title, to, set, group, roles, whose, none, everyone = tru
 }
 
 /** What a bot helps with and who can use it: one line for each ability. Who may not change it only reads it. */
-function RightsEditor({ rights, draft, set, group, roles, disabled, whose }: {
+function RightsEditor({ rights, draft, set, group, roles, disabled, whose, seesHolders = true }: {
+  /** Told who holds each right. Only who may change them is. */
+  seesHolders?: boolean
   whose: Whose; rights: Shown; draft: Draft; set(draft: Draft): void; group: GroupInfo; roles: GroupRole[]; disabled: boolean
 }) {
   const [open, setOpen] = useState<string>()
@@ -80,12 +82,20 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose }: {
           <Switch key={skill.id} label={skill.name} checked={draft.skills.includes(skill.id)} toggle={() => set({ ...draft, skills: draft.skills.includes(skill.id) ? draft.skills.filter(id => id !== skill.id) : [...draft.skills, skill.id] })} />
         ))}</div>}
       </section>}
-      <section aria-label="Who can use it">
+      {!rights.canEdit && !seesHolders ? (
+        <section aria-label="What you can use">
+          <h3>What you can use</h3>
+          <div className="mg-card">
+            {rights.abilities.length === 0 && <p>Nothing of this bot is open to you here.</p>}
+            {rights.abilities.map(ability => <div key={ability.abilityId} className="mg-row"><span className="mg-name">{ability.name}<small className="mg-plain">{unset ? UNSET : ability.about}</small></span></div>)}
+          </div>
+        </section>
+      ) : <section aria-label="Who can use it">
         <h3>Who can use it?</h3>
         <div className="mg-card">
           {rights.abilities.map(ability => line(ability.abilityId, ability.name, words(ability), !isEveryone(abilityOf(ability.abilityId).to) && abilityOf(ability.abilityId).to.length ? reads : ''))}
         </div>
-      </section>
+      </section>}
       {personal && whose === 'mine' && draft.privateAnswers && (
         <section aria-label="Private notes">
           <h3>Who may ask for an answer from my private notes?</h3>
@@ -173,7 +183,7 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
             {rights.agreements.length > 0 && features.has('groups.rights.agree') && rights.agreements.map(one => (
               <AgreementCard key={one.agreementId} agreement={one} bot={bot?.name ?? 'the bot'} group={group} roles={roles} busy={busy} held={held} answer={yes => void agree(one, yes)} />
             ))}
-            <RightsEditor whose={!rights.personal ? 'group' : bot?.ownerMemberId === group.myMemberId ? 'mine' : 'theirs'} rights={{ ...rights, canEdit: canSave }} draft={draft} set={next => setEdit({ version: edit?.version ?? rights.version, draft: next })} group={group} roles={roles} disabled={busy || !!held || stale} />
+            <RightsEditor whose={!rights.personal ? 'group' : bot?.ownerMemberId === group.myMemberId ? 'mine' : 'theirs'} seesHolders={rights.canEdit} rights={{ ...rights, canEdit: canSave }} draft={draft} set={next => setEdit({ version: edit?.version ?? rights.version, draft: next })} group={group} roles={roles} disabled={busy || !!held || stale} />
             {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
             {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} onClose={() => setReceipts(false)} />}
           </>
