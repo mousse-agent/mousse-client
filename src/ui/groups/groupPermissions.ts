@@ -7,19 +7,7 @@
  * `opId`, and the version it was made for: sent again after a lost answer it is the same change, and an old version is
  * refused (`stale_revision`). Browser-safe.
  *
- * A copy of the desktop's `src/shared/groupPermissions.ts`, the same from `// ——— Who can read ———` on. Change it there first.
- */
-import type { Page, Reply } from './contract'
-import type { GroupDraftCalls } from './groupPrivateDrafts'
-
-type GroupPage = Omit<Page, 'maxRead'> & { maxRead?: string }
-type GroupReceipt = Reply<'groups.send'>
-
-type Group = { groupId: string }
-type Channel = Group & { channelId: string }
-type Change = { opId: string; expectedVersion: number }
-
-// ——— Who can read ———
+ * A copy of the desktop's `src/shared/groupPermissions.ts`, the same from `// ——— Who can read ———
 
 /** Why somebody is among the readers. The first that holds is given, in this order. */
 export type ReaderReason = 'you' | 'started' | 'chosen' | 'member' | 'bot_owner' | 'runs_computer' | 'group_owner'
@@ -45,6 +33,8 @@ export type GroupAudience = {
 
 // ——— Private conversations ———
 
+/** As in a message. With `botId` it is that bot, and never its owner. */
+export type GroupReplier = { memberId: string; botId?: string }
 /** One this device can open. Nothing at all is said of any other, not even that there is one. */
 export type PrivateConversation = Channel & {
   conversationId: string
@@ -52,13 +42,18 @@ export type PrivateConversation = Channel & {
   under?: string
   startedBy: string
   audience: GroupAudience
-  /** Its own numbering and counts. */
+  /**
+   * Its own numbering and counts. `count`: exactly the messages in it that this person can read now. The channel's message
+   * it hangs under is not one of them.
+   */
   head: string
-  /** How many replies this person can read, exactly. The message it hangs under is none of them. */
   count: number
   unread: number
-  /** Who wrote those, each once, by their first. A bot is itself, never its owner. Absent: not confirmed. */
-  repliers?: { memberId: string; botId?: string }[]
+  /**
+   * Who wrote those messages, each person and bot once, in the order of their first one.
+   * Absent: not known, and then nothing is said of the replies at all.
+   */
+  repliers?: GroupReplier[]
   /** The last words, for the row that opens it. */
   last?: { memberId: string; botId?: string; text: string; at?: string }
   /** From when on this person reads it: added later, or a new Group owner. */
@@ -156,7 +151,10 @@ export type BotRights = Group & {
   botId: string
   version: number
   personal: boolean
-  /** False: no right was ever saved, and the bot still goes by the list on its own computer. Absent means saved. */
+  /**
+   * False: nobody chose here yet, and the list kept by the person who runs this Group bot still decides who can ask it.
+   * The empty `to` says nothing then. Absent or true: what is said here holds.
+   */
   set?: boolean
   /** The words the Group sees: what it can help with. */
   about: string
@@ -179,7 +177,7 @@ export type BotRightsChange = Group & {
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
-export type JoinableBot = { mousseBotId: string; name: string; look?: string; about: string; joined: boolean }
+export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
 
 // ——— The approval card. For the bot's owner alone ———
 
@@ -239,7 +237,8 @@ export type GroupPermissionCalls = GroupDraftCalls & {
 
   /** Who would read a private conversation with these, before a word of it is written. */
   'groups.private.preview': [Channel & PrivateWith & { under?: string }, GroupAudience]
-  'groups.private.list': [Channel, { conversations: PrivateConversation[] }]
+  /** Without `channelId`: those of every channel of the Group, for unread counts of what is not open. */
+  'groups.private.list': [Group & { channelId?: string }, { conversations: PrivateConversation[] }]
   'groups.private.start': [Channel & PrivateWith & PrivateSend & { under?: string }, { conversation: PrivateConversation; receipt: GroupReceipt }]
   'groups.private.open': [PrivatePlace & { after?: string }, GroupPage]
   'groups.private.history': [PrivatePlace & { before: string }, GroupPage]
@@ -295,10 +294,23 @@ export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
   'groups.requests.confirm', 'groups.requests.mine'
 ] satisfies GroupPermissionMethod[])
 
+/**
+ * Whether one of these changes needs the system's own check (Touch ID, Windows Hello) beside the press in Mousse. A plain
+ * no, or an end, gives nobody anything. Whatever is not exactly that needs it.
+ */
+export function needsSystemConsent(method: string, params: unknown): boolean {
+  const { decision, yes } = (params ?? {}) as { decision?: unknown; yes?: unknown }
+  if (method === 'groups.approvals.end') return false
+  if (method === 'groups.approvals.decide') return decision !== 'reject'
+  if (method === 'groups.requests.confirm' || method === 'groups.rights.agree') return yes !== false
+  return GROUP_CONSENT_METHODS.has(method)
+}
+
 /** Pushed to the windows of the people it is for, on the `groups.watch` channel. It says what to read again, nothing more. */
 export type GroupPermissionEvent = Group & {
   reason: 'permissions'
   what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals'
+  /** Where, when it is about one place this person can read. */
   channelId?: string
   conversationId?: string
 }
@@ -311,5 +323,8 @@ export type GroupMessageMark = {
   earlierTo?: string
 }
 
-/** Refusals a window has words for, beside those of every Group request. */
-export type GroupPermissionCode = 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
+/**
+ * Refusals a window has words for, beside those of every Group request. `not_confirmed`: the person did not confirm it
+ * with the system, so it was never sent.
+ */
+export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
