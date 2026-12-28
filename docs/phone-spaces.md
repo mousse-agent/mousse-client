@@ -103,6 +103,10 @@ the top level. `servers` is optional, so a file from before still opens.
 
 ### A local profile, from a fresh install
 
+Not proven in a running app yet, and not announced: no release promises this
+setup before its live tests pass (#502). An enrolled private server is not
+affected.
+
 Without `profile.json`, the phone makes a local profile only when the person
 opens a link to a private server or sets one up (`prepare()` of the
 `MousseGroups` plugin, no arguments), never at start. `prepare()` answers `{}`
