@@ -232,7 +232,7 @@ it('shows what a bot did without anybody’s words, page by page', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'What it did' }))
   const sheet = within(await screen.findByRole('dialog', { name: 'What it did' }))
-  expect((await sheet.findAllByRole('listitem')).map(item => item.textContent!.replace(/ · \d.*?[AP]M/i, ''))).toEqual(['You: Answer questionsAnswered', 'Lee: Answer from private notesSent with an OK'])
+  expect((await sheet.findAllByRole('listitem')).map(item => item.textContent!.replace(/ · [^·]*\d:\d\d[^·]*$/, ''))).toEqual(['You: Answer questionsAnswered', 'Lee: Answer from private notesSent with an OK'])
   fireEvent.click(sheet.getByRole('button', { name: 'Earlier' }))
   await waitFor(() => expect(sheet.getAllByRole('listitem')).toHaveLength(3))
   expect(sheet.getAllByRole('listitem')[2]).toHaveTextContent(/Former member: See when I’m freeRefused .* by Notes and Scout/)
