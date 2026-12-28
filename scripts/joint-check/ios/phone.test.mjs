@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Failed, IosPhone, Missing } from './phone.mjs'
 
-// Scratch files go where the run says (D:\mousse-tmp\89bf79 on the machine this was written on), else the system's.
+// Scratch files go where JOINT_CHECK_TMP says, else in the system's temporary folder.
 const scratch = (t) => {
   const dir = mkdtempSync(join(process.env.JOINT_CHECK_TMP ?? tmpdir(), 'ios-phone-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
