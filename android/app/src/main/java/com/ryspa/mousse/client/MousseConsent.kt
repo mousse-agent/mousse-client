@@ -20,6 +20,7 @@ internal object MousseConsent {
         "groups.roles.save", "groups.roles.remove", "groups.rights.save", "groups.rights.agree",
         "groups.personal.add", "groups.approvals.decide", "groups.approvals.revise", "groups.approvals.end",
         "groups.requests.confirm", "groups.requests.mine",
+        "groups.tools.signIn", "groups.tools.remove",
     )
 
     /** Whether the person is asked first, and the input to send. */

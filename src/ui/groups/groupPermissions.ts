@@ -136,6 +136,15 @@ export type GroupRoles = Group & { version: number; roles: GroupRole[]; canEdit:
 
 /** Who may use one ability. No one listed means only the owner (or, for a Group bot, nobody yet). */
 export type RightHolder = { kind: 'everyone' } | { kind: 'role'; roleId: string } | { kind: 'person'; memberId: string }
+/** Owner-local resource identity includes the isolated installation. A saved
+ * selection remains visible when its tool becomes unavailable. */
+export type AbilityResource = {
+  id: string
+  name: string
+  on: boolean
+  /** Owner only. The digest binds the live configuration and both tool schemas. */
+  tool?: { name: string; account?: string; digest: string; changed?: true }
+}
 export type AbilityRight = {
   abilityId: string
   /** What it is called and what comes out, from Mousse's own catalogue. */
@@ -145,7 +154,9 @@ export type AbilityRight = {
   version: number
   to: RightHolder[]
   /** What it covers, such as calendars or folders: those chosen, of those there are. */
-  scope?: { id: string; name: string; on: boolean }[]
+  scope?: AbilityResource[]
+  /** Fixed labels from Mousse's catalogue, never supplied by a tool. */
+  fields?: { input: string[]; output: string[] }
   /** For `act`: it may run without a yes when only the asker's own words shaped it. */
   alone?: boolean
   /** Its tool changed: nobody can use it until its owner looked at it. */
@@ -182,11 +193,29 @@ export type BotRightsChange = Group & {
   botId: string
   about: string
   skills: string[]
-  abilities: { abilityId: string; version: number; to: RightHolder[]; scope?: string[]; alone?: boolean }[]
+  abilities: {
+    abilityId: string
+    version: number
+    to: RightHolder[]
+    scope?: string[]
+    /**
+     * Owner-local yes for each calendar in `scope`. One in `scope` without a digest is kept as it was and not allowed
+     * anew: it must have been chosen before, and stays off while its tool is gone or changed. Nothing else waits for it.
+     */
+    tools?: { id: string; digest: string }[]
+    alone?: boolean
+  }[]
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
 export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
+/** One approved installation in this owner's isolated Group profile. */
+export type GroupCalendarProvider = {
+  toolId: string
+  name: string
+  state: 'ready' | 'needs_sign_in' | 'unreachable' | 'no_calendar'
+  account?: string
+}
 
 // ——— The approval card. For the bot's owner alone ———
 
@@ -278,6 +307,10 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.rights.agree': [Group & Change & { botId: string; agreementId: string; yes: boolean }, BotRights]
 
   'groups.personal.list': [Group, { bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
+  'groups.tools.list': [Group, { providers: GroupCalendarProvider[] }]
+  'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
+  'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
+  'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
   'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId'> & { mousseBotId: string; opId: string }, { botId: string }]
 
   'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[]; agreements: PendingAgreement[] }]
@@ -299,6 +332,7 @@ export const GROUP_PERMISSION_METHODS = [
   'groups.roles.list', 'groups.roles.save', 'groups.roles.remove',
   'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.list', 'groups.personal.add',
+  'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove',
   'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.receipts.list'
 ] as const satisfies readonly GroupPermissionMethod[]
@@ -307,7 +341,8 @@ export const GROUP_PERMISSION_METHODS = [
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.add', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
-  'groups.requests.confirm', 'groups.requests.mine'
+  'groups.requests.confirm', 'groups.requests.mine',
+  'groups.tools.signIn', 'groups.tools.remove'
 ] satisfies GroupPermissionMethod[])
 
 /**

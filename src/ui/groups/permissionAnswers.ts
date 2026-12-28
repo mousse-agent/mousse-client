@@ -45,13 +45,16 @@ const receipt = shape({ ...place, clientMessageId: id, messageId: id, sequence: 
 const holder: Check = value => shape({ kind: one('everyone') })(value) || shape({ kind: one('role'), roleId: id })(value) || shape({ kind: one('person'), memberId: id })(value)
 const holders = list(holder)
 const choice = each('id', { id, name: id, on: flag })
+/** What an ability covers, with the tool behind it where there is one: exactly that tool is what a yes is given to. */
+const resource = each('id', { id, name: id, on: flag, tool: maybe(shape({ name: id, account: maybe(text), digest: id, changed: maybe(value => value === true) })) })
+const provider: Fields = { toolId: id, name: id, state: one('ready', 'needs_sign_in', 'unreachable', 'no_calendar'), account: maybe(text) }
 const roles = shape({ groupId: id, version: count, canEdit: flag, roles: each('roleId', { roleId: id, name: id, memberIds: list(id) }) })
 const agreement: Fields = { agreementId: id, kind: one('joined_role', 'new_group_owner'), memberId: id, roleId: maybe(id), abilityIds: list(id) }
 const rightsBase: Fields = {
   groupId: id, personal: flag, set: maybe(flag), holdersOnly: maybe(flag), about: text, skills: choice, privateAnswers: maybe(holders), groupOwner: id, canEdit: flag, agreements: each('agreementId', agreement),
   abilities: each('abilityId', {
     abilityId: id, name: id, about: text, kind: one('answer', 'read', 'act'), version: count, to: holders,
-    scope: maybe(choice), alone: maybe(flag), paused: maybe(one('changed')),
+    scope: maybe(resource), fields: maybe(shape({ input: list(text), output: list(text) })), alone: maybe(flag), paused: maybe(one('changed')),
   }),
 }
 const rightsShape = shape({ ...rightsBase, botId: id, version: count })
@@ -110,6 +113,10 @@ const answers: Record<GroupPermissionMethod, Check> = {
   'groups.rights.agree': rights,
   'groups.personal.list': shape({ bots: each('mousseBotId', { mousseBotId: id, name: id, about: text, joined: flag, look: maybe(text) }), template: shape(rightsBase) }),
   'groups.personal.add': shape({ botId: id }),
+  'groups.tools.list': shape({ providers: each('toolId', provider) }),
+  'groups.tools.signIn': shape(provider),
+  'groups.tools.cancel': empty,
+  'groups.tools.remove': empty,
   'groups.approvals.list': shape({ cards: list(card), agreements: each('agreementId', { ...agreement, groupId: id, botId: id, expectedVersion: count }) }),
   'groups.approvals.decide': card,
   'groups.approvals.revise': card,

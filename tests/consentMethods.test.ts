@@ -16,7 +16,7 @@ function between(code: string, from: string, to: string) {
   expect(end, from).toBeGreaterThan(start)
   return code.slice(start, end)
 }
-const named = (code: string) => [...code.matchAll(/"(groups\.[a-z.]+)"/g)].map(match => match[1])
+const named = (code: string) => [...code.matchAll(/"(groups\.[A-Za-z.]+)"/g)].map(match => match[1])
 
 /** When the person is asked: never, always, or unless this field is a plain no. */
 type Rule = 'never' | 'always' | 'decision' | 'yes'
