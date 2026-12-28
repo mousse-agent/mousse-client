@@ -73,14 +73,16 @@ const AS: Readonly<Record<string, string>> = {
   peer_offline: 'offline', route_unreachable: 'offline', deadline_exceeded: 'timeout', outcome_uncertain: 'unknown', internal: 'unknown', rate_limited: 'unavailable',
   unknown_method: 'not_available', upgrade_required: 'not_available', unsupported_version: 'not_available', profile_unsupported: 'not_available', forbidden: 'not_available',
 }
-/** `disowned`: `not_available` in the computer's own words, and not merely in place of another failure. */
-function failure(error: unknown): { code: string; disowned?: true } {
+/**
+ * Said of an add's status alone: this phone asked for it, under a Full access or a pairing that is over. No end to it, and
+ * nothing of how it ended. Any other failure, `not_available` too, says nothing of the kind.
+ */
+export const EARLIER_ACCESS = 'earlier_access'
+function failure(error: unknown): { code: string } {
   const code = codeOf(error)
   const reason = (error as { reason?: unknown } | null)?.reason
   // A refusal of the call's own comes inside a `conflict`.
-  const said = code === 'conflict' && oneOf(CODES, reason) ? reason : code
-  if (said === 'not_available') return { code: said, disowned: true }
-  if (said !== code) return { code: said }
+  if (code === 'conflict' && (reason === EARLIER_ACCESS || oneOf(CODES, reason))) return { code: reason }
   return { code: AS[code] ?? code }
 }
 

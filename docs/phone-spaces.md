@@ -244,11 +244,11 @@ client does, and the Group's server. The screens show what they are told and sen
   - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as
     pending. Only `added` or `refused` from that computer ends it. An error, a timeout or `unknown` says nothing.
   - An ask from before Full access was taken away and given back is not told of any more: `status` then fails with
-    `not_available`. The phone keeps the ID, shows that it isn't known, and never sends it again.
+    `earlier_access`. The phone keeps the ID, shows that it isn't known, and never sends it again.
   - Such an ID is set aside (`KeptAdd.aside`): kept for good with no end to it, asked about once on each new connection,
     and in the way of no new request. That takes either the computer's own word that this phone has no Full access any
-    more, or `not_available` for its status and after that a list that names all of this phone's pending requests
-    without it, and `not_available` once more. A failed call or `unknown` is not enough, and a list without the whole of
+    more, or `earlier_access` for its status and after that a list that names all of this phone's pending requests
+    without it. Any other failure, `not_available` too, or `unknown` is not enough, and a list without the whole of
     `pending` is no answer at all. A new request for the same bot begins at the list, with everything chosen anew and an
     ID of its own. The computer enforces the limits itself.
 - **Private drafts.** A draft stays on this phone. Only where the client and the Group offer to keep drafts would a

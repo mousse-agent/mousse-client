@@ -1155,10 +1155,10 @@ describe('what the phone keeps of an add', () => {
 
   describe('from before Full access was taken away and given back', () => {
     const PAST = 'What became of an earlier request for Pip isn’t known.'
-    /** The ways in which the computer's `not_available` can fail a call. */
+    /** The ways in which `earlier_access` can come. */
     const WAYS: [string, () => unknown][] = [
-      ['thrown', lost('not_available')], ['as the reason of a conflict', refuse('not_available')],
-      ['in an envelope', () => ({ ok: false, error: { code: 'not_available', message: 'not available' } })],
+      ['thrown', lost('earlier_access')], ['as the reason of a conflict', refuse('earlier_access')],
+      ['in an envelope', () => ({ ok: false, error: { code: 'earlier_access', message: 'asked under an earlier access' } })],
     ]
     const keptAs = (opId: string) => JSON.parse(safe.values.get(opId) ?? 'null') as KeptAdd | null
     /** What the computer lists as this phone's, and whether Pip is in the Group. */
@@ -1230,13 +1230,16 @@ describe('what the phone keeps of an add', () => {
       ['its status is not known', () => ({ state: 'unknown' }), { pending: [] }],
       ['its status times out', lost(), { pending: [] }],
       ['the phone may not ask', lost('forbidden'), { pending: [] }],
+      ['it is only not available', lost('not_available'), { pending: [] }],
+      ['it is only not available, as the reason of a conflict', refuse('not_available'), { pending: [] }],
+      ['the call was closed', lost('revoked'), { pending: [] }],
       ['the computer lacks the call', lost('unknown_method'), { pending: [] }],
-      ['the list fails', lost('not_available'), { pending: [] }, true],
-      ['the list does not say what is pending', lost('not_available'), {}],
-      ['the list says it in no way it could', lost('not_available'), { pending: null }],
-      ['the list is only a part', lost('not_available'), { pending: [], partial: true }],
-      ['the list goes on', lost('not_available'), { pending: [], next: 'more' }],
-      ['the list still names it', lost('not_available'), { pending: [{ opId: 'old', mousseBotId: 'm1' }] }],
+      ['the list fails', lost('earlier_access'), { pending: [] }, true],
+      ['the list does not say what is pending', lost('earlier_access'), {}],
+      ['the list says it in no way it could', lost('earlier_access'), { pending: null }],
+      ['the list is only a part', lost('earlier_access'), { pending: [], partial: true }],
+      ['the list goes on', lost('earlier_access'), { pending: [], next: 'more' }],
+      ['the list still names it', lost('earlier_access'), { pending: [{ opId: 'old', mousseBotId: 'm1' }] }],
     ])('it waits on while %s', async (_what, status, said, broken) => {
       const all = setup()
       const { info, studio } = all
@@ -1254,26 +1257,41 @@ describe('what the phone keeps of an add', () => {
       waiting(all, 'old')
       expect(button(/^Pip/)).toBeDisabled()
       // Once both say so, it is.
-      studio.by.set('status', lost('not_available'))
+      studio.by.set('status', lost('earlier_access'))
       list({ pending: [] })
       await wait(ASK_EVERY_MS)
       await putAside(all, 'old')
     })
 
-    it('it waits on when `not_available` was said for a moment only, though the list was without it', async () => {
+    it('what the computer said last no longer shows after `not_available`, and comes back with its next word', async () => {
       const all = setup()
-      const { info, studio } = all
+      const { begin, studio } = all
       const list = await lists(all)
-      saved(record())
-      studio.by.set('status', () => ({ state: 'unknown' }))
       list({ pending: [] })
-      info()
-      await openSheet()
+      await begin()
+      press(ADD)
+      await screen.findByText(CONFIRM)
+      const [opId] = keptIds()
+      studio.by.set('status', lost('not_available'))
+      await wait(ASK_EVERY_MS * 3)
+      waiting(all, opId!)
+      studio.by.set('status', () => ({ state: 'adding' }))
+      await wait(ASK_EVERY_MS)
+      expect(screen.getByText('Adding…')).toBeVisible()
+    })
+
+    it('is not set aside when the add itself fails so: that is said of a status alone', async () => {
+      const all = setup()
+      const { begin, studio } = all
+      const list = await lists(all)
+      list({ pending: [] })
+      studio.by.set('add', lost('earlier_access'))
+      studio.by.set('status', () => ({ state: 'unknown' }))
+      await begin()
+      press(ADD)
       await screen.findByText(OPEN)
-      // Once, and then again what it said before.
-      studio.by.set('status', () => { studio.by.set('status', () => ({ state: 'unknown' })); return lost('not_available')() })
-      await wait(ASK_EVERY_MS * 2)
-      waiting(all, 'old')
+      await wait(ASK_EVERY_MS)
+      waiting(all, keptIds()[0]!)
     })
 
     it('it waits on while that cannot be saved', async () => {
@@ -1286,7 +1304,7 @@ describe('what the phone keeps of an add', () => {
       await openSheet()
       await screen.findByText(OPEN)
       safe.fails = 'set'
-      all.studio.by.set('status', lost('not_available'))
+      all.studio.by.set('status', lost('earlier_access'))
       await wait(ASK_EVERY_MS)
       waiting(all, 'old')
       safe.fails = undefined
@@ -1306,7 +1324,7 @@ describe('what the phone keeps of an add', () => {
       await screen.findByText(OPEN)
       const answer = studio.by.get('list')!({}), slow = held<unknown>()
       studio.by.set('list', () => slow.promise)
-      studio.by.set('status', lost('not_available'))
+      studio.by.set('status', lost('earlier_access'))
       await wait(ASK_EVERY_MS)
       studio.by.set('status', () => ({ state: 'confirm_on_computer' }))
       await wait(ASK_EVERY_MS)
@@ -1322,7 +1340,7 @@ describe('what the phone keeps of an add', () => {
       const list = await lists(all)
       saved(record(), record({ opId: 'b', mousseBotId: 'm8' }), record({ opId: 'c', mousseBotId: 'm9' }))
       const old = ['old', 'b', 'c']
-      studio.by.set('status', ({ opId }) => (old.includes(opId as string) ? lost('not_available')() : { state: 'confirm_on_computer' }))
+      studio.by.set('status', ({ opId }) => (old.includes(opId as string) ? lost('earlier_access')() : { state: 'confirm_on_computer' }))
       list({ pending: [] })
       const first = info()
       await wait()
@@ -1349,7 +1367,7 @@ describe('what the phone keeps of an add', () => {
       kill(second)
     })
 
-    it.each<[string, () => unknown]>([['unknown', () => ({ state: 'unknown' })], ['a timeout', lost()], ['not_available', lost('not_available')]])('one set aside stays so after a restart for %s', async (_what, status) => {
+    it.each<[string, () => unknown]>([['unknown', () => ({ state: 'unknown' })], ['a timeout', lost()], ['not_available', lost('not_available')], ['earlier_access', lost('earlier_access')]])('one set aside stays so after a restart for %s', async (_what, status) => {
       const all = setup()
       const list = await lists(all)
       saved(record({ aside: true }))
@@ -1395,7 +1413,7 @@ describe('what the phone keeps of an add', () => {
       const old = studio.sent('add')[0]!.opId as string
       // Removed and paired again. The computer never said that Full access was over.
       await view.again({ computers: [] })
-      studio.by.set('status', lost('not_available'))
+      studio.by.set('status', lost('earlier_access'))
       await view.again({ computers: [studio.connect({ grant: 1 })] })
       if (!sheet()) await openSheet()
       await putAside(all, old)
@@ -1404,7 +1422,7 @@ describe('what the phone keeps of an add', () => {
       await putAside(all, old)
       expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
       expect(studio.sent('add')).toHaveLength(1)
-      studio.by.set('status', ({ opId }) => (opId === old ? lost('not_available')() : { state: 'confirm_on_computer' }))
+      studio.by.set('status', ({ opId }) => (opId === old ? lost('earlier_access')() : { state: 'confirm_on_computer' }))
       await addAnew(all, old)
       expect(keptAs(old)!.aside).toBe(true)
     })
@@ -1415,7 +1433,7 @@ describe('what the phone keeps of an add', () => {
       const list = await lists(all)
       saved(record())
       let now: unknown = { state: 'confirm_on_computer' }
-      studio.by.set('status', ({ opId }) => (opId === 'old' ? lost('not_available')() : now))
+      studio.by.set('status', ({ opId }) => (opId === 'old' ? lost('earlier_access')() : now))
       list({ pending: [] })
       info()
       await openSheet()

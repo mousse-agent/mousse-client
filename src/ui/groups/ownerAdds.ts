@@ -3,7 +3,7 @@ import type { ComputerView } from '../../connection/computerStore'
 import type { Computer } from '../../connection/types'
 import { operationId, type Session } from './contract'
 import { canKeep, keep, keptAdds, letGo, MOST_KEPT, setAllAside, setAside, takeBack, type KeptAdd } from './keptAdds'
-import type { AddCode, AddInput, AddState, GroupBotsLink, Pending, Place } from './ownerComputer'
+import { EARLIER_ACCESS, type AddCode, type AddInput, type AddState, type GroupBotsLink, type Pending, type Place } from './ownerComputer'
 import { codeOf } from './problems'
 import type { Directory } from './useGroups'
 
@@ -75,8 +75,8 @@ export type Add = {
   full?: true
   /** The last question about it was not answered. */
   unanswered?: true
-  /** It was answered with `not_available`: the computer doesn't know the add as one of this phone's. */
-  disowned?: true
+  /** The computer said that it was asked for under an access that is over. */
+  earlier?: true
   /** The connection it is asked about on right now. */
   via?: GroupBotsLink
 }
@@ -134,8 +134,8 @@ export function askedComputer(signIn: string, { groupId, memberId }: Place): str
  * One question about an add. Only the computer's own word ends it, `added` or `refused` with its proof. A call that failed,
  * whatever its code, says nothing of it. Once that word is taken in here, what was kept is let go of.
  *
- * `not_available` as a failed call is no end either: the computer doesn't know the ask as this phone's, as after Full access
- * was taken away and given back. What was last said of it no longer holds, and what became of it is not told (`release`).
+ * After `not_available` or `earlier_access` what was last said of it may no longer hold, and what became of it is not told.
+ * `earlier_access` alone can set it aside (`release`).
  */
 async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'status', call: () => Promise<AddState>): Promise<Add | undefined> {
   const mine: Add = { ...add, via: link }
@@ -145,17 +145,20 @@ async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'st
     const answer = await call()
     // The same ID with other choices: this phone never sends that. Whatever has the ID may still be added.
     const said: AddState = answer.code === 'id_conflict' ? { state: 'unknown' } : answer
-    next = { ...mine, ...said, via: undefined, unanswered: undefined, disowned: undefined }
+    next = { ...mine, ...said, via: undefined, unanswered: undefined, earlier: undefined }
   } catch (reason) {
     const never = asks === 'add' && add.state === 'sending' && (reason as { unsent?: unknown } | null)?.unsent === true
-    const disowned = (reason as { disowned?: true } | null)?.disowned
-    next = { ...mine, state: never ? 'unsent' : mine.state === 'sending' || disowned ? 'unknown' : mine.state, via: undefined, unanswered: true, disowned: asks === 'status' ? disowned : undefined }
+    const code = codeOf(reason), earlier = code === EARLIER_ACCESS
+    next = {
+      ...mine, state: never ? 'unsent' : mine.state === 'sending' || earlier || code === 'not_available' ? 'unknown' : mine.state,
+      via: undefined, unanswered: true, earlier: asks === 'status' && earlier ? true : undefined,
+    }
   }
   // Forgotten meanwhile, or asked about on another connection since. What was kept stays, and is asked about again.
   if (adds.get(key) !== mine) return undefined
   put(key, next)
   if (!isOpen(next)) void letGo(next.opId)
-  if (next.disowned) void release(key, next.opId, link)
+  if (next.earlier) void release(key, next.opId, link)
   return next
 }
 
@@ -163,9 +166,8 @@ const recordOf = ({ signIn, nodeId, groupId, memberId }: Where, { opId, mousseBo
   ({ opId, profileId: personOf(signIn), nodeId, groupId, memberId, mousseBotId })
 const releasing = new Set<string>()
 /**
- * One that the computer just said is not this phone's. It is set aside only if a list read after that, for the same person
- * and Group, names all of this phone's adds without it, and the computer then still says so of it: `not_available` can also
- * be said for a moment, while the Group is not watched there. A list that failed, or was no whole one, is no such word. Set
+ * One that the computer just said is from an earlier access. It is set aside only if a list read after that, for the same
+ * person and Group, names all of this phone's adds without it. A list that failed, or was no whole one, is no such word. Set
  * aside, it is kept as it was, with no end to it, and holds up no new add.
  */
 async function release(key: string, opId: string, link: GroupBotsLink) {
@@ -173,12 +175,9 @@ async function release(key: string, opId: string, link: GroupBotsLink) {
   releasing.add(opId)
   try {
     const where = whereOf(key), now = () => adds.get(key)
-    const still = () => now()?.opId === opId && !!now()?.disowned
-    const place = { groupId: where.groupId, memberId: where.memberId }
-    const { pending } = await link.list(place)
+    const still = () => now()?.opId === opId && !!now()?.earlier
+    const { pending } = await link.list({ groupId: where.groupId, memberId: where.memberId })
     if (pending.some(one => one.opId === opId) || !still()) return
-    const same = await link.status({ ...place, opId }).then(() => false, reason => !!(reason as { disowned?: true } | null)?.disowned)
-    if (!same || !still()) return
     const record = recordOf(where, now()!)
     if (!await setAside(record, still)) return
     // Known again while that was saved. One that ended meanwhile is let go of by itself.
