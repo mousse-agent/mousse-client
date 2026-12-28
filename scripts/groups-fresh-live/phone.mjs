@@ -67,6 +67,9 @@ export class Phone {
       if (Date.now() >= end) {
         const name = `failed-${what.replace(/[^\w]+/g, '-').slice(0, 60)}`
         await this.picture(name).catch(() => {})
+        // An app that is gone is said as such, in this step: its crash, not the wait that ran out.
+        const crashed = await this.crashed().catch(() => undefined)
+        if (crashed) throw new Error(`the app crashed: ${crashed} (while waiting for ${what}; see ${name}.png and logcat)`)
         throw new Error(`${what}: not within ${Math.round(ms / 1000)} s (see ${name}.png and ${name}.txt)`)
       }
       await sleep(every)
@@ -191,6 +194,18 @@ export class Phone {
       return list.find((one) => one.type === 'page' && one.webSocketDebuggerUrl)
     })
     return Devtools.open(target.webSocketDebuggerUrl)
+  }
+
+  /** Why the app is gone, when it is not running and the log has its crash: the signal or exception, and its cause. */
+  async crashed() {
+    if (await this.pid()) return undefined
+    const lines = await this.crashes()
+    if (!lines.length) return undefined
+    const log = (await this.run(['logcat', '-d']).catch(() => '')).split('\n')
+    const signal = log.findLast((line) => /Fatal signal \d+/.test(line) && line.includes('mousse'))?.match(/Fatal signal .*?\)/)?.[0]
+    const cause = log.findLast((line) => /F DEBUG\s+: Cause: /.test(line))?.split('Cause: ')[1]
+    const exception = log.findLast((line) => /E AndroidRuntime: (java|kotlin|android)\.[\w.]+(Exception|Error)/.test(line))?.split('E AndroidRuntime: ')[1]
+    return [signal, cause, exception].filter(Boolean).join('; ') || lines[0].slice(0, 200)
   }
 
   async crashes() {
