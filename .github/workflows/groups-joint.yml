@@ -59,10 +59,10 @@ jobs:
           ls -l /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
 
-      - name: The tools the bench needs (kwallet6 for ksecretd, D-Bus, Python, openssl, setpriv)
+      - name: The tools the bench needs (kwallet6 for ksecretd, D-Bus, Python, openssl, setpriv; libdbus and pkg-config for the phone's Rust)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends kwallet6 dbus python3 openssl util-linux
+          sudo apt-get install -y -q --no-install-recommends kwallet6 dbus python3 openssl util-linux libdbus-1-dev pkg-config
           for file in /usr/bin/ksecretd /usr/bin/dbus-daemon /usr/bin/dbus-send /usr/bin/python3 /usr/bin/openssl /usr/bin/setpriv; do
             test -x "$file" || { echo "missing: $file"; exit 1; }
           done
