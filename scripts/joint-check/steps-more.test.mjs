@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ACTIONS, checkScenario, runScenario, SCENARIOS, StepFailed } from './steps.mjs'
+import { ACTIONS, checkScenario, NotOffered, runScenario, SCENARIOS, StepFailed } from './steps.mjs'
 
 const fast = { short: 300, long: 300, settle: 30, every: 1 }
 const place = { group: 'Garden', groupId: 'g1', channel: 'general', channelId: 'c1', bot: 'Helper', botId: 'bot1', me: 'Ann' }
@@ -11,7 +11,8 @@ const recorder = () => { const lines = []; return { lines, async step(name, seen
 /** A toy of a private conversation between the phone (Ann), Bea and Cy on one server. It only drives the plumbing. */
 function privateWorld() {
   const state = { at: 'channel', who: false, readers: false, messages: [], conversations: 0 }
-  const say = (from, text) => { if (!state.conversations) state.conversations = 1; state.messages.push({ from, text }) }
+  // Each message has the ID the server gave it, as a receipt and every reader name it.
+  const say = (from, text) => { if (!state.conversations) state.conversations = 1; const messageId = `m${state.messages.length + 1}`; state.messages.push({ from, text, messageId }); return { messageId } }
   const phone = {
     seenBy: 'phone screen',
     async screen() {
@@ -33,11 +34,14 @@ function privateWorld() {
   }
   const member = (name, inside) => ({
     name,
-    async privateConversations() { if (!inside()) return []; return state.conversations ? [{ conversationId: 'p1', messages: state.messages.map(({ text }) => ({ text })) }] : [] },
-    async privateSend({ text }) { say(name, text) },
+    async privateConversations() { if (!inside()) return []; return state.conversations ? [{ conversationId: 'p1', messages: state.messages.map(({ text, messageId }) => ({ text, messageId })) }] : [] },
+    async privateSend({ text }) { return say(name, text) },
     async privateUnread() { return inside() ? 1 : 0 },
   })
-  const server = { async private() { return { conversations: state.conversations, messages: state.messages.length } } }
+  const server = {
+    async private() { return { conversations: state.conversations, messages: state.messages.length } },
+    async privateMessages() { return state.messages.map(({ messageId }) => ({ messageId })) },
+  }
   const links = { computer: link(), server: link() }
   return { world: { phone, people: { b: member('Bea', () => true), c: member('Cy', () => false) }, server, links, place, timing: fast }, state, links }
 }
@@ -113,7 +117,7 @@ test('a third member whose count shows it fails the step, even with no conversat
 
 test('one taken out must be refused, and a member who is not is no pass', async () => {
   const { world } = privateWorld()
-  world.people.b.privateConversations = async () => { throw { code: 'not_available' } }
+  world.people.b.privateConversations = async () => { throw { code: 'access_denied' } }
   await ACTIONS['people.private'](world, { who: 'b', refused: true })
   const { world: other } = privateWorld()
   await assert.rejects(ACTIONS['people.private'](other, { who: 'b', refused: true }), /not refused/)
@@ -123,8 +127,80 @@ test('a send from one taken out must be refused by the server', async () => {
   const { world, state } = privateWorld()
   state.conversations = 1
   await assert.rejects(ACTIONS['people.send-private'](world, { who: 'b', text: 'Still here', refused: true }), /could still send/)
-  world.people.b.privateSend = async () => { throw { code: 'not_available' } }
+  world.people.b.privateSend = async () => { throw { code: 'access_denied' } }
   await ACTIONS['people.send-private'](world, { who: 'b', text: 'Still here', refused: true })
+})
+
+test('an unrelated error in place of the refusal fails and names its code, also a crash or an empty answer', async () => {
+  for (const code of ['timeout', 'unavailable', 'offline', 'invalid_request', 'cannot_check', 'not_available']) {
+    const { world } = privateWorld()
+    world.people.b.privateConversations = async () => { throw { code } }
+    await assert.rejects(ACTIONS['people.private'](world, { who: 'b', refused: true }), new RegExp(`not a refusal of access \\(${code}\\)`))
+    const { world: sending, state } = privateWorld()
+    state.conversations = 1
+    sending.people.b.privateSend = async () => { throw { code } }
+    await assert.rejects(ACTIONS['people.send-private'](sending, { who: 'b', text: 'Still here', refused: true }), new RegExp(`not for lost access \\(${code}\\)`))
+  }
+  const { world: crashed } = privateWorld()
+  crashed.people.b.privateConversations = async () => { throw new Error('the client ended') }
+  await assert.rejects(ACTIONS['people.private'](crashed, { who: 'b', refused: true }), /no code: the client ended/)
+  const { world: empty } = privateWorld()
+  empty.people.b.privateConversations = async () => []
+  await assert.rejects(ACTIONS['people.private'](empty, { who: 'b', refused: true }), /not refused: 0 conversation/)
+  await assert.rejects(ACTIONS['people.send-private'](empty, { who: 'b', text: 'Still here', refused: true }), /no conversation to answer in/)
+})
+
+test('the same text under another message ID fails, on a reader and on the server', async () => {
+  const { world: one, state: held } = privateWorld()
+  held.conversations = 1
+  held.messages.push({ text: 'Hi', messageId: 'm1' })
+  await ACTIONS['people.private'](one, { who: 'b', conversations: 1, messages: ['Hi'] })
+  held.messages[0].messageId = 'm9'
+  await assert.rejects(ACTIONS['people.private'](one, { who: 'b', conversations: 1, messages: ['Hi'] }), /holds "Hi" as m9, not as m1/)
+  const { world: two, state: other } = privateWorld()
+  other.conversations = 1
+  other.messages.push({ text: 'Hi', messageId: 'm1' })
+  await ACTIONS['people.private'](two, { who: 'b', conversations: 1, messages: ['Hi'] })
+  two.server.privateMessages = async () => [{ messageId: 'm2' }]
+  await assert.rejects(ACTIONS['server.private'](two, { conversations: 1, messages: 1 }), /missing \["m1"\], extra \["m2"\]/)
+})
+
+test('a receipt with no message ID, or with the ID of another text, fails', async () => {
+  const { world, state } = privateWorld()
+  state.conversations = 1
+  world.people.b.privateSend = async () => ({})
+  await assert.rejects(ACTIONS['people.send-private'](world, { who: 'b', text: 'Noon works' }), /receipt names no message ID/)
+  const { world: again, state: held } = privateWorld()
+  held.conversations = 1
+  held.messages.push({ text: 'Hi', messageId: 'm1' })
+  await ACTIONS['people.private'](again, { who: 'b', conversations: 1, messages: ['Hi'] })
+  again.people.b.privateSend = async () => ({ messageId: 'm1' })
+  await assert.rejects(ACTIONS['people.send-private'](again, { who: 'b', text: 'Other words' }), /gives "Other words" the ID of "Hi"/)
+})
+
+test('a second copy fails: the same ID twice on a reader, or on the server', async () => {
+  const { world, state } = privateWorld()
+  state.conversations = 1
+  state.messages.push({ text: 'Hi', messageId: 'm1' })
+  world.people.b.privateConversations = async () => [{ conversationId: 'p1', messages: [{ text: 'Hi', messageId: 'm1' }, { text: 'Hi', messageId: 'm1' }] }]
+  await assert.rejects(ACTIONS['people.private'](world, { who: 'b', conversations: 1, messages: ['Hi', 'Hi'] }), /one message ID twice/)
+  const { world: two, state: other } = privateWorld()
+  other.conversations = 1
+  other.messages.push({ text: 'Hi', messageId: 'm1' })
+  await ACTIONS['people.private'](two, { who: 'b', conversations: 1, messages: ['Hi'] })
+  two.server.private = async () => ({ conversations: 1, messages: 1 })
+  two.server.privateMessages = async () => [{ messageId: 'm1' }, { messageId: 'm1' }]
+  await assert.rejects(ACTIONS['server.private'](two, { conversations: 1, messages: 1 }), /holds one message ID twice/)
+})
+
+test('the first-send retry: one message, one ID, on the server and the reader; not offered without the server\'s IDs', async () => {
+  const { world, state } = privateWorld()
+  const report = recorder()
+  await runScenario(world, SCENARIOS.find((one) => one.name === 'private-lost-first-send'), { report })
+  assert.deepEqual(state.messages.map((one) => one.text), ['First words'])
+  const { world: bare } = privateWorld()
+  delete bare.server.privateMessages
+  await assert.rejects(runScenario(bare, SCENARIOS.find((one) => one.name === 'private-lost-first-send'), { report: recorder() }), (error) => error instanceof NotOffered && /server.privateMessages/.test(error.message))
 })
 
 test('a second copy of a message, on the server or on the phone, fails', async () => {

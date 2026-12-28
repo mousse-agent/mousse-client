@@ -7,8 +7,33 @@
 //                 { name, privateConversations({ channelId }), privateSend({ conversationId, text }), privateUnread({ channelId }) }
 //                 `privateConversations` gives `[{ conversationId, messages: [{ text }] }]`, and throws `{ code }` when refused.
 //   admin         { removeMember(who) }: the Group's owner takes a member out ('phone' is the phone's own member)
-//   server        { private({ groupId, channelId }) }: `{ conversations, messages }` counted from the server's own records
+//   server        { private({ groupId, channelId }) }: `{ conversations, messages }` counted from the server's own records,
+//                 and { privateMessages({ groupId, channelId }) }: `[{ messageId }]`, every private message's ID as the
+//                 server holds it. `privateSend` gives the receipt, with its `messageId`.
+//
+// A refusal counts only with a code for lost access (REVOKED). Every message is known by its ID: the sender's receipt or
+// the first reader names it, and every side after that must hold that same ID once.
 import { linkOf, say, shown, sleep, StepFailed, timing, until } from './step-tools.mjs'
+
+/** The codes that say access is gone: `isRefusal` in mousse-client src/ui/groups/problems.ts. Nothing else is a refusal. */
+export const REVOKED = new Set(['access_denied', 'not_found'])
+const codeOf = (error) => error?.code ?? (error instanceof Error ? `no code: ${error.message}` : `no code: ${JSON.stringify(error)}`)
+
+/** The ID each text was given, by the receipt of its send or its first reader: `world.memo` 'private-ids'. */
+const ids = (world) => {
+  const memo = (world.memo ??= new Map())
+  if (!memo.has('private-ids')) memo.set('private-ids', new Map())
+  return memo.get('private-ids')
+}
+/** Notes or checks that `text` is the message `messageId`: one text, one ID, on every side. */
+function sameId(world, text, messageId, who) {
+  if (typeof messageId !== 'string' || !messageId) throw new StepFailed(`${who} names no message ID for "${text}"`)
+  const known = ids(world).get(text)
+  if (known === undefined) {
+    for (const [other, id] of ids(world)) if (id === messageId) throw new StepFailed(`${who} gives "${text}" the ID of "${other}"`)
+    ids(world).set(text, messageId)
+  } else if (known !== messageId) throw new StepFailed(`${who} holds "${text}" as ${messageId}, not as ${known}`)
+}
 
 const person = (world, who) => world.people?.[who] ?? (() => { throw new StepFailed(`no member "${who}" in this world`) })()
 const nameOf = (world, who) => (who === 'phone' ? world.place.me : person(world, who).name)
@@ -35,13 +60,17 @@ export const PRIVATE_ACTIONS = {
       if (next) await phone.touch(next)
     }, every)
   },
-  /** Locks the message box, picks who it is for, checks the box names them, and sends. */
-  async 'phone.write-privately'(world, { to, text }) {
+  /**
+   * Locks the message box, picks who it is for, checks the box names them, and sends. `hold`: the direction of the link
+   * to the server held right before the send, after the readers were picked (a `link.release` step lets it go).
+   */
+  async 'phone.write-privately'(world, { to, text, hold }) {
     const { phone } = world
     await phone.tap('Write privately')
     for (const who of to) await phone.tap(nameOf(world, who))
     await phone.tap('Done')
     await PRIVATE_ACTIONS['phone.readers'](world, { to })
+    if (hold) await linkOf(world, 'server').hold(hold)
     await phone.write(text)
   },
   /** The box says who can read it, naming each of `to` (and only then may anything go). */
@@ -83,12 +112,23 @@ export const PRIVATE_ACTIONS = {
     const where = { channelId: world.place.channelId }
     const look = async () => {
       let listed
-      try { listed = await one.privateConversations(where) } catch (error) { return refused ? true : `refused (${error?.code ?? error})` }
+      try { listed = await one.privateConversations(where) } catch (error) {
+        const code = codeOf(error)
+        return refused && REVOKED.has(code) ? true : `${refused ? 'not a refusal of access' : 'refused'} (${code})`
+      }
       if (refused) return `not refused: ${listed.length} conversation(s)`
       if (conversations !== undefined && listed.length !== conversations) return `${listed.length} conversation(s)`
       if (messages) {
-        const texts = (listed[0]?.messages ?? []).map((message) => message.text)
+        const held = listed[0]?.messages ?? []
+        const texts = held.map((message) => message.text)
         if (JSON.stringify(texts) !== JSON.stringify(messages)) return `messages ${JSON.stringify(texts)}`
+        const seen = held.map((message) => message.messageId)
+        if (new Set(seen).size !== seen.length) return `one message ID twice: ${JSON.stringify(seen)}`
+        // A wrong ID is no reason to wait: it fails at once, naming it.
+        for (const message of held) sameId(world, message.text, message.messageId, one.name)
+        const onServer = new Set((await world.server.privateMessages({ groupId: world.place.groupId, channelId: world.place.channelId })).map((row) => row.messageId))
+        const unknown = held.filter((message) => !onServer.has(message.messageId))
+        if (unknown.length) return `IDs the server does not hold: ${JSON.stringify(unknown.map((message) => message.messageId))}`
       }
       if (unread !== undefined) {
         const count = await one.privateUnread(where)
@@ -103,22 +143,40 @@ export const PRIVATE_ACTIONS = {
     const after = await look()
     if (after !== true) throw new StepFailed(`${one.name} saw it, then ${after}`)
   },
-  /** Member `who` answers in the conversation; with `refused`, the server must refuse it. */
+  /**
+   * Member `who` answers in the conversation, and its receipt names the message's ID. With `refused`, the server must
+   * refuse it with a code for lost access: any other error fails the step and names its code.
+   */
   async 'people.send-private'(world, { who, text, refused }) {
     const one = person(world, who)
-    const [conversation] = await one.privateConversations({ channelId: world.place.channelId }).catch(() => [])
+    const lostAccess = (error) => {
+      const code = codeOf(error)
+      if (!refused) throw new StepFailed(`${one.name} could not send (${code})`)
+      if (!REVOKED.has(code)) throw new StepFailed(`${one.name}'s send failed, but not for lost access (${code})`)
+    }
+    let conversation
     try {
-      if (!conversation && refused) return
-      if (!conversation) throw new StepFailed(`${one.name} has no conversation to answer in`)
-      await one.privateSend({ conversationId: conversation.conversationId, text })
+      ;[conversation] = await one.privateConversations({ channelId: world.place.channelId })
     } catch (error) {
-      if (refused && !(error instanceof StepFailed)) return
-      throw error
+      if (error instanceof StepFailed) throw error
+      return lostAccess(error)
+    }
+    if (!conversation) throw new StepFailed(`${one.name} has no conversation to answer in`)
+    let receipt
+    try {
+      receipt = await one.privateSend({ conversationId: conversation.conversationId, text })
+    } catch (error) {
+      if (error instanceof StepFailed) throw error
+      return lostAccess(error)
     }
     if (refused) throw new StepFailed(`${one.name} could still send after being taken out`)
+    sameId(world, text, receipt?.messageId, `${one.name}'s receipt`)
   },
 
-  /** The server holds this many private conversations in the channel, and messages in them, and still does after `settle`. */
+  /**
+   * The server holds this many private conversations in the channel, and messages in them, and still does after
+   * `settle`. Where every message is known by its ID, the server holds exactly those IDs, each once.
+   */
   async 'server.private'(world, { conversations, messages }) {
     const { long, settle, every } = timing(world)
     const where = { groupId: world.place.groupId, channelId: world.place.channelId }
@@ -129,6 +187,13 @@ export const PRIVATE_ACTIONS = {
     await sleep(settle)
     held = await world.server.private(where)
     if (!same(held)) throw new StepFailed(`the server held ${conversations}/${messages}, then ${JSON.stringify(held)}`)
+    const known = [...ids(world).values()]
+    if (known.length !== messages) return
+    const onServer = (await world.server.privateMessages(where)).map((one) => one.messageId)
+    if (new Set(onServer).size !== onServer.length) throw new StepFailed(`the server holds one message ID twice: ${JSON.stringify(onServer)}`)
+    const missing = known.filter((id) => !onServer.includes(id))
+    const extra = onServer.filter((id) => !known.includes(id))
+    if (missing.length || extra.length) throw new StepFailed(`the server's message IDs differ: missing ${JSON.stringify(missing)}, extra ${JSON.stringify(extra)}`)
   },
 }
 
@@ -161,6 +226,13 @@ export const PRIVATE_SCENARIOS = [
       ['server.private', { conversations: 1, messages: 2 }], ['people.private', { who: 'b', conversations: 1, messages: ['Hello there', 'Second words'] }], ['people.private', { who: 'c', conversations: 0, unread: 0 }]],
   },
   {
+    name: 'private-lost-first-send', kind: 'private', about: 'The answer to the first private send, which starts the conversation, is lost: Retry goes with the same ID, and the server and the reader have it once.',
+    steps: [['phone.open-channel'], ['phone.write-privately', { to: ['b'], text: 'First words', hold: 'down' }], ['server.private', { conversations: 1, messages: 1 }],
+      ['link.drop', { ...server, direction: 'down' }], ['link.cut', server], ['link.release', { ...server, direction: 'down' }], ['phone.retry-if-offered'],
+      ['phone.open-private'], ['phone.says-once', { text: 'First words' }],
+      ['people.private', { who: 'b', conversations: 1, messages: ['First words'] }], ['server.private', { conversations: 1, messages: 1 }], ['people.private', { who: 'c', conversations: 0, unread: 0 }]],
+  },
+  {
     name: 'private-reconnect', kind: 'private', about: 'A send while the server is out of reach goes once when it is back.',
     steps: [...start('Good morning'), ['link.refuse', server], ['link.cut', server], ['phone.write', { text: 'While away' }], ['phone.sees', { words: ['privateSending', 'privateMaybe', 'privateFailed'] }],
       ['link.allow', server], ['phone.retry-if-offered'], ['phone.says-once', { text: 'While away' }],
@@ -174,3 +246,12 @@ export const PRIVATE_SCENARIOS = [
       ['server.private', { conversations: 1, messages: 2 }], ['people.private', { who: 'b', conversations: 1, messages: ['Hi again', 'Before restart'] }], ['people.private', { who: 'c', conversations: 0, unread: 0 }]],
   },
 ]
+
+/** What a world must offer for the private scenarios: without it they are not offered, never passed. */
+export function privateMissing(world) {
+  const missing = []
+  if (!world.links?.server) missing.push('links.server (the fault proxy to the Spaces server)')
+  if (typeof world.server?.private !== 'function') missing.push('server.private')
+  if (typeof world.server?.privateMessages !== 'function') missing.push('server.privateMessages (the message IDs the server holds)')
+  return missing
+}

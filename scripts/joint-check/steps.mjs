@@ -19,7 +19,7 @@
 
 /** Said at the top of every report. A simulated confirmation is never evidence of real OS authentication. */
 import { APPROVAL_ACTIONS, APPROVAL_SCENARIOS, checkDecisions } from './steps-approval.mjs'
-import { PRIVATE_ACTIONS, PRIVATE_SCENARIOS } from './steps-private.mjs'
+import { PRIVATE_ACTIONS, PRIVATE_SCENARIOS, privateMissing } from './steps-private.mjs'
 import { checkFreshScenario, FRESH_ACTIONS, FRESH_SCENARIOS, missingFor } from './steps-fresh-install.mjs'
 import { allLinks, linkOf, say, shown, sleep, StepFailed, timing, TRUTH, until } from './step-tools.mjs'
 import { WORDS } from './words.mjs'
@@ -236,10 +236,8 @@ const SEEN_BY = { server: 'the Spaces server', link: 'the fault proxy', people: 
 export async function runScenario(world, scenario, { report, reset = async () => {}, pictures } = {}) {
   const problems = checkScenario(scenario)
   if (problems.length) throw new StepFailed(problems.join('; '))
-  if (scenario.kind === 'fresh') {
-    const missing = missingFor(world, scenario)
-    if (missing.length) throw new NotOffered(scenario.name, missing)
-  }
+  const missing = scenario.kind === 'fresh' ? missingFor(world, scenario) : scenario.kind === 'private' ? privateMissing(world) : []
+  if (missing.length) throw new NotOffered(scenario.name, missing)
   world.memo = new Map()
   let failure
   try {
