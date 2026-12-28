@@ -1,6 +1,7 @@
 package com.ryspa.mousse.client
 
 import android.content.Context
+import android.net.ConnectivityManager
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -22,6 +23,14 @@ internal interface MousseGroupsBackend {
     fun request(operation: String, inputJson: String, waitedMs: Long): String
     /** The permission calls this build of the client has. None until the library says so. */
     fun permissionMethods(): List<String> = emptyList()
+    /** [events] hears of every watched Group from now on. This and the calls below never wait for a running [request]. */
+    fun listen(events: MousseGroupsEvents)
+    /** Watches these channels until [unwatch]; called again, it only changes them. Throws [MousseGroupsFailure]. */
+    fun watch(groupId: String, channelIds: List<String>)
+    fun unwatch(groupId: String)
+    /** Whether the app is in front. Not, until told: a watch is up only while it is. */
+    fun setForeground(open: Boolean)
+    fun networkChanged()
     fun shutdown()
 }
 
@@ -59,6 +68,7 @@ internal class MousseGroupsCalls {
  */
 internal object MousseGroupsHolder {
     val calls = MousseGroupsCalls()
+    val live = MousseGroupsLive()
     @Volatile var backend: MousseGroupsBackend? = null
     @Volatile var profileId = ""
     @Volatile var sessionId = ""
@@ -70,7 +80,7 @@ internal object MousseGroupsHolder {
         tried = true
         val file = MousseGroupsStore.profile(context)
         if (!file.isFile) return
-        backend = try {
+        val opened = try {
             val json = file.readText()
             val type = Class.forName("com.ryspa.mousse.client.MousseGroupsUniffiBackend")
             type.getConstructor(Context::class.java, String::class.java)
@@ -78,9 +88,12 @@ internal object MousseGroupsHolder {
         } catch (_: Throwable) {
             null
         }
-        if (backend != null) {
+        backend = opened
+        if (opened != null) {
             profileId = org.json.JSONObject(file.readText()).getString("profileId")
             sessionId = UUID.randomUUID().toString()
+            opened.listen(live.events)
+            live.opened(opened, sessionId)
         }
     }
 }
@@ -89,10 +102,47 @@ internal object MousseGroupsHolder {
 @CapacitorPlugin(name = "MousseGroups")
 class MousseGroupsPlugin : Plugin() {
     private val holder = MousseGroupsHolder
+    private val live = holder.live
+
+    /** This activity's page as the listener; destroying this activity releases only this one. */
+    private val page = MousseGroupsEvents { json ->
+        groupsEvent(json)?.let { notifyListeners("groups.changed", it, false) }
+    }
+    private val network = DefaultNetwork { live.networkChanged() }
 
     override fun load() {
+        live.arrived(page)
         val context = context.applicationContext
         holder.calls.run { holder.open(context) }
+        context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
+    }
+
+    // In front and away as MousseNetPlugin tells the engine: in picture-in-picture the page is still on screen.
+    override fun handleOnStart() {
+        if (activity?.isInPictureInPictureMode == true) live.front(page, true)
+    }
+
+    override fun handleOnResume() {
+        live.front(page, true)
+    }
+
+    override fun handleOnPause() {
+        if (activity?.isInPictureInPictureMode != true) live.front(page, false)
+    }
+
+    override fun handleOnStop() {
+        live.front(page, false)
+    }
+
+    /** Capacitor calls this on each page load. */
+    override fun removeAllListeners() {
+        super.removeAllListeners()
+        live.reloaded(page)
+    }
+
+    override fun handleOnDestroy() {
+        live.left(page)
+        context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network)
     }
 
     @PluginMethod
@@ -104,6 +154,7 @@ class MousseGroupsPlugin : Plugin() {
             put("manageV1", holder.backend != null)
             put("chatV1", holder.backend != null)
             put("audienceV1", holder.backend != null)
+            put("watchV1", holder.backend != null)
             put("permissionMethods", JSArray(holder.backend?.permissionMethods() ?: emptyList<String>()))
             // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)
@@ -116,6 +167,17 @@ class MousseGroupsPlugin : Plugin() {
         val checked = MousseConsent.check(operation, (call.getObject("input") ?: JSObject()).toString())
         if (!checked.asks) return ask(call, operation, checked.inputJson)
         MousseConsent.ask(activity) { if (it) ask(call, operation, checked.inputJson) else call.reject("not_confirmed", "not_confirmed") }
+    }
+
+    @PluginMethod
+    fun watch(call: PluginCall) =
+        live.watch(page, call.getString("sessionId"), call.getString("groupId"), groupsChannels(call.getArray("channelIds"))) { settle(call, it) }
+
+    @PluginMethod
+    fun unwatch(call: PluginCall) = live.unwatch(page, call.getString("sessionId"), call.getString("groupId")) { settle(call, it) }
+
+    private fun settle(call: PluginCall, failed: String?) {
+        if (failed == null) call.resolve() else call.reject(failed, failed)
     }
 
     private fun ask(call: PluginCall, operation: String, inputJson: String) {

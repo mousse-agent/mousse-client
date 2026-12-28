@@ -11,6 +11,7 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.mousse_phone_net.GroupsEvents
 import uniffi.mousse_phone_net.PhoneSpacesProfile
 import uniffi.mousse_phone_net.PlatformSpacesSigner
 import uniffi.mousse_phone_net.SpacesEnrollment
@@ -60,6 +61,26 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
     } catch (failure: SpacesException.Failed) {
         throw MousseGroupsFailure(failure.code)
     }
+
+    override fun listen(events: MousseGroupsEvents) = profile.setGroupsListener(
+        object : GroupsEvents {
+            override fun groupsChanged(eventJson: String) = events.groupsChanged(eventJson)
+        },
+    )
+
+    override fun watch(groupId: String, channelIds: List<String>) {
+        try {
+            profile.watch(groupId, channelIds)
+        } catch (failure: SpacesException.Failed) {
+            throw MousseGroupsFailure(failure.code)
+        }
+    }
+
+    override fun unwatch(groupId: String) = profile.unwatch(groupId)
+
+    override fun setForeground(open: Boolean) = profile.setForeground(open)
+
+    override fun networkChanged() = profile.networkChanged()
 
     override fun shutdown() {
         profile.shutdown()
