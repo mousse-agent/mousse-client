@@ -1710,7 +1710,8 @@ describe('voice chat', () => {
 
     it('counts from what was just said, also while an approval still waits', async () => {
       const ctx = setup()
-      ctx.change({ waiting: true })
+      // The approval is of a reply that is under way. Without one, voice chat would soon listen again, as no reply comes.
+      ctx.change({ working: true, waiting: true })
       await ctx.voice.start()
       ctx.clock.ahead = QUIET_END_MS - 1000
       await speakTurn(ctx)
