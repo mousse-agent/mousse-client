@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
@@ -51,6 +51,9 @@ class FakeRecorder {
 const trackStop = vi.fn()
 let getUserMedia: ReturnType<typeof vi.fn>
 
+// The bot chat is a lazy module (HomeScreen.tsx): loaded cold, it alone can take longer than a `findBy…` waits, or a
+// test's time, on a busy machine. It is loaded here first, and the tests wait on what shows.
+beforeAll(() => import('../../src/ui/bots/BotChat'))
 beforeEach(() => {
   installMatchMedia()
   FakeRecorder.instances = []

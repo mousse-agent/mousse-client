@@ -24,7 +24,7 @@ import { handoverOf, returnToComposer, sendModeWhileReplying, subscribeSendMode 
 import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
-import { Composer, type ComposerKeyHint, type ComposerControls, type SendExtras, type SendResult } from './Composer'
+import { Composer, type ComposerKeyHint, type ComposerControls, type ComposerProps, type SendExtras, type SendResult } from './Composer'
 import { PERMISSION_META } from './ComposerSheets'
 import { Notice } from './primitives'
 import type { ForkInMode } from './ThreadTitleBar'
@@ -69,11 +69,11 @@ function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkO
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
+export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: ComposerProps['prefill']; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
-  const [prefill, setPrefill] = useState<{ text: string; key: number; append?: boolean }>()
+  const [prefill, setPrefill] = useState<ComposerProps['prefill']>()
   // Where a message sent while a reply runs goes: one choice for the app, set in Settings › Messages.
   const sendMode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
   const scope = `${session.nodeId}.${threadId}`
@@ -85,7 +85,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     ...(secrets && sharesKeys ? { save: (pasted: string, name: string) => shareKeyWithThread(secrets, threadId, pasted, name) } : {}),
   }), [session.nodeId, threadId, secrets, sharesKeys])
   useEffect(() => {
-    if (addition) setPrefill({ ...addition, append: true })
+    if (addition) setPrefill(addition)
   }, [addition])
   useEffect(() => setError(undefined), [scope])
   const { active } = thread

@@ -62,15 +62,9 @@ describe('in-response applets', () => {
     expect(html).toContain("connect-src 'none'")
     expect(html).toContain('<main id="m">Income</main>')
 
-    // The frame asks to add text to the message; nothing is sent until the user agrees.
-    post(frame, 'conversation-input', 'Income is 4000')
-    expect(screen.getByText('Income is 4000')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Add to message' }))
-    expect(onAddToDraft).toHaveBeenCalledWith('From applet "Budget":\nIncome is 4000')
-
     // Events from anywhere but this frame are ignored.
-    post(frame, 'conversation-input', 'forged', window)
-    expect(screen.queryByText('forged')).not.toBeInTheDocument()
+    post(frame, 'conversation-input', { text: 'forged', press: 1 }, window)
+    expect(onAddToDraft).not.toHaveBeenCalled()
 
     post(frame, 'resize', 10_000)
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
@@ -82,6 +76,33 @@ describe('in-response applets', () => {
     expect(card.querySelector('iframe')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Ask the assistant to fix this' }))
     expect(onAddToDraft).toHaveBeenLastCalledWith(expect.stringContaining('Please fix applet "Budget" (appletId: applet_a1, expectedRevision: rev_1)'))
+  })
+
+  it('adds what the frame hands back to the message once for each press in it, and never without one', () => {
+    // As Chromium tells it with each event: whether the frame that posted it was pressed.
+    let pressed = false
+    Object.defineProperty(MessageEvent.prototype, 'userActivation', { configurable: true, get: () => ({ isActive: pressed }) })
+    try {
+      const onAddToDraft = vi.fn()
+      render(<Timeline items={[reply('b1')]} display={idle} active={false} onAddToDraft={onAddToDraft} />)
+      const added = () => onAddToDraft.mock.calls.map(([text]) => text as string)
+      const frame = () => document.querySelector('iframe')!
+      // On load or on a timer, whatever number the page gives.
+      post(frame(), 'conversation-input', { text: 'unasked', press: 0 })
+      post(frame(), 'conversation-input', { text: 'unasked', press: 7 })
+      expect(added()).toEqual([])
+      pressed = true
+      post(frame(), 'conversation-input', { text: '3 done', press: 1 })
+      post(frame(), 'conversation-input', { text: 'again', press: 1 })
+      expect(added()).toEqual(['From applet "Budget":\n3 done'])
+      // Full screen, it goes back to the chat, where the message is.
+      fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
+      post(screen.getByRole('dialog', { name: 'Budget' }).querySelector('iframe')!, 'conversation-input', { text: '4 done', press: 1 })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(onAddToDraft).toHaveBeenLastCalledWith('From applet "Budget":\n4 done', { last: 'From applet "Budget":\n3 done', focus: false })
+    } finally {
+      delete (MessageEvent.prototype as { userActivation?: unknown }).userActivation
+    }
   })
 
   it('restores the state an applet saved when it runs again, and stays stopped after Stop until a tap', () => {

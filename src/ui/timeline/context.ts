@@ -1,6 +1,9 @@
 import { createContext, useContext } from 'react'
 import type { SteerWaitRef } from '../../connection/types'
 
+/** `last`: text added before, whose place the new text takes while it still stands there. `focus: false`: no keyboard. */
+export interface AddToDraftOptions { last?: string; focus?: false }
+
 export interface TimelineActions {
   /** Sends the plan approval, like the desktop plan card's Approve. Missing when sending is not possible. */
   approvePlan?: (markdown: string) => Promise<void>
@@ -8,8 +11,8 @@ export interface TimelineActions {
   busy: boolean
   /** Plan item ids already approved by a later message. */
   approvedPlans: ReadonlySet<string>
-  /** Adds text to the end of the message being written, like the desktop's applet requests. */
-  addToDraft?: (text: string) => void
+  /** Adds text to the end of the message being written. */
+  addToDraft?: (text: string, options?: AddToDraftOptions) => void
   /** Send now on the steers the reply waits to take. Missing when there is no computer to ask. Resolves whether it did. */
   sendSteersNow?: (wait: SteerWaitRef) => Promise<boolean>
 }

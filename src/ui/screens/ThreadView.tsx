@@ -16,7 +16,7 @@ import { keepInPlace, type ScrollMark } from '../lib/keepInPlace'
 import { rowOf, topRow, useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
-import { OfflineComputerContext, planApprovalText } from '../timeline/context'
+import { OfflineComputerContext, planApprovalText, type AddToDraftOptions } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
 import { ThreadTitleBar, type ForkInMode, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
@@ -261,7 +261,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const turnWindow = useRef<TurnWindow>(null)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
   // another thread, and must not add them there.
-  const [addition, setAddition] = useState<{ text: string; key: number; threadId: string }>()
+  const [addition, setAddition] = useState<AddToDraftOptions & { text: string; key: number; append: true; threadId: string }>()
   const [draftLength, setDraftLength] = useState(0)
   /**
    * While a page of older messages is on its way: the oldest message shown, and the message the reader sees at the top
@@ -301,7 +301,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   })
   useKeptPlace(place, scroller, threadId, following, () => !!resume.current || resuming.current)
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
-  const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
+  const addToDraft = useCallback((text: string, options?: AddToDraftOptions) => setAddition({ text, key: Date.now(), append: true, ...options, threadId }), [threadId])
   const send = thread.send
   const { access, accessOpen, started } = settings
   const approvePlan = useCallback(async (markdown: string) => {

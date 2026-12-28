@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
 import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X } from './icons'
 import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
@@ -26,7 +26,7 @@ import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, rele
 import { ListRow } from './primitives'
 import { SkillSheet } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
-import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
+import { appendSharedText, withAddedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
@@ -190,9 +190,10 @@ export interface ComposerProps {
   draftOrigin?: string
   /**
    * Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text
-   * instead. `asWords`: the text goes in as it is, its leading `> ` lines staying words rather than becoming quotes.
+   * instead, once, or in the place of `last` while that is unchanged there. `asWords`: the text goes in as it is, its
+   * leading `> ` lines staying words rather than becoming quotes. `focus: false`: the keyboard stays as it is.
    */
-  prefill?: { text: string; key: number; append?: boolean; asWords?: boolean }
+  prefill?: { text: string; key: number; append?: boolean; last?: string; asWords?: boolean; focus?: false }
   controls?: ComposerControls
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
@@ -311,6 +312,9 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
   const command = commands.find((entry) => entry.name === typed || entry.aliases?.includes(typed))
   return command ? { name: command.name, args: (match[2] ?? '').trim() } : undefined
 }
+
+/** Added words that went into a box. */
+const appended = new WeakSet<object>()
 
 /**
  * The desktop composer at phone size. One row, as the phone app's: the raised field with emoji, attach and the
@@ -639,10 +643,32 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }, [draftKey, text, botTokens, keepSaved])
   useEffect(() => { if (botTokens.text === text) botPicks?.onChange(botTokens.tokens) }, [text, botTokens])
 
+  // Words added while someone types leave the caret between the same words.
+  const typingAt = useRef<{ value: string; start: number; end: number } | null>(null)
+  useLayoutEffect(() => {
+    const was = typingAt.current
+    const box = field.current
+    typingAt.current = null
+    if (!was || !box) return
+    let same = 0
+    while (same < was.value.length && was.value[same] === box.value[same]) same++
+    const now = (at: number) => at <= same ? at : Math.max(same, at + box.value.length - was.value.length)
+    box.setSelectionRange(now(was.start), now(was.end))
+    setCaret(now(was.start))
+  }, [text])
+
   useEffect(() => {
     if (!prefill) return
-    if (prefill.append) setText((text) => (text.trim() ? `${text}\n\n${prefill.text}` : prefill.text))
-    else if (prefill.asWords) {
+    if (prefill.append) {
+      // The box made again (after voice chat, say) is given the same words: they went in already.
+      if (appended.has(prefill)) return
+      appended.add(prefill)
+      const box = field.current
+      const typing = prefill.focus === false && box && document.activeElement === box
+      // The same words again change nothing, so nothing is drawn that would use it up.
+      if (typing && withAddedText(box.value, prefill.text, prefill.last) !== box.value) typingAt.current = { value: box.value, start: box.selectionStart, end: box.selectionEnd }
+      setText((text) => withAddedText(text, prefill.text, prefill.last))
+    } else if (prefill.asWords) {
       setText(prefill.text)
       setCaret(prefill.text.length)
       requestAnimationFrame(() => field.current?.setSelectionRange(prefill.text.length, prefill.text.length))
@@ -652,7 +678,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       setText(parts.text)
       setQuotes(parts.quotes)
     }
-    field.current?.focus()
+    if (prefill.focus !== false) field.current?.focus()
   }, [prefill])
 
   useEffect(() => {
