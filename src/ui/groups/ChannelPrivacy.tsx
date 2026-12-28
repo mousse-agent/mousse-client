@@ -6,7 +6,7 @@ import { Branches, UnderMessage } from './GroupMessages'
 import { settled, type Features } from './permissionCalls'
 import type { Privacy } from './PrivateBox'
 import { ReplyBranch } from './ReplyBranch'
-import { PrivateListSheet, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
+import { canOpenPrivate, PrivateListSheet, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
 import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
@@ -56,7 +56,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const privacy = useMemo((): Privacy => ({ directory, features, open: ({ conversationId }) => open(conversationId) }), [directory, features, open])
   const came = useRef(false)
   useEffect(() => {
-    if (!first || came.current || !group || !features.has('groups.private.open')) return
+    if (!first || came.current || !group || !canOpenPrivate(features)) return
     came.current = true
     open(first)
   }, [first, group, features, open])
@@ -70,7 +70,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     return (
       <>
         {more}
-        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} features={features} changed={() => void requests.again()} open={open}
+        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} features={features} changed={() => void requests.again()} {...(canOpenPrivate(features) ? { open } : {})}
           {...(door.current ? { ask: (memberIds: string[]) => door.current?.ask(message.messageId, memberIds) } : {})} />)}
         {waiting.map(cardOf)}
       </>
@@ -84,7 +84,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const screens = group && channel && (
     <>
       {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
-      {opened && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
+      {opened && canOpenPrivate(features) && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
         about={shown?.under ? held?.find(message => message.messageId === shown.under) : undefined}
         conversation={shown} listing={checking || list.loading || !!list.failed} bring={words => {
           if (!door.current?.bring(words)) return false

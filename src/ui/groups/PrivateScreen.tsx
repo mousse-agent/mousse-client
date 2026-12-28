@@ -23,9 +23,11 @@ import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 import { codeOf } from './problems'
 
+/** Without it no way into a private conversation shows: it would lead nowhere. */
+export const canOpenPrivate = (features: Features) => features.has('groups.private.open')
 /** The private conversations of a channel this person can open. Of any other, nothing at all is known here. */
 export function usePrivateList(directory: Directory, features: Features, groupId: string, channelId: string) {
-  return useRead(directory, features.has('groups.private.list') ? JSON.stringify([groupId, channelId]) : undefined, async () => {
+  return useRead(directory, canOpenPrivate(features) && features.has('groups.private.list') ? JSON.stringify([groupId, channelId]) : undefined, async () => {
     const { conversations } = await directory.session.request('groups.private.list', { groupId, channelId })
     return conversations.filter(one => one.groupId === groupId && one.channelId === channelId)
   }, { keep: true, ready: settled(directory, groupId) })
@@ -86,7 +88,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const slot = `${groupId}/${channelId}/private/${conversationId}`
   const place = { groupId, channelId, conversationId }
   const ready = settled(directory, groupId)
-  const read = useRead(directory, features.has('groups.private.open') ? slot : undefined, async () => {
+  const read = useRead(directory, canOpenPrivate(features) ? slot : undefined, async () => {
     const page = await request('groups.private.open', { groupId, conversationId })
     if (!Array.isArray(page.messages) || !page.messages.every(isMessage)) throw { code: 'cannot_check' }
     return page
@@ -187,7 +189,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
                   if (!asked.length && !waiting.length) return undefined
                   return (
                     <>
-                      {asked.map(one => <RequestLine key={one.requestId} request={one} group={group} directory={directory} features={features} changed={() => void requests.again()} open={() => {}} />)}
+                      {asked.map(one => <RequestLine key={one.requestId} request={one} group={group} directory={directory} features={features} changed={() => void requests.again()} />)}
                       {waiting.map(card => <ApprovalCard key={card.approvalId} card={card} group={group} directory={directory} features={features} changed={() => { void approvals.again(); void read.again() }} />)}
                     </>
                   )
