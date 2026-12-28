@@ -9,7 +9,7 @@
 // it is well out of view; what it saved comes back when it starts again. On a phone the frame runs on the app's own
 // thread, so an applet stuck in a loop freezes the whole app, and nothing here can stop it. So an applet that was
 // still starting when the app last closed (the person closed a frozen app) waits for a tap from then on.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
 import { APPLET_STATE_LIMIT } from '../../connection/applets'
@@ -178,23 +178,22 @@ const clampHeight = (height: number) => Math.min(APPLET_HEIGHT.max, Math.max(APP
 interface FrameProps {
   applet: ChatApplet
   source: NonNullable<ChatApplet['source']>
-  /** Changes on every start, so Restart builds a new document. */
-  generation: number
   /** Inline the frame takes the height the applet asks for; full screen it fills the view. */
   sized: boolean
   onError(message: string): void
   onText(text: string): void
 }
 
-/** One running applet: its sandboxed frame and the events it posts. */
-function AppletFrame({ applet, source, generation, sized, onError, onText }: FrameProps) {
+/** One start of one applet revision (its key): its sandboxed frame and the events it posts. */
+function AppletFrame({ applet, source, sized, onError, onText }: FrameProps) {
   const key = keyOf(applet)
   const frame = useRef<HTMLIFrameElement>(null)
   const loads = useRef(0)
   // The height it last asked for, so starting again moves nothing.
   const [height, setHeight] = useState<number>(() => heights.get(key) ?? APPLET_HEIGHT.initial)
-  // Built once per start: a new document would restart the applet.
-  const html = useMemo(() => appletDocument(source, savedStates.get(key), readAppletAppearance()), [source, key, generation])
+  // Built once per start: a new document would restart the applet. `source` is a new object with the same text whenever
+  // the thread reads its message again, which happens as the reply ends.
+  const [html] = useState(() => appletDocument(source, savedStates.get(key), readAppletAppearance()))
   const handlers = useRef({ onError, onText })
   handlers.current = { onError, onText }
 
@@ -207,7 +206,7 @@ function AppletFrame({ applet, source, generation, sized, onError, onText }: Fra
       clearTimeout(timer)
       done(false)
     }
-  }, [html, key])
+  }, [key])
 
   useEffect(() => {
     // The first height it asks for applies at once; later ones settle first, so a burst moves the frame once.
@@ -262,12 +261,11 @@ function AppletFrame({ applet, source, generation, sized, onError, onText }: Fra
       clearInterval(reset)
       clearTimeout(resize)
     }
-  }, [html, key, sized])
+  }, [key, sized])
 
   return (
     <iframe
       ref={frame}
-      key={generation}
       className="m-applet__frame"
       title={applet.title}
       sandbox="allow-scripts"
@@ -433,8 +431,8 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   // One frame at a time: while the applet is open large, the inline copy waits.
   const frame = (sized: boolean) =>
     source && wanted ? (
-      // A new frame on every start: Restart's first page load is not the applet leaving its page.
-      <AppletFrame key={generation} applet={applet} source={source} generation={generation} sized={sized} onError={fail} onText={takeText} />
+      // A new frame on every start and for another revision: its first page load is not the applet leaving its page.
+      <AppletFrame key={`${key}/${generation}`} applet={applet} source={source} sized={sized} onError={fail} onText={takeText} />
     ) : undefined
   const describe = applet.description ? `${applet.description}\nOpen full screen` : 'Open full screen'
 
