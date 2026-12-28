@@ -162,6 +162,12 @@ jobs:
         working-directory: desktop
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
+          # The app and the bench's keys APK must be signed with one debug key, where the bench looks for it. Newer Android
+          # tools keep it elsewhere unless told.
+          export ANDROID_USER_HOME="$HOME/.android"
+          mkdir -p "$ANDROID_USER_HOME"
+          [ -f "$ANDROID_USER_HOME/debug.keystore" ] || "$JAVA_HOME/bin/keytool" -genkeypair -v -keystore "$ANDROID_USER_HOME/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           node scripts/groups-bench.mjs prepare --phone ../client
           node scripts/groups-bench.mjs prepare --only managed
           df -h /
