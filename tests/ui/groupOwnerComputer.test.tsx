@@ -30,8 +30,6 @@ const MOVED = 'Something changed, so nothing was added. This is how it is now: g
 const AWAY = 'Studio Mac can’t be reached now. Nothing is sent, and what you filled in stays here.'
 const lost = (code = 'deadline_exceeded') => () => { throw new NetError(code) }
 const MINE: Access = { level: 'full', isMe: true }
-/** The way through the Group's own client, for as long as it is there. */
-const BY_CLIENT: GroupPermissionMethod[] = ['groups.personal.list', 'groups.personal.add']
 /** As the computer refuses a call of its own accord. */
 const refuse = (reason: string) => () => { throw new NetError('conflict', undefined, { reason }) }
 function held<T>() { let done!: (value: T) => void; const promise = new Promise<T>(resolve => { done = resolve }); return { promise, done } }
@@ -80,7 +78,7 @@ function setup() {
   const plain = session.request
   /** What the Group's own client was asked. */
   const asked: Method[] = []
-  let without = BY_CLIENT
+  let without: GroupPermissionMethod[] = []
   session.request = (async (method: Method, input: any) => {
     asked.push(method)
     const answer = await plain(method as never, input as never) as any
@@ -113,7 +111,7 @@ function setup() {
     await waitFor(() => expect(button(ADD)).toBeEnabled())
     return view
   }
-  return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = [...BY_CLIENT, ...methods] } }
+  return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = methods } }
 }
 const offered = () => screen.queryByRole('button', { name: 'Add your bot' })
 const sheet = () => screen.queryByRole('dialog')
@@ -225,7 +223,7 @@ describe('Add your bot', () => {
     without()
     await view.again()
     expect(offered()).toBeVisible()
-    // The Group's own client was asked for none of it.
+    // The Group's own client was asked for none of it, though it names the calls.
     expect(asked.filter(method => method.startsWith('groups.personal.'))).toEqual([])
     expect(studio.calls).toEqual([])
   })
