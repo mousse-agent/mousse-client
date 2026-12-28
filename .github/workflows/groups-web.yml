@@ -1,0 +1,30 @@
+# On ci/groups-web only, never merged: the web checks alone, side by side.
+name: Groups web tests
+on:
+  push:
+    branches: [ci/groups-web]
+permissions:
+  contents: read
+concurrency:
+  group: groups-web
+  cancel-in-progress: true
+jobs:
+  web:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: focused, run: "npx vitest run tests/ui/freshInstallGroups.test.tsx tests/ui/unlinkedGroups.test.tsx tests/ui/groupsJoinWithLink.test.tsx tests/ui/nativeServerSession.test.tsx tests/ui/groupsNative.test.tsx tests/ui/plusAccount.test.tsx tests/ui/pairKeyboardLayout.test.ts" }
+          - { name: types, run: "npm run typecheck" }
+          - { name: all, run: "npx playwright install --only-shell chromium && npm test" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - if: matrix.name == 'focused'
+        run: npx playwright install --only-shell chromium
+      - run: ${{ matrix.run }}
