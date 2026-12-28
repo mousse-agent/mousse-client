@@ -12,10 +12,11 @@ test('a check needs only the desktop checkout; a run needs its builds and a plac
   assert.throws(() => parseArgs(['--check', '--desktop', 'd', '--scenarios', 'confirm,fly']), /Unknown scenarios: fly/)
 })
 
-test('without names, every scenario runs but the slow one; --slow adds it; names choose exactly', () => {
+test('without names, every scenario runs but the slow ones; --slow adds them; names choose exactly', () => {
   const all = chosen({ scenarios: [], slow: false }).map((one) => one.name)
-  assert.ok(!all.includes('expiry'))
-  assert.equal(all.length, SCENARIOS.length - 1)
+  assert.ok(!all.includes('expiry') && !all.includes('approval-unanswered'))
+  assert.equal(all.length, SCENARIOS.filter((one) => !one.slow).length)
+  assert.equal(SCENARIOS.filter((one) => one.slow).length, 2)
   assert.ok(chosen({ scenarios: [], slow: true }).some((one) => one.name === 'expiry'))
   assert.deepEqual(chosen({ scenarios: ['decline', 'confirm'], slow: false }).map((one) => one.name), ['confirm', 'decline'])
 })

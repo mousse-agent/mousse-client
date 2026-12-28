@@ -13,9 +13,10 @@
 // exporting `createJointWorld({ phone, out, log })`, which starts the Spaces server and the desktop app (with its
 // system-confirmation stand-in in the bench's entry file), makes the Group, the person's bot and the phone's device
 // enrollment, and resolves to:
-//   { computer, server, place, direct: { host, port }, provision, invite(), approvePairing({ access }), reset(), stop() }
-// with `computer`, `server` and `place` as steps.mjs describes them, `direct` the computer's direct listener and
-// `provision` the argument of `phone.provision`. See README.md.
+//   { computer, server, place, people, admin, direct: { host, port }, provision, invite(), approvePairing({ access }), reset(), stop() }
+// with `computer`, `server`, `place`, `people` and `admin` as steps.mjs, steps-private.mjs and steps-approval.mjs describe
+// them, `direct` the computer's direct listener and `provision` the argument of `phone.provision`. The phone reaches both
+// the computer and the Spaces server through fault proxies of its own. See README.md.
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -88,17 +89,19 @@ async function main() {
 
   await mkdir(options.out, { recursive: true })
   const log = (line) => console.log(line)
-  const report = lineReport(log)
   const { createJointWorld } = await import(pathToFileURL(join(options.desktop, BENCH_WORLD)).href)
   const phone = new IosPhone({ run: Date.now().toString(36), home: options.out, log, xctestrun: options.xctestrun })
-  let bench, link
+  let bench, link, serverLink
   try {
     bench = await createJointWorld({ phone, out: options.out, log })
     link = new FaultProxy({ target: bench.direct })
     const via = await link.listen()
+    serverLink = new FaultProxy({ target: { host: '127.0.0.1', port: bench.provision.port ?? bench.provision.server.port } })
+    const serverVia = await serverLink.listen()
     phone.tools.proxy = link
+    const report = lineReport(log, { phone })
     await report.step('the phone starts', phone.seenBy, async () => { await phone.start(); await phone.install(options.app) })
-    await report.step('the phone has its Groups profile', phone.seenBy, () => phone.provision(bench.provision))
+    await report.step('the phone has its Groups profile', phone.seenBy, () => phone.provision({ ...bench.provision, port: serverVia.port }))
     await report.step('the phone opens', phone.seenBy, () => phone.openApp())
     await report.step('the phone pairs with the computer through the fault proxy, with Full access', 'the desktop app', async () => {
       const { code } = await bench.invite()
@@ -106,11 +109,11 @@ async function main() {
       await bench.approvePairing({ access: 'full' })
       await paired
     })
-    await report.step('the phone reaches the computer only through the fault proxy', 'lsof', async () => {
-      const around = (await phone.connections()).filter((peer) => peer.port === bench.direct.port)
+    await report.step('the phone reaches the computer and the server only through the fault proxies', 'lsof', async () => {
+      const around = (await phone.connections()).filter((peer) => peer.port === bench.direct.port || peer.port === serverLink.target.port)
       if (around.length) throw new StepFailed(`the phone is connected to the computer around the fault proxy: ${JSON.stringify(around)}`)
     })
-    const world = { phone, computer: bench.computer, server: bench.server, link, place: bench.place }
+    const world = { phone, computer: bench.computer, server: bench.server, links: { computer: link, server: serverLink }, place: bench.place, people: bench.people, admin: bench.admin }
     const failed = []
     for (const scenario of chosen(options)) {
       try {
@@ -122,7 +125,7 @@ async function main() {
     log(failed.length ? `\n${failed.length} scenario(s) failed:\n${failed.join('\n')}` : '\nevery scenario passed')
     return failed.length ? 1 : 0
   } finally {
-    const ends = [phone.stop(), link?.close(), bench?.stop()]
+    const ends = [phone.stop(), link?.close(), serverLink?.close(), bench?.stop()]
     for (const ended of await Promise.allSettled(ends)) if (ended.status === 'rejected') console.error('cleanup: ' + (ended.reason?.message ?? ended.reason))
   }
 }
