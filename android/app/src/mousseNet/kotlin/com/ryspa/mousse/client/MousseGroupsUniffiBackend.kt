@@ -53,6 +53,8 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
         )
     }
 
+    override fun permissionMethods(): List<String> = profile.permissionMethods()
+
     override fun request(operation: String, inputJson: String, waitedMs: Long): String = try {
         profile.request(operation, inputJson, waitedMs.toULong())
     } catch (failure: SpacesException.Failed) {

@@ -232,8 +232,8 @@ final class MousseGroupsBackend {
         }
     }
 
-    /// The permission calls this build of the client has. None until the library says so.
-    func permissionMethods() -> [String] { [] }
+    /// The permission calls this build of the client has.
+    func permissionMethods() -> [String] { profile.permissionMethods() }
 
     func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String {
         do {
