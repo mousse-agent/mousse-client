@@ -200,6 +200,11 @@ client does, and the Group's server. The screens show what they are told and sen
 - **Answers.** `src/ui/groups/permissionAnswers.ts` checks each one, field by field, before a screen sees it. One that is
   not what the contract says is `cannot_check`, and nothing of it shows. `groupPermissions.ts` and
   `groupPrivateDrafts.ts` are copies of the desktop's files. Change them there first.
+- **Private conversations.** The client gives the desktop and the phone the same raw answers. `src/ui/groups/privateClient.ts`
+  makes the contract of them, as `src/mms/groups/private` does on the desktop: the page with its readers and where this
+  person's reading starts, and each change with what became of it. They are offered only with `groups.private.channels`,
+  and sent only with `groups.private.status`, which looks a lost answer up by its ID. The last words of a conversation
+  are never passed on.
 - **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
 - **A lost answer.** The same change goes again with the same `opId` and the version it was made for. The client must
   look up the `opId` before it compares versions, or a change that was made would read as somebody else's.
@@ -209,7 +214,8 @@ client does, and the Group's server. The screens show what they are told and sen
   turned it on, the phone shows a notification of its own, "A bot needs your OK", with nothing more. It works only
   while the app runs. No server sends anything to a closed app.
 - **The person confirms.** Before the calls in `GROUP_CONSENT_METHODS`, `MousseConsent` (Kotlin and Swift) asks for
-  their face, finger or screen lock, where the phone has one. The page can neither skip it nor say that it was given.
+  their face, finger or screen lock, where the phone has one. A plain no, or an end, gives nobody anything and needs none
+  (`needsSystemConsent`). The page can neither skip it nor say that it was given.
   Refused is `not_confirmed`, and nothing reaches the client.
 - **A Group bot's right that was never saved** has `set: false`. The bot then goes by the list on its own computer. The
   phone says so, and never calls it nobody or everyone.
