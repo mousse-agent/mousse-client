@@ -150,7 +150,7 @@ describe('when it is not known what became of it', () => {
   })
 })
 
-it.each([['expired', /has expired/], ['existing', /in that Group already/], ['access_denied', /was not added/], ['trust_failed', /trusted/], ['unsupported', /cannot be added/]])('ends for %s, and another link begins anew', async (code, words) => {
+it.each([['expired', /has expired/], ['existing', /in that Group already/], ['access_denied', /was not added/], ['trust_failed', /doesn’t know that server yet, so it can’t be added there/], ['unsupported', /cannot be added/]])('ends for %s, and another link begins anew', async (code, words) => {
   const one = phone(fail(code))
   one.open()
   await ask()
