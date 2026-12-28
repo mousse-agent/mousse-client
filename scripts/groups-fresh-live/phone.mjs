@@ -58,6 +58,7 @@ export class Phone {
   async look(what, ms, check, every = 500) {
     const end = Date.now() + ms
     for (;;) {
+      await this.waitOutOthers()
       // A screen that can't be read for a moment (an app still starting) is not there yet; a lost emulator fails at once.
       const found = await check().catch((error) => { if (gone(error) || Date.now() >= end) throw error })
       if (found !== undefined && found !== false && found !== null) return found
@@ -84,6 +85,23 @@ export class Phone {
       await sleep(1000)
     }
     throw new Error(`the screen could not be read: ${said.trim().slice(0, 200)}`)
+  }
+
+  /**
+   * Another app's "isn't responding" dialog on a freshly booted emulator (Pixel Launcher, System UI): waited for, as a
+   * person would, with its Wait button. The app's own is no such thing: it fails, as an app that hangs.
+   */
+  async waitOutOthers() {
+    for (let i = 0; i < 20; i++) {
+      const nodes = await this.screen().catch((error) => { if (gone(error)) throw error; return [] })
+      const dialog = nodes.find((node) => /isn.t responding$/.test(node.name))
+      if (!dialog) return
+      if (/Mousse/i.test(dialog.name)) throw new Error(`the app hangs: "${dialog.name}"`)
+      this.waited = [...(this.waited ?? []), dialog.name]
+      const wait = nodes.find((node) => node.name === 'Wait' && node.enabled)
+      if (wait) await this.shell(`input tap ${wait.x} ${wait.y}`)
+      await sleep(2000)
+    }
   }
 
   /** A picture of the screen, and the screen's contents beside it as text. */

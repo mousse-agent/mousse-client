@@ -314,6 +314,7 @@ try {
   failed = error
 } finally {
   facts.crashes = await phone.crashes().catch(() => [])
+  facts.othersWaitedFor = phone.waited ?? []
   await stopOwner().catch(() => {})
   await server.stop().catch(() => {})
   facts.server = { address: server.address, fingerprint: server.key && server.fingerprint }
@@ -321,6 +322,7 @@ try {
   const lines = ['## fresh-join on the emulator', '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
     '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),
+    ...(facts.othersWaitedFor.length ? ['', `Waited out (Wait) on the emulator: ${[...new Set(facts.othersWaitedFor)].join(', ')}.`] : []),
     ...(facts.losses.length ? ['', `Emulator lost ${facts.losses.length} time(s): ${facts.losses.map((one) => `attempt ${one.attempt}`).join(', ')}.`] : []),
     ...(facts.crashes.length ? ['', '**The app crashed:**', '```', ...facts.crashes.slice(0, 20), '```'] : [])]
   writeFileSync(join(out, 'fresh-join.md'), lines.join('\n') + '\n')
