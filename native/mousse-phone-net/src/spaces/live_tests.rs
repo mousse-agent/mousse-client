@@ -40,6 +40,8 @@ struct Node {
     renewed: usize,
     /// How long Plus takes to answer.
     takes: Duration,
+    /// Private chat is on in the Group.
+    private: bool,
 }
 
 impl Node {
@@ -103,11 +105,16 @@ fn message(channel: &str, head: u64) -> Value {
     json!({"ev": "groups.changed", "groupId": GROUP, "channelId": channel, "reason": "message", "head": head.to_string()})
 }
 
-struct Stream(mpsc::UnboundedReceiver<Result<Value, SpacesError>>);
+/// The events of one watch, and whether private chat is on in its Group.
+struct Stream(mpsc::UnboundedReceiver<Result<Value, SpacesError>>, bool);
 
 impl live::Live for Stream {
     async fn next(&mut self) -> Result<Value, SpacesError> {
         self.0.recv().await.unwrap_or_else(|| Err(failure("unavailable")))
+    }
+
+    fn private(&self) -> bool {
+        self.1
     }
 }
 
@@ -157,7 +164,7 @@ impl Phone {
                     let (opened, known) = (node.opened, node.known);
                     live::after_opened(&mut input, known, |id| (id == "c1").then_some(opened));
                     let ack = node.watch(&input, events)?;
-                    Ok((input, ack, Stream(stream)))
+                    Ok((input, ack, Stream(stream, node.private)))
                 }
             }
         };
@@ -302,13 +309,10 @@ async fn what_came_between_two_watches_is_told_once() {
     phone.sends("c1");
     phone.sends("c9");
     sleep(LONG).await;
-    assert_eq!(
-        (phone.told(), phone.counts()),
-        (vec!["ended restarting".to_owned()], (1, 0))
-    );
+    assert_eq!((phone.told().len(), phone.counts()), (0, (1, 0)));
     phone.open.send_replace(true);
     settle().await;
-    assert_eq!(phone.told(), ["resumed", "message c16", "message c96"]);
+    assert_eq!(phone.told(), ["message c16", "message c96"]);
 
     // Another network, and a connection that broke.
     phone.sends("c2");
@@ -319,16 +323,13 @@ async fn what_came_between_two_watches_is_told_once() {
     phone.breaks("unavailable");
     phone.sends("c3");
     settle().await;
-    assert_eq!(phone.told(), ["ended restarting", "resumed", "message c36"]);
-    // A return with nothing missed is a gap all the same.
+    assert_eq!(phone.told(), ["message c36"]);
+    // A return with nothing missed tells nothing.
     phone.open.send_replace(false);
     settle().await;
     phone.open.send_replace(true);
     settle().await;
-    assert_eq!(
-        (phone.told(), phone.connections()),
-        (vec!["ended restarting".to_owned(), "resumed".to_owned()], 1)
-    );
+    assert_eq!((phone.told().len(), phone.connections()), (0, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -342,7 +343,7 @@ async fn a_start_without_a_good_pass_renews_it_once() {
     phone.node().plus = Some("not_found");
     phone.breaks("unavailable");
     settle().await;
-    assert_eq!(phone.told(), ["ended restarting", "ended not_found"]);
+    assert_eq!(phone.told(), ["ended not_found"]);
     let counts = phone.counts();
     sleep(LONG).await;
     assert_eq!((phone.counts(), phone.told().len()), (counts, 0));
@@ -359,14 +360,7 @@ async fn a_start_without_a_good_pass_renews_it_once() {
     phone.breaks("unavailable");
     sleep(LONG).await;
     assert_eq!(phone.counts(), (before.0 + 2, before.1 + 1));
-    assert_eq!(
-        phone.told(),
-        [
-            "ended restarting",
-            "ended unavailable",
-            "ended pass_required"
-        ]
-    );
+    assert_eq!(phone.told(), ["ended unavailable", "ended pass_required"]);
 }
 
 /// The node closes with a policy reason then, which reads as a denial.
@@ -380,7 +374,7 @@ async fn a_pass_that_ran_out_is_no_denial() {
     phone.breaks("access_denied");
     phone.sends("c1");
     sleep(Duration::from_secs(5)).await;
-    assert_eq!(phone.told(), ["ended restarting", "ended offline"]);
+    assert_eq!(phone.told(), ["ended offline"]);
     // Plus can be reached again, and nothing says so.
     phone.node().plus = None;
     sleep(Duration::from_secs(31)).await;
@@ -433,10 +427,7 @@ async fn removed_access_is_told_and_waits_for_a_word() {
     phone.node().refuses = Some("access_denied");
     phone.breaks("access_denied");
     sleep(LONG).await;
-    let told = ["ended restarting", "ended access_denied"]
-        .map(str::to_owned)
-        .to_vec();
-    assert_eq!((phone.told(), phone.counts()), (told, (2, 0)));
+    assert_eq!((phone.told(), phone.counts()), (vec!["ended access_denied".to_owned()], (2, 0)));
     // Still refused after a word, and after a return: tried once each, told no more.
     phone.word.send_replace(());
     settle().await;
@@ -460,7 +451,7 @@ async fn a_lost_connection_is_tried_again_less_and_less_often() {
     phone.node().refuses = Some("unavailable");
     phone.breaks("unavailable");
     sleep(LONG).await;
-    assert_eq!(phone.told(), ["ended restarting", "ended unavailable"]);
+    assert_eq!(phone.told(), ["ended unavailable"]);
     let starts = phone.counts().0;
     assert!((20..30).contains(&starts), "{starts}");
     // Another network does not wait.
@@ -480,8 +471,7 @@ async fn a_revision_or_read_mark_that_moved_meanwhile_is_told() {
     phone.node().reads.insert("c2".into(), 5);
     phone.open.send_replace(true);
     settle().await;
-    // The app reads everything again after a gap, these with it.
-    assert_eq!(phone.told(), ["ended restarting", "resumed"]);
+    assert_eq!(phone.told(), ["read c25", "revision 4"]);
 
     // The node went back, as after a restored copy: everything is read again.
     phone.open.send_replace(false);
@@ -490,10 +480,7 @@ async fn a_revision_or_read_mark_that_moved_meanwhile_is_told() {
     phone.node().heads.insert("c1".into(), 2);
     phone.open.send_replace(true);
     settle().await;
-    assert_eq!(
-        (phone.told(), phone.connections()),
-        (vec!["ended restarting".to_owned(), "resumed".to_owned()], 1)
-    );
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
     phone.sends("c1");
     settle().await;
     assert_eq!(phone.told(), ["message c13"]);
@@ -506,10 +493,7 @@ async fn a_revision_or_read_mark_that_moved_meanwhile_is_told() {
     assert_eq!(phone.connections(), 0);
     phone.network.send_modify(|_| {});
     settle().await;
-    assert_eq!(
-        (phone.told(), phone.connections()),
-        (vec!["ended restarting".to_owned(), "resumed".to_owned()], 1)
-    );
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
 
     // Also when only a page read before is ahead of it, at the first start.
     let phone = Phone::start(9, |_| {}).await;
@@ -525,10 +509,7 @@ async fn channels_that_come_or_go_change_the_watch() {
     settle().await;
     phone.sends("c10");
     settle().await;
-    assert_eq!(
-        phone.told(),
-        ["revision 4", "ended restarting", "resumed", "message c101"]
-    );
+    assert_eq!(phone.told(), ["revision 4", "message c101"]);
     let starts = phone.counts().0;
     assert_eq!((starts, phone.connections()), (2, 1));
     // The app read the same list again: nothing to change.
@@ -543,10 +524,7 @@ async fn channels_that_come_or_go_change_the_watch() {
     phone.node().heads.remove("c1");
     phone.open.send_replace(true);
     settle().await;
-    let told = ["ended restarting", "ended access_denied"]
-        .map(str::to_owned)
-        .to_vec();
-    assert_eq!((phone.told(), phone.connections()), (told, 0));
+    assert_eq!((phone.told(), phone.connections()), (vec!["ended access_denied".to_owned()], 0));
     phone.sends("c2");
     phone.channels.send_replace(names(10).split_off(1));
     settle().await;
@@ -573,7 +551,7 @@ async fn on_an_older_server_the_channel_on_screen_is_live() {
     assert_eq!((phone.coverage(), phone.counts().0, phone.connections()), (vec![vec!["c8".to_owned()]], 2, 1));
     phone.sends("c9");
     settle().await;
-    assert_eq!(phone.told(), ["ended restarting", "resumed", "message c97"]);
+    assert_eq!(phone.told(), ["message c97"]);
     // One that is live already changes nothing, and no timer asks for the others.
     phone.channels.send_replace(first("c1"));
     sleep(LONG).await;
@@ -583,21 +561,16 @@ async fn on_an_older_server_the_channel_on_screen_is_live() {
     phone.network.send_modify(|_| {});
     settle().await;
     assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 3));
-    assert_eq!(phone.told(), ["ended restarting", "resumed"]);
     phone.network.send_modify(|_| {});
     settle().await;
     assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 4));
-    assert_eq!(phone.told(), ["ended restarting", "resumed"]);
 
     // The server is updated. The next connection has them all, and what c9 missed.
     phone.node().limit = None;
     phone.sends("c9");
     phone.breaks("unavailable");
     settle().await;
-    let told = ["ended restarting", "resumed", "message c98"]
-        .map(str::to_owned)
-        .to_vec();
-    assert_eq!((phone.coverage(), phone.told()), (vec![vec![]], told));
+    assert_eq!((phone.coverage(), phone.told()), (vec![vec![]], vec!["message c98".to_owned()]));
 }
 
 /// An older server cannot say what a member may read of the channels that it
@@ -644,7 +617,10 @@ async fn the_end_of_the_session_ends_the_watch() {
 /// told of each gap: also one the watch starts again from at once.
 #[tokio::test(start_paused = true)]
 async fn the_watch_is_up_only_from_an_answer_until_any_gap() {
-    let phone = Phone::start(5, |node| node.refuses = Some("unavailable")).await;
+    let phone = Phone::start(5, |node| {
+        (node.refuses, node.private) = (Some("unavailable"), true)
+    })
+    .await;
     assert!(!phone.up.is_up());
     phone.node().refuses = None;
     phone.network.send_modify(|_| {});
@@ -703,7 +679,7 @@ async fn the_watch_is_up_only_from_an_answer_until_any_gap() {
 /// the engine gave it, and a gap takes the watch down before `ended` is told.
 #[tokio::test(start_paused = true)]
 async fn a_change_of_rights_is_told_as_it_came() {
-    let phone = Phone::start(5, |_| {}).await;
+    let phone = Phone::start(5, |node| node.private = true).await;
     let rights = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "rights"});
     let other = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "features"});
     phone.node().push(rights.clone());
@@ -761,4 +737,36 @@ async fn a_change_of_rights_is_told_at_once() {
     let told = phone.told.lock().unwrap().clone();
     assert_eq!(told.len(), 4);
     assert!(told.contains(&features));
+}
+
+/// Only in a Group with private chat does the app hear of a gap that the
+/// watch starts again from at once: elsewhere it goes on as it always did.
+#[tokio::test(start_paused = true)]
+async fn only_a_group_with_private_chat_is_told_of_each_gap() {
+    for private in [false, true] {
+        let phone = Phone::start(5, |node| node.private = private).await;
+        assert_eq!(phone.told().len(), 0);
+        // A return, another network, and a connection lost and tried again at once.
+        phone.open.send_replace(false);
+        settle().await;
+        phone.open.send_replace(true);
+        settle().await;
+        phone.network.send_modify(|_| {});
+        settle().await;
+        phone.breaks("unavailable");
+        settle().await;
+        let gaps = if private { 3 } else { 0 };
+        let told: Vec<String> = ["ended restarting", "resumed"]
+            .repeat(gaps)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            (phone.told(), phone.connections()),
+            (told, 1),
+            "private: {private}"
+        );
+        // Up again either way.
+        assert!(phone.up.is_up());
+    }
 }
