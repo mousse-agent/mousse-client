@@ -46,6 +46,8 @@ function channelAudience({ groupId, channelId }: Input<'groups.audience'>, answe
 /** What the native client says of itself: `audienceV1`, and the permission methods this build of it has. */
 type Built = { audienceV1?: boolean; permissionMethods?: unknown }
 
+const asksOwner = ({ permissionMethods: built }: Built) => Array.isArray(built) && built.includes('groups.approvals.list')
+
 /**
  * Both native routes carry any operation name, so what may go is decided here: only what this build of the client has and
  * the Group last said works in it. Approvals belong to the person, not to a Group. They go only once some Group offers
@@ -110,7 +112,7 @@ const hosted: GroupsSource = {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
     return {
-      profileId, sessionId, chat: true, manage: true, writable: false,
+      profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
       request: phoneRequests(send, { audienceV1, permissionMethods }),
       watch: (groupId, channelIds) => inOrder(async () => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })),
       unwatch: groupId => inOrder(async () => hostedEngine().hostedUnwatch?.({ sessionId, groupId })),
@@ -192,7 +194,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         'groups.create': (input: GroupCreateRequest) => send<CreationResult>('groups.create', input),
       }
       return {
-        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true,
+        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }),
         writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }),
       }
     },

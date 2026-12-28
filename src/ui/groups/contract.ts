@@ -132,6 +132,8 @@ export type Session = Availability & {
   creation?: CreationSession
   chat?: boolean
   manage?: boolean
+  /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
+  asksOwner?: boolean
   watch?(groupId: string, channelIds: string[]): Promise<unknown>
   unwatch?(groupId: string): Promise<void>
 }

@@ -134,6 +134,39 @@ it('says so when the phone does not allow it, and stays off', async () => {
   expect(screen.getByRole('switch', { name: 'Notify me on this phone' })).not.toBeChecked()
 })
 
+it('asks no Group whether it could ask, for a client that cannot, and each other Group once until it changes', async () => {
+  const sample = setup()
+  await ready()
+  cleanup()
+  const count = () => sample.sent('groups.features').length
+  sample.session.asksOwner = false
+  const source: GroupsSource = { session: async () => sample.session, listen: async () => () => {} }
+  let refresh!: () => void
+  function App() {
+    const directory = useGroups(true, source)
+    refresh = () => directory?.reread?.()
+    return directory ? <GroupsTree directory={directory} /> : null
+  }
+  const before = count()
+  const view = render(<App />)
+  await ready()
+  await act(async () => { refresh(); await new Promise(resolve => setTimeout(resolve, 30)) })
+  expect(count()).toBe(before)
+  view.unmount()
+  // It can, but this Group does not.
+  sample.session.asksOwner = true
+  const { request } = sample.session
+  sample.session.request = ((method, input) => (method === 'groups.features' ? (sample.calls.push({ method, input }), Promise.resolve({ methods: [] })) : request(method, input))) as typeof request
+  render(<App />)
+  await ready()
+  await waitFor(() => expect(count()).toBe(before + 1))
+  await act(async () => { refresh(); await new Promise(resolve => setTimeout(resolve, 30)) })
+  expect(count()).toBe(before + 1)
+  sample.group.revision = '8'
+  await act(async () => { refresh(); await new Promise(resolve => setTimeout(resolve, 30)) })
+  await waitFor(() => expect(count()).toBe(before + 2))
+})
+
 it('leaves out what is over, and keeps the list while it cannot be read again', async () => {
   const sample = setup()
   await ready()

@@ -22,6 +22,8 @@ const open = (card: ApprovalCard) => (card.state === 'open' || card.state === 'n
 export function useWaiting(directory: Directory, looking: boolean) {
   const { groups, session, status, approvalsHeard } = directory
   const offered = useRef(false)
+  // Groups that said they can't ask this person, by the revision they said it at: not asked again until they change.
+  const never = useRef(new Map<string, string>())
   async function all(): Promise<Waiting> {
     const { cards, agreements } = await session.request('groups.approvals.list', {})
     // Names for somebody a role or an office would let in. Without them the row still says what it is.
@@ -29,12 +31,15 @@ export function useWaiting(directory: Directory, looking: boolean) {
     if (document.visibilityState === 'visible') for (const id of new Set(agreements.map(one => one.groupId))) await session.request('groups.info', { groupId: id }).then(info => { known.set(id, info) }, () => {})
     return { offered: true, cards: cards.filter(open), agreements, groups: known }
   }
-  const read = useRead<Waiting>(directory, 'waiting', async () => {
+  const read = useRead<Waiting>(directory, session.asksOwner ? 'waiting' : undefined, async () => {
     const none: Waiting = { offered: false, cards: [], agreements: [], groups: new Map() }
-    for (const { groupId, unreachable, discovered } of groups) {
-      if (unreachable || discovered || !settled(directory, groupId)) continue
-      const methods = await session.request('groups.features', { groupId }).then(answer => answer.methods, (): GroupPermissionMethod[] => [])
-      if (!methods.includes('groups.approvals.list')) continue
+    for (const { groupId, unreachable, discovered, revision } of groups) {
+      if (unreachable || discovered || !settled(directory, groupId) || never.current.get(groupId) === revision) continue
+      const methods = await session.request('groups.features', { groupId }).then(answer => answer.methods, (): GroupPermissionMethod[] | undefined => undefined)
+      if (!methods?.includes('groups.approvals.list')) {
+        if (methods) never.current.set(groupId, revision)
+        continue
+      }
       return all()
     }
     return none
