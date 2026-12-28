@@ -185,7 +185,7 @@ describe('a bot’s sheet', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Create events/ }))
     fireEvent.click(screen.getByRole('switch', { name: 'Jo' }))
-    expect(screen.getByText('Only me')).toBeVisible()
+    expect(within(screen.getByRole('dialog', { name: 'Create events' })).getByText('Only me')).toBeVisible()
   })
 
   it('asks the owner once about somebody who joined a role', async () => {
