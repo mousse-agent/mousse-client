@@ -1,0 +1,148 @@
+# DRAFT, NOT ENABLED. Kept out of .github/workflows on purpose: GitHub runs only files there. Move it there only once
+# the blockers in scripts/joint-check/README.md are gone and the move has been reviewed.
+#
+# The iOS half of the joint phone + computer check of adding a bot of one's own. Runs only by hand. It uses no secrets
+# and only public repositories (this one and mousse-agent/mousse; never mousse-plus).
+#
+# SIMULATED in every run: the computer's system confirmation (the bench's entry file answers it), and the phone's device
+# keys (software keys on the simulator). Mousse Plus is not used. A pass is no evidence of real OS authentication.
+name: Joint check (iOS, by hand)
+
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_ref:
+        description: Commit of mousse-agent/mousse whose Groups bench runs the computer side (40 hex characters)
+        required: true
+      scenarios:
+        description: Scenario names, comma-separated. Empty runs all but the slow one.
+        required: false
+        default: ''
+      slow:
+        description: Also run the expiry scenario (waits out the ten-minute deadline)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: joint-check-ios
+  cancel-in-progress: false
+
+env:
+  RUST_VERSION: 1.99.0  # as ci.yml and release.yml
+
+jobs:
+  joint-ios:
+    name: iOS simulator + desktop app
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      # runner.temp is not known at job level: the folder of this run's files is set here.
+      - name: Name the folder for this run's files
+        run: echo "OUT=$RUNNER_TEMP/joint-check" >> "$GITHUB_ENV"
+
+      - name: Refuse a desktop ref that is not a full commit ID
+        env:
+          DESKTOP_REF: ${{ inputs.desktop_ref }}
+        run: '[[ "$DESKTOP_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "desktop_ref must be a full commit ID"; exit 1; }'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mousse-agent/mousse
+          ref: ${{ inputs.desktop_ref }}
+          path: desktop
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # Seconds, before any build: the Mac, Xcode, a simulator runtime, the bench and its joint module.
+      - name: Check prerequisites
+        run: node scripts/joint-check/run-ios.mjs --check --desktop desktop
+
+      - name: Focused tests of the joint check
+        run: |
+          for file in scripts/joint-check/*.test.mjs scripts/joint-check/ios/*.test.mjs scripts/joint-check/android/*.test.mjs; do
+            node --test "$file"
+          done
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mousse-phone-net/target
+          key: joint-ios-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/prepare-spaces.mjs', 'scripts/build-rust-ios.sh') }}
+
+      # The same simulator app as the ios job of ci.yml.
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+      - run: bash scripts/build-rust-ios.sh
+        env:
+          CARGO_BUILD_JOBS: 4
+      - name: Build the simulator app
+        working-directory: ios/App
+        run: >
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build the XCUITest driver
+        working-directory: scripts/joint-check/ios/XcuiDriver
+        run: >
+          xcodebuild -project XcuiDriver.xcodeproj -scheme XcuiDriver
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$OUT/driver" ARCHS=arm64 build-for-testing
+
+      # The bench's own build of the desktop app, the Spaces server and the debug helper (see its docs/groups-bench.md).
+      # PROPOSED: `--only joint` and darwin support do not exist in the bench yet (README.md, blockers).
+      - name: Build the desktop side
+        working-directory: desktop
+        run: |
+          npm ci
+          node scripts/groups-bench.mjs prepare --only joint
+
+      - name: Run the joint check
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+          SLOW: ${{ inputs.slow }}
+        run: |
+          args=(--desktop desktop --out "$OUT/run"
+                --app ios/App/build/Build/Products/Debug-iphonesimulator/App.app
+                --xctestrun "$(ls "$OUT"/driver/Build/Products/*.xctestrun | head -n 1)")
+          [[ -n "$SCENARIOS" ]] && args+=(--scenarios "$SCENARIOS")
+          [[ "$SLOW" == "true" ]] && args+=(--slow)
+          node scripts/joint-check/run-ios.mjs "${args[@]}" 2>&1 | tee "$OUT/run.log"
+
+      - name: Keep the report, pictures and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: joint-check-ios
+          path: |
+            ${{ runner.temp }}/joint-check/run.log
+            ${{ runner.temp }}/joint-check/run/**/*.png
+            ${{ runner.temp }}/joint-check/run/**/*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      # Whatever happened: no simulator, app, desktop or server of this run is left, and its files are gone.
+      - name: Clean up
+        if: always()
+        run: |
+          for udid in $(xcrun simctl list devices -j | python3 -c 'import json,sys; print("\n".join(d["udid"] for r in json.load(sys.stdin)["devices"].values() for d in r if d["name"].startswith("groups-joint-")))'); do
+            xcrun simctl shutdown "$udid" || true
+            xcrun simctl delete "$udid" || true
+          done
+          pkill -f 'xcodebuild test-without-building' || true
+          pkill -f "$GITHUB_WORKSPACE/desktop" || true
+          rm -rf "$OUT" ios/App/build
