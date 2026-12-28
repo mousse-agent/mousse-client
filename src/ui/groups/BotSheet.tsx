@@ -2,14 +2,17 @@ import { useState, type ReactNode } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import type { HoldersOnly } from './permissionAnswers'
 import type { AbilityRight, BotRights, BotRightsChange, ChannelInfo, GroupInfo, GroupRole, JoinableBot, RightAgreement, RightHolder } from './contract'
 import { holderWords, isEveryone, type Whose } from './holders'
 import { settled, useChange, useRead, type Features } from './permissionCalls'
 import { Switch } from './Roster'
 import type { Directory } from './useGroups'
 
+const UNSET = 'Not set here. The bot’s own computer decides.'
+
 type Draft = Omit<BotRightsChange, 'groupId' | 'botId'>
-type Shown = Omit<BotRights, 'botId' | 'version'>
+type Shown = Omit<BotRights, 'botId' | 'version'> & HoldersOnly
 const draftOf = (rights: Shown): Draft => ({
   about: rights.about, skills: rights.skills.filter(skill => skill.on).map(skill => skill.id),
   abilities: rights.abilities.map(({ abilityId, version, to, scope, alone }) => ({ abilityId, version, to, ...(scope ? { scope: scope.filter(one => one.on).map(one => one.id) } : {}), ...(alone === undefined ? {} : { alone }) })),
@@ -17,7 +20,9 @@ const draftOf = (rights: Shown): Draft => ({
 })
 
 /** Fixed choices: Everyone, roles and people, or only the owner. Nothing here is suggested by a bot. */
-function HolderSheet({ title, to, set, group, roles, whose, everyone = true, children, onClose }: {
+function HolderSheet({ title, to, set, group, roles, whose, none, everyone = true, children, onClose }: {
+  /** What it says while nobody is chosen, where that is not nobody. */
+  none?: string
   title: string; to: RightHolder[]; set(to: RightHolder[]): void; group: GroupInfo; roles: GroupRole[]; whose: Whose
   everyone?: boolean; children?: ReactNode; onClose(): void
 }) {
@@ -31,7 +36,7 @@ function HolderSheet({ title, to, set, group, roles, whose, everyone = true, chi
       <div className="mg-sheet mg-stack">
         <div className="mg-card">
           {everyone && <Switch label="Everyone in the Group" checked={isEveryone(to)} toggle={() => set(isEveryone(to) ? [] : [{ kind: 'everyone' }])} />}
-          {!isEveryone(to) && <div className="mg-row"><span className="mg-name">{chosen.length ? `Now: ${holderWords(chosen, { group, roles }, whose)}` : holderWords([], { group, roles }, whose)}</span></div>}
+          {!isEveryone(to) && <div className="mg-row"><span className="mg-name">{chosen.length ? `Now: ${holderWords(chosen, { group, roles }, whose)}` : none ?? holderWords([], { group, roles }, whose)}</span></div>}
         </div>
         {!isEveryone(to) && roles.length > 0 && <section aria-label="Roles"><h3>Roles</h3><div className="mg-card">{roles.map(role => row({ kind: 'role', roleId: role.roleId }, `@${role.name}`))}</div></section>}
         {!isEveryone(to) && <section aria-label="People"><h3>People</h3><div className="mg-card">{group.members.map(m => row({ kind: 'person', memberId: m.memberId }, m.name))}</div></section>}
@@ -52,7 +57,10 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose }: {
   const reads = officer && officer.memberId !== group.myMemberId ? `${officer.name}, as Group owner, will read the answers.` : ''
   const abilityOf = (id: string) => draft.abilities.find(one => one.abilityId === id)!
   const change = (id: string, next: Partial<Draft['abilities'][number]>) => set({ ...draft, abilities: draft.abilities.map(one => (one.abilityId === id ? { ...one, ...next } : one)) })
-  const words = (ability: AbilityRight) => (ability.paused ? 'Paused. Its tool changed.' : holderWords(abilityOf(ability.abilityId).to, names, whose))
+  // Never saved: who may ask is on the bot's own computer, and the Group can't say it. That is not nobody.
+  const unset = rights.set === false
+  const changed = (id: string) => JSON.stringify(abilityOf(id).to) !== JSON.stringify(rights.abilities.find(one => one.abilityId === id)!.to)
+  const words = (ability: AbilityRight) => (ability.paused ? 'Paused. Its tool changed.' : unset && !changed(ability.abilityId) ? UNSET : holderWords(abilityOf(ability.abilityId).to, names, whose))
   const shown = open && rights.abilities.find(one => one.abilityId === open)
   const line = (key: string, label: string, detail: string, note?: string) => {
     const content = <span className="mg-name">{label}<small className="mg-plain">{detail}</small>{note && <small className="mg-plain">{note}</small>}</span>
@@ -62,7 +70,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose }: {
   }
   return (
     <fieldset className="mg-lock" disabled={disabled}>
-      <section aria-label="What it can help with">
+      {!rights.holdersOnly && <section aria-label="What it can help with">
         <h3>What can it help with?</h3>
         {canEdit ? <Field label="For the Group to read"><textarea className="m-input" rows={3} value={draft.about} onChange={event => set({ ...draft, about: event.target.value })} /></Field>
           : <p>{rights.about || 'Nothing is written here yet.'}</p>}
@@ -70,7 +78,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose }: {
         {canEdit && rights.skills.length > 0 && <div className="mg-card mg-after">{rights.skills.map(skill => (
           <Switch key={skill.id} label={skill.name} checked={draft.skills.includes(skill.id)} toggle={() => set({ ...draft, skills: draft.skills.includes(skill.id) ? draft.skills.filter(id => id !== skill.id) : [...draft.skills, skill.id] })} />
         ))}</div>}
-      </section>
+      </section>}
       <section aria-label="Who can use it">
         <h3>Who can use it?</h3>
         <div className="mg-card">
@@ -84,7 +92,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose }: {
         </section>
       )}
       {shown && (
-        <HolderSheet title={shown.name} to={abilityOf(shown.abilityId).to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
+        <HolderSheet title={shown.name} none={unset && !changed(shown.abilityId) ? UNSET : undefined} to={abilityOf(shown.abilityId).to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
           <p>{shown.about}</p>
           {shown.paused && <Notice tone="info">Its tool changed, so nobody can use it now. Look at who can use it, then save.</Notice>}
           {shown.scope && <section aria-label="What it covers"><h3>What it covers</h3><div className="mg-card">{shown.scope.map(one => {
@@ -135,7 +143,8 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   // What was changed here, for the version it was changed from.
   const [edit, setEdit] = useState<{ version: number; draft: Draft }>()
   const { busy, trouble, held, run } = useChange()
-  const stale = !!edit && !!rights && edit.version !== rights.version
+  // A change with no answer may have been made: then the newer version is its own.
+  const stale = !held && !!edit && !!rights && edit.version !== rights.version
   const draft = edit?.draft ?? (rights && draftOf(rights))
   const canSave = !!rights?.canEdit && features.has('groups.rights.save')
   async function save() {

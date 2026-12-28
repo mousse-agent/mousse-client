@@ -44,8 +44,9 @@ function RoleSheet({ directory, group, roles, role, done, again, onClose }: {
   const { groupId } = group
   const { request } = directory.session
   const good = validName(name.replace(/^@/, ''))
-  const taken = roles.roles.some(other => other.roleId !== role?.roleId && other.name.toLowerCase() === good?.toLowerCase())
-  const stale = roles.version !== expectedVersion
+  // A change with no answer may have been made: then the newer version, and the name, are its own.
+  const taken = !held && roles.roles.some(other => other.roleId !== role?.roleId && other.name.toLowerCase() === good?.toLowerCase())
+  const stale = !held && roles.version !== expectedVersion
   const save = async () => {
     const answer = await run('save', opId => request('groups.roles.save', { groupId, opId, expectedVersion, ...(role ? { roleId: role.roleId } : {}), name: good!, memberIds: [...memberIds].sort() }))
     if (answer) done(answer)
