@@ -2001,7 +2001,8 @@ export function BotChat({
             onScroll={(event) => {
               const element = event.currentTarget
               measure()
-              if (element.scrollTop < 80 && chatRef.current?.hasMore) void loadOlder()
+              // Not at the end: a short chat is moved there by the offline notice (useTopRoom), not by a reader looking for more.
+              if (element.scrollTop < 80 && !isAtEnd(element) && chatRef.current?.hasMore) void loadOlder()
             }}
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
