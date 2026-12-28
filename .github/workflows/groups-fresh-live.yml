@@ -639,6 +639,7 @@ jobs:
           CASES: '4c'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
           node scripts/groups-fresh-live/refusals.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
       - name: Summary
         if: always()

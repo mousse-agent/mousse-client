@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { createKit, Failed, NAME, SHOWN, SIMULATED, sleep, WELCOME } from './kit.mjs'
 import { withWrongFingerprint } from './locator.mjs'
 import { opId } from './spaces.mjs'
+import { gone } from './phone.mjs'
+import { execFileSync } from 'node:child_process'
 
 const [serverBinary, clientBinary, out, apk, pin] = process.argv.slice(2)
 const kit = createKit({ serverBinary, clientBinary, out, apk, pin })
@@ -29,10 +31,27 @@ async function runCase(id, title, act) {
   console.log(`== ${id} ${title}`)
   const picture = async (name, about) => { await phone.picture(`b${id}-${name}`, about).catch(() => {}); current.pictures.push(`b${id}-${name}.png`) }
   try {
-    await act(picture)
+    try {
+      await act(picture)
+    } catch (error) {
+      // A lost emulator (status 139 is known here): started again, and the case done once more from its beginning on a
+      // clean install, never continued in the middle. The same case lost twice stops it.
+      if (!gone(error)) throw error
+      current.lost = String(error.message ?? error).slice(0, 200)
+      console.log(`  the emulator was lost (${current.lost}); started again, case ${id} from its beginning`)
+      execFileSync('bash', ['scripts/groups-fresh-live/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, pin, join(kit.out, `logcat-after-${id}.txt`)], { stdio: 'inherit', timeout: 300_000 })
+      await kit.stopOwner().catch(() => {})
+      current.checks = []
+      current.pictures = []
+      await act(picture)
+      current.repeated = 'repeated from its beginning on a restarted emulator and a clean install, after the emulator was lost'
+    }
     current.result = current.checks.every((one) => one.ok) ? 'passed' : 'failed'
   } catch (error) {
-    if (error instanceof NotRun) { current.result = 'not run'; current.why = error.message } else {
+    if (error instanceof NotRun) { current.result = 'not run'; current.why = error.message } else if (gone(error) && current.lost) {
+      current.result = 'failed'
+      current.why = `the emulator was lost twice during this case; stopped (${String(error.message ?? error).slice(0, 160)})`
+    } else {
       current.result = 'failed'
       current.why = String(error.message ?? error).slice(0, 400)
       await picture('stopped', `On screen when case ${id} stopped`)
@@ -283,7 +302,7 @@ try {
   await kit.server.stop().catch(() => {})
   writeFileSync(join(kit.out, 'refusals.json'), JSON.stringify({ simulated: SIMULATED, cases }, null, 2))
   const lines = ['## The refusals of #502 on a real server', '', '| Case | Result | Why / what it showed | Pictures |', '| --- | --- | --- | --- |',
-    ...cases.map((one) => `| ${one.id}. ${one.title} | **${one.result}** | ${one.why ?? (one.checks.filter((c) => !c.ok).map((c) => c.what).join('; ') || 'every check held')} | ${one.pictures.join(', ')} |`),
+    ...cases.map((one) => `| ${one.id}. ${one.title} | **${one.result}** | ${one.why ?? (one.checks.filter((c) => !c.ok).map((c) => c.what).join('; ') || 'every check held')}${one.repeated ? ` (${one.repeated})` : ''} | ${one.pictures.join(', ')} |`),
     '', ...cases.flatMap((one) => [`### ${one.id}. ${one.title}: ${one.result}`, ...one.checks.map((c) => `- ${c.ok ? 'ok' : '**FAIL**'} ${c.what} [${c.shownBy}]${c.detail === undefined ? '' : ` ${JSON.stringify(c.detail).slice(0, 300)}`}`), '']),
     '**Simulated:**', ...SIMULATED.map((line) => `- ${line}`)]
   writeFileSync(join(kit.out, 'refusals.md'), lines.join('\n') + '\n')
