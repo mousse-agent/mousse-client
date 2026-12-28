@@ -6,7 +6,8 @@ import type { HoldersOnly } from './permissionAnswers'
 import type { AbilityRight, BotRights, BotRightsChange, ChannelInfo, GroupInfo, GroupRole, JoinableBot, RightAgreement, RightHolder } from './contract'
 import { holderWords, isEveryone, type Whose } from './holders'
 import { ReceiptsSheet } from './Receipts'
-import { settled, useChange, useRead, type Features } from './permissionCalls'
+import { goesOut, settled, useChange, useRead, type Features } from './permissionCalls'
+import { isRefusal } from './problems'
 import { Switch } from './Roster'
 import type { Directory } from './useGroups'
 
@@ -153,11 +154,13 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   const now = read.value
   // What is being changed, and the version it is changed from: that one shows whole until it is saved or let go.
   const [changing, setEdit] = useState<{ base: BotRights; draft: Draft }>()
-  const { busy, trouble, held, run, again } = useChange(request, `rights:${groupId}:${botId}`)
+  const { busy, trouble, held, lost, run, again } = useChange(request, `rights:${groupId}:${botId}`, () => goesOut(directory, groupId))
   const [receipts, setReceipts] = useState(false)
-  // Whoever may no longer change it sees only what they are told now, and nothing of what they were changing.
-  const edit = now && !now.canEdit ? undefined : changing
-  useEffect(() => { if (now && !now.canEdit) setEdit(undefined) }, [now])
+  // Whoever may no longer change it sees only what they are told now, and nothing of what they were changing. Nor does
+  // it show without an answer that counts. While it only can't be asked, `now` is still there, and so is this.
+  const edit = now?.canEdit ? changing : undefined
+  const refused = !now && !!read.failed && isRefusal(read.failed)
+  useEffect(() => { if (refused || (now && !now.canEdit)) setEdit(undefined) }, [now, refused])
   const rights = edit?.base ?? now
   // A change with no answer may have been made: then the newer version is its own.
   const stale = !held && !!edit && !!now && edit.base.version !== now.version
@@ -175,8 +178,9 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
     if (answer) read.accept(began, answer)
     else void read.again()
   }
-  // Closed and opened again meanwhile: the save is not in the sheet any more, but it is not settled either.
-  const unfinished = held === 'save' && !edit
+  const agreements = features.has('groups.rights.agree') ? now?.agreements ?? [] : []
+  // Not settled, and what it was made with is not in the sheet any more: closed and opened again, or read anew since.
+  const unfinished = !!lost && !(lost === 'save' ? canSave && edit : agreements.some(one => [true, false].some(yes => lost === `${one.agreementId}:${yes}`)))
   return (
     <Sheet open title={bot?.name ?? 'Bot'} onClose={onClose} dismissible={!busy}
       footer={canSave && edit ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={stale || (!!held && held !== 'save')} onClick={() => void save()}>Save</Button>
@@ -184,12 +188,12 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
       <div className="mg-sheet mg-stack">
         {(trouble || stale) && <Notice>{stale ? 'Someone else changed this. Nothing was saved.' : trouble}</Notice>}
         {unfinished && <Button busy={busy} onClick={() => void again().then(() => read.again())}>Try again</Button>}
-        {!rights && !edit && (read.failed ? <><Notice>Could not load what this bot can do.</Notice><Button onClick={() => void read.again()}>Try again</Button></> : <p role="status">Loading…</p>)}
+        {!rights && (read.failed ? <><Notice>Could not load what this bot can do.</Notice>{!unfinished && <Button onClick={() => void read.again()}>Try again</Button>}</> : <p role="status">Loading…</p>)}
         {rights && draft && (
           <>
             <p>{!rights.personal ? 'A bot of this Group.' : bot?.ownerMemberId === group.myMemberId ? 'Your own bot. You read every conversation here that it is in.'
               : `${group.members.find(m => m.memberId === bot?.ownerMemberId)?.name ?? 'Somebody'}’s own bot. Its owner reads every conversation here that it is in.`}</p>
-            {now && now.agreements.length > 0 && features.has('groups.rights.agree') && now.agreements.map(one => (
+            {agreements.map(one => (
               <AgreementCard key={one.agreementId} agreement={one} bot={bot?.name ?? 'the bot'} group={group} roles={roles} busy={busy} held={held} answer={yes => void agree(one, yes)} />
             ))}
             <RightsEditor whose={!rights.personal ? 'group' : bot?.ownerMemberId === group.myMemberId ? 'mine' : 'theirs'} seesHolders={rights.canEdit} rights={{ ...rights, canEdit: canSave }} draft={draft} set={next => setEdit({ base: rights, draft: next })} group={group} roles={roles} disabled={busy || !!held || stale} />
@@ -212,7 +216,7 @@ export function AddBotSheet({ directory, group, roles, channels, done, onClose }
   const [bot, setBot] = useState<JoinableBot>()
   const [draft, setDraft] = useState<Draft>()
   const [channelId, setChannelId] = useState('')
-  const { busy, trouble, held, run, again } = useChange(request, `add:${groupId}`)
+  const { busy, trouble, held, run, again } = useChange(request, `add:${groupId}`, () => goesOut(directory, groupId))
   const template = read.value?.template
   const channel = channels.find(one => one.channelId === channelId)
   async function add() {

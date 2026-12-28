@@ -113,9 +113,19 @@ export function permissionTrouble(reason: unknown): string {
 
 /** The server may have done it all the same: only the same change may be tried again. */
 const unanswered = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
+/**
+ * What a change sent again can be refused with once the server looked for its ID, and did not find it: the first try
+ * never counted either. Any other refusal is about this try alone, such as a prompt that was closed or access that
+ * is gone, and says nothing of the first.
+ */
+const neverMade = (code: string) => ['stale_revision', 'readers_changed', 'approval_void', 'expired', 'id_conflict', 'invalid_name', 'name_unavailable'].includes(code)
+
+/** Whether a change goes out now. While the list is out of date it is refused here, also with `stale_revision`. */
+export const goesOut = (directory: Directory, groupId?: string) =>
+  directory.current() && (groupId === undefined ? directory.status === 'ready' : settled(directory, groupId))
 
 /** What any one change may be for; everything it says is kept until it is known what became of it. */
-type Unsettled = { key: string; method: GroupPermissionMethod; input: { opId: string }; busy: boolean }
+type Unsettled = { key: string; method: GroupPermissionMethod; input: { opId: string }; busy: boolean; /** Tried before, and nobody knows what became of it. */ lost?: true }
 // By what is changed (one card, one role, one bot). Kept beside the screens: closed and opened again, one still knows
 // what is not settled, and offers nothing else.
 const unsettled = new Map<string, Unsettled>()
@@ -136,8 +146,9 @@ type Changing = Exclude<GroupPermissionMethod, 'groups.features'>
 /**
  * One change at a time of one thing (`scope`). After a lost answer only that change can go again, exactly as it was, with
  * its ID and the version it was made for: until then nothing else of `scope` may be changed (`held` names it).
+ * `sends`: whether a change goes out now (`goesOut`). One that does not leaves an earlier try as unknown as it was.
  */
-export function useChange(request: Request, scope: string) {
+export function useChange(request: Request, scope: string, sends: () => boolean = () => true) {
   const now = useSyncExternalStore(watchUnsettled, () => unsettled.get(scope))
   const [said, setSaid] = useState('')
   const live = useRef(true)
@@ -146,6 +157,7 @@ export function useChange(request: Request, scope: string) {
     const mine = { ...change, busy: true }
     setUnsettled(scope, mine)
     setSaid('')
+    const sent = sends()
     try {
       const answer = await request(change.method, change.input as unknown as Input<M>)
       // Another person signed in meanwhile: it is not theirs.
@@ -154,8 +166,10 @@ export function useChange(request: Request, scope: string) {
       return answer as GroupPermissionCalls[M][1]
     } catch (reason) {
       if (unsettled.get(scope) !== mine) return undefined
-      setUnsettled(scope, unanswered(codeOf(reason)) ? { ...mine, busy: false } : undefined)
-      if (live.current) setSaid(permissionTrouble(reason))
+      const code = codeOf(reason)
+      const open = change.lost ? !sent || !neverMade(code) : unanswered(code)
+      setUnsettled(scope, open ? { ...mine, busy: false, lost: true } : undefined)
+      if (live.current) setSaid(open ? NOT_CONFIRMED : permissionTrouble(reason))
       return undefined
     }
   }
@@ -163,6 +177,8 @@ export function useChange(request: Request, scope: string) {
     busy: !!now?.busy,
     trouble: said || (now && !now.busy ? NOT_CONFIRMED : ''),
     held: now?.key,
+    /** As `held`, once an answer was lost: also while it goes again, but not while it goes for the first time. */
+    lost: now?.lost && now.key,
     /** What the change that is not settled says. */
     input: now?.input as Record<string, unknown> | undefined,
     /** What it answered; undefined when it was not made, or not known to be. `key` names it among those of `scope`. */

@@ -4,7 +4,7 @@ import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { joinNames, reasonWords } from './audience'
 import type { ApprovalCard as Card, ApprovalDecision, GroupAudience, GroupInfo } from './contract'
-import { settled, useChange, useRead, type Features } from './permissionCalls'
+import { goesOut, settled, useChange, useRead, type Features } from './permissionCalls'
 import { Roster } from './Roster'
 import type { Directory } from './useGroups'
 
@@ -40,40 +40,50 @@ export function ApprovalCard({ card, group, directory, features, changed, now = 
   const bot = group.bots.find(one => one.botId === card.botId)?.name ?? 'Your bot'
   const { approvalId, digest } = card
   // Of this card as it is now: one that changed has a digest of its own, and is decided by itself.
-  const { busy, trouble, held, input, run, again } = useChange(directory.session.request, `approval:${approvalId}:${digest}`)
+  const { busy, trouble, held, lost, input, run, again } = useChange(directory.session.request, `approval:${approvalId}:${digest}`, () => goesOut(directory))
   const decide = (decision: ApprovalDecision) => void run(decision, 'groups.approvals.decide', { approvalId, digest, decision }).then(changed)
   const revise = (what: string, change: { text?: string; memberIds?: string[]; withoutOthersSource?: true }) => void run(what, 'groups.approvals.revise', { approvalId, digest, ...change }).then(changed)
   const off = (what: string) => busy || (!!held && held !== what)
   const decides = features.has('groups.approvals.decide')
   const said = trouble && <Notice>{trouble}</Notice>
-  const shell = (children: ReactNode) => <section className="mg-confirm mg-approval" aria-label={`${bot} needs your OK`}>{children}{said}</section>
+  /** `own`: the changes with a button in `children`. A lost one that has none here can still be finished. */
+  const shell = (own: string[], children: ReactNode) => (
+    <section className="mg-confirm mg-approval" aria-label={`${bot} needs your OK`}>
+      {children}{said}
+      {lost && !own.includes(lost) && <Button busy={busy} onClick={() => void again().then(changed)}>Try again</Button>}
+    </section>
+  )
 
   if (card.state === 'today' && card.until !== undefined) {
     return card.until <= now ? null : shell(
+      features.has('groups.approvals.end') ? ['end'] : [],
       <><p>{bot} can repeat this answer here until {clock(card.until)}.</p>
         {features.has('groups.approvals.end') && <div className="mg-actions"><Button disabled={off('end')} onClick={() => void run('end', 'groups.approvals.end', { approvalId }).then(changed)}>End now</Button></div>}</>,
     )
   }
-  if (card.state === 'sending') return shell(<p role="status">Sending…</p>)
+  if (card.state === 'sending') return shell([], <p role="status">Sending…</p>)
   if (card.state === 'nothing') {
     const others = card.nothing === 'others_source'
     const words = { not_found: `${bot} found nothing to answer ${card.askerName} with.`, failed: `${bot} couldn’t write an answer for ${card.askerName}.`,
       too_long: `${bot}’s answer is too long to offer.`, others_source: 'This includes something you can’t share here. Nothing was sent.' }[card.nothing ?? 'failed']
+    const without = others && features.has('groups.approvals.revise')
     return shell(
+      [...(without ? ['without'] : []), ...(decides ? ['reject'] : [])],
       <><p>{words}</p><blockquote dir="auto">{plain(card.question)}</blockquote>
         <div className="mg-actions">
-          {others && features.has('groups.approvals.revise') && <Button variant="primary" disabled={off('without')} onClick={() => revise('without', { withoutOthersSource: true })}>Try without it</Button>}
+          {without && <Button variant="primary" disabled={off('without')} onClick={() => revise('without', { withoutOthersSource: true })}>Try without it</Button>}
           {decides && <Button disabled={off('reject')} onClick={() => decide('reject')}>{others ? 'Reject' : 'Close'}</Button>}
         </div></>,
     )
   }
-  if (card.state === 'void') return shell(<p>Something changed, so this was not sent. Check it again.</p>)
+  if (card.state === 'void') return shell([], <p>Something changed, so this was not sent. Check it again.</p>)
   if (card.state !== 'open') return null
   const over = card.expires <= now
   // Without confirmed readers there is nothing to approve.
   const known = !card.audience.unconfirmed && (card.audience.everyone || card.audience.readers.length > 0)
   const marked = new Set(card.changed)
   return shell(
+    ['revise', ...(decides ? ['reject', 'once', ...(card.canToday ? ['today'] : [])] : [])],
     <>
       <strong>{bot} wants to answer {card.askerName}</strong>
       {marked.size > 0 && <p className="mg-approval__changed">Something changed, so this was not sent. Check it again: {joinNames([...marked].map(one => CHANGES[one]))}.</p>}
