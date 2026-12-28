@@ -51,6 +51,8 @@ ${pictures(a.pictures)}
 
 ## Part B: made-up Groups answers, real taps
 
+${b.losses?.length ? `**The emulator was lost ${b.losses.length} time(s)** (the qemu process ended; how it ended is in \`emulator.log\`): ${b.losses.map(one => `during "${one.step}"${one.repeat ? ' again, in its repeat' : ''}`).join('; ')}. Each time a new emulator was started, the app installed anew with its data cleared, and the step repeated from its beginning; the half step is not counted.` : 'The emulator ran through part B without being lost.'}
+
 ${table(b.steps)}
 
 ${pictures(b.pictures)}

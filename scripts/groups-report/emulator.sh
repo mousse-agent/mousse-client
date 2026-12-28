@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Starts the report's emulator and waits until it has booted: `emulator.sh <avd> <log> [pin]`.
+# Starts the report's emulator and waits until it has booted: `emulator.sh <avd> <log> [pin] [logcat file]`.
 # With a PIN, a screen lock that is already set (a restart after the emulator was lost) is unlocked with it.
-# How the emulator ends is written to the log, so a lost emulator says why.
+# How the emulator ends is written to the log, so a lost emulator says why. From boot on, the device's log is
+# streamed into the logcat file on the runner, so it outlives the emulator.
 set -u
-avd=$1 log=$2 pin=${3:-}
+avd=$1 log=$2 pin=${3:-} logcat=${4:-}
 adb="$ANDROID_HOME/platform-tools/adb"
 pkill -f qemu-system-x86_64 2>/dev/null || true
 timeout 20 "$adb" kill-server > /dev/null 2>&1 || true
 (
   "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
-    -gpu swiftshader_indirect -memory 4096 -cores 4
+    -gpu swiftshader_indirect -memory 4096 -cores 3
   echo "EMULATOR EXITED with status $? at $(date -u +%H:%M:%S)"
 ) >> "$log" 2>&1 &
 timeout 300 "$adb" wait-for-device || { echo "no emulator came up"; tail -n 40 "$log"; exit 1; }
@@ -30,5 +31,9 @@ if [ -n "$pin" ] && timeout 20 "$adb" shell locksettings get-disabled 2>/dev/nul
   timeout 20 "$adb" shell input text "$pin"
   timeout 20 "$adb" shell input keyevent 66
   sleep 2
+fi
+if [ -n "$logcat" ]; then
+  mkdir -p "$(dirname "$logcat")"
+  nohup "$adb" logcat -v threadtime >> "$logcat" 2>&1 &
 fi
 echo "the emulator booted"

@@ -122,7 +122,7 @@ jobs:
           echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           # Also used by part B to start it again if it is lost; it writes how the emulator ended to its log.
-          bash scripts/groups-report/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log"
+          bash scripts/groups-report/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/report/logcat-1.txt"
           adb="$ANDROID_HOME/platform-tools/adb"
           timeout 20 "$adb" shell locksettings set-pin "$PIN"
           timeout 20 "$adb" shell getprop ro.build.version.release

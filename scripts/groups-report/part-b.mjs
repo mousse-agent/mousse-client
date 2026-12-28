@@ -109,6 +109,8 @@ async function back(times = 1) {
 /** `pending`: what it checks is not on this head yet. Its result is kept, but it is never counted as passed or failed. */
 let lost = false
 let restarts = 0
+/** Each time the emulator was lost: during which step, and whether it was that step's repeat. */
+const losses = []
 const gone = (error) => /no devices\/emulators found|device offline|error: closed|device '.*' not found/.test(String(error?.message ?? error))
 /** A lost emulator, started again (twice at most), with the screen unlocked by the PIN. Says whether it is back. */
 async function bringBack() {
@@ -116,8 +118,12 @@ async function bringBack() {
   restarts++
   const { execFileSync } = await import('node:child_process')
   try {
-    execFileSync('bash', ['scripts/groups-report/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, PIN], { stdio: 'inherit', timeout: 300_000 })
+    execFileSync('bash', ['scripts/groups-report/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, PIN, join(out, `logcat-${restarts + 1}.txt`)], { stdio: 'inherit', timeout: 300_000 })
     page = undefined
+    // The app installed anew, with nothing kept from before.
+    await phone.run(['uninstall', 'com.ryspa.mousse.client'], { timeout: 60_000 }).catch(() => {})
+    await phone.run(['install', '-r', process.env.APK], { timeout: 180_000 })
+    await phone.shell('log -t groups-report part-B-continues-on-a-new-emulator').catch(() => {})
     return true
   } catch { return false }
 }
@@ -127,13 +133,24 @@ async function step(name, coverage, body, options = {}) {
   const before = steps.length
   await attempt(name, coverage, body, options)
   const last = steps.at(-1)
-  // The emulator went away under the step: started again, and the step done once more from the start.
-  if (steps.length > before && lost && await bringBack()) {
+  // The emulator went away under the step: started again with the app installed anew, and the step done once more
+  // from its beginning. Never continued in the middle, and the half step is not counted.
+  if (steps.length > before && lost) {
+    losses.push({ step: name, repeat: false, said: last.said.slice(0, 200) })
+    if (!(await bringBack())) { last.said += ' (the emulator was lost and could not be started again)'; return }
     steps.pop()
     lost = false
     await launch().catch(() => {})
     await attempt(name, coverage, body, options)
-    steps.at(-1).said += ` (done again after the emulator was lost and started again: ${last.said.slice(0, 120)})`
+    const again = steps.at(-1)
+    if (lost) {
+      // The same step lost it twice: no coincidence. Nothing more is tried.
+      losses.push({ step: name, repeat: true, said: again.said.slice(0, 200) })
+      again.ok = false
+      again.said = `the emulator was lost twice during this step; stopped here, it may be the app (${again.said.slice(0, 160)})`
+      return
+    }
+    again.said += ' (repeated from its beginning on a new emulator, with the app installed anew, after the emulator was lost during it)'
   }
 }
 
@@ -165,6 +182,7 @@ async function attempt(name, coverage, body, { pending = false } = {}) {
 }
 
 await phone.run(['logcat', '-c'])
+await phone.shell('log -t groups-report part-B-begins')
 await launch()
 
 await step('Groups list from the sign-in screen', MADE_UP, async () => {
@@ -350,6 +368,10 @@ await step('App restart in between', MADE_UP, async () => {
 })
 
 await step('Offline: saved messages stay, read-only', MADE_UP, async () => {
+  // Read once online, so there is something saved; then offline.
+  await launch()
+  await openGroups()
+  await openDesign()
   await launch({ offline: true })
   await openGroups()
   await openDesign()
@@ -381,9 +403,19 @@ await step('Large text (1.3)', MADE_UP, async () => {
   } finally { await phone.shell('settings put system font_scale 1.0') }
 })
 
-const crashes = await phone.crashes()
-steps.push({ name: 'No crash in the log during part B', coverage: 'real app', ok: !crashes.length, said: crashes.length ? crashes.join('\n') : 'none' })
-writeFileSync(join(out, 'b-steps.json'), JSON.stringify({ steps, pictures: phone.pictures }, null, 2) + '\n')
+await phone.shell('log -t groups-report part-B-ends').catch(() => {})
+await sleep(2000)
+// The device's log as streamed to the runner from each emulator's boot: it must cover part B, and hold no crash.
+const { readdirSync } = await import('node:fs')
+const logs = readdirSync(out).filter(name => /^logcat-\d+\.txt$/.test(name)).sort().map(name => readFileSync(join(out, name), 'utf8')).join('\n')
+const covered = logs.includes('part-B-begins') && logs.includes('part-B-ends')
+const crashed = logs.split('\n').filter(line => /FATAL EXCEPTION|ANR in|Fatal signal|AndroidRuntime: Process: com\.ryspa/.test(line) && /com\.ryspa\.mousse\.client|AndroidRuntime/.test(line))
+steps.push({
+  name: 'No crash in the device log during part B', coverage: 'real app',
+  ok: covered && !crashed.length,
+  said: !covered ? `the streamed log does not cover part B (${logs.length} characters; begin ${logs.includes('part-B-begins')}, end ${logs.includes('part-B-ends')})` : crashed.length ? crashed.slice(0, 10).join(' / ') : `none in ${logs.split('\n').length} lines`,
+})
+writeFileSync(join(out, 'b-steps.json'), JSON.stringify({ steps, pictures: phone.pictures, losses, restarts }, null, 2) + '\n')
 for (const one of steps) console.log(`${one.ok ? 'ok  ' : one.ok === null ? 'NOT ' : 'FAIL'} ${one.name} [${one.coverage}]: ${one.said}`)
 page?.close()
 if (steps.some(one => one.ok === false)) process.exitCode = 1
