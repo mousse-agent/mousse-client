@@ -36,14 +36,32 @@ export const startOf = (template: Form, about: string): Form => ({
 const same = (a: RightHolder, b: RightHolder) => a.kind === b.kind
   && (a.kind === 'everyone' || (a.kind === 'role' ? a.roleId === (b as typeof a).roleId : a.memberId === (b as typeof a).memberId))
 
+/** What the service takes, counted as it counts. It refuses the whole change for more, with an error and no end to it. */
+const ABOUT_MAX = 2000, CHOSEN_MAX = 256
+const UNSENDABLE = /[\u0000\p{Cs}]/gu
+/** What is written, without what can't be sent: a NUL, or half of a character. The field shows it so, too. */
+export const cleanAbout = (text: string) => text.replace(UNSENDABLE, '')
+const aboutOf = (about: string, personal: boolean) => (personal ? about.trim() : about)
+/** Why what the bot helps with can't be sent as it is on screen. */
+export function aboutTrouble(about: string, personal: boolean): string | undefined {
+  const sent = aboutOf(about, personal)
+  if (sent.length > ABOUT_MAX) return `This text is too long. Use at most ${ABOUT_MAX.toLocaleString('en-US')} characters.`
+  return cleanAbout(sent) === sent ? undefined : 'This text has a character that can’t be sent. Write it again.'
+}
+
 /**
- * Why this can't be saved: somebody new would be given what covers nothing. Taking away is never held back, whatever else
- * in the sheet doesn't work now. `said`: the sheet as it was read, for a bot that is here already.
+ * Why this can't be saved: somebody new would be given what covers nothing, or more is chosen than the service takes.
+ * Taking away is never held back, whatever else in the sheet doesn't work now. `said`: the sheet as it was read, for a
+ * bot that is here already.
  */
-export function unfinished({ abilities }: Form, said?: Form): string | undefined {
+export function unfinished({ skills, abilities }: Form, said?: Form): string | undefined {
+  if (skills.filter(skill => skill.on).length > CHOSEN_MAX) return `Choose at most ${CHOSEN_MAX} skills.`
+  const much = abilities.find(({ scope }) => (scope?.filter(one => one.on).length ?? 0) > CHOSEN_MAX)
+  if (much) return `Choose at most ${CHOSEN_MAX} things that “${much.name}” covers.`
   const empty = abilities.find(({ abilityId, to, scope }) => {
     const before = said?.abilities.find(one => one.abilityId === abilityId)?.to ?? []
-    return scope && !scope.some(one => one.on) && to.some(holder => !before.some(one => same(one, holder)))
+    // A calendar ability that names no calendars covers none.
+    return (scope ? !scope.some(one => one.on) : CALENDARS.has(abilityId)) && to.some(holder => !before.some(one => same(one, holder)))
   })
   return empty && `Choose what “${empty.name}” covers.`
 }
@@ -100,7 +118,7 @@ export function asShown(form: Form, group: Pick<GroupInfo, 'members'>, roles: re
 
 /** What is sent for it. */
 export const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId' | 'rolesVersion'> => ({
-  about: personal ? about.trim() : about,
+  about: aboutOf(about, personal),
   skills: skills.filter(skill => skill.on).map(skill => skill.id),
   abilities: abilities.map(({ abilityId, version, to, scope, alone }) => ({
     abilityId, version, to,

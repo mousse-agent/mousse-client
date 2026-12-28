@@ -306,6 +306,58 @@ describe('Add your bot', () => {
   })
 })
 
+describe('what the computer would refuse whole', () => {
+  it('saves and sends nothing while the text does not fit, and goes on once it does', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    const write = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'For the Group to read' }), { target: { value } })
+    write('a'.repeat(2001))
+    expect(screen.getByText('This text is too long. Use at most 2,000 characters.')).toBeVisible()
+    expect(button(ADD)).toBeDisabled()
+    press(ADD)
+    await wait()
+    expect(safe.values.size).toBe(0)
+    expect(studio.sent('add')).toEqual([])
+    write(`Finds\u0000 a time ${'a'.repeat(1900)}`)
+    expect(button(ADD)).toBeEnabled()
+    press(ADD)
+    await waitFor(() => expect(studio.sent('add')).toEqual([expect.objectContaining({ about: `Finds a time ${'a'.repeat(1900)}` })]))
+  })
+
+  it('holds back a bot whose own words are too long already', async () => {
+    const { own, info, studio } = setup()
+    own.bots[0]!.about = 'a'.repeat(2001)
+    info()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Pip/ }))
+    flip('#design')
+    await wait()
+    expect(screen.getByText('This text is too long. Use at most 2,000 characters.')).toBeVisible()
+    expect(button(ADD)).toBeDisabled()
+    expect(studio.sent('add')).toEqual([])
+  })
+
+  it('sends each calendar that is on with its tool, and none that is gone or has changed', async () => {
+    const { begin, own, studio } = setup()
+    own.template.abilities = [freeBusy([calendar('work', 'd1'), calendar('team', 'd2'), calendar('home'), calendar('club', 'd3')])]
+    const view = await begin()
+    fireEvent.click(button(/^See when I’m free/))
+    flip('Kim')
+    for (const name of [/^Work/, /^Team/, /^Club/]) flip(name)
+    press('Done')
+    // One goes and one changes before Add: neither is sent, nor the yes to it.
+    own.template.abilities = [freeBusy([calendar('work', 'd1'), calendar('team'), calendar('home'), calendar('club', 'd4')])]
+    await view.again()
+    await waitFor(() => expect(button('Look again')).toBeEnabled())
+    press('Look again')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    press(ADD)
+    await waitFor(() => expect(studio.sent('add')).toHaveLength(1))
+    const [ability] = studio.sent('add')[0]!.abilities as { scope: string[]; tools: { id: string; digest: string }[] }[]
+    expect(ability).toMatchObject({ scope: ['work'], tools: [{ id: 'work', digest: 'd1' }] })
+  })
+})
+
 describe('an answer that is lost', () => {
   it('to the add: it is not known, and nothing sends it again', async () => {
     const { begin, studio } = setup()

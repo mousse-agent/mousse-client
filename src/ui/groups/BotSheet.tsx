@@ -6,7 +6,7 @@ import { joinNames } from './audience'
 import { plain } from './ApprovalCards'
 import type { HoldersOnly } from './permissionAnswers'
 import type { AbilityRight, BotRights, ChannelInfo, GroupInfo, GroupRole, GroupRoles, JoinableBot, RightAgreement, RightHolder } from './contract'
-import { alike, asShown, CALENDARS, changeOf, formOf, holderWords, isEveryone, live, startOf, unfinished, type Form, type Whose } from './holders'
+import { aboutTrouble, alike, asShown, CALENDARS, changeOf, cleanAbout, formOf, holderWords, isEveryone, live, startOf, unfinished, type Form, type Whose } from './holders'
 import { addWords, askedComputer, isOpen, signInOf, useOwnerAdds, type Add, type OwnerComputer } from './ownerAdds'
 import { ReceiptsSheet } from './Receipts'
 import { goesOut, settled, useChange, useRead, type Features, type Read } from './permissionCalls'
@@ -88,6 +88,7 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
   const { personal, canEdit } = rights
   // What stops the sheet is said in it, not in a list on top of it.
   useEffect(() => { if (disabled) setOpen(undefined) }, [disabled])
+  const unfit = aboutTrouble(form.about, personal)
   const names = { group, roles }
   const officer = group.members.find(m => m.memberId === rights.groupOwner)
   const reads = officer && officer.memberId !== group.myMemberId ? `${officer.name}, as Group owner, will read the answers.` : ''
@@ -104,8 +105,9 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
     <fieldset className="mg-lock" disabled={disabled}>
       {!rights.holdersOnly && <section aria-label="What it can help with">
         <h3>What can it help with?</h3>
-        {canEdit ? <Field label="For the Group to read"><textarea className="m-input" rows={3} value={form.about} onChange={event => set({ ...form, about: event.target.value })} /></Field>
+        {canEdit ? <Field label="For the Group to read"><textarea className="m-input" rows={3} value={form.about} onChange={event => set({ ...form, about: cleanAbout(event.target.value) })} /></Field>
           : <p>{form.about || 'Nothing is written here yet.'}</p>}
+        {canEdit && unfit && <p role="alert">{unfit}</p>}
         {canEdit && whose === 'mine' && <p>Its own instructions, memory and files stay with you.</p>}
         {canEdit && form.skills.length > 0 && <div className="mg-card mg-after">{form.skills.map(skill => (
           <Switch key={skill.id} label={skill.name} checked={skill.on} toggle={() => set({ ...form, skills: form.skills.map(one => (one.id === skill.id ? { ...one, on: !one.on } : one)) })} />
@@ -214,6 +216,7 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
   // What was sent, and what somebody else overtook, show whole. Else it is what is there now, with what was changed.
   const form = now && (!edit ? formOf(now) : stale || held === 'save' ? edit.form : asShown(live(edit.form, now), group, roles, now))
   const missing = edit && form && !held && !stale ? unfinished(form, now) : undefined
+  const unfit = !!form && !!now && !!aboutTrouble(form.about, now.personal)
   // Paused until the owner saves it, as it is or changed.
   const paused = canSave && !!now?.abilities.some(one => one.paused && !toolChanged(one))
   const saves = canSave && (!!edit || paused)
@@ -241,7 +244,7 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
   const open = !!lost && !(lost === 'save' ? saves : agreements.some(one => [true, false].some(yes => lost === `${one.agreementId}:${yes}`)))
   return (
     <Sheet open title={bot?.name ?? 'Bot'} onClose={onClose} dismissible={!busy}
-      footer={saves ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={held ? held !== 'save' : stale || !!missing || checking || (now?.personal && (stuck || rolesVersion === undefined))} onClick={() => void save()}>Save</Button>
+      footer={saves ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={held ? held !== 'save' : stale || !!missing || unfit || checking || (now?.personal && (stuck || rolesVersion === undefined))} onClick={() => void save()}>Save</Button>
         {edit && <Button disabled={busy || !!held} onClick={() => setEdit(undefined)}>{stale ? 'See the new version' : 'Undo changes'}</Button>}</div> : undefined}>
       <div className="mg-sheet mg-stack">
         {(trouble || stale) && <Notice>{overtaken ? 'Someone else changed this. Nothing was saved.' : regrouped ? 'The roles changed, so nothing was saved. Look at this again.' : trouble}</Notice>}
@@ -367,7 +370,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   }, [added])
   const stuck = !open && !!link && settled(directory, groupId) && (unread(listing) || (apart && !read.loading && !listing.loading))
   // A yes is to what is on screen, which is what there is now.
-  const ready = !!link && offered && !open && !!form && !looks && !apart && !!listing.value && !listing.failed && !missing && !!channel
+  const ready = !!link && offered && !open && !!form && !looks && !apart && !!listing.value && !listing.failed && !missing && !aboutTrouble(form.about, true) && !!channel
     && !read.loading && !read.failed && settled(directory, groupId)
   function press() {
     if (!ready || !form || !opened) return

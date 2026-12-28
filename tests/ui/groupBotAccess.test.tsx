@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AbilityRight, GroupSummary, Method } from '../../src/ui/groups/contract'
+import { formOf, unfinished, type Form } from '../../src/ui/groups/holders'
 import { forgetUnsettled } from '../../src/ui/groups/permissionCalls'
 import { RolesAndBots } from '../../src/ui/groups/RolesAndBots'
 import type { Directory } from '../../src/ui/groups/useGroups'
@@ -166,6 +167,71 @@ describe('the calendars an ability goes through', () => {
     await waitFor(() => expect(screen.queryByText(LOST)).toBeNull())
     await ability(FREE)
     expect(covers().getByRole('switch', { name: /^Work/ })).not.toBeChecked()
+  })
+})
+
+describe('what the service would refuse whole', () => {
+  const LONG = 'This text is too long. Use at most 2,000 characters.'
+  const about = () => screen.findByRole('textbox', { name: 'For the Group to read' })
+  const write = async (value: string) => fireEvent.change(await about(), { target: { value } })
+
+  it('is held back when the text is too long, counted as the service counts and as it is sent', async () => {
+    const { info, sent } = setup()
+    info()
+    await open('Notes')
+    // An emoji is two there. Room around the text is not sent.
+    await write(` ${'a'.repeat(1998)}😀 `)
+    expect(screen.queryByText(LONG)).toBeNull()
+    expect(button('Save')).toBeEnabled()
+    await write(`${'a'.repeat(1999)}😀`)
+    expect(screen.getByText(LONG)).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+    press('Save')
+    await settle()
+    expect(sent('groups.rights.save')).toEqual([])
+    await write('Finds a time')
+    expect(screen.queryByText(LONG)).toBeNull()
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toEqual([expect.objectContaining({ about: 'Finds a time' })]))
+  })
+
+  it('takes what can’t be sent out of the field itself, so what is sent is what is on screen', async () => {
+    const { info, sent } = setup()
+    info()
+    await open('Notes')
+    await write('Finds\u0000 a \ud83dtime 😀')
+    expect(await about()).toHaveValue('Finds a time 😀')
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toEqual([expect.objectContaining({ about: 'Finds a time 😀' })]))
+  })
+
+  it('is held back, too, when such a text was read and not written here', async () => {
+    const { info, notes, sent } = setup()
+    notes.about = 'Finds\u0000 a time'
+    info()
+    await open('Notes')
+    await ability(/^Create events/)
+    flip('Kim')
+    press('Done')
+    expect(screen.getByText('This text has a character that can’t be sent. Write it again.')).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+    expect(sent('groups.rights.save')).toEqual([])
+  })
+
+  it('is held back for more than 256 of anything, and for a calendar ability without calendars', async () => {
+    const { notes } = setup()
+    const form = (over: Partial<Form>): Form => ({ ...formOf(notes), ...over })
+    const skills = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `s${n}`, name: `S${n}`, on: true }))
+    expect(unfinished(form({ skills: skills(256) }))).toBeUndefined()
+    expect(unfinished(form({ skills: skills(257) }))).toBe('Choose at most 256 skills.')
+    const work = (count: number) => Array.from({ length: count }, (_, n) => calendar(`c${n}`, 'd', { on: true }))
+    expect(unfinished(form({ abilities: [freeBusy(work(256), { to: [KIM] })] }))).toBeUndefined()
+    expect(unfinished(form({ abilities: [freeBusy(work(257), { to: [KIM] })] }))).toBe('Choose at most 256 things that “See when I’m free” covers.')
+    const none = { ...freeBusy([], { to: [KIM] }), scope: undefined }
+    expect(unfinished(form({ abilities: [none] }))).toBe('Choose what “See when I’m free” covers.')
+    // Whoever had it already is no reason, and taking it away never is.
+    expect(unfinished(form({ abilities: [none] }), form({ abilities: [none] }))).toBeUndefined()
+    expect(unfinished(form({ abilities: [{ ...none, to: [] }] }))).toBeUndefined()
   })
 })
 
