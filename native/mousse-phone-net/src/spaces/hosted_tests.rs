@@ -337,8 +337,9 @@ fn a_hosted_session_asks_the_group_for_each_private_chat_read_while_its_watch_is
 #[test]
 fn a_hosted_session_asks_the_group_for_its_requests() {
     let phone = Phone::start();
-    let group = json!({"groupId": phone.group});
-    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.requests.list", group.clone())), Err(no_capacity()));
+    // A channel's requests, as the page asks for them.
+    let channel = json!({"groupId": phone.group, "channelId": "06".repeat(16)});
+    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.requests.list", channel)), Err(no_capacity()));
 }
 
 #[test]
