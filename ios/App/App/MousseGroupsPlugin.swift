@@ -142,8 +142,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Runs on `worker`. Throws `MousseGroupsFailure` `unavailable` where the client can't open a local profile.
     private func openLocal(root: URL, id: String) throws {
-        guard let backend = MousseGroupsBackend.openLocal(root: root, profileId: id) else { throw MousseGroupsFailure(code: "unavailable") }
-        use(backend, id: id)
+        use(try MousseGroupsBackend.openLocal(root: root, profileId: id), id: id)
     }
 
     private func use(_ backend: MousseGroupsBackend, id: String) {
@@ -432,11 +431,22 @@ final class MousseGroupsBackend {
         self.profile = profile
     }
 
-    /// A local profile: only its private folder, its ID and the signer. Nil until the client has
-    /// `PhoneSpacesProfile.local(privateRoot:profileId:signer:)`; the call that goes here is a patch for then.
-    static func openLocal(root: URL, profileId: String) -> MousseGroupsBackend? { nil }
+    /// A clean local profile: its private folder as `open` makes it, its 16-byte ID and a signer with no keys yet
+    /// (`PhoneSpacesProfile.local`). An ID of another form is a broken record, never sent (`broken_profile`); a client
+    /// that refuses to open leaves no profile behind (`unavailable`).
+    static func openLocal(root: URL, profileId: String) throws -> MousseGroupsBackend {
+        guard profileId.count == 32, profileId.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }),
+              let id = hex(profileId), id.count == 16 else { throw MousseGroupsFailure(code: "broken_profile") }
+        do {
+            let directory = try MousseGroupsStore.privateDirectory(root: root, profileId: profileId)
+            let keys = MousseGroupsKeys(keys: root.appendingPathComponent("keys", isDirectory: true), entries: [])
+            return MousseGroupsBackend(profile: try PhoneSpacesProfile.local(privateRoot: directory.path, profileId: id, signer: keys))
+        } catch {
+            throw MousseGroupsFailure(code: "unavailable")
+        }
+    }
     /// Whether `openLocal` can work in this build.
-    static let opensLocal = false
+    static let opensLocal = true
 
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? {
         guard let id = record["profileId"] as? String, let profileId = hex(id), let first = server(record) else { return nil }
@@ -579,7 +589,7 @@ final class MousseGroupsKeys: PlatformSpacesSigner {
 /// Builds without the Rust bindings: Groups stay unavailable.
 final class MousseGroupsBackend {
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? { nil }
-    static func openLocal(root: URL, profileId: String) -> MousseGroupsBackend? { nil }
+    static func openLocal(root: URL, profileId: String) throws -> MousseGroupsBackend { throw MousseGroupsFailure(code: "unavailable") }
     /// Whether `openLocal` can work in this build.
     static let opensLocal = false
     func permissionMethods() -> [String] { [] }
