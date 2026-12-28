@@ -134,6 +134,60 @@ describe('a bot’s sheet', () => {
     expect(saved.abilities.find(one => one.abilityId === 'free')!.to).toEqual([{ kind: 'role', roleId: 'design' }])
   })
 
+  it('gives the private notes to nobody until the owner chooses, themselves only by name, and leaves every other right as it was', async () => {
+    const { info, sent, bots } = setup()
+    const before = structuredClone(bots.get('notes')!.abilities)
+    info()
+    fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
+    const notes = await screen.findByRole('region', { name: 'Private notes' })
+    expect(notes).toHaveTextContent('Nobody')
+    expect(notes).toHaveTextContent('only you and the bot are in the conversation')
+    fireEvent.click(within(notes).getByRole('button'))
+    // Nobody is nobody: never "Only me", which would say that the owner has it.
+    const sheet = await screen.findByRole('dialog', { name: 'Answers from my private notes' })
+    expect(within(sheet).getByText('Nobody')).toBeVisible()
+    expect(within(sheet).queryByText('Only me')).toBeNull()
+    fireEvent.click(within(sheet).getByRole('switch', { name: 'Jo (you)' }))
+    press('Done')
+    expect(screen.getByRole('region', { name: 'Private notes' })).toHaveTextContent('Jo (you)')
+    press('Save')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull())
+    const saved = sent('groups.rights.save').at(-1) as { abilities: { abilityId: string; to: unknown }[]; privateAnswers: unknown }
+    expect(saved.privateAnswers).toEqual([{ kind: 'person', memberId: 'jo' }])
+    expect(saved.abilities.map(({ abilityId, to }) => [abilityId, to])).toEqual(before.map(({ abilityId, to }) => [abilityId, to]))
+  })
+
+  it('shows a saved private grant as it was read, and saves Nobody when it is taken away', async () => {
+    const { info, sent, bots } = setup()
+    bots.get('notes')!.privateAnswers = [{ kind: 'person', memberId: 'jo' }]
+    info()
+    fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
+    const notes = await screen.findByRole('region', { name: 'Private notes' })
+    expect(notes).toHaveTextContent('Jo (you)')
+    fireEvent.click(within(notes).getByRole('button'))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Jo (you)' }))
+    press('Done')
+    expect(screen.getByRole('region', { name: 'Private notes' })).toHaveTextContent('Nobody')
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save').at(-1)).toMatchObject({ botId: 'notes', privateAnswers: [] }))
+  })
+
+  it('does not offer the owner what they have anyway, but lets go of it where it was saved', async () => {
+    const { info, bots } = setup()
+    info()
+    fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Create events/ }))
+    expect(screen.getByRole('switch', { name: 'Kim' })).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /^Jo/ })).toBeNull()
+    cleanup()
+    bots.get('notes')!.abilities.find(one => one.abilityId === 'event')!.to = [{ kind: 'person', memberId: 'jo' }]
+    info()
+    fireEvent.click(await screen.findByRole('button', { name: /^Notes/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Create events/ }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Jo' }))
+    expect(screen.getByText('Only me')).toBeVisible()
+  })
+
   it('asks the owner once about somebody who joined a role', async () => {
     const { info, bots, sent } = setup()
     bots.get('notes')!.agreements = [{ agreementId: 'g1', kind: 'joined_role', memberId: 'kim', roleId: 'design', abilityIds: ['free'] }]

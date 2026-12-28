@@ -14,10 +14,16 @@ import { isRefusal } from './problems'
 import { Switch } from './Roster'
 import type { Directory } from './useGroups'
 
-/** Fixed choices: Everyone, roles and people, or only the owner. Nothing here is suggested by a bot. */
-function HolderSheet({ title, to, set, group, roles, whose, everyone = true, children, onClose }: {
+/** As on the desktop. Choosing nobody leaves the owner out too: they are never in it unless they chose themselves. */
+const PRIVATE_NOTES = 'If you choose yourself by name, your bot can answer you directly when only you and the bot are in the conversation. Sharing with anyone else needs your OK.'
+
+/**
+ * Fixed choices: Everyone, roles and people, or only the owner. Nothing here is suggested by a bot. `none`: what nobody
+ * chosen is called, where that is not the owner. `already`: who has it anyway, so is not offered.
+ */
+function HolderSheet({ title, to, set, group, roles, whose, none, already, everyone = true, children, onClose }: {
   title: string; to: RightHolder[]; set(to: RightHolder[]): void; group: GroupInfo; roles: GroupRole[]; whose: Whose
-  everyone?: boolean; children?: ReactNode; onClose(): void
+  none?: string; already?: string; everyone?: boolean; children?: ReactNode; onClose(): void
 }) {
   const same = (a: RightHolder, b: RightHolder) => JSON.stringify(a) === JSON.stringify(b)
   const chosen = to.filter(holder => holder.kind !== 'everyone')
@@ -35,10 +41,10 @@ function HolderSheet({ title, to, set, group, roles, whose, everyone = true, chi
       <div className="mg-sheet mg-stack">
         <div className="mg-card">
           {everyone && <Switch label="Everyone in the Group" checked={isEveryone(to)} toggle={() => set(isEveryone(to) ? [] : [{ kind: 'everyone' }])} />}
-          {!isEveryone(to) && <div className="mg-row"><span className="mg-name">{chosen.length ? `Now: ${holderWords(chosen, { group, roles }, whose)}` : holderWords([], { group, roles }, whose)}</span></div>}
+          {!isEveryone(to) && <div className="mg-row"><span className="mg-name">{chosen.length ? `Now: ${holderWords(chosen, { group, roles }, whose)}` : none ?? holderWords([], { group, roles }, whose)}</span></div>}
         </div>
         {!isEveryone(to) && roles.length > 0 && <section aria-label="Roles"><h3>Roles</h3><div className="mg-card">{roles.map(role => row({ kind: 'role', roleId: role.roleId }, `@${role.name}`, holds(role)))}</div></section>}
-        {!isEveryone(to) && <section aria-label="People"><h3>People</h3><div className="mg-card">{group.members.map(m => row({ kind: 'person', memberId: m.memberId }, m.name))}</div></section>}
+        {!isEveryone(to) && <section aria-label="People"><h3>People</h3><div className="mg-card">{group.members.filter(m => m.memberId !== already || has({ kind: 'person', memberId: m.memberId })).map(m => row({ kind: 'person', memberId: m.memberId }, m.name))}</div></section>}
         {children}
       </div>
     </Sheet>
@@ -90,6 +96,8 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
   useEffect(() => { if (disabled) setOpen(undefined) }, [disabled])
   const unfit = aboutTrouble(form.about, personal)
   const names = { group, roles }
+  /** For the private notes, where the owner may choose themselves: that it is them is said. */
+  const you = { ...group, members: group.members.map(m => (m.memberId === group.myMemberId ? { ...m, name: `${m.name} (you)` } : m)) }
   const officer = group.members.find(m => m.memberId === rights.groupOwner)
   const reads = officer && officer.memberId !== group.myMemberId ? `${officer.name}, as Group owner, will read the answers.` : ''
   const change = (id: string, next: Partial<AbilityRight>) => set({ ...form, abilities: form.abilities.map(one => (one.abilityId === id ? { ...one, ...next } : one)) })
@@ -130,11 +138,11 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
       {personal && whose === 'mine' && sees === 'holders' && form.privateAnswers && (
         <section aria-label="Private notes">
           <h3>Who may ask for an answer from my private notes?</h3>
-          <div className="mg-card">{line('private', form.privateAnswers.length ? holderWords(form.privateAnswers, names, whose) : 'Nobody', 'You see and OK every such answer before it goes.')}</div>
+          <div className="mg-card">{line('private', form.privateAnswers.length ? holderWords(form.privateAnswers, { group: you, roles }, whose) : 'Nobody', PRIVATE_NOTES)}</div>
         </section>
       )}
       {canEdit && !disabled && shown && (
-        <HolderSheet title={shown.name} to={shown.to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
+        <HolderSheet title={shown.name} to={shown.to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} already={personal && whose === 'mine' ? group.myMemberId : undefined} onClose={() => setOpen(undefined)}>
           <p>{shown.about}</p>
           {shown.paused && <Notice tone="info">{toolChanged(shown) ? 'A tool behind this has changed. It stays off until you allow it again.' : 'What this gives has changed. Nobody can use it until you save this.'}</Notice>}
           <Covers ability={shown} set={scope => change(shown.abilityId, { scope })} />
@@ -144,8 +152,8 @@ function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees =
         </HolderSheet>
       )}
       {canEdit && !disabled && open === 'private' && form.privateAnswers && (
-        <HolderSheet title="Answers from my private notes" to={form.privateAnswers} set={privateAnswers => set({ ...form, privateAnswers })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
-          <p>They can ask. Nothing goes out until you allow the exact words.</p>
+        <HolderSheet title="Answers from my private notes" to={form.privateAnswers} set={privateAnswers => set({ ...form, privateAnswers })} group={you} roles={roles} whose={whose} none="Nobody" onClose={() => setOpen(undefined)}>
+          <p>{PRIVATE_NOTES}</p>
         </HolderSheet>
       )}
     </fieldset>
