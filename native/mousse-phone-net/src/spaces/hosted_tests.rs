@@ -241,6 +241,28 @@ fn no_capacity() -> SpacesError {
     failure("no_capacity")
 }
 
+/// A private read with exactly the fields mousse-spaces requires of it, and
+/// its answer once asked: the Group's reads find no capacity here, while a
+/// change's status is this phone's own record (none yet).
+fn private_read(method: &str, group: &str) -> (serde_json::Value, Result<serde_json::Value, SpacesError>) {
+    let (channel, conversation) = ("06".repeat(16), "08".repeat(16));
+    match method {
+        "groups.private.channels" => (json!({"groupId": group}), Err(no_capacity())),
+        "groups.private.list" => (json!({"groupId": group, "channelId": channel}), Err(no_capacity())),
+        "groups.private.open" => (json!({"groupId": group, "conversationId": conversation}), Err(no_capacity())),
+        "groups.private.history" => (
+            json!({"groupId": group, "conversationId": conversation, "before": "1"}),
+            Err(no_capacity()),
+        ),
+        "groups.private.preview" => (
+            json!({"groupId": group, "channelId": channel, "memberIds": [], "botIds": []}),
+            Err(no_capacity()),
+        ),
+        "groups.private.status" => (json!({"groupId": group, "opId": "op-1"}), Ok(serde_json::Value::Null)),
+        other => panic!("no private read {other}"),
+    }
+}
+
 #[test]
 fn a_hosted_session_offers_the_audience_and_asks_the_group_for_it() {
     let phone = Phone::start();
@@ -274,7 +296,6 @@ fn a_hosted_session_names_its_permission_methods_and_asks_the_group_for_roles() 
 #[test]
 fn a_hosted_session_asks_the_group_for_each_private_chat_read_while_its_watch_is_up() {
     let phone = Phone::start();
-    let group = json!({"groupId": phone.group});
     let methods = [
         "groups.private.channels",
         "groups.private.list",
@@ -283,35 +304,34 @@ fn a_hosted_session_asks_the_group_for_each_private_chat_read_while_its_watch_is
         "groups.private.preview",
         "groups.private.status",
     ];
-    let each = |expected: Result<serde_json::Value, SpacesError>| {
+    // Refused here with this code, or with none asked like any read.
+    let each = |refused: Option<&str>| {
         for m in methods {
-            assert_eq!(
-                soon(|| ask(&phone.engine, &phone.session, m, group.clone())),
-                expected,
-                "{m}"
-            );
+            let (input, answer) = private_read(m, &phone.group);
+            let expected = refused.map_or(answer, |code| Err(failure(code)));
+            assert_eq!(soon(|| ask(&phone.engine, &phone.session, m, input)), expected, "{m}");
         }
     };
     // Refused here without a watch, and with one the Group has not answered.
-    each(Err(failure("no_watch")));
+    each(Some("no_watch"));
     let channels = vec!["06".repeat(16)];
     phone
         .engine
         .hosted_watch(phone.session.clone(), phone.group.clone(), channels)
         .unwrap();
-    each(Err(failure("no_watch")));
-    // Once it is up, each reaches the Group like any read.
+    each(Some("no_watch"));
+    // Once it is up, each is asked like any read.
     let hosted = phone.engine.hosted_snapshot(&phone.session).unwrap();
     hosted.watches.lock().unwrap()[&phone.group].up.force(true);
-    each(Err(no_capacity()));
+    each(None);
     // Down again with any gap, or once the app stops watching.
     hosted.watches.lock().unwrap()[&phone.group].up.force(false);
-    each(Err(failure("no_watch")));
+    each(Some("no_watch"));
     hosted.watches.lock().unwrap()[&phone.group].up.force(true);
     phone
         .engine
         .hosted_unwatch(phone.session.clone(), phone.group.clone());
-    each(Err(failure("no_watch")));
+    each(Some("no_watch"));
 }
 
 #[test]
