@@ -202,9 +202,12 @@ client does, and the Group's server. The screens show what they are told and sen
   `groupPrivateDrafts.ts` are copies of the desktop's files. Change them there first.
 - **Private conversations.** The client gives the desktop and the phone the same raw answers. `src/ui/groups/privateClient.ts`
   makes the contract of them, as `src/mms/groups/private` does on the desktop: the page with its readers and where this
-  person's reading starts, and each change with what became of it. They are offered only with `groups.private.channels`,
-  and sent only with `groups.private.status`, which looks a lost answer up by its ID. The last words of a conversation
-  are never passed on.
+  person's reading starts, and each change with what became of it. They are offered only with all nine
+  calls (`PRIVATE_NATIVE`), from the build and from the Group, and only while the Group's live watch is up: from
+  `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. A
+  lost answer is looked up by its ID (`groups.private.status`). The last words of a conversation are never passed on.
+- **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch. The phone
+  keeps one only for the Group whose chat is open, so the list shows none until it keeps more.
 - **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
 - **A lost answer.** The same change goes again with the same `opId` and the version it was made for. The client must
   look up the `opId` before it compares versions, or a change that was made would read as somebody else's.
