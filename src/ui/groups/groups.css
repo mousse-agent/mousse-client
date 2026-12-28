@@ -24,6 +24,9 @@
   border-radius: 16px;
   font-weight: 600;
 }
+.mg-unread { display: flex; flex: none; gap: 6px; margin-left: auto; }
+.mg-link .mg-unread small { display: inline-flex; align-items: center; gap: 3px; margin-left: 0; }
+.mg-link .mg-unread svg { width: 12px; color: inherit; }
 .mg-link .mg-off { flex: none; background: none; color: var(--text-secondary); font-weight: 400; }
 .mg-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .mg-branches { margin: 0 0 8px 27px; padding-left: 8px; border-left: 1px solid var(--ui-line-strong); }
