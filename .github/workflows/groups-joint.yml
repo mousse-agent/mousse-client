@@ -140,7 +140,8 @@ jobs:
         run: |
           for file in scripts/joint-check/*.test.mjs scripts/joint-check/*/*.test.mjs; do node --test "$file"; done
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: builds-cache
         with:
           path: |
             ~/.cargo/registry
@@ -157,6 +158,9 @@ jobs:
         run: |
           (cd desktop && npm ci)
           (cd client && npm ci)
+          # Electron keeps its sandbox: on this runner its helper must be root's and setuid, as a packaged app installs it.
+          sudo chown root:root desktop/node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 desktop/node_modules/electron/dist/chrome-sandbox
 
       - name: Prepare the builds (desktop, server, phone, keys, then the debug networking helper)
         working-directory: desktop
@@ -171,6 +175,20 @@ jobs:
           node scripts/groups-bench.mjs prepare --phone ../client
           node scripts/groups-bench.mjs prepare --only managed
           df -h /
+
+      # Kept also when a later step fails, so the next run builds less.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.builds-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            desktop/native/spaces-client/target
+            desktop/.mousse-dev/groups-bench/builds/managed/cargo
+            client/native/mousse-phone-net/target
+          key: ${{ steps.builds-cache.outputs.cache-primary-key }}
 
       - name: Run the joint bench
         id: bench
