@@ -105,8 +105,9 @@ export class Phone {
       if (!dialog) return
       if (/Mousse/i.test(dialog.name)) throw new Error(`the app hangs: "${dialog.name}"`)
       this.waited = [...(this.waited ?? []), dialog.name]
-      const wait = nodes.find((node) => node.name === 'Wait' && node.enabled)
-      if (wait) await this.shell(`input tap ${wait.x} ${wait.y}`)
+      // Wait three times; a dialog still there then (a launcher frozen at boot) is closed, and Android starts it anew.
+      const press = nodes.find((node) => node.name === (i < 3 ? 'Wait' : 'Close app') && node.enabled)
+      if (press) await this.shell(`input tap ${press.x} ${press.y}`)
       await sleep(2000)
     }
   }
