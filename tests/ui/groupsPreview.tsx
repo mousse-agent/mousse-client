@@ -24,12 +24,15 @@ const sample = mode ? undefined : atlasChat({ dated: !query.has('undated'), send
 if (sample && query.has('private')) {
   const secret = atlasPrivate(sample)
   const { requests } = secret
+  // `&draft`: something private was written on another device.
+  if (query.has('draft')) secret.drafts.push({ id: 'far', draft: { locked: true, text: 'Which printer was cheaper in spring?', mentions: [], memberIds: [], botIds: ['scout'], audienceVersion: 0 } })
   // `&permissions`: roles, rights and an approval too (`=changed`, `=today`).
   if (query.has('permissions')) {
     const { cards, card, bots } = atlasPermissions(secret)
     const how = query.get('permissions')
     if (how === 'joined') bots.get('notes')!.agreements = [{ agreementId: 'g', kind: 'joined_role', memberId: 'kim', roleId: 'design', abilityIds: ['free'] }]
-    else if (how) cards.push({ ...card, ...(how === 'changed' ? { changed: ['readers'] } : how === 'today' ? { state: 'today', until: Date.now() + 3.6e6 } : {}) })
+    else if (how === 'member') { const scout = bots.get('scout')!; Object.assign(scout, { canEdit: false, abilities: scout.abilities.slice(0, 2).map(one => ({ ...one, to: [] })) }) }
+    else if (how) cards.push({ ...card, botName: 'Notes', ...(how === 'changed' ? { changed: ['readers'] } : how === 'today' ? { state: 'today', until: Date.now() + 3.6e6 } : {}) })
   }
   const one = query.get('private')
   const confirm = (as: 'asker' | 'resource_owner', ability: string, input: { label: string; value: string }[]) => ({
