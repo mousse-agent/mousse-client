@@ -20,10 +20,11 @@ enum MousseConsent {
     ]
 
     /// Whether the person is asked first, and the input to send. It decides on the input that is then sent. A plain no goes
-    /// as it was read here: a field given twice, which the client may read the other way, goes once.
+    /// as it was read here. A field named twice anywhere in it may be read either way, here or by the client: that is never
+    /// a plain no, and the person is asked.
     static func check(_ method: String?, _ inputJson: String) -> (asks: Bool, inputJson: String) {
         guard let method, methods.contains(method), method != "groups.approvals.end" else { return (false, inputJson) }
-        guard let input = try? JSONSerialization.jsonObject(with: Data(inputJson.utf8)) as? [String: Any],
+        guard !namedTwice(inputJson), let input = try? JSONSerialization.jsonObject(with: Data(inputJson.utf8)) as? [String: Any],
               isPlainNo(method, input),
               let read = try? JSONSerialization.data(withJSONObject: input) else { return (true, inputJson) }
         return (false, String(decoding: read, as: UTF8.self))
@@ -43,7 +44,60 @@ enum MousseConsent {
         return !number.boolValue
     }
 
+    /// Whether some object in `text` names a field twice, compared as the decoded names. A name that can't be decoded
+    /// counts as twice. As `MousseConsent.namedTwice` on Android.
+    static func namedTwice(_ text: String) -> Bool {
+        let chars = Array(text.utf16)
+        let quote = UInt16(UInt8(ascii: "\"")), slash = UInt16(UInt8(ascii: "\\")), colon = UInt16(UInt8(ascii: ":"))
+        let open = UInt16(UInt8(ascii: "{")), list = UInt16(UInt8(ascii: "[")), close = UInt16(UInt8(ascii: "}")), end = UInt16(UInt8(ascii: "]"))
+        let space: Set<UInt16> = [0x20, 0x09, 0x0a, 0x0d]
+        // One entry for each open object or array; nil for an array.
+        var levels: [Set<String>?] = []
+        var at = 0
+        while at < chars.count {
+            switch chars[at] {
+            case open: levels.append([])
+            case list: levels.append(nil)
+            case close, end: _ = levels.popLast()
+            case quote:
+                let start = at
+                at += 1
+                while at < chars.count, chars[at] != quote { at += chars[at] == slash ? 2 : 1 }
+                var next = at + 1
+                while next < chars.count, space.contains(chars[next]) { next += 1 }
+                if next < chars.count, chars[next] == colon {
+                    let literal = String(decoding: chars[start..<min(at + 1, chars.count)], as: UTF16.self)
+                    guard let name = (try? JSONSerialization.jsonObject(with: Data(literal.utf8), options: .fragmentsAllowed)) as? String else { return true }
+                    if let index = levels.indices.last, levels[index] != nil {
+                        if levels[index]!.contains(name) { return true }
+                        levels[index]!.insert(name)
+                    }
+                }
+            default: break
+            }
+            at += 1
+        }
+        return false
+    }
+
+    /// One prompt at a time: a request while one is open waits its turn, and each is answered by its own prompt. The
+    /// system ends a prompt when the app goes away, which is a no.
+    private actor Turns {
+        private var last: Task<Bool, Never>?
+        func next(_ prompt: @escaping @Sendable () async -> Bool) async -> Bool {
+            let before = last
+            let mine = Task { _ = await before?.value; return await prompt() }
+            last = mine
+            return await mine.value
+        }
+    }
+    private static let turns = Turns()
+
     static func ask() async -> Bool {
+        await turns.next { await MousseConsent.prompt() }
+    }
+
+    private static func prompt() async -> Bool {
         let context = LAContext()
         var problem: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {

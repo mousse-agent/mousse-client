@@ -54,7 +54,9 @@ it('takes no number for a no on iOS', () => {
   expect(between(read(phones[1].path), 'private static func isFalse(', '\n    }\n')).toContain('CFGetTypeID(number) == CFBooleanGetTypeID()')
 })
 
-it.each(cases)('$method with $input asks: $asks', ({ method, input, asks }) => {
+// `textOnly`: a field named twice. The page hands the phone an object, which can't hold that, so these come only as text
+// (`inputJson` of a hosted request), which the phone itself reads (`MousseConsentTest.kt` runs them).
+it.each(cases.filter(one => !('textOnly' in one)))('$method with $input asks: $asks', ({ method, input, asks }) => {
   let params: unknown
   try { params = JSON.parse(input) } catch { params = undefined }
   expect(needsConsent(method, params)).toBe(asks)
