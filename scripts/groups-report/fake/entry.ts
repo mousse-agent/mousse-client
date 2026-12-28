@@ -38,6 +38,8 @@ const control = {
   calls: [] as { method: string; at: number; answer: string }[],
   /** Calls asked and not answered yet, by a number of their own. */
   inflight: new Map<number, { method: string; at: number }>(),
+  /** The first loop seen, if any. */
+  loop: undefined as string | undefined,
   asked: 0,
 }
 /** Kept bounded: a loop in the app must not fill the WebView's memory. */
@@ -138,8 +140,25 @@ async function raw(method: string, input: Raw): Promise<unknown> {
       if (control.removed) answer.groups = answer.groups.map((one: Raw) => one.groupId === group.groupId ? { ...one, unreachable: 'access_denied', channels: [] } : one)
       return answer
     }
-    default:
-      return contract(method, input)
+    // Reads the sample has no answer for, answered here: in the sample they would reach its branch for changes.
+    case 'groups.devices': {
+      if (input.action !== 'list') throw { code: 'unsupported' }
+      return { groupId: input.groupId, devices: [
+        { deviceId: 'phone-report-0001', current: true, revoked: false, addedAt: Date.now() - 86_400_000 },
+        { deviceId: 'tablet-report-0002', current: false, revoked: false, addedAt: Date.now() - 7 * 86_400_000 },
+      ] }
+    }
+    case 'groups.pending.list': return { groupId: input.groupId, requests: [] }
+    case 'groups.commands.status':
+    case 'groups.join.status': throw { code: 'not_found' }
+    default: {
+      // A read must never change the sample: the app would rightly read again, for ever.
+      const read = !('expectedRevision' in input) && !('opId' in input) && !('clientMessageId' in input) && !('action' in input)
+      const before = group.revision
+      const answer = await contract(method, input)
+      if (read && group.revision !== before) throw new Error(`the made-up client changed its revision on a read: ${method}`)
+      return answer
+    }
   }
 }
 
@@ -157,9 +176,20 @@ const session = () => ({
   prepareV1: false, permissionMethods: [...GROUP_PERMISSION_METHODS, ...NATIVE_PRIVATE],
 })
 
+/** More than this many calls of one method within a second is a loop. */
+const LOOP = 50
+const recent = new Map<string, number[]>()
+function counted(method: string) {
+  const now = Date.now(), times = (recent.get(method) ?? []).filter(at => now - at < 1000)
+  times.push(now)
+  recent.set(method, times)
+  if (times.length > LOOP && !control.loop) control.loop = `${method}: ${times.length} calls within a second`
+}
+
 async function request(real: Real, args: Raw) {
   const { sessionId, method, input } = args
   if (sessionId !== SESSION) throw { code: 'closed' }
+  counted(method)
   const ticket = ++control.asked
   control.inflight.set(ticket, { method, at: Date.now() })
   try { return await answered(real, method, input) } finally { control.inflight.delete(ticket) }
@@ -237,6 +267,7 @@ Object.defineProperty(window, 'Capacitor', {
 // What the report's driver may say from outside: what the made-up client and its server do, never a tap.
 ;(window as any).__report = {
   calls: () => control.calls.slice(-200),
+  loop: () => control.loop ?? null,
   inflight: () => [...control.inflight.values()].map(one => ({ method: one.method, seconds: Math.round((Date.now() - one.at) / 1000) })),
   sendMode: (mode: 'now' | 'slow' | 'fail') => { sample.sending.send = mode },
   offline: (on: boolean) => { control.offline = on },

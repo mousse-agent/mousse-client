@@ -114,6 +114,9 @@ async function step(name, coverage, body, { pending = false } = {}) {
   const seconds = () => Math.round((Date.now() - started) / 1000)
   try {
     const said = await body()
+    // A step that looks right while the app calls the made-up client in a loop is no pass.
+    const loop = await page?.evaluate('window.__report?.loop() ?? null').catch(() => null)
+    if (loop) throw new Error(`the app loops: ${loop}`)
     steps.push({ name, coverage, ok: pending ? null : true, said: `${pending ? 'not on this head yet; it would pass: ' : ''}${said ?? 'as expected'}`, seconds: seconds() })
   } catch (error) {
     steps.push({ name, coverage, ok: pending ? null : false, said: `${pending ? 'not on this head yet: ' : ''}${String(error.message ?? error)}`, seconds: seconds() })
