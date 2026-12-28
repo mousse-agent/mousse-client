@@ -608,6 +608,9 @@ mod live_tests;
 mod servers_tests;
 #[cfg(test)]
 mod tests;
+// Never in a release build: its module, its calls and its file read.
+#[cfg(debug_assertions)]
+mod test_roots;
 mod turns;
 
 pub(crate) struct Hosted {
@@ -1119,6 +1122,10 @@ impl PhoneNetEngine {
         if let Some((endpoint, root)) = fallback {
             if root.exists() {
                 if let Ok(mut profile) = Profile::open_hosted(&root, endpoint) {
+                    #[cfg(debug_assertions)]
+                    test_roots::trust_test_roots(self.plus.sandbox(), |roots| {
+                        profile.set_hosted_roots(Some(roots))
+                    });
                     let _ = profile.set_hosted_key_store(self.hosted_adapter());
                     let clear = async move {
                         let _ = profile.request(Operation::HostedClear, "{}").await;
@@ -1355,6 +1362,10 @@ impl PhoneNetEngine {
                 .create(&root)
                 .map_err(|_| failure("storage_unavailable"))?;
             let mut profile = Profile::open_hosted(&root, endpoint)?;
+            #[cfg(debug_assertions)]
+            test_roots::trust_test_roots(self.plus.sandbox(), |roots| {
+                profile.set_hosted_roots(Some(roots))
+            });
             profile.set_hosted_key_store(self.hosted_adapter())?;
             let generation = self
                 .hosted_generation
