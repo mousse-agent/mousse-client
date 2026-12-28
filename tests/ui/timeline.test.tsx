@@ -1214,6 +1214,30 @@ describe('timeline', () => {
     expect(rows().join('|')).toMatch(/^The answer.*Compacted by me.*Compacting context…$/)
   })
 
+  it('times a turn by its own work: the compactions the agent made count, one a person started later does not', () => {
+    const compaction = (id: string, second: number, more: Partial<ChatItem> = {}): ChatItem => ({ id, role: 'system', kind: 'compaction', text: id, createdAt: at + second * 1000, status: 'done', ...more })
+    const answer: ChatItem = { id: 'a', role: 'assistant', kind: 'message', text: 'The answer', createdAt: at + 7000, status: 'done' }
+    const mine = compaction('Compacted by me', 67, { compactionManual: true })
+    const { rerender } = render(<Timeline items={[items[0], items[1], answer]} display={idle} active={false} />)
+    const worked = () => screen.getByTestId('work-status').textContent
+    expect(worked()).toBe('Worked for 7s')
+    // While it runs the thread is at work, but the turn is not: it stays as it was, folded.
+    const running: ChatItem = { ...mine, status: 'streaming' }
+    rerender(<Timeline items={[items[0], items[1], answer, running]} display={idle} active />)
+    expect(worked()).toBe('Worked for 7s')
+    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('Compacting context…')).toBeInTheDocument()
+    rerender(<Timeline items={[items[0], items[1], answer, mine]} display={idle} active={false} />)
+    expect(worked()).toBe('Worked for 7s')
+    rerender(<Timeline items={[items[0], items[1], answer, compaction('Compacted by itself', 9), mine]} display={idle} active={false} />)
+    expect(worked()).toBe('Worked for 9s')
+    // A turn that waits on the person, or on a usage limit, is not over: it goes on when they answer, or at the reset.
+    for (const display of [{ ...idle, phase: 'awaiting_input' }, { ...idle, pause: { until: at + 3_600_000 } }] as ThreadDisplayState[]) {
+      rerender(<Timeline items={[items[0], items[1], running]} display={display} active />)
+      expect(worked()).toMatch(/^Working/)
+    }
+  })
+
   it('stops the compaction row when the computer goes offline, and says it was compacting then', () => {
     const compaction: ChatItem = { id: 'cc', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: at + 3000, status: 'streaming' }
     const draw = (computer: string | undefined, active: boolean) => (
