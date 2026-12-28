@@ -1071,7 +1071,7 @@ describe('what the phone keeps of an add', () => {
   })
 
   it.each([
-    ['there are too many', lost('limit'), 'too many requests wait there'], ['the same bot waits already', refuse('limit'), 'too many requests wait there'],
+    ['there are too many', lost('limit'), 'too many requests wait there'], ['the Group changed meanwhile', lost('stale_revision'), 'the Group changed since this was chosen'],
     ['the bot is here already', lost('not_available'), 'this isn’t possible right now'],
   ])('stays when the add fails since %s, until its status says that it is ruled out', async (_why, fails, said) => {
     const { begin, studio } = setup()
