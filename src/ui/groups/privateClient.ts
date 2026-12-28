@@ -84,9 +84,11 @@ export function privateClient(send: Send) {
     return answer.conversations.map(one => {
       const { conversationId, startedBy, under, head, count, unread, floor, repliers, last, readsFrom } = one
       check(!one.partial && one.groupId === groupId && one.channelId === channelId && text(conversationId))
-      check(counter(head) && counter(floor) && whole(count) && whole(unread) && unread <= count && BigInt(floor) + BigInt(count) <= BigInt(head))
+      // `count` is the server's, `floor` this device's: opening skips what it can't decrypt and raises the floor, not the count.
+      check(counter(head) && counter(floor) && whole(count) && whole(unread) && unread <= count && BigInt(count) <= BigInt(head) && BigInt(floor) <= BigInt(head))
       const before = own.floors.get(conversationId)
-      check(before === undefined || before === floor)
+      // Within one call the floor may rise, never fall: nothing hidden comes back.
+      check(before === undefined || BigInt(floor) >= BigInt(before))
       own.floors.set(conversationId, floor)
       return {
         groupId, channelId, conversationId, startedBy, head, count, unread, audience: audienceOf(own, one.audience),
@@ -117,10 +119,12 @@ export function privateClient(send: Send) {
     check(answer && answer.conversationId === place.conversationId && answer.audienceVersion === place.audience.version && counter(answer.excludedThrough))
     const { page } = answer
     check(page && page.groupId === place.groupId && page.channelId === place.channelId && counter(page.head) && counter(page.floor ?? '0') && Array.isArray(page.messages))
-    const head = BigInt(place.head), floor = BigInt(page.floor ?? '0')
+    const head = BigInt(place.head), listed = BigInt(own.floors.get(place.conversationId)!)
+    // The page's floor may be above the list's: earlier messages this device can't decrypt are skipped, not failed.
+    const floor = [BigInt(page.floor ?? '0'), BigInt(answer.excludedThrough), listed].reduce((a, b) => (a > b ? a : b))
     // Nothing from before this person could read here, as the page and as the list say it, and not the channel's message
     // it hangs under.
-    check(floor >= BigInt(answer.excludedThrough) && floor >= BigInt(own.floors.get(place.conversationId)!) && page.messages.every(one => counter(one.sequence) && BigInt(one.sequence) > floor && one.messageId !== place.under))
+    check(BigInt(page.floor ?? '0') >= listed && page.messages.every(one => counter(one.sequence) && BigInt(one.sequence) > floor && one.messageId !== place.under))
     if (input.before !== undefined) {
       const end = BigInt(input.before) - 1n
       check(page.head === place.head && end <= head && (page.messages.length > 0 || end <= floor))
@@ -128,7 +132,9 @@ export function privateClient(send: Send) {
     else check(BigInt(page.head) <= head && (page.messages.length > 0 || BigInt(page.head) >= head))
     // Somebody came or went, or a message arrived, while it was read. Reading it changes only what is unread.
     const latest = await conversation(own, place.conversationId, place.channelId)
-    check(alike({ ...latest, unread: 0 }, { ...place, unread: 0 }))
+    // Only a floor that rose may leave fewer messages counted.
+    const rose = BigInt(own.floors.get(place.conversationId)!) > listed
+    check(alike({ ...latest, unread: 0, count: 0 }, { ...place, unread: 0, count: 0 }) && (rose ? latest.count <= place.count : latest.count === place.count))
     return page
   }
 

@@ -84,7 +84,7 @@ describe('the list', () => {
     ['readers not confirmed', (s: any) => { s.rows.dev[0].audience.unconfirmed = true }],
     ['more unread than there are', (s: any) => { s.rows.dev[0].unread = 3 }],
     ['more than were ever sent', (s: any) => { s.rows.dev[0].count = 3 }],
-    ['more than there are since the person came', (s: any) => { s.rows.dev[0].floor = '1' }],
+    ['a floor above the head', (s: any) => { s.rows.dev[0].floor = '3' }],
     ['no word of where the reading starts', (s: any) => { delete s.rows.dev[0].floor }],
   ])('is no answer with %s', async (_, spoil) => {
     const one = client()
@@ -117,7 +117,8 @@ describe('reading one', () => {
     ['of another conversation', (s: any) => { s.page.conversationId = 'c9' }],
     ['with what was said before the person came', (s: any) => { s.page.excludedThrough = '1' }],
     ['from below where the list says the reading starts', (s: any) => { s.rows.dev[0] = { ...s.rows.dev[0], floor: '1', count: 1, unread: 0 } }],
-    ['when that moved meanwhile', (s: any) => { s.page.page.floor = '1'; s.page.page.messages.shift(); s.rows.dev[0] = { ...s.rows.dev[0], count: 1, unread: 0 }; s.whileRead = () => { s.rows.dev[0].floor = '1' } }],
+    ['when the floor fell meanwhile', (s: any) => { s.page.page.floor = '1'; s.page.page.messages.shift(); s.rows.dev[0] = { ...s.rows.dev[0], floor: '1', count: 1, unread: 0 }; s.whileRead = () => { s.rows.dev[0].floor = '0' } }],
+    ['with a message from before the person came, under a floor that rose', (s: any) => { s.page.excludedThrough = '1'; s.page.page.floor = '1'; s.whileRead = () => { s.rows.dev[0].floor = '1' } }],
     ['with the channel’s own message in it', (s: any) => { s.page.page.messages[0].messageId = 'm1' }],
     ['of another channel', (s: any) => { s.page.page.channelId = 'ops' }],
     ['behind what the list says', (s: any) => { s.page.page.head = '1' }],
@@ -126,6 +127,28 @@ describe('reading one', () => {
     const one = client()
     spoil(one.state)
     await expect(one.request('groups.private.open', place)).rejects.toEqual(code('cannot_check'))
+  })
+})
+
+describe('earlier messages this device cannot decrypt', () => {
+  it('are skipped with a floor that rose while it was read, the count still the server’s', async () => {
+    const one = client()
+    one.state.page.page.floor = '1'
+    one.state.page.page.messages.shift()
+    one.state.whileRead = () => { one.state.rows.dev![0].floor = '1' }
+    expect(await one.request('groups.private.open', place)).toMatchObject({ floor: '1', messages: [{ messageId: 'p2' }] })
+  })
+  it('may leave an empty page above every message counted', async () => {
+    const one = client()
+    one.state.page.page.floor = '2'
+    one.state.page.page.messages = []
+    one.state.whileRead = () => { one.state.rows.dev![0].floor = '2' }
+    expect(await one.request('groups.private.open', place)).toMatchObject({ floor: '2', messages: [] })
+  })
+  it('are listed with a count above what the floor leaves', async () => {
+    const one = client()
+    one.state.rows.dev![0].floor = '1'
+    expect((await one.request('groups.private.list', { groupId: 'club', channelId: 'dev' }) as any).conversations[0]).toMatchObject({ count: 2 })
   })
 })
 
