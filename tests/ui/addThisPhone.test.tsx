@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { forgetPhoneAddsInMemoryOnly } from '../../src/ui/groups/AddThisPhone'
 import { JoinGroupSheet, forgetJoins } from '../../src/ui/groups/JoinGroupSheet'
@@ -163,4 +163,58 @@ it.each([['expired', /has expired/], ['existing', /in that Group already/], ['ac
   await screen.findByText('0A1B 2C3D')
   const [old, next] = one.adds()
   expect(next.operationId).not.toBe(old.operationId)
+})
+
+it('reads Rust’s answer as it is: twelve hex digits in fours, and expires in milliseconds that ask nothing of the phone', async () => {
+  const one = phone(({ operationId }) => ({ operationId, state: 'pending', requestId: 'r', comparison: '0a1b2c3d4e5f', expires: Date.now() + 300_000 }))
+  one.open()
+  await ask()
+  expect(await screen.findByText('0A1B 2C3D 4E5F')).toBeVisible()
+  expect(screen.queryByText(/expired|ran out/)).toBeNull()
+})
+
+it('opens nothing for an answer that comes after the sheet closed, and keeps nothing once it says added', async () => {
+  let answer!: (value: unknown) => void
+  const one = phone(() => new Promise(resolve => { answer = resolve }))
+  one.open()
+  await ask()
+  await waitFor(() => expect(one.adds()).toHaveLength(1))
+  cleanup()
+  await act(async () => answer({ operationId: one.adds()[0].operationId, state: 'added', groupId: 'g1' }))
+  expect(one.joined).not.toHaveBeenCalled()
+  expect(localStorage).toHaveLength(0)
+})
+
+it('goes on with an add whose code came after the sheet closed, under the same ID', async () => {
+  let answer!: (value: unknown) => void
+  const one = phone(() => new Promise(resolve => { answer = resolve }))
+  one.open()
+  await ask()
+  await waitFor(() => expect(one.adds()).toHaveLength(1))
+  cleanup()
+  await act(async () => answer(pending(one.adds()[0])))
+  one.state.add = pending
+  // Not restarted: the link is still in memory, so it is not asked for.
+  one.open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
+  expect(await screen.findByText('0A1B 2C3D')).toBeVisible()
+  expect(new Set(one.adds().map(input => input.operationId)).size).toBe(1)
+})
+
+it('shows somebody else who signs in on this phone nothing of the add, and their sign-in is not touched by its late answer', async () => {
+  let answer!: (value: unknown) => void
+  const one = phone(() => new Promise(resolve => { answer = resolve }))
+  one.open()
+  await ask()
+  await waitFor(() => expect(one.adds()).toHaveLength(1))
+  cleanup()
+  const request = vi.fn(async () => { throw { code: 'timeout' } }) as unknown as Request
+  const joined = vi.fn()
+  render(<JoinGroupSheet profileId="q" request={request} close={vi.fn()} joined={joined} />)
+  expect(await screen.findByRole('textbox', { name: 'Invite link' })).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Link' })).toBeNull()
+  await act(async () => answer({ operationId: one.adds()[0].operationId, state: 'added', groupId: 'g1' }))
+  expect(joined).not.toHaveBeenCalled()
+  expect(one.joined).not.toHaveBeenCalled()
+  expect(localStorage.getItem('mousse.groups.device.q')).toBeNull()
 })
