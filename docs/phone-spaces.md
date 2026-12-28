@@ -206,6 +206,9 @@ client does, and the Group's server. The screens show what they are told and sen
   calls (`PRIVATE_NATIVE`), from the build and from the Group, and only while the Group's live watch is up: from
   `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. A
   lost answer is looked up by its ID (`groups.private.status`). The last words of a conversation are never passed on.
+- **The Group's server must be updated** before it has private conversations, on Plus and on a private server alike: one
+  that does not offer `private-v0`, with its keeper and witness verified, names none of the nine calls. The phone then
+  shows nothing of them. Channels, roles and rights go on as the server supports them.
 - **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch. The phone
   keeps one only for the Group whose chat is open, so the list shows none until it keeps more.
 - **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
