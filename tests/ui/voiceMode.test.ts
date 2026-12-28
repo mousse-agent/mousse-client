@@ -278,11 +278,19 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   return { speech, mic, players, sent, conversation, voice, change, reply, transcripts, clock }
 }
 
+/** Once voice chat gets there, told by voice chat itself. A look every 50 ms misses what lasts for less. */
+function reaches({ voice }: ReturnType<typeof setup>, there: (state: ReturnType<VoiceModeController['get']>) => boolean) {
+  return new Promise<void>((resolve) => {
+    const look = () => { if (there(voice.get())) { stop(); resolve() } }
+    const stop = voice.subscribe(look)
+    look()
+  })
+}
 async function speakTurn(ctx: ReturnType<typeof setup>) {
   ctx.mic.level = 0.9
-  await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+  await reaches(ctx, (state) => state.heard)
   ctx.mic.level = 0
-  await waitFor(() => expect(ctx.voice.get().phase).toBe('thinking'))
+  await reaches(ctx, (state) => state.phase === 'thinking')
 }
 
 describe('voice chat', () => {
