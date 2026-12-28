@@ -103,7 +103,8 @@ export function permissionTrouble(reason: unknown): string {
     case 'name_unavailable': return 'Choose a different name.'
     case 'id_conflict': return 'This was already done differently. Look at it again.'
     case 'expired': return 'This has ended. Nothing was sent.'
-    case 'cannot_check': return 'Can’t check who may read this right now. Nothing was changed.'
+    // The phone's client did not send it: the Group's live watch is down.
+    case 'no_watch': return 'Can’t check who may read this right now. Nothing was changed.'
     case 'access_denied':
     case 'not_found':
     case 'not_available':
@@ -114,6 +115,8 @@ export function permissionTrouble(reason: unknown): string {
 
 /** The server may have done it all the same: only the same change may be tried again. */
 const unanswered = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
+/** Of a change, also when the service cannot check what became of it, or the way to it closed under it. */
+const unsettledBy = (code: string) => unanswered(code) || code === 'cannot_check' || code === 'closed'
 /**
  * What a change sent again can be refused with once the server looked for its ID, and did not find it: the first try
  * never counted either. Any other refusal is about this try alone, such as a prompt that was closed or access that
@@ -168,7 +171,7 @@ export function useChange(request: Request, scope: string, sends: () => boolean 
     } catch (reason) {
       if (unsettled.get(scope) !== mine) return undefined
       const code = codeOf(reason)
-      const open = change.lost ? !sent || !neverMade(code) : unanswered(code)
+      const open = change.lost ? !sent || !neverMade(code) : unsettledBy(code)
       setUnsettled(scope, open ? { ...mine, busy: false, lost: true } : undefined)
       if (live.current) setSaid(open ? NOT_CONFIRMED : permissionTrouble(reason))
       return undefined

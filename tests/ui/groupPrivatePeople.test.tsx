@@ -33,15 +33,17 @@ function setup(...without: GroupPermissionMethod[]) {
     const own = by.get(method)
     return own ? own(input) : plain(method, input)
   }) as Request
-  let version = 1
+  let version = 1, accessHeard = 0
   const element = () => <ChannelScreen directory={{
-    session, sessionVersion: 1, signInCheck: 1, version, groups: [group as GroupSummary], status: 'ready',
+    session, sessionVersion: 1, signInCheck: 1, version, accessHeard, groups: [group as GroupSummary], status: 'ready',
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
   } as Directory} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />
   return {
     ...sample, plain, by, asked, missing,
     sent: (method: Method) => asked.filter(call => call.method === method).map(call => call.input as Record<string, unknown>),
-    open: () => { const view = render(element()); return { unmount: view.unmount, again: async () => { await act(async () => { version++; view.rerender(element()) }); await wait(50) } } },
+    open: () => { const view = render(element()); return { unmount: view.unmount, again: async () => { await act(async () => { version++; view.rerender(element()) }); await wait(50) },
+      /** Its live watch stopped or is back: the app hears it as a word that may take access away. */
+      watched: async () => { await act(async () => { version++; accessHeard++; view.rerender(element()) }); await wait(50) } } },
   }
 }
 const refuse = (code: string) => () => Promise.reject({ code })
@@ -335,7 +337,7 @@ describe('while it can’t be checked who may read', () => {
     const sample = setup()
     const live = { up: true }
     sample.session.listsPrivate = () => live.up
-    const { again } = sample.open()
+    const { watched } = sample.open()
     fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
     const page = within(await screen.findByRole('dialog', { name: 'Private conversation' }))
     await page.findByText(/48 euros/)
@@ -343,13 +345,13 @@ describe('while it can’t be checked who may read', () => {
     const all = (await sample.plain('groups.features', { groupId: 'atlas' })).methods.filter(method => method.startsWith('groups.private.'))
     live.up = false
     for (const method of all) sample.missing.add(method)
-    await again()
+    await watched()
     expect(await page.findByText('Can’t check who may read this right now. What you wrote is saved.')).toBeVisible()
     expect(page.queryByText(/48 euros/)).toBeNull()
     expect(page.queryByRole('textbox', { name: 'Message' })).toBeNull()
     live.up = true
     for (const method of all) if (!DRAFTS.includes(method)) sample.missing.delete(method)
-    await again()
+    await watched()
     expect(await page.findByText(/48 euros/)).toBeVisible()
     expect(await page.findByRole('textbox', { name: 'Message' })).toHaveValue('And in October?')
     expect([...sample.sent('groups.send'), ...sample.sent('groups.private.send')]).toEqual([])

@@ -87,6 +87,30 @@ describe('1: a retry that says nothing of the first try', () => {
     for (const name of ['Reject', 'Allow for Today', 'Allow Once']) expect(button(name)).toBeEnabled()
   })
 
+  it.each(['cannot_check', 'closed'])('never says that nothing was changed when nobody can tell (%s)', async code => {
+    const { approval, by, sent } = setup()
+    approval()
+    by.set('groups.approvals.decide', refuse(code))
+    press('Allow Once')
+    expect(await screen.findByText(LOST)).toBeVisible()
+    expect(screen.queryByText(/Nothing was changed/)).toBeNull()
+    expect(button('Reject')).toBeDisabled()
+    by.delete('groups.approvals.decide')
+    press('Allow Once')
+    await waitFor(() => expect(screen.queryByText(LOST)).toBeNull())
+    const [first, again] = sent('groups.approvals.decide')
+    expect(again).toEqual(first)
+  })
+
+  it('lets go of what the phone did not send, as the live watch is down', async () => {
+    const { approval, by } = setup()
+    approval()
+    by.set('groups.approvals.decide', refuse('no_watch'))
+    press('Allow Once')
+    expect(await screen.findByText('Can’t check who may read this right now. Nothing was changed.')).toBeVisible()
+    expect(button('Reject')).toBeEnabled()
+  })
+
   it('lets go once the server says that it was never made', async () => {
     const { approval, by } = setup()
     approval()
