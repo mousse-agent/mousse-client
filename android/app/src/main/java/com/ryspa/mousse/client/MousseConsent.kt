@@ -51,6 +51,8 @@ internal object MousseConsent {
         if (activity == null) return done(false)
         activity.runOnUiThread {
             if (activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true) return@runOnUiThread done(true)
+            // Once the activity has saved its state, authenticate() only logs and never calls back: say no instead.
+            if (activity.isFinishing || activity.isDestroyed || activity.supportFragmentManager.isStateSaved) return@runOnUiThread done(false)
             try {
                 BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = done(true)
