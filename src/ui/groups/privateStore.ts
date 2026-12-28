@@ -1,3 +1,4 @@
+import type { BotToken } from '../lib/composerText'
 import type { GroupAudience, PrivateWith } from './groupPermissions'
 
 /**
@@ -12,6 +13,8 @@ export type PrivateInput = PrivateWith & { clientMessageId: string; text: string
  */
 export type PrivateSending = { input: PrivateInput; /** Who would read it when it was written, people and bots. */ audience: Pick<GroupAudience, 'readers' | 'bots'>; state: 'sending' | 'maybe' | 'changed' | 'failed'; /** Its first try had no answer. */ tried?: boolean }
 
+/** What is written in each private conversation's box, and the bots picked in it. */
+export const written = new Map<string, { text: string; picks: BotToken[] }>()
 const locks = new Map<string, Lock>()
 const sendings = new Map<string, PrivateSending>()
 const listeners = new Set<() => void>()
@@ -35,6 +38,7 @@ export function setSending(slot: string, next?: PrivateSending) {
 }
 /** On sign-out, or another person signing in. */
 export function forgetPrivate() {
+  written.clear()
   locks.clear()
   sendings.clear()
   tell()
