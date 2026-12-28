@@ -132,6 +132,14 @@ describe('timeline', () => {
     rerender(<Timeline items={live} display={{ questions: [], phase: 'failed', turnError: 'Rate limited', connectionFailed: 'Provider unreachable.' }} active={false} />)
     expect(screen.getByText('Rate limited')).toBeInTheDocument()
     expect(screen.getByTestId('connection-failed')).toHaveTextContent('Provider unreachable.')
+    // How that run ended is not said under a message still on its way, which no run belongs to yet.
+    const sending: ChatItem = { ...items[0]!, id: 'pending:send:1', text: 'And then?', sending: true }
+    rerender(<Timeline items={[...live, sending]} display={{ questions: [], phase: 'failed', turnError: 'Rate limited', connectionFailed: 'Provider unreachable.' }} active={false} />)
+    expect(screen.getByText('And then?')).toBeInTheDocument()
+    expect(screen.queryByText('Rate limited')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('connection-failed')).not.toBeInTheDocument()
+    rerender(<Timeline items={[...live, sending]} display={{ questions: [], phase: 'stopped' }} active={false} />)
+    expect(screen.queryByTestId('run-interrupted')).not.toBeInTheDocument()
   })
 
   it('marks only the live reply so its new blocks fade in', () => {

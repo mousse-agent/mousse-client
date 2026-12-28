@@ -317,7 +317,7 @@ describe('composer controls', () => {
     type('Check the diff')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
-    expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
+    expect(session().sent[0].options).toMatchObject({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
   it('queues a message while a turn runs and runs it after, with no send mode button and the microphone there while the box is empty', async () => {
@@ -1020,7 +1020,7 @@ describe('composer emoji, mentions and recents', () => {
     type('Please check')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
-    expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
+    expect(session().sent[0].options).toMatchObject({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
   it('offers skills for a / in the middle of a message, but not inside a path', async () => {

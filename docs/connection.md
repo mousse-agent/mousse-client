@@ -158,7 +158,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
 - Do not show a spinner, an error or a toast for a call that failed with `isLinkDown` or `isUnreachable` while
   `ConnectionNotice` covers it.
 - Send through the outbox with an idempotency key; show a pending mark from its items, and a failed item with Retry
-  and Delete.
+  and Delete. Only once the computer took the message may a screen say that the agent works: a dead link still counts
+  as open for a while.
 - Follow a live view for what has one; it catches up by itself. For the rest, on the link coming back (`link` returns
   to `open`), read what may have changed and merge it.
 

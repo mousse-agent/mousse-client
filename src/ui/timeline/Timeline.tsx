@@ -1317,8 +1317,10 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   // one that waits on the person or on a usage limit still goes on.
   const betweenTurns = !waiting && !display.pause && !!lastTurn?.replies.some((item) => item.compactionManual && item.status === 'streaming')
   const turnRuns = active && !betweenTurns
-  const stoppedAfterLast = display.phase === 'stopped' && !turnRuns
-  const failed = display.phase === 'failed' && !turnRuns && !lastHasError
+  // Under a message still on its way nothing says how the run before it ended.
+  const ended = !turnRuns && !lastTurn?.user?.sending
+  const stoppedAfterLast = display.phase === 'stopped' && ended
+  const failed = display.phase === 'failed' && ended && !lastHasError
 
   return (
     <TimelineActionsContext.Provider value={actions}>
@@ -1357,7 +1359,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           </div>
         )}
         {failed && (isUsageLimitError({ message: display.turnError }) ? <UsageLimitNote error={{}} /> : <ErrorBox title="The run failed" message={display.turnError || 'The computer reported an error.'} />)}
-        {display.connectionFailed && !active && (
+        {display.connectionFailed && !active && ended && (
           <div className="m-tl-connection" role="alert" data-testid="connection-failed">
             <span className="m-tl-connection__title">Connection failed</span>
             <span className="m-tl-connection__detail">{display.connectionFailed} Retry from the computer, or send again.</span>
