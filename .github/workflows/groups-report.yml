@@ -30,7 +30,7 @@ jobs:
   report:
     name: Report from the debug APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -79,6 +79,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+
+      # Before the emulator: the made-up answers of part B must bundle.
+      - name: Bundle part B's made-up Groups answers
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/groups-report/bundle.mjs "$RUNNER_TEMP/fake-groups.js"
+          wc -c "$RUNNER_TEMP/fake-groups.js"
 
       - name: KVM for the emulator
         run: |
@@ -127,6 +135,14 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           node scripts/groups-report/part-a.mjs "$RUNNER_TEMP/report"
 
+      # Also after a failed part A: its steps are independent of these.
+      - name: Part B, made-up Groups answers, real taps
+        id: b
+        if: always() && steps.a.outcome != 'skipped'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          node scripts/groups-report/part-b.mjs "$RUNNER_TEMP/report" "$RUNNER_TEMP/fake-groups.js" "$PIN"
+
       - name: The facts of this run
         if: always()
         run: |
@@ -138,6 +154,8 @@ jobs:
           EOF
           cat "$RUNNER_TEMP/report/run.json"
           "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/report/logcat.txt" 2>/dev/null || true
+          node scripts/groups-report/report.mjs "$RUNNER_TEMP/report" > /dev/null
+          cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the report, pictures and logs
         if: always()
