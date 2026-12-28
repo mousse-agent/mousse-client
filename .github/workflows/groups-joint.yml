@@ -101,7 +101,11 @@ jobs:
           # `yes` ends on a broken pipe once the licenses are taken: that is no failure. A licence not taken fails the install below.
           (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
           "$tools/sdkmanager" --install emulator "$SYSTEM_IMAGE" > /dev/null
+          # Where the emulator and the bench look (they are given HOME alone): newer tools would write elsewhere.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          env -i HOME="$HOME" PATH=/usr/bin:/bin "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx "$AVD" || { echo "the emulator does not list $AVD with HOME alone"; exit 1; }
           adb="$ANDROID_HOME/platform-tools/adb"
           "$ANDROID_HOME/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot -read-only > "$RUNNER_TEMP/emulator-check.log" 2>&1 &
           emulator=$!
