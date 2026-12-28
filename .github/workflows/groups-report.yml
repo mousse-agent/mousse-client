@@ -1,0 +1,160 @@
+# The verification report of a Groups pull request, from the real debug APK that the pull request's own CI built, on a
+# GitHub-hosted Android emulator. A test branch only: it runs on a push to ci/groups-report and on nothing else.
+# The pull request, its head and the CI run are named once, in scripts/groups-report/target.env.
+#
+# Nothing is built here: the APK is the `android-debug-apk` artifact of that run, and the run must be of the head named,
+# whose pull request merge commit has the head's tree. No server, no desktop app and no Mousse Plus are used.
+name: Groups verification report
+
+on:
+  push:
+    branches: [ci/groups-report]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: groups-report-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REPOSITORY: ${{ github.repository }}
+  AVD: report
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+  # A real screen lock: an OK that needs the person asks the emulator's OS for it.
+  PIN: '2580'
+
+jobs:
+  report:
+    name: Report from the debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Seconds, before the emulator: the run is of the head named, its Android job passed, and the pull request's merge
+      # commit has exactly the head's tree (so the APK built from the merge commit is that commit's code).
+      - name: The APK is the head's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -a; . scripts/groups-report/target.env; set +a
+          echo "PR=$PR" >> "$GITHUB_ENV"; echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"; echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          read -r run_head event status conclusion < <(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none")] | @tsv')
+          echo "run $RUN_ID: head $run_head, $event, $status, $conclusion"
+          test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
+          test "$event" = pull_request || { echo "run $RUN_ID is a $event run, not the pull request's"; exit 1; }
+          android=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .conclusion] | join(",")')
+          echo "Android job: $android"
+          [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass"; exit 1; }
+          pr_head=$(gh api "repos/$REPOSITORY/pulls/$PR" --jq .head.sha)
+          echo "pull request $PR head now: $pr_head"
+          git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR/merge:refs/remotes/origin/pr-merge"
+          merge=$(git rev-parse origin/pr-merge)
+          head_tree=$(git rev-parse "$HEAD_SHA^{tree}"); merge_tree=$(git rev-parse "origin/pr-merge^{tree}")
+          echo "merge commit $merge, tree $merge_tree; head tree $head_tree"
+          test "$merge_tree" = "$head_tree" || { echo "the merge commit's tree is not the head's: the APK may hold more than the head"; exit 1; }
+          git log -1 --format='parents of the merge commit: %P' origin/pr-merge
+          { echo "MERGE_SHA=$merge"; echo "TREE=$head_tree"; echo "PR_HEAD_NOW=$pr_head"; } >> "$GITHUB_ENV"
+
+      - name: Download the debug APK of that run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_ID" -R "$REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk"
+          apk="$RUNNER_TEMP/apk/app-debug.apk"
+          test -s "$apk"
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          echo "APK sha256 $sha"
+          { echo "APK=$apk"; echo "APK_SHA256=$sha"; } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+          ls -l /dev/kvm
+
+      - name: The emulator, booted, with a screen-lock PIN
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 300 "$adb" wait-for-device
+          booted=''
+          for _ in $(seq 1 150); do
+            booted=$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$booted" = 1 ] && break
+            sleep 2
+          done
+          [ "$booted" = 1 ] || { echo "the emulator did not boot"; tail -n 60 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          "$adb" shell svc power stayon true
+          "$adb" shell settings put system screen_off_timeout 2147483647
+          "$adb" shell input keyevent 82
+          "$adb" shell locksettings set-pin "$PIN"
+          "$adb" shell getprop ro.build.version.release
+          "$adb" shell getprop ro.product.model
+          echo "ANDROID_RELEASE=$("$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
+
+      - name: Install the APK
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" install -r "$APK"
+          "$ANDROID_HOME/platform-tools/adb" shell dumpsys package com.ryspa.mousse.client | grep -E 'versionName|versionCode|flags=' | head -5
+
+      - name: Part A, nothing replaced
+        id: a
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          node scripts/groups-report/part-a.mjs "$RUNNER_TEMP/report"
+
+      - name: The facts of this run
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/report"
+          cat > "$RUNNER_TEMP/report/run.json" << EOF
+          {"pr": "${PR:-}", "head": "${HEAD_SHA:-}", "prHeadNow": "${PR_HEAD_NOW:-}", "mergeCommit": "${MERGE_SHA:-}", "tree": "${TREE:-}",
+           "ciRun": "${RUN_ID:-}", "apkSha256": "${APK_SHA256:-}", "emulator": "${SYSTEM_IMAGE}, pixel_6, Android ${ANDROID_RELEASE:-?}",
+           "reportRun": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}", "reportCommit": "${GITHUB_SHA}"}
+          EOF
+          cat "$RUNNER_TEMP/report/run.json"
+          "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/report/logcat.txt" 2>/dev/null || true
+
+      - name: Keep the report, pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: groups-report
+          path: |
+            ${{ runner.temp }}/report/
+            ${{ runner.temp }}/emulator.log
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
+          "$adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true
+          "$adb" kill-server > /dev/null 2>&1 || true
