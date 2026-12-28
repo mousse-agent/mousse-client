@@ -172,6 +172,8 @@ jobs:
           EOF
           cat "$RUNNER_TEMP/report/run.json"
           timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/report/logcat.txt" 2>/dev/null || true
+          # Whether the runner ended the emulator (out of memory, say).
+          { sudo dmesg 2>/dev/null | tail -n 40; free -m; } > "$RUNNER_TEMP/report/dmesg.txt" 2>&1 || true
           timeout 30 node scripts/groups-report/report.mjs "$RUNNER_TEMP/report" > /dev/null
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
 

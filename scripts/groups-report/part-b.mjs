@@ -107,7 +107,9 @@ async function back(times = 1) {
 // ——— The steps ———
 
 /** `pending`: what it checks is not on this head yet. Its result is kept, but it is never counted as passed or failed. */
+let lost = false
 async function step(name, coverage, body, { pending = false } = {}) {
+  if (lost) { steps.push({ name, coverage, ok: false, said: 'not tried: the emulator was gone (see emulator.log and dmesg.txt)' }); return }
   const started = Date.now()
   const seconds = () => Math.round((Date.now() - started) / 1000)
   try {
@@ -124,6 +126,8 @@ async function step(name, coverage, body, { pending = false } = {}) {
       text: document.body.innerText.slice(0, 4000),
     })`).catch(error => JSON.stringify({ error: String(error.message ?? error) }))
     writeFileSync(join(out, `failed-${steps.length}-page.json`), (probe ?? '{}') + '\n')
+    // Without the emulator nothing more can be checked: said once, and the rest is not tried.
+    if (/no devices\/emulators found|device offline|error: closed/.test(String(error.message ?? error))) { lost = true; return }
     // The next step starts from the start, so one failure does not hide the rest.
     await launch().catch(() => {})
   }
@@ -177,15 +181,9 @@ await step('Ask privately: the readers are named before it goes, the reply is un
   const question = 'Which poster should we use for Saturday?'
   await atChat()
   await seek(question)
-  // The message's own Select toggle comes just before its words on screen; if tapping it selects nothing, a long press.
-  const nodes = await phone.screen()
-  const at = nodes.findIndex(node => node.name === question)
-  const select = nodes.slice(0, at).findLast(node => node.name === 'Select message')
-  if (select) await phone.shell(`input tap ${select.x} ${select.y}`)
-  if (!(await phone.look('Ask privately is offered', 5000, () => phone.find('Ask privately')).catch(() => undefined))) {
-    const words = nodes[at]
-    await phone.shell(`input swipe ${words.x} ${words.y} ${words.x} ${words.y} 900`)
-  }
+  // A long press on the message's words selects it, as a person does (its Select toggle sits under the header here).
+  const words = (await phone.screen()).find(node => node.name === question)
+  await phone.shell(`input swipe ${words.x} ${words.y} ${words.x} ${words.y} 900`)
   await phone.tap('Ask privately')
   await phone.tap('Choose')
   await phone.tap(/^Scout/)

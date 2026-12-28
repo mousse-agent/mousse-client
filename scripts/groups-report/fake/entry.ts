@@ -40,9 +40,15 @@ const control = {
   inflight: new Map<number, { method: string; at: number }>(),
   asked: 0,
 }
+/** Kept bounded: a loop in the app must not fill the WebView's memory. */
+function log(entry: { method: string; at: number; answer: string }) {
+  control.calls.push(entry)
+  if (control.calls.length > 1000) control.calls.splice(0, 500)
+}
 const listeners = new Map<string, { event: string; callback: (data: unknown) => void }>()
 let listenerIds = 0
-function tell(event: string, data: unknown) {
+function tell(event: string, data: any) {
+  log({ method: `event:${data?.reason ?? event}${data?.what ? `/${data.what}` : ''}`, at: Date.now(), answer: 'told' })
   for (const one of [...listeners.values()]) if (one.event === event) one.callback(data)
 }
 
@@ -171,8 +177,8 @@ async function answered(real: Real, method: string, input: Raw) {
   const result = answer(method, input)
   if (control.holds.delete(method)) await new Promise<void>(resolve => { control.waiting.set(method, resolve) })
   return result.then(
-    value => { control.calls.push({ method, at: Date.now(), answer: 'ok' }); return value },
-    error => { control.calls.push({ method, at: Date.now(), answer: error?.code ?? 'error' }); throw error },
+    value => { log({ method, at: Date.now(), answer: 'ok' }); return value },
+    error => { log({ method, at: Date.now(), answer: error?.code ?? 'error' }); throw error },
   )
 }
 
@@ -181,13 +187,14 @@ async function stubPromise(real: Real, method: string, args: Raw) {
     case 'session': return session()
     case 'request': return request(real, args)
     case 'watch': {
+      log({ method: `watch:${args.groupId}`, at: Date.now(), answer: (args.channelIds ?? []).join(',') })
       if (args.sessionId !== SESSION) throw { code: 'closed' }
       if (control.offline) throw { code: 'offline' }
       // The watch is up: the client says so, as the native side does once it covers the channels.
       setTimeout(() => tell('groups.changed', { groupId: args.groupId, reason: 'coverage', watchId: `w-${args.groupId}`, notLive: [] }), 200)
       return {}
     }
-    case 'unwatch': return {}
+    case 'unwatch': log({ method: `unwatch:${args.groupId}`, at: Date.now(), answer: '' }); return {}
     case 'removeListener': listeners.delete(args.callbackId); return {}
     case 'removeAllListeners': listeners.clear(); return {}
     case 'prepare': throw { code: 'unavailable' }
@@ -229,7 +236,7 @@ Object.defineProperty(window, 'Capacitor', {
 
 // What the report's driver may say from outside: what the made-up client and its server do, never a tap.
 ;(window as any).__report = {
-  calls: () => control.calls,
+  calls: () => control.calls.slice(-200),
   inflight: () => [...control.inflight.values()].map(one => ({ method: one.method, seconds: Math.round((Date.now() - one.at) / 1000) })),
   sendMode: (mode: 'now' | 'slow' | 'fail') => { sample.sending.send = mode },
   offline: (on: boolean) => { control.offline = on },
