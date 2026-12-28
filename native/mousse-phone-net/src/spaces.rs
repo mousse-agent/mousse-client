@@ -28,6 +28,8 @@ pub struct SpacesEnrollment {
 pub struct SpacesProfileConfig {
     pub private_root: String,
     pub profile_id: Vec<u8>,
+    /// Empty on a clean phone, with no CA, pin, key or enrollments either:
+    /// no provisioned server. It adds servers with `groups.server.trust`.
     pub address: String,
     pub ca_der: Vec<u8>,
     pub spki_sha256: Vec<u8>,
@@ -235,15 +237,28 @@ impl PhoneSpacesProfile {
         config: SpacesProfileConfig,
         signer: Box<dyn PlatformSpacesSigner>,
     ) -> Result<Arc<Self>, SpacesError> {
-        let first = SpacesServer {
-            address: config.address,
-            ca_der: config.ca_der,
-            spki_sha256: config.spki_sha256,
-            server_public_key_sec1: config.server_public_key_sec1,
-            enrollments: config.enrollments,
+        let first = if config.address.is_empty() {
+            // A clean phone: nothing else may name a server.
+            if !(config.ca_der.is_empty()
+                && config.spki_sha256.is_empty()
+                && config.server_public_key_sec1.is_empty()
+                && config.enrollments.is_empty())
+            {
+                return Err(failure("invalid_request"));
+            }
+            None
+        } else {
+            Some(SpacesServer {
+                address: config.address,
+                ca_der: config.ca_der,
+                spki_sha256: config.spki_sha256,
+                server_public_key_sec1: config.server_public_key_sec1,
+                enrollments: config.enrollments,
+            })
         };
         let platform: Arc<dyn PlatformSpacesSigner> = Arc::from(signer);
-        let servers = std::iter::once(first)
+        let servers = first
+            .into_iter()
             .chain(config.servers)
             .map(|server| private_server(server, &platform))
             .collect::<Result<Vec<_>, _>>()?;
@@ -278,6 +293,33 @@ impl PhoneSpacesProfile {
             listener: RwLock::new(None),
             closed: AtomicBool::new(false),
         }))
+    }
+
+    /// A clean phone profile with no provisioned server: it adds the private
+    /// servers it uses, each confirmed by the person, and keeps them in the
+    /// profile's database under `private_root`. `profile_id` must be 16 bytes.
+    #[uniffi::constructor]
+    pub fn local(
+        private_root: String,
+        profile_id: Vec<u8>,
+        signer: Box<dyn PlatformSpacesSigner>,
+    ) -> Result<Arc<Self>, SpacesError> {
+        if profile_id.len() != 16 {
+            return Err(failure("invalid_request"));
+        }
+        Self::new(
+            SpacesProfileConfig {
+                private_root,
+                profile_id,
+                address: String::new(),
+                ca_der: Vec::new(),
+                spki_sha256: Vec::new(),
+                server_public_key_sec1: Vec::new(),
+                enrollments: Vec::new(),
+                servers: Vec::new(),
+            },
+            signer,
+        )
     }
 
     /// Call from a native worker. A concurrent or reentrant call fails fast.
@@ -529,6 +571,8 @@ fn offered(op: Operation) -> bool {
             | Operation::RolesRemove
             | Operation::RightsRead
             | Operation::RightsSave
+            | Operation::RightsAgree
+            | Operation::ReceiptsList
             | Operation::Open
             | Operation::History
             | Operation::Send
@@ -562,6 +606,14 @@ fn offered(op: Operation) -> bool {
             | Operation::ApprovalsDecide
             | Operation::ApprovalsRevise
             | Operation::ApprovalsEnd
+            // This member's devices: list, link, add (this phone, from a
+            // link or IDs, with a key of its own) and revoke.
+            | Operation::Devices
+            // A private server the person confirms from a link: review
+            // reaches it and saves nothing, trust keeps it. Neither needs a
+            // Group, and a clean phone starts with no server.
+            | Operation::ServerReview
+            | Operation::ServerTrust
     )
 }
 
@@ -576,6 +628,7 @@ fn bounded(op: Operation) -> bool {
             | Operation::Features
             | Operation::RolesList
             | Operation::RightsRead
+            | Operation::ReceiptsList
             | Operation::Open
             | Operation::PrivateChannels
             | Operation::PrivateList
