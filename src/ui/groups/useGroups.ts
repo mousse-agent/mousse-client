@@ -1,9 +1,10 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
-import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
+import type { Availability, Changed, GroupSummary, GroupsSource, Input, Method, Reply, Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
 import { nativeGroups } from './native'
+import { isPermissionMethod } from './permissionCalls'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
@@ -446,26 +447,37 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // completed list gets a writable session, never a loading or failed view.
       function scopedSession(groups?: GroupSummary[]): Session {
         const ready = !!groups
+        /**
+         * Who may ask or read is decided by the client. Here only what is known to be out of date is held back: nothing
+         * is asked of a Group whose change is not read yet, and an answer to an older list never shows. A change that
+         * was made is made, whatever came meanwhile: its answer is given, unless somebody else signed in.
+         */
+        const permission = <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
+          const stale = { code: 'stale_revision' }
+          const { groupId, channelId } = input as { groupId?: string; channelId?: string }
+          const group = groupId === undefined ? undefined : groups?.find(item => item.groupId === groupId)
+          const valid = () => ready && current() && (groupId === undefined || (!!group && !group.unreachable && !group.discovered
+            && !refused.has(groupId) && !permissionsPending.has(groupId)))
+          const writes = 'opId' in input || 'clientMessageId' in input
+          if (!valid()) return Promise.reject(stale)
+          if (writes && !sourceSession.manage) return Promise.reject({ code: 'offline' })
+          if (channelId !== undefined && !group?.channels.some(c => c.channelId === channelId)) return Promise.reject({ code: 'access_denied' })
+          return sourceSession.request(method, input).then(answer => {
+            if (writes) {
+              if (!live || session?.sessionId !== sourceSession.sessionId) throw { code: 'closed' }
+              return answer
+            }
+            // The readers of a channel belong to one revision of the Group; a private conversation counts its own.
+            const ofChannel = method === 'groups.audience' && !('conversationId' in input) && !('proposed' in input)
+            if (!valid() || (ofChannel && String((answer as { version?: number }).version) !== group?.revision)) throw stale
+            return answer
+          })
+        }
         const scoped: Session = {
           ...sourceSession,
           writable: ready && canWrite(),
           request(method, input) {
-            if (method === 'groups.audience' || method === 'groups.features') {
-              const groupId = 'groupId' in input ? input.groupId : undefined
-              const group = groups?.find(item => item.groupId === groupId)
-              const valid = () => current() && !!group && !group.unreachable && !group.discovered
-                && !refused.has(group.groupId) && !permissionsPending.has(group.groupId)
-              const stale = { code: 'stale_revision' }
-              if (!valid() || !group) return Promise.reject(stale)
-              if (method === 'groups.audience' && !group.channels.some(c => 'channelId' in input && c.channelId === input.channelId)) {
-                return Promise.reject({ code: 'access_denied' })
-              }
-              return sourceSession.request(method, input).then(answer => {
-                if (!valid() || (method === 'groups.audience' && (!('version' in answer)
-                  || String(answer.version) !== group.revision))) throw stale
-                return answer
-              })
-            }
+            if (isPermissionMethod(method)) return permission(method, input)
             // Join requests, leave, delete, devices and their status run through manageV1, not the edit flag.
             const managed = sourceSession.manage === true && MANAGED.has(method)
             if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })

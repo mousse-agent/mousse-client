@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { operationId } from './contract'
-import type { GroupPermissionMethod } from './groupPermissions'
+import { GROUP_PERMISSION_METHODS, type GroupPermissionMethod } from './groupPermissions'
 import { codeOf, isRefusal } from './problems'
 import type { Directory } from './useGroups'
+
+const METHODS = new Set<string>(GROUP_PERMISSION_METHODS)
+export const isPermissionMethod = (method: string) => METHODS.has(method)
 
 export type Read<T> = { value?: T; /** Why the last read failed (a code). Nothing read before shows then. */ failed?: string; loading: boolean }
 type Held<T> = { subject?: string; stamp?: string; value?: T; failed?: string }
@@ -73,6 +76,7 @@ export function permissionTrouble(reason: unknown): string {
     case 'stale_revision': return 'Someone else changed this. Nothing was saved.'
     case 'readers_changed':
     case 'approval_void': return 'Something changed, so this was not sent. Check it again.'
+    case 'id_conflict': return 'This was already done differently. Look at it again.'
     case 'expired': return 'This has ended. Nothing was sent.'
     case 'cannot_check': return 'Can’t check who may read this right now. Nothing was changed.'
     case 'access_denied':
