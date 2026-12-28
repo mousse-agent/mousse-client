@@ -36,8 +36,9 @@ export class Phone {
     this.pictures = []
   }
 
-  async run(args, { binary = false, timeout = 60_000 } = {}) {
-    const { stdout } = await run(this.adb, args, { encoding: binary ? 'buffer' : 'utf8', maxBuffer: 64 * 1024 * 1024, timeout })
+  /** Every adb call is bounded: one that does not return in `timeout` ms is killed and fails. */
+  async run(args, { binary = false, timeout = 30_000 } = {}) {
+    const { stdout } = await run(this.adb, args, { encoding: binary ? 'buffer' : 'utf8', maxBuffer: 64 * 1024 * 1024, timeout, killSignal: 'SIGKILL' })
     return stdout
   }
 
@@ -110,7 +111,7 @@ export class Phone {
     await this.run(['forward', '--remove-all'])
     await this.run(['forward', 'tcp:9333', `localabstract:${socket}`])
     const target = await this.look('the page is listed on the debug socket', 30_000, async () => {
-      const list = await fetch('http://127.0.0.1:9333/json').then((response) => response.json()).catch(() => [])
+      const list = await fetch('http://127.0.0.1:9333/json', { signal: AbortSignal.timeout(5000) }).then((response) => response.json()).catch(() => [])
       return list.find((one) => one.type === 'page' && one.webSocketDebuggerUrl)
     })
     return Devtools.open(target.webSocketDebuggerUrl)
@@ -128,8 +129,9 @@ export class Devtools {
   static open(url) {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url)
-      socket.addEventListener('open', () => resolve(new Devtools(socket)), { once: true })
-      socket.addEventListener('error', () => reject(new Error(`no DevTools connection to ${url}`)), { once: true })
+      const timer = setTimeout(() => { socket.close(); reject(new Error(`no DevTools connection to ${url} within 10 s`)) }, 10_000)
+      socket.addEventListener('open', () => { clearTimeout(timer); resolve(new Devtools(socket)) }, { once: true })
+      socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error(`no DevTools connection to ${url}`)) }, { once: true })
     })
   }
 
@@ -147,10 +149,14 @@ export class Devtools {
     })
   }
 
-  send(method, params = {}) {
+  /** Every command is bounded: one with no answer in `ms` fails (the page may have gone with a restart). */
+  send(method, params = {}, ms = 30_000) {
     const id = ++this.next
-    this.socket.send(JSON.stringify({ id, method, params }))
-    return new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }))
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error(`${method}: no answer within ${ms / 1000} s`)) }, ms)
+      this.waiting.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value) }, reject: (error) => { clearTimeout(timer); reject(error) } })
+      try { this.socket.send(JSON.stringify({ id, method, params })) } catch (error) { clearTimeout(timer); this.waiting.delete(id); reject(error) }
+    })
   }
 
   /** The value of `expression` in the page, awaited. */
@@ -160,5 +166,5 @@ export class Devtools {
     return result.value
   }
 
-  close() { this.socket.close() }
+  close() { try { this.socket.close() } catch { /* gone already */ } }
 }

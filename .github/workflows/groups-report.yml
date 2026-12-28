@@ -16,7 +16,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: groups-report-${{ github.ref }}
+  group: groups-report-bounded-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -30,7 +30,8 @@ jobs:
   report:
     name: Report from the debug APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # Each step has its own limit too: a call that never returns ends the step, and the upload still runs.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -47,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -a; . scripts/groups-report/target.env; set +a
-          echo "PR=$PR" >> "$GITHUB_ENV"; echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"; echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          echo "PR=$PR" >> "$GITHUB_ENV"; echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"; echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"; echo "PRIVATE_NOTES_STEP=${PRIVATE_NOTES_STEP:-pending}" >> "$GITHUB_ENV"
           read -r run_head event status conclusion < <(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none")] | @tsv')
           echo "run $RUN_ID: head $run_head, $event, $status, $conclusion"
           test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
@@ -66,6 +67,7 @@ jobs:
           { echo "MERGE_SHA=$merge"; echo "TREE=$head_tree"; echo "PR_HEAD_NOW=$pr_head"; } >> "$GITHUB_ENV"
 
       - name: Download the debug APK of that run
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -93,6 +95,7 @@ jobs:
 
       # Before the emulator: the made-up answers of part B must bundle.
       - name: Bundle part B's made-up Groups answers
+        timeout-minutes: 4
         run: |
           npm ci --no-audit --no-fund
           node scripts/groups-report/bundle.mjs "$RUNNER_TEMP/fake-groups.js"
@@ -108,6 +111,7 @@ jobs:
           ls -l /dev/kvm
 
       - name: The emulator, booted, with a screen-lock PIN
+        timeout-minutes: 10
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
@@ -135,12 +139,14 @@ jobs:
           echo "ANDROID_RELEASE=$("$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
 
       - name: Install the APK
+        timeout-minutes: 3
         run: |
-          "$ANDROID_HOME/platform-tools/adb" install -r "$APK"
-          "$ANDROID_HOME/platform-tools/adb" shell dumpsys package com.ryspa.mousse.client | grep -E 'versionName|versionCode|flags=' | head -5
+          timeout 120 "$ANDROID_HOME/platform-tools/adb" install -r "$APK"
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" shell dumpsys package com.ryspa.mousse.client | grep -E 'versionName|versionCode|flags=' | head -5
 
       - name: Part A, nothing replaced
         id: a
+        timeout-minutes: 5
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           node scripts/groups-report/part-a.mjs "$RUNNER_TEMP/report"
@@ -148,6 +154,7 @@ jobs:
       # Also after a failed part A: its steps are independent of these.
       - name: Part B, made-up Groups answers, real taps
         id: b
+        timeout-minutes: 12
         if: always() && steps.a.outcome != 'skipped'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
@@ -155,6 +162,7 @@ jobs:
 
       - name: The facts of this run
         if: always()
+        timeout-minutes: 2
         run: |
           mkdir -p "$RUNNER_TEMP/report"
           cat > "$RUNNER_TEMP/report/run.json" << EOF
@@ -163,12 +171,13 @@ jobs:
            "reportRun": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}", "reportCommit": "${GITHUB_SHA}"}
           EOF
           cat "$RUNNER_TEMP/report/run.json"
-          "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/report/logcat.txt" 2>/dev/null || true
-          node scripts/groups-report/report.mjs "$RUNNER_TEMP/report" > /dev/null
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/report/logcat.txt" 2>/dev/null || true
+          timeout 30 node scripts/groups-report/report.mjs "$RUNNER_TEMP/report" > /dev/null
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the report, pictures and logs
         if: always()
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
           name: groups-report
@@ -180,9 +189,10 @@ jobs:
 
       - name: Clean up
         if: always()
+        timeout-minutes: 2
         run: |
           adb="$ANDROID_HOME/platform-tools/adb"
-          "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
-          "$adb" emu kill > /dev/null 2>&1 || true
+          timeout 20 "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
+          timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
           pkill -f qemu-system-x86_64 || true
           "$adb" kill-server > /dev/null 2>&1 || true

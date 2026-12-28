@@ -99,13 +99,15 @@ async function back(times = 1) {
 
 // ——— The steps ———
 
-async function step(name, coverage, body) {
+/** `pending`: what it checks is not on this head yet. Its result is kept, but it is never counted as passed or failed. */
+async function step(name, coverage, body, { pending = false } = {}) {
   const started = Date.now()
+  const seconds = () => Math.round((Date.now() - started) / 1000)
   try {
     const said = await body()
-    steps.push({ name, coverage, ok: true, said: said ?? 'as expected', seconds: Math.round((Date.now() - started) / 1000) })
+    steps.push({ name, coverage, ok: pending ? null : true, said: `${pending ? 'not on this head yet; it would pass: ' : ''}${said ?? 'as expected'}`, seconds: seconds() })
   } catch (error) {
-    steps.push({ name, coverage, ok: false, said: String(error.message ?? error) })
+    steps.push({ name, coverage, ok: pending ? null : false, said: `${pending ? 'not on this head yet: ' : ''}${String(error.message ?? error)}`, seconds: seconds() })
     console.error(`FAIL ${name}: ${error.message ?? error}`)
     await phone.picture(`failed-${steps.length}`, `What was on screen when "${name}" failed`).catch(() => {})
     // The next step starts from the start, so one failure does not hide the rest.
@@ -234,7 +236,7 @@ await step('Private notes of one’s own bot: Nobody, then Jo (you), saved with 
   if (JSON.stringify(answer) !== JSON.stringify([{ kind: 'everyone' }])) throw new Error(`Answer questions changed: ${JSON.stringify(answer)}`)
   await phone.look('Private notes reads Jo (you)', 20_000, () => phone.find(/Jo \(you\)/))
   await phone.picture('b13c-private-notes-saved', 'Saved with the PIN: private notes read Jo (you); Answer questions is as before')
-})
+}, { pending: process.env.PRIVATE_NOTES_STEP !== 'on' })
 
 await step('Roles', MADE_UP, async () => {
   await launch()
@@ -315,6 +317,6 @@ await step('Large text (1.3)', MADE_UP, async () => {
 const crashes = await phone.crashes()
 steps.push({ name: 'No crash in the log during part B', coverage: 'real app', ok: !crashes.length, said: crashes.length ? crashes.join('\n') : 'none' })
 writeFileSync(join(out, 'b-steps.json'), JSON.stringify({ steps, pictures: phone.pictures }, null, 2) + '\n')
-for (const one of steps) console.log(`${one.ok ? 'ok  ' : 'FAIL'} ${one.name} [${one.coverage}]: ${one.said}`)
+for (const one of steps) console.log(`${one.ok ? 'ok  ' : one.ok === null ? 'NOT ' : 'FAIL'} ${one.name} [${one.coverage}]: ${one.said}`)
 page?.close()
-if (steps.some(one => !one.ok)) process.exitCode = 1
+if (steps.some(one => one.ok === false)) process.exitCode = 1

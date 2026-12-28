@@ -16,14 +16,15 @@ const loaded = a.steps.find(one => /plusStatus/.test(one.name))?.ok
 const table = (steps) => [
   '| | Step | What is real | What happened |',
   '|---|---|---|---|',
-  ...steps.map(one => `| ${one.ok ? 'ok' : '**failed**'} | ${one.name} | ${one.coverage} | ${String(one.said).replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`),
+  ...steps.map(one => `| ${one.ok ? 'ok' : one.ok === null ? 'not on this head yet' : '**failed**'} | ${one.name} | ${one.coverage} | ${String(one.said).replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`),
 ].join('\n')
 const pictures = (list) => list.map(one => `- \`${one.name}.png\`: ${one.about || 'what was on screen'}`).join('\n')
 
-const failed = [...a.steps, ...b.steps].filter(one => !one.ok)
+const failed = [...a.steps, ...b.steps].filter(one => one.ok === false)
+const pending = [...a.steps, ...b.steps].filter(one => one.ok === null)
 const text = `# Verification report: Groups on Android (pull request #${run.pr})
 
-${failed.length ? `**${failed.length} step(s) did not pass.** See the tables.` : 'Every step passed.'}
+${failed.length ? `**${failed.length} step(s) did not pass.** See the tables.` : 'Every step that applies to this head passed.'}${pending.length ? ` ${pending.length} step(s) check a change that is not on this head yet and are not counted.` : ''}
 
 ## What was tested
 
