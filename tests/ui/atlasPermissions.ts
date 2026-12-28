@@ -40,10 +40,12 @@ export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
   group.bots.find(bot => bot.botId === 'notes')!.ownerMemberId = 'jo'
   // This person’s own bots, and what one starts with.
   const { botId: _, version: __, ...template } = rights('mine', true)
-  const own: Reply<'groups.personal.list'> = {
+  const own: Pick<Reply<'groups.personal.list'>, 'bots' | 'template'> = {
     bots: [{ mousseBotId: 'm1', name: 'Pip', about: 'Helps with my week.', joined: false }, { mousseBotId: 'm2', name: 'Notes', about: '', joined: true }],
     template: { ...template, abilities: template.abilities.map(one => ({ ...one, to: [] })) },
   }
+  /** Names all that a yes to adding a bot depends on: another one as soon as any of it changes. */
+  const snapshot = () => [...JSON.stringify([roles, own.template, group.members])].reduce((sum, char) => (sum * 31 + char.codePointAt(0)!) >>> 0, 7).toString(16).padStart(64, '0')
   const cards: ApprovalCard[] = []
   const state = { fail: undefined as string | undefined }
   const change = <T>(answer: () => T) => { if (state.fail) throw { code: state.fail }; return structuredClone(answer()) }
@@ -64,7 +66,8 @@ export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
       case 'groups.rights.read': return structuredClone(bots.get((input as Input<'groups.rights.read'>).botId))
       case 'groups.rights.save': return change(() => {
         const next = input as Input<'groups.rights.save'>, now = bots.get(next.botId)!
-        if (next.expectedVersion !== now.version) throw { code: 'stale_revision' }
+        if (!now.personal && next.rolesVersion !== undefined) throw { code: 'invalid_request' }
+        if (next.expectedVersion !== now.version || (now.personal && next.rolesVersion !== roles.version)) throw { code: 'stale_revision' }
         const of = (id: string) => next.abilities.find(a => a.abilityId === id)!
         // A yes to another tool than there is now is none.
         for (const one of now.abilities) for (const { id, digest } of of(one.abilityId).tools ?? []) if (one.scope?.find(s => s.id === id)?.tool?.digest !== digest) throw { code: 'stale_revision' }
@@ -83,8 +86,8 @@ export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
         return now
       })
       case 'groups.rights.agree': return change(() => { const now = bots.get((input as Input<'groups.rights.agree'>).botId)!; now.agreements = []; now.version++; return now })
-      case 'groups.personal.list': return structuredClone(own)
-      case 'groups.personal.add': return change(() => ({ botId: 'pip' }))
+      case 'groups.personal.list': return structuredClone({ ...own, snapshotId: snapshot(), rolesVersion: roles.version })
+      case 'groups.personal.add': return change(() => { if ((input as Input<'groups.personal.add'>).snapshotId !== snapshot()) throw { code: 'stale_revision' }; return { botId: 'pip' } })
       case 'groups.receipts.list': return (input as Input<'groups.receipts.list'>).cursor
         ? { receipts: [{ id: 'r1', at: 1, askerId: 'gone', botIds: ['notes', 'scout'], ability: 'See when I’m free', result: 'refused' }] }
         : { receipts: [{ id: 'r3', at: 3, askerId: 'jo', botIds: ['notes'], ability: 'Answer questions', result: 'read' }, { id: 'r2', at: 2, askerId: 'lee', botIds: ['notes'], ability: 'Answer from private notes', result: 'sent_with_ok' }], next: 'c1' }

@@ -214,6 +214,124 @@ describe('saving a bot’s sheet', () => {
   })
 })
 
+describe('the roles a yes was given for', () => {
+  const MOVED = 'The roles changed, so nothing was saved. Look at this again.'
+  const UNREAD = /^Could not read the roles, so nothing can be saved here now/
+  /** Kim joins Design. */
+  const kimJoins = ({ roles }: ReturnType<typeof setup>) => { roles.roles[0]!.memberIds = ['jo', 'kim', 'sam']; roles.version = 4 }
+  async function giveDesign() {
+    const sample = setup()
+    const view = sample.info()
+    await open('Notes')
+    await ability(/^Create events/)
+    flip('@Design')
+    return { ...sample, view, joins: () => kimJoins(sample) }
+  }
+
+  it('are named in the save, and in its retry though they changed since', async () => {
+    const { by, sent, view, joins } = await giveDesign()
+    press('Done')
+    by.set('groups.rights.save', refuse('timeout'))
+    press('Save')
+    await screen.findByText(LOST)
+    joins()
+    await view.again()
+    expect(screen.queryByText(MOVED)).toBeNull()
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toHaveLength(2))
+    const [first, again] = sent('groups.rights.save')
+    expect(first).toMatchObject({ rolesVersion: 3 })
+    expect(again).toEqual(first)
+  })
+
+  it('stop the save when they changed before it, and what was chosen is not adjusted', async () => {
+    const { sent, view, joins } = await giveDesign()
+    joins()
+    await view.again()
+    // Said in the sheet, not under the list that was open on top of it.
+    expect(await screen.findByText(MOVED)).toBeVisible()
+    expect(screen.queryByRole('dialog', { name: 'Create events' })).toBeNull()
+    expect(button(/^Create events/)).toHaveTextContent('Design')
+    expect(button('Save')).toBeDisabled()
+    expect(sent('groups.rights.save')).toEqual([])
+    press('See the new version')
+    expect(button(/^Create events/)).toHaveTextContent('Only me')
+    await ability(/^Create events/)
+    expect(screen.getByRole('switch', { name: '@Design' })).toHaveTextContent('Jo, Kim and Sam')
+    flip('@Design')
+    press('Done')
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toEqual([expect.objectContaining({ rolesVersion: 4 })]))
+  })
+
+  it('take a new look and a new change once the service refused them at the commit', async () => {
+    const { by, sent, joins, notes } = await giveDesign()
+    press('Done')
+    by.set('groups.rights.save', () => { joins(); return Promise.reject({ code: 'stale_revision' }) })
+    press('Save')
+    expect(await screen.findByText(MOVED)).toBeVisible()
+    await settle()
+    expect(button('Save')).toBeDisabled()
+    expect(sent('groups.rights.save')).toHaveLength(1)
+    expect(notes.abilities.at(-1)!.to).toEqual([])
+    by.delete('groups.rights.save')
+    press('See the new version')
+    await ability(/^Create events/)
+    flip('@Design')
+    press('Done')
+    press('Save')
+    await waitFor(() => expect(notes.abilities.at(-1)!.to).toEqual([DESIGN]))
+    const [first, second] = sent('groups.rights.save')
+    expect(second).toMatchObject({ rolesVersion: 4 })
+    expect(second!.opId).not.toBe(first!.opId)
+  })
+
+  it('must be read before anything of a personal bot is changed, and the sheet says so', async () => {
+    const { by, info } = setup()
+    by.set('groups.roles.list', refuse('access_denied'))
+    info()
+    await open('Notes')
+    expect(await screen.findByText(UNREAD)).toHaveTextContent('Nobody’s access was changed.')
+    expect(button(/^Answer questions/)).toBeDisabled()
+    by.delete('groups.roles.list')
+    press('Read the roles again')
+    await waitFor(() => expect(button(/^Answer questions/)).toBeEnabled())
+    expect(screen.queryByText(UNREAD)).toBeNull()
+  })
+
+  it('say it too when access was being taken away and they can’t be read any more', async () => {
+    const { by, info, sent } = setup()
+    const view = info()
+    await open('Notes')
+    await ability(/^Answer questions/)
+    flip('Everyone in the Group')
+    press('Done')
+    by.set('groups.roles.list', refuse('timeout'))
+    await view.again()
+    expect(await screen.findByText(UNREAD)).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+    expect(button(/^Answer questions/)).toHaveTextContent('Only me')
+    by.delete('groups.roles.list')
+    press('Read the roles again')
+    await waitFor(() => expect(button('Save')).toBeEnabled())
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toHaveLength(1))
+  })
+
+  it('are never named for a Group bot, which needs none', async () => {
+    const { by, info, sent } = setup()
+    by.set('groups.roles.list', refuse('timeout'))
+    info()
+    await open('Scout')
+    await ability(/^Create events/)
+    flip('Kim')
+    press('Done')
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toHaveLength(1))
+    expect(sent('groups.rights.save')[0]).not.toHaveProperty('rolesVersion')
+  })
+})
+
 describe('who holds a right', () => {
   const hidden = () => {
     expect(screen.queryByRole('region', { name: 'Who can use it' })).toBeNull()
@@ -295,6 +413,7 @@ describe('who holds a right', () => {
 
 describe('adding a bot of one’s own', () => {
   const add = 'Add to #design'
+  const MOVED = 'Something changed, so nothing was added. This is how it is now: go through it again.'
   async function begin(sample = setup()) {
     const view = sample.info()
     fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
@@ -312,7 +431,8 @@ describe('adding a bot of one’s own', () => {
     expect(button(FREE)).toHaveTextContent('Only me')
     press(add)
     await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(1))
-    expect(sent('groups.personal.add')[0]).toMatchObject({ privateAnswers: [], abilities: [{ to: [], scope: [], tools: [] }] })
+    expect(sent('groups.personal.add')[0]).toMatchObject({ privateAnswers: [], abilities: [{ to: [], scope: [], tools: [] }], snapshotId: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    expect(sent('groups.personal.add')[0]).not.toHaveProperty('rolesVersion')
   })
 
   it('stays open after a lost answer: only the same goes again, and nothing says that it is here', async () => {
@@ -342,6 +462,67 @@ describe('adding a bot of one’s own', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const [first, ...rest] = sent('groups.personal.add')
     expect(rest).toEqual([first, first])
+    // Nothing of it is kept on the phone.
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(first!.snapshotId)
+  })
+
+  it('sends what was lost with the sheet it was said yes to, whatever the list says by now', async () => {
+    const { by, roles, sent, view } = await begin()
+    by.set('groups.personal.add', refuse('timeout'))
+    press(add)
+    await screen.findByText(LOST)
+    roles.version = 4
+    await view.again()
+    expect(screen.queryByText(MOVED)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Look again' })).toBeNull()
+    press('Try again')
+    await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(2))
+    const [first, again] = sent('groups.personal.add')
+    expect(again).toEqual(first)
+  })
+
+  it('stops when what it was opened with changed behind it, until the owner looked again', async () => {
+    const { roles, sent, view } = await begin()
+    await ability(/^Create events/)
+    flip('@Design')
+    roles.roles[0]!.memberIds = ['jo', 'kim', 'sam']
+    roles.version = 4
+    await view.again()
+    expect(await screen.findByText(MOVED)).toBeVisible()
+    expect(screen.queryByRole('dialog', { name: 'Create events' })).toBeNull()
+    expect(screen.queryByRole('button', { name: add })).toBeNull()
+    expect(button(/^Create events/)).toBeDisabled()
+    press('Look again')
+    expect(screen.queryByText(MOVED)).toBeNull()
+    expect(sent('groups.personal.add')).toEqual([])
+    press(add)
+    // The sample takes only the snapshot there is now.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sent('groups.personal.add')).toHaveLength(1)
+  })
+
+  it('is not offered while the roles on screen are others than the list was made with', async () => {
+    const { by, roles, view } = await begin()
+    const before = structuredClone(roles)
+    by.set('groups.roles.list', () => structuredClone(before))
+    roles.version = 4
+    await view.again()
+    expect(await screen.findByText('The roles changed just now, so nothing can be added yet.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: add })).toBeNull()
+    expect(button('Look again')).toBeDisabled()
+    by.delete('groups.roles.list')
+    press('Read the roles again')
+    await waitFor(() => expect(button('Look again')).toBeEnabled())
+    press('Look again')
+    expect(button(add)).toBeEnabled()
+  })
+
+  it('is not offered without the roles, and says why', async () => {
+    const sample = setup()
+    sample.by.set('groups.roles.list', refuse('timeout'))
+    await begin(sample)
+    expect(screen.getByText('Could not read the roles, so nothing can be added now.')).toBeVisible()
+    expect(button(add)).toBeDisabled()
   })
 
   it('needs a new yes to what is there now once it was refused, without whoever is gone', async () => {
@@ -355,21 +536,22 @@ describe('adding a bot of one’s own', () => {
     by.set('groups.personal.add', () => {
       group.members = group.members.filter(member => member.memberId !== 'kim')
       roles.roles = []
+      roles.version = 4
       return Promise.reject({ code: 'stale_revision' })
     })
     press(add)
-    expect(await screen.findByText('Someone else changed this. Nothing was saved.')).toBeVisible()
-    await waitFor(() => expect(button(add)).toBeEnabled())
+    expect(await screen.findByText(MOVED)).toBeVisible()
     await settle()
     expect(sent('groups.personal.add')).toHaveLength(1)
-    expect(sent('groups.personal.list')).toHaveLength(2)
     expect(button(/^Create events/)).toHaveTextContent('Sam')
     expect(button(/^Create events/)).not.toHaveTextContent(/Kim|Design|removed|Former/)
     by.delete('groups.personal.add')
+    press('Look again')
     press(add)
     await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(2))
     const [first, second] = sent('groups.personal.add')
     expect(second!.opId).not.toBe(first!.opId)
+    expect(second!.snapshotId).not.toBe(first!.snapshotId)
     expect(sentTo(second!)).toEqual([[], [], [{ kind: 'person', memberId: 'sam' }]])
   })
 
@@ -400,6 +582,9 @@ describe('adding a bot of one’s own', () => {
       return Promise.reject({ code: 'stale_revision' })
     })
     press(add)
+    await screen.findByText(MOVED)
+    await waitFor(() => expect(button('Look again')).toBeEnabled())
+    press('Look again')
     expect(await screen.findByText('Choose what “See when I’m free” covers.')).toBeVisible()
     expect(button(add)).toBeDisabled()
   })
