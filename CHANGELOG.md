@@ -11,8 +11,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Add your own bot to a Group from your phone with Add your bot.
 - Add this phone as one more of your devices in a Group you are in.
 - In a Group you can make roles and choose who can ask each bot, where the Group’s server supports it.
-- Before a change to who can use a bot goes out, the phone asks for your fingerprint, face or screen lock.
-- Turn on a notification for when a bot needs your OK. It never says what it is about.
+- A change in a Group, like who can use a bot or an Allow, first asks for your fingerprint, face or screen lock.
+- Turn on a notification for when a bot needs your OK while the app runs. It never says what it is about.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
 - Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
