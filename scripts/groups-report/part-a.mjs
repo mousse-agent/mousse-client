@@ -83,7 +83,7 @@ try {
 
   // Whether the app has the native library mapped now, read as the app itself. An observation for the report: on a fresh
   // install `session()` reads only the plugin's own state, so it does not by itself show that the library loaded.
-  await step('The native library is mapped in the app', 'real app, real native part', async () => {
+  await step('Native libraries mapped in the app (observation only)', 'real app', async () => {
     const pid = await phone.pid()
     const maps = await phone.shell(`run-as com.ryspa.mousse.client cat /proc/${pid}/maps`).catch((error) => `unreadable: ${error.message}`)
     const libraries = [...new Set(maps.split('\n').map((line) => line.trim().split(/\s+/).pop()).filter((path) => /mousse|uniffi|jnidispatch/i.test(path ?? '')))]
@@ -91,13 +91,15 @@ try {
     return libraries.length ? libraries.map((path) => path.split('/').pop()).join(', ') : 'none mapped yet'
   })
 
-  await step('The Groups tab, by a real tap', 'real app', async () => {
-    await phone.tap('Groups', 30_000)
-    await sleep(2500)
-    await phone.picture('a03-groups-tab', 'The Groups tab of a fresh install: no Groups, no profile')
+  // A fresh install has no Groups profile, so the sign-in screen offers no way to Groups (App.tsx: "Open Groups" shows
+  // only once the Groups session has one). Making one (`prepare`, a join link) is not part of this report.
+  await step('Without a Groups profile the sign-in screen offers no Groups', 'real app', async () => {
+    const nodes = await phone.picture('a03-no-groups-without-profile', 'The sign-in screen of a fresh install: no Open Groups')
+    if (!nodes.some((node) => node.name === 'Sign in with Mousse ID')) throw new Error('the sign-in screen is not shown')
+    if (nodes.some((node) => node.name === 'Open Groups')) throw new Error('Open Groups is offered without a Groups profile')
     const crashes = await phone.crashes()
     if (crashes.length) throw new Error(`crash in the log:\n${crashes.join('\n')}`)
-    return 'shown'
+    return 'sign-in screen, no Open Groups'
   })
 } catch (error) {
   console.error(`part A stopped: ${error.message}`)
