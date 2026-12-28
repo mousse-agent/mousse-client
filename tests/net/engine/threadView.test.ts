@@ -161,6 +161,18 @@ describe('ThreadViewStream', () => {
     expect(server().received.at(-1)!.header).not.toHaveProperty('page')
   })
 
+  it('sends a bot’s watch the same way as a thread’s, the page’s size included', async () => {
+    const connection = new FakeConnection((stream, message) => {
+      if (message.header.t === 'watch') stream.send({ t: 'view', browser: BROWSER, acks: true })
+    })
+    const link = new RoutedSessionLink(new EngineClient(connection), FULL)
+    const view = link.openBotView('b1', 'w1', { answer: () => undefined, update: () => undefined, ended: () => undefined })
+    await view.watch({ width: 720, fps: 5, viewId: 'v1', page: { width: 360.4, height: 640, scale: 2 } })
+    await view.watch({ width: 720, fps: 5, viewId: 'v1' })
+    const sized = { t: 'watch', botId: 'b1', watchId: 'w1', width: 720, fps: 5, acks: 1, viewId: 'v1' }
+    expect(connection.opened[0]!.server.received.map((message) => message.header)).toEqual([{ ...sized, page: { width: 360, height: 640, scale: 2 } }, sized])
+  })
+
   it('keeps each picture’s number, page and stillness, with the page’s size said last on the stream', async () => {
     const { view, updates, server } = make((stream, message) => {
       if (message.header.t === 'browser.watch') stream.send({ t: 'view', browser: { ...BROWSER, viewport: { width: 360, height: 640 } }, acks: true })
