@@ -149,7 +149,7 @@ const BOT_SCENARIOS = [
   { name: 'expiry', about: 'Nobody confirms within the deadline: none, also when Add is pressed late.', slow: true, steps: [...ask, ['computer.wait-deadline'], ['phone.sees', { words: 'expired' }], ...confirm, ['computer.requests', { count: 0 }], ['server.bots', { count: 0 }]] },
   {
     name: 'access-removed-before-confirm', about: 'Full access taken away before the person confirms, then given back: the old request can never commit.',
-    steps: [...ask, ['computer.access', { level: 'read' }], ...confirm, ['server.bots', { count: 0 }], ['phone.offers-no-add'], ['computer.access', { level: 'full' }], ['phone.open-sheet'], ['phone.check'], ['computer.requests', { count: 0 }], ...confirm, ['server.bots', { count: 0 }]],
+    steps: [...ask, ['computer.access', { level: 'read' }], ...confirm, ['server.bots', { count: 0 }], ['phone.offers-no-add'], ['computer.access', { level: 'full' }], ['phone.open-sheet'], ['phone.check'], ['phone.sees', { words: 'earlierUnknown' }], ['computer.requests', { count: 0 }], ...confirm, ['server.bots', { count: 0 }]],
   },
   {
     name: 'access-removed-after-confirm', about: 'Full access taken away after the bot was added: the bot stays, nothing new is offered.',

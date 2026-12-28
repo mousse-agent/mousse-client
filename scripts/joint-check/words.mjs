@@ -10,6 +10,8 @@ export const WORDS = {
   notAvailable: 'This isn’t possible right now. Nothing was added.',
   away: '{computer} can’t be reached now. Whether {bot} was added isn’t known yet.',
   unknown: 'Whether {bot} was added isn’t known yet.',
+  // After Full access was taken away and given back, once a whole list no longer names the old request: BotSheet.tsx.
+  earlierUnknown: 'What became of an earlier request for {bot} isn’t known.',
   // Private conversations: src/ui/groups/PrivateBox.tsx.
   messageGone: 'This message isn’t available.',
   privateSending: 'Sending privately…',
@@ -24,6 +26,7 @@ export const WORDS = {
 
 const SOURCES = {
   'src/ui/groups/ownerAdds.ts': ['confirm', 'added', 'notConfirmed', 'expired', 'notAvailable', 'away', 'unknown'],
+  'src/ui/groups/BotSheet.tsx': ['earlierUnknown'],
   'src/ui/groups/PrivateBox.tsx': ['messageGone', 'privateSending', 'privateMaybe', 'privateFailed'],
   'src/ui/groups/RequestLine.tsx': ['wantsTo', 'ended', 'steered', 'mayHaveRun'],
 }
@@ -32,5 +35,10 @@ export const WORD_FILES = Object.fromEntries(Object.entries(SOURCES).flatMap(([f
 
 /** The words as the source writes them: `{bot}` is `${bot}` there. */
 export const inSource = (template) => template.replace(/\{(\w+)\}/g, (_, name) => '${' + name + '}')
+
+/** Where the source names the bot otherwise than `${bot}`. */
+const SPELLED = { earlierUnknown: 'What became of an earlier request for ${nameOf(id)} isn’t known.' }
+/** How the source file writes the entry `key` of WORDS. */
+export const sourceText = (key) => SPELLED[key] ?? inSource(WORDS[key])
 
 export const fill = (template, values) => template.replace(/\{(\w+)\}/g, (all, name) => values[name] ?? all)

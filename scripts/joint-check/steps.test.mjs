@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ACTIONS, checkScenario, confirmationLine, lineReport, runScenario, SCENARIOS, SIMULATED, StepFailed, WORDS } from './steps.mjs'
-import { inSource, WORD_FILES } from './words.mjs'
+import { sourceText, WORD_FILES } from './words.mjs'
 
 const fast = { short: 300, long: 300, settle: 30, every: 1 }
 const place = { group: 'Garden', groupId: 'g1', channel: 'general', channelId: 'c1', bot: 'Researcher' }
@@ -87,7 +87,7 @@ test('the words are those the app says, each in the file it names', () => {
     const file = WORD_FILES[key]
     assert.ok(file, `${key} names no file`)
     const source = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
-    assert.ok(source.includes(inSource(template)), `${key}: "${inSource(template)}" is not in ${file}`)
+    assert.ok(source.includes(sourceText(key)), `${key}: "${sourceText(key)}" is not in ${file}`)
   }
 })
 
