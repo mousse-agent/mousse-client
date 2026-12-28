@@ -272,11 +272,10 @@ fn a_hosted_session_names_its_permission_methods_and_asks_the_group_for_roles() 
 }
 
 #[test]
-fn a_hosted_session_asks_the_group_for_each_private_chat_read() {
+fn a_hosted_session_asks_the_group_for_each_private_chat_read_while_its_watch_is_up() {
     let phone = Phone::start();
     let group = json!({"groupId": phone.group});
-    // Each reaches the Group like any read, instead of being refused here.
-    for m in [
+    let methods = [
         "groups.private.channels",
         "groups.private.list",
         "groups.private.open",
@@ -284,9 +283,36 @@ fn a_hosted_session_asks_the_group_for_each_private_chat_read() {
         "groups.private.people",
         "groups.private.preview",
         "groups.private.status",
-    ] {
-        assert_eq!(soon(|| ask(&phone.engine, &phone.session, m, group.clone())), Err(no_capacity()), "{m}");
-    }
+    ];
+    let each = |expected: Result<serde_json::Value, SpacesError>| {
+        for m in methods {
+            assert_eq!(
+                soon(|| ask(&phone.engine, &phone.session, m, group.clone())),
+                expected,
+                "{m}"
+            );
+        }
+    };
+    // Refused here without a watch, and with one the Group has not answered.
+    each(Err(failure("no_watch")));
+    let channels = vec!["06".repeat(16)];
+    phone
+        .engine
+        .hosted_watch(phone.session.clone(), phone.group.clone(), channels)
+        .unwrap();
+    each(Err(failure("no_watch")));
+    // Once it is up, each reaches the Group like any read.
+    let hosted = phone.engine.hosted_snapshot(&phone.session).unwrap();
+    hosted.watches.lock().unwrap()[&phone.group].up.force(true);
+    each(Err(no_capacity()));
+    // Down again with any gap, or once the app stops watching.
+    hosted.watches.lock().unwrap()[&phone.group].up.force(false);
+    each(Err(failure("no_watch")));
+    hosted.watches.lock().unwrap()[&phone.group].up.force(true);
+    phone
+        .engine
+        .hosted_unwatch(phone.session.clone(), phone.group.clone());
+    each(Err(failure("no_watch")));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! One phone profile with Groups on several private servers, each a real one on loopback.
 use super::{
-    failure, PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError,
+    failure, GroupsEvents, PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError,
     SpacesProfileConfig, SpacesPurpose, SpacesServer,
 };
 use mousse_net_core::identity::SoftwareKey;
@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
-        Arc,
+        Arc, Mutex,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -555,4 +555,125 @@ fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
     let send = json!({"groupId": chat.group, "channelId": chat.server.general, "clientMessageId": "late", "text": "m4", "mentions": []});
     chat.phone.request("groups.send".into(), send.to_string(), 90_000).unwrap();
     assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
+}
+
+/// The app's Groups listener: the reason of each event, for one Group.
+struct Heard(Arc<Mutex<Vec<String>>>);
+
+impl GroupsEvents for Heard {
+    fn groups_changed(&self, event_json: String) {
+        let event: Value = serde_json::from_str(&event_json).unwrap();
+        assert_eq!(event["ev"], "groups.changed");
+        let reason = event["reason"].as_str().unwrap().to_owned();
+        self.0.lock().unwrap().push(reason);
+    }
+}
+
+/// Gives what the listener of `phone` was told since the last look, and starts again.
+fn listen(phone: &PhoneSpacesProfile) -> impl Fn(bool) -> Vec<String> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    phone.set_groups_listener(Box::new(Heard(log.clone())));
+    move |forget| {
+        let mut log = log.lock().unwrap();
+        if forget {
+            std::mem::take(&mut *log)
+        } else {
+            log.clone()
+        }
+    }
+}
+
+#[test]
+fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let root = Folder::new();
+    let phone = open(&root, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&phone), "Atlas");
+    let told = listen(&phone);
+    let no_watch = Err(failure("no_watch"));
+    let private = |method: &str| ask(&phone, method, json!({"groupId": atlas}));
+
+    // Without a watch, every private operation is refused, the channels too.
+    for method in [
+        "groups.private.channels",
+        "groups.private.list",
+        "groups.private.people",
+    ] {
+        assert_eq!(private(method), no_watch, "{method}");
+    }
+    // Other reads of the Group are not.
+    texts(&phone, (&atlas, &a));
+
+    // The app is not in front yet: no watch starts.
+    phone.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(told(false), Vec::<String>::new());
+    assert_eq!(private("groups.private.channels"), no_watch);
+
+    // Up once the server answered the watch, before the app hears `coverage`.
+    phone.set_foreground(true);
+    until(|| told(false) == ["coverage"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
+
+    // The app goes away and comes back: the watch begins again. Refused, and
+    // told, until it is up again.
+    told(true);
+    phone.set_foreground(false);
+    until(|| told(false) == ["ended"]);
+    assert_eq!(private("groups.private.channels"), no_watch);
+    phone.set_foreground(true);
+    until(|| told(false) == ["ended", "resumed"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
+
+    // Another network: the same, even though it starts again at once.
+    told(true);
+    phone.network_changed();
+    until(|| told(false) == ["ended", "resumed"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
+
+    // Not after the app stops watching it.
+    phone.unwatch(atlas.clone());
+    assert_eq!(private("groups.private.channels"), no_watch);
+    phone.shutdown().unwrap();
+}
+
+#[test]
+fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
+    let chat = Chat::start();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let told = || log.lock().unwrap().clone();
+    let input = json!({"groupId": chat.group, "channelId": chat.server.general}).to_string();
+    let phone = chat.phone.clone();
+    let stalled = chat
+        .relay
+        .held(move || phone.request("groups.open".into(), input, 29_000));
+    // While a request holds the profile.
+    soon(|| {
+        chat.phone.set_groups_listener(Box::new(Heard(log.clone())));
+        chat.phone.set_foreground(true);
+        let general = || vec![chat.server.general.clone()];
+        chat.phone.watch(chat.group.clone(), general()).unwrap();
+        chat.phone.watch(chat.group.clone(), general()).unwrap();
+        chat.phone.network_changed();
+    });
+    assert_eq!(stalled.join().unwrap(), Err(failure("timeout")));
+    until(|| told().contains(&"coverage".to_owned()));
+
+    // A message, a gap, anything: told no more once shutdown returned.
+    soon(|| chat.phone.shutdown()).unwrap();
+    let before = told();
+    let after = Arc::new(Mutex::new(Vec::new()));
+    chat.phone
+        .set_groups_listener(Box::new(Heard(after.clone())));
+    chat.phone.set_foreground(false);
+    chat.phone.set_foreground(true);
+    chat.phone.network_changed();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((told(), after.lock().unwrap().len()), (before, 0));
+    let general = vec![chat.server.general.clone()];
+    assert_eq!(
+        chat.phone.watch(chat.group.clone(), general),
+        Err(failure("closed"))
+    );
 }
