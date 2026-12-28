@@ -231,3 +231,13 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 }
 .mg-chat__composer > .m-notice { flex-basis: 100%; }
 .mg-code { font-family: var(--font-mono, monospace); font-size: 1.25rem; letter-spacing: 0.08em; }
+
+/* Who can read a conversation, over it: one quiet line that opens the whole list. */
+.mg-readers {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; margin: -12px 0 -8px; padding: 6px 4px;
+  border: 0; border-bottom: 1px solid var(--ui-line); background: none; text-align: left; font-size: 13px; line-height: 18px; color: var(--text-secondary);
+}
+.mg-readers > svg { flex: none; }
+.mg-readers__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mg-list { list-style: none; margin: 0; padding: 0; }
+.mg-name small.mg-plain { text-transform: none; }

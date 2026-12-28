@@ -1,4 +1,6 @@
 import type { CreationSession } from './creation'
+import type { GroupMessageMark, GroupPermissionCalls, GroupPermissionEvent } from './groupPermissions'
+export * from './groupPermissions'
 
 export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number; maxRead?: string }
 export type GroupSummary = {
@@ -44,7 +46,7 @@ type Revision = { revision: string }
  */
 type AskSent = { clientMessageIds?: string[] }
 type Saved = Revision & { channelId: string }
-type Methods = {
+type Methods = GroupPermissionCalls & {
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
@@ -97,7 +99,7 @@ export type JoinState = { operationId: string } & (
 export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
 
 // `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
-export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[] }
+export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[]; mark?: GroupMessageMark }
 // `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
@@ -139,6 +141,9 @@ export type Changed = Group & {
   unread?: number
   channelId?: string
   reason?: string
+  /** Permission events invalidate a view. They never carry the content of the change. */
+  what?: GroupPermissionEvent['what']
+  conversationId?: string
   /** With `ended`: why the live watch stopped (a code). */
   error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */

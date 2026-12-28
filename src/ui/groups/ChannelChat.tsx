@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Notice } from '../components/primitives'
-import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
+import { Composer, handedOverSince, type DictationMark, type SendExtras, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
+import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
+import type { BotToken } from '../lib/composerText'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -82,6 +84,8 @@ function pageMessages(slot: string, { messages }: Pick<Page, 'messages'>): Messa
 }
 // Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
 const drafts = new Map<string, string>()
+// The bots picked in each draft, by where they stand in it. They count only while the draft still reads so.
+const picks = new Map<string, BotToken[]>()
 // The computers words of a draft were dictated on. Once one changes hands the draft goes, as a thread's box of that
 // computer does: the words were the last person's. A draft only typed is the Groups account's, and stays.
 const dictatedOn = new Map<string, DictationMark[]>()
@@ -95,6 +99,7 @@ function dropHandedOver(slot: string) {
   const marks = [...(dictatedOn.get(slot) ?? []), ...(sending.get(slot)?.marks ?? [])]
   if (!marks.some(handedOverSince)) return
   drafts.delete(slot)
+  picks.delete(slot)
   dictatedOn.delete(slot)
   sending.delete(slot)
   handedOverDrafts.set(slot, (handedOverDrafts.get(slot) ?? 0) + 1)
@@ -178,6 +183,7 @@ export function forgetUnconfirmedSends() {
   for (const listener of [...signOutListeners]) listener()
   for (const slot of [...unconfirmed.keys()]) setUnconfirmed(slot)
   drafts.clear()
+  picks.clear()
   dictatedOn.clear()
   sending.clear()
   lost.clear()
@@ -217,6 +223,7 @@ export function hasText(groupId: string, channelId: string) {
 export function removeKept(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
   drafts.delete(slot)
+  picks.delete(slot)
   dictatedOn.delete(slot)
   sending.delete(slot)
   setUnconfirmed(slot)
@@ -694,8 +701,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     && !(copy && messages?.length && counter(messages.at(-1)!.sequence) > counter(copy.sequence))
   useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [messages, sent])
   const outgoing: Outgoing[] = [
-    ...sent.filter(waits).map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, state: 'sent' })),
-    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
+    ...sent.filter(waits).map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, mentions: entry.input.mentions, state: 'sent' })),
+    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, mentions: pending.input.mentions, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
   ]
   // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
   // `about`: the earlier send that held it back, in the state it was in. The words go with that state too.
@@ -704,13 +711,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
   const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
-  function composerSend(typed: string): SendResult {
-    const sent = sendNow(typed)
+  const taggable = useMemo(() => mentionChoices(group, channel), [group, channel])
+  function composerSend(typed: string, { mentions = [] }: SendExtras): SendResult {
+    const sent = sendNow(typed, mentions)
     sendRefused.current = sent !== true
     if (sent === true) sending.delete(slot)
     return sent
   }
-  function sendNow(typed: string): SendResult {
+  function sendNow(typed: string, mentions: string[]): SendResult {
     if (pending) {
       setSaidFor({ text: typed, about: pending, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
       return false
@@ -720,9 +728,17 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       return false
     }
     if (!messageText(typed)) return false
+    // A picked bot that left the channel hears nothing: it is said, rather than sent as if it did.
+    const here = new Set(channelBots(group, channel).map(bot => bot.botId))
+    const gone = mentions.find(id => !here.has(id))
+    if (gone || mentions.length > MAX_MENTIONS) {
+      const name = group.bots.find(bot => bot.botId === gone)?.name
+      setSaidFor({ text: typed, words: gone ? `${name ?? 'A bot you mention'} is no longer in #${channel.name}. Nothing was sent.` : `Mention up to ${MAX_MENTIONS} bots.` })
+      return false
+    }
     setSaidFor(undefined)
-    // Never names a bot, whatever is typed: a bot hears only of a message that carries its ID, so `@Name` is only words.
-    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions: [] })
+    // A bot hears only of a message that carries its ID, and only a pick gives that: a typed `@Name` is only words.
+    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions })
     return true
   }
 
@@ -832,6 +848,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
             speech={speech}
             {...(speechComputer ? { dictationComputer: speechComputer } : {})}
             onDictated={dictated}
+            taggableBots={taggable}
+            botPicks={{ initial: picks.get(slot), onChange: tokens => { if (tokens.length) picks.set(slot, tokens); else picks.delete(slot) } }}
             onSend={composerSend}
             onStop={noop}
             oneRow

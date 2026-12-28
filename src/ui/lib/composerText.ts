@@ -1,6 +1,7 @@
 // Text rules the composer shares with the desktop's: the empty thread's welcome line, the `@` and mid-message `/`
 // queries read up to the caret, the edit a pick makes, and tagging another bot in a bot chat.
 // Ported from mousse-mobile core/src/composer_text.rs and suggestions.rs, which follow the desktop's renderer.
+import type { ReactNode } from 'react'
 
 /** The desktop's welcome lines for an empty thread, by local time of day (emptyThreadHeadline.ts). */
 const MORNING = ['Morning. What are we building?', 'Fresh start. What’s first?', 'What are we starting on today?']
@@ -97,6 +98,10 @@ export function replaceRange(text: string, start: number, end: number, replaceme
 export interface TaggableBot {
   id: string
   name: string
+  /** Its face in the `@` list, in place of the bot icon. */
+  face?: ReactNode
+  /** Whose it is, to tell bots of one name apart. */
+  detail?: string
 }
 
 /** The bots for `@query`: names that start with it first, then names that hold it, at most eight. */
@@ -156,15 +161,23 @@ export function remapBotTokens(previous: string, next: string, tokens: readonly 
 export function expandBotTokens(text: string, tokens: readonly BotToken[]): string {
   let out = text
   for (const token of [...tokens].sort((a, b) => b.start - a.start)) {
-    if (!tokenHolds(out, token)) continue
-    const previous = out[token.start - 1]
-    const next = out[token.end]
-    const alone = (previous === undefined || opensToken(previous))
-      && (next === undefined || isSpace(next) || '.,;:!?)]}\'"'.includes(next))
-    if (alone) out = out.slice(0, token.start) + botTag(token) + out.slice(token.end)
+    if (standsAlone(out, token)) out = out.slice(0, token.start) + botTag(token) + out.slice(token.end)
   }
   return out
 }
+
+/** Whether the token still reads `@Name` in `text`, as a word of its own. */
+function standsAlone(text: string, token: BotToken): boolean {
+  if (!tokenHolds(text, token)) return false
+  const previous = text[token.start - 1]
+  const next = text[token.end]
+  return (previous === undefined || opensToken(previous))
+    && (next === undefined || isSpace(next) || '.,;:!?)]}\'"'.includes(next))
+}
+
+/** The picked bots `text` still names, each once, for a message that carries their ids beside its words. */
+export const namedBots = (text: string, tokens: readonly BotToken[]): string[] =>
+  [...new Set(tokens.filter((token) => standsAlone(text, token)).map((token) => token.id))]
 
 /** Characters as a person counts them (an emoji is one), for the welcome mark. */
 export function visibleLength(text: string): number {

@@ -23,7 +23,7 @@ export function atlasPreview() {
       return { ...channel, revision }
     }
     if ('muted' in input && channel) return { muted: channel.muted = input.muted }
-    if ('memberIds' in input) {
+    if ((method === 'groups.channels.create' || method === 'groups.channels.update') && 'memberIds' in input && 'name' in input && 'botIds' in input) {
       const summary = { channelId, isGeneral: false, name: input.name, unread: 0 }
       const access = { memberIds: input.memberIds, botIds: input.botIds }
       if (channel) {

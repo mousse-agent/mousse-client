@@ -6,6 +6,8 @@ import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, k
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
+import { useFeatures } from './permissionCalls'
+import { ReadersLine, useReaders } from './Readers'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
@@ -227,10 +229,15 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const place = unreachable ? known.current : summary
   const upToDate = !!data && data.check === directory.signInCheck
     && data.group.revision === place?.revision && data.group.myMemberId === place.myMemberId
+  // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
+  const confirmed = directory.status === 'ready' && !data?.cached && upToDate
+  const features = useFeatures(directory, groupId, confirmed)
+  const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
       <div className="mg-sheet mg-chat">
+        {data?.channel && readers && <ReadersLine shown={readers} place={summary.name} />}
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
         {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
             notice or Try again over it. A failure for now keeps its notice and Try again. */}
@@ -246,7 +253,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {data?.channel && (
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
-            recount={directory.recount} writable={directory.status === 'ready' && !data.cached && upToDate} />
+            recount={directory.recount} writable={confirmed} />
         )}
       </div>
     </ChannelPage>

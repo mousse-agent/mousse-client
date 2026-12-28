@@ -45,9 +45,10 @@ const held = <T,>() => {
 }
 
 /** Atlas with #general and #plans, signed in as this test's person in session `s`. */
-async function mount({ manage = false } = {}) {
+async function mount({ manage = false, direct = false } = {}) {
   const group = (): GroupInfo => {
     const info = atlas()
+    if (direct) info.revision = '1'
     info.channels = [{ ...info.channels[0], unread: 0 }, { channelId: 'p', name: 'plans', isGeneral: false, unread: 0 }]
     return info
   }
@@ -72,9 +73,14 @@ async function mount({ manage = false } = {}) {
     asked.push(method.replace('groups.', ''))
     const found = state.groups.find(g => g.groupId === input.groupId)
     if (method === 'groups.list') return (state.list ?? Promise.resolve()).then(() => ({ groups: structuredClone(state.groups) }))
+    if (method === 'groups.features') return Promise.resolve({ methods: direct ? ['groups.audience'] : [] })
     // Whether a send went is never known here.
     if (method === 'groups.send') return Promise.reject({ code: 'timeout' })
     if (!found || state.refused.has(input.channelId)) return Promise.reject({ code: 'access_denied' })
+    if (method === 'groups.audience') return Promise.resolve({
+      version: Number(found.revision), everyone: false, laterReadEarlier: true, bots: [],
+      readers: found.members.map(({ memberId, name }) => ({ memberId, name, why: 'member' })),
+    })
     if (method === 'groups.info') return Promise.resolve(structuredClone(found))
     if (method === 'groups.pending.list') return Promise.resolve({ groupId: 'atlas', requests: [{ requestId: 'r1', displayName: 'Kai', comparison: '12 34' }] })
     if (method === 'groups.channels.update' || method === 'groups.pending.decide') {
@@ -90,7 +96,7 @@ async function mount({ manage = false } = {}) {
     return state.details ? state.details.then(details) : Promise.resolve(details())
   }) as unknown as Request
   const source: GroupsSource = {
-    session: async () => ({ ...await (sessions.shift() ?? state.signIn), writable: true, chat: true, manage, request, watch, unwatch }),
+    session: async () => ({ ...await (sessions.shift() ?? state.signIn), writable: true, chat: true, manage, request, ...(direct ? {} : { watch, unwatch }) }),
     listen: async notify => { changed = notify; return () => {} },
   }
   vi.mocked(nativeGroups).mockReturnValue(source)
@@ -140,6 +146,25 @@ async function mount({ manage = false } = {}) {
     },
   }
 }
+
+it('drops a direct channel’s readers during a foreground check and names only the new readers after it', async () => {
+  const { state, open, away, back } = await mount({ direct: true })
+  const group = state.groups[0]!
+  await open('plans')
+  const line = () => screen.queryByRole('button', { name: /^(Could read at .+|Can read):/ })
+  await waitFor(() => expect(line()).toHaveTextContent('you and Jo'))
+  await away()
+  const next = held<void>()
+  state.list = next.promise
+  group.revision = '2'
+  group.members = group.members.slice(0, 1)
+  group.bots = group.bots.filter(bot => bot.ownerMemberId !== 'jo')
+  await back()
+  expect(line()).toBeNull()
+  await next.answer()
+  await waitFor(() => expect(line()).toHaveTextContent('you'))
+  expect(line()).not.toHaveTextContent('Jo')
+})
 
 it('keeps the open channel and its draft when the person comes back in the same sign-in, and reads it again', async () => {
   const { state, since, unwatch, open, away, back } = await mount()
