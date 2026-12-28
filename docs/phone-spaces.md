@@ -229,11 +229,16 @@ client does, and the Group's server. The screens show what they are told and sen
 - **When access may have changed** (`mayTakeAccess`: rights, a handover, a watch that stopped or began anew), all that was
   read of what a person may do or read is dropped at once and asked anew. What they are writing stays, and a locked
   message stays locked.
-- **Adding a bot of one's own** from the phone is not possible yet, and nothing of it shows. The bot and its key live on
-  its owner's computer, and no key moves to a phone. The phone's client therefore refuses `groups.personal.list` and
-  `groups.personal.add`. The way is to ask that computer, which takes these calls only from a window on it (desktop
-  `registerPermissions.ts`). It would first have to accept them from its owner's paired phone, with the phone's own
-  confirmation, and make sure that both are the same member of the Group. The screens are ready for it.
+- **Adding a bot of one's own** goes through its owner's computer (the desktop's `docs/plans/groups-phone-admission.md`).
+  The bot and its key stay there. The phone leaves a request, the person reviews it in Mousse on that computer, presses
+  Add there and confirms with the system. `src/ui/groups/ownerComputer.ts` holds the three calls
+  (`groups.phone.personal.list`, `.add`, `.status`) and checks their answers.
+  - It shows only where a paired computer of this same person, with Full access, offers all three. The Group's own client
+    is never asked for it.
+  - The ID is kept in secure storage before anything is sent (`keptAdds.ts`): with the computer, Group, member, bot and
+    person, and nothing else. If it cannot be kept, nothing is sent.
+  - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as
+    pending. Only `added` or `refused` from that computer ends it. An error, a timeout or `unknown` says nothing.
 - **Private drafts.** A draft stays on this phone. Only where the client and the Group offer to keep drafts would a
   locked one also reach the person's other devices, and then two versions are both kept. Neither does today.
 
