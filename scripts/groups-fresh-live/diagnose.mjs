@@ -67,15 +67,14 @@ async function round(name, picture) {
   const screen = await phone.picture(picture, `#general ${name}`)
   const line = screen.find((node) => node.name === NO_READERS || /can read this|Readers|read this/i.test(node.name))
   note(`${name}: the line under #general`, SHOWN.app, { says: line?.name ?? '(no such line)' })
-  const together = await askPlugin(['list', 'features', 'audience', 'info'])
+  const attempt = (act) => act().catch((error) => ({ error: String(error.message ?? error).slice(0, 300) }))
+  const together = await attempt(() => askPlugin(['list', 'features', 'audience', 'info']))
   note(`${name}: session, list, features, audience, info, asked one after the other`, SHOWN.plugin, together)
-  // Alone: the app in the background, so none of its own reads run at the same time; then back in front.
-  await phone.shell('input keyevent 3')
-  await sleep(5000)
-  const alone = await askPlugin(['features', 'audience'])
-  note(`${name}: features and audience again, alone (app in the background)`, SHOWN.plugin, alone)
-  await phone.start()
-  const owner = await askOwner()
+  // Alone: the app stays in front (in the background Android pauses its page), idle for 20 s so its own reads are done.
+  await sleep(20_000)
+  const alone = await attempt(() => askPlugin(['features', 'audience']))
+  note(`${name}: features and audience again, alone (app in front, idle for 20 s)`, SHOWN.plugin, alone)
+  const owner = await attempt(askOwner)
   note(`${name}: the owner's native client, the same features and audience`, SHOWN.client, owner)
   facts.rounds.push({ name, line: line?.name ?? null, together, alone, owner })
 }
