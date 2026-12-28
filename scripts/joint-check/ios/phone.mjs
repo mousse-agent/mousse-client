@@ -61,6 +61,11 @@ export class IosPhone {
   device = 'phone'
   called = 'The phone (iOS simulator)'
   seenBy = 'phone screen (iOS accessibility tree)'
+  /**
+   * What the app's own system check is here: a fresh simulator has no passcode, so `MousseConsent.ask` approves with no
+   * prompt (`passcodeNotSet`, ios/App/App/MousseGroupsPlugin.swift:47). Reports print it; no OK here proves a prompt.
+   */
+  confirmation = 'none'
 
   /**
    * `xctestrun`: the `.xctestrun` file that `xcodebuild build-for-testing` wrote for ./XcuiDriver. `tools`: what reaches
@@ -282,6 +287,16 @@ export class IosPhone {
   /** Taps a button of a system alert over the app (notifications, for one). False when there is none. */
   async answerAlert(button) {
     return !(await this.driver('/alert', { button })).error
+  }
+
+  /**
+   * The system check after an OK. There is no passcode, so there must be no prompt either: this checks that the app is
+   * still in front with no system alert over it, and says 'none'. A no can't be given to a prompt that never comes.
+   */
+  async confirmSystem({ yes = true, ifAsked = false } = {}) {
+    if (!yes && !ifAsked) throw new Missing('the simulator has no passcode: there is no system prompt to refuse')
+    if (await this.answerAlert('Cancel')) throw new Failed('a system alert came up where the simulator has no passcode')
+    return 'none'
   }
 
   usePlus() {

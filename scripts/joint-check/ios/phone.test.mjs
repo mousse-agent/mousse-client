@@ -257,3 +257,12 @@ test('connections reads where the app process is connected, and nothing while it
   const { phone: q } = phone(t)
   assert.deepEqual(await q.connections(), [])
 })
+
+test('with no passcode the system check is no prompt, said so; an alert in its place fails', async (t) => {
+  const { phone: p } = phone(t, { driver: { '/alert': () => ({ error: 'no_alert' }) } })
+  assert.equal(p.confirmation, 'none')
+  assert.equal(await p.confirmSystem({ yes: true }), 'none')
+  await assert.rejects(p.confirmSystem({ yes: false }), Missing)
+  const { phone: q } = phone(t)
+  await assert.rejects(q.confirmSystem({ yes: true }), /a system alert came up/)
+})
