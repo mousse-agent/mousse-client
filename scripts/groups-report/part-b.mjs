@@ -182,6 +182,7 @@ await step('Ask privately: the readers are named before it goes, the reply is un
 })
 
 await step('A bot’s sheet: who can ask, PIN refused (nothing changes), PIN confirmed (saved)', REAL_PIN, async () => {
+  await launch()
   await openGroups()
   await phone.tap('Group info for Atlas')
   const notes = await seek(/^Notes/)
@@ -205,7 +206,38 @@ await step('A bot’s sheet: who can ask, PIN refused (nothing changes), PIN con
   await phone.picture('b12-pin-confirmed-saved', 'PIN confirmed: saved')
 })
 
+await step('Private notes of one’s own bot: Nobody, then Jo (you), saved with the PIN', REAL_PIN, async () => {
+  await launch()
+  await openGroups()
+  await phone.tap('Group info for Atlas')
+  const notes = await seek(/^Notes/)
+  await phone.shell(`input tap ${notes.x} ${notes.y}`)
+  const heading = await seek('Private notes')
+  const below = async () => (await phone.screen()).filter(node => node.enabled && node.y > heading.y).sort((a, b) => a.y - b.y)
+  const nobody = (await below()).find(node => /Nobody/.test(node.name))
+  if (!nobody) throw new Error('Private notes does not say Nobody')
+  await phone.picture('b13a-private-notes-nobody', 'Notes’s private notes: Nobody')
+  await phone.shell(`input tap ${nobody.x} ${nobody.y}`)
+  await phone.look('the choice offers Jo (you)', 20_000, () => phone.find('Jo (you)'))
+  const opened = await phone.screen()
+  if (!opened.some(node => /Nobody/.test(node.name))) throw new Error('opened, it does not say Nobody')
+  if (opened.some(node => node.name === 'Only me')) throw new Error('opened, it says Only me')
+  await phone.picture('b13b-private-notes-open', 'Opened: Nobody, and Jo (you) to choose')
+  await phone.tap('Jo (you)')
+  await phone.tap('Done')
+  await phone.tap('Save')
+  await answerPin(true)
+  await phone.look('saved', 30_000, async () => !(await phone.find('Save')))
+  const rights = await report("rights('notes')")
+  if (!(rights.privateAnswers ?? []).some(one => one.memberId === 'jo')) throw new Error(`private notes not saved for Jo: ${JSON.stringify(rights.privateAnswers)}`)
+  const answer = rights.abilities.find(one => one.abilityId === 'answer').to
+  if (JSON.stringify(answer) !== JSON.stringify([{ kind: 'everyone' }])) throw new Error(`Answer questions changed: ${JSON.stringify(answer)}`)
+  await phone.look('Private notes reads Jo (you)', 20_000, () => phone.find(/Jo \(you\)/))
+  await phone.picture('b13c-private-notes-saved', 'Saved with the PIN: private notes read Jo (you); Answer questions is as before')
+})
+
 await step('Roles', MADE_UP, async () => {
+  await launch()
   await openGroups()
   await phone.tap('Group info for Atlas')
   await seek(/@Design/)
@@ -213,6 +245,7 @@ await step('Roles', MADE_UP, async () => {
 })
 
 await step('An approval card: Allow Once with the PIN', REAL_PIN, async () => {
+  await launch()
   await openGroups()
   await openDesign()
   await seek('Allow Once')
@@ -225,6 +258,7 @@ await step('An approval card: Allow Once with the PIN', REAL_PIN, async () => {
 })
 
 await step('Removed while the channel is open: the text goes, no message box, a late answer brings nothing back', MADE_UP, async () => {
+  await launch()
   await openGroups()
   await openDesign()
   await phone.picture('b16-before-removal', 'The chat open, just before the removal')
