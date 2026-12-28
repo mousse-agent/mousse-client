@@ -635,6 +635,11 @@ fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     // Not after the app stops watching it.
     phone.unwatch(atlas.clone());
     assert_eq!(private("groups.private.channels"), no_watch);
+    // Watched again: a fresh watch, which tells `coverage` again.
+    told(true);
+    phone.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
+    until(|| told(false) == ["coverage"]);
+    assert_ne!(private("groups.private.channels"), no_watch);
     phone.shutdown().unwrap();
 }
 
