@@ -278,11 +278,24 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   return { speech, mic, players, sent, conversation, voice, change, reply, transcripts, clock }
 }
 
+/**
+ * Once voice chat gets there, told by voice chat itself, within the second that `waitFor` gives. A look every 50 ms, as
+ * `waitFor` takes, misses what lasts for less.
+ */
+function reaches({ voice }: ReturnType<typeof setup>, there: (state: ReturnType<VoiceModeController['get']>) => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    const end = () => { clearTimeout(late); stop() }
+    const look = () => { if (there(voice.get())) { end(); resolve() } }
+    const late = setTimeout(() => { end(); reject(new Error(`Voice chat did not get there in a second. It is ${voice.get().phase}.`)) }, 1000)
+    const stop = voice.subscribe(look)
+    look()
+  })
+}
 async function speakTurn(ctx: ReturnType<typeof setup>) {
   ctx.mic.level = 0.9
-  await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+  await reaches(ctx, (state) => state.heard)
   ctx.mic.level = 0
-  await waitFor(() => expect(ctx.voice.get().phase).toBe('thinking'))
+  await reaches(ctx, (state) => state.phase === 'thinking')
 }
 
 describe('voice chat', () => {
@@ -1710,7 +1723,8 @@ describe('voice chat', () => {
 
     it('counts from what was just said, also while an approval still waits', async () => {
       const ctx = setup()
-      ctx.change({ waiting: true })
+      // An approval is of a reply that is under way. Without one, voice chat would soon listen again, as no reply comes.
+      ctx.change({ working: true, waiting: true })
       await ctx.voice.start()
       ctx.clock.ahead = QUIET_END_MS - 1000
       await speakTurn(ctx)
