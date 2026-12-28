@@ -355,6 +355,24 @@ impl PhoneSpacesProfile {
     }
 }
 
+/// Whether `operation` may run now: a `groups.private.*` one only while the
+/// watch of its Group is up, or the app would not hear of what changes in it.
+fn watch_allows(watches: &Mutex<HashMap<String, Watched>>, operation: &str, input: &str) -> bool {
+    if !operation.starts_with("groups.private.") {
+        return true;
+    }
+    let Ok(input) = serde_json::from_str::<serde_json::Value>(input) else {
+        return false;
+    };
+    let Some(group) = input["groupId"].as_str() else {
+        return false;
+    };
+    let Ok(watches) = watches.lock() else {
+        return false;
+    };
+    watches.get(group).is_some_and(|watched| watched.up.is_up())
+}
+
 /// One request on a profile that is still open.
 async fn ask(
     profile: &mut Option<Profile>,
@@ -1188,6 +1206,9 @@ impl PhoneNetEngine {
             return Err(failure("busy"));
         }
         let hosted = self.hosted_snapshot(&session_id)?;
+        if !watch_allows(&hosted.watches, &method, &input_json) {
+            return Err(failure("no_watch"));
+        }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let current = || hosted.is_current(self);
         if method == "groups.list" && is_first_list_page(&input_json) {
@@ -1212,6 +1233,7 @@ impl PhoneNetEngine {
     /// Watch these channels of a Group until `hosted_unwatch`, wherever the
     /// app is and whatever becomes of the connection. Returns at once; called
     /// again, it only changes the channels. See `live.rs` for what it tells.
+    /// `groups.private.*` operations of the Group work only while it is up.
     pub fn hosted_watch(
         &self,
         session_id: String,
