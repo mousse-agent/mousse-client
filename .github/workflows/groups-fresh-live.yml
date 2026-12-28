@@ -1,0 +1,102 @@
+# The fresh-install check of mousse-client#502: the real Android app, fresh from install and never signed in to Mousse
+# Plus, joins a Group on a real server from open-source mousse-spaces by its link. A test branch only: it runs on a
+# push to ci/groups-fresh-live and on nothing else.
+#
+# The other side is only the server and the native client of mousse-spaces, both built from the exact revision in
+# scripts/prepare-spaces.mjs. No desktop app, no iOS, no Mousse Plus. The app under test is named once, in
+# scripts/groups-fresh-live/target.env.
+name: Groups fresh-install check
+
+on:
+  push:
+    branches: [ci/groups-fresh-live]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: groups-fresh-live-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.0  # as ci.yml
+
+jobs:
+  # Cheap first: the server and the native client, the Group and its Join link, with no emulator.
+  server:
+    name: Server, Group and Join link
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: The mousse-spaces and mousse-net revisions the phone pins
+        timeout-minutes: 3
+        run: |
+          node scripts/prepare-spaces.mjs
+          spaces=$(git -C native/spaces-sources/mousse-spaces rev-parse HEAD)
+          net=$(git -C native/spaces-sources/mousse-net rev-parse HEAD)
+          echo "mousse-spaces $spaces, mousse-net $net"
+          { echo "SPACES_COMMIT=$spaces"; echo "NET_COMMIT=$net"; } >> "$GITHUB_ENV"
+
+      - name: Cached server and native client of those revisions
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spaces-bin
+          key: spaces-bin-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.SPACES_COMMIT }}-${{ env.NET_COMMIT }}
+
+      - name: Build the server and the native client
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          cd native/spaces-sources/mousse-spaces
+          rustup override set "$RUST_VERSION"
+          CARGO_INCREMENTAL=0 cargo build --release --locked -p mousse-spaces -p mousse-spaces-client --target-dir "$RUNNER_TEMP/spaces-target"
+          mkdir -p "$RUNNER_TEMP/spaces-bin"
+          cp "$RUNNER_TEMP/spaces-target/release/mousse-spaces" "$RUNNER_TEMP/spaces-target/release/mousse-spaces-client" "$RUNNER_TEMP/spaces-bin/"
+          echo "$SPACES_COMMIT $NET_COMMIT" > "$RUNNER_TEMP/spaces-bin/REVISIONS"
+
+      - name: The binaries are of those revisions
+        run: |
+          read -r spaces net < "$RUNNER_TEMP/spaces-bin/REVISIONS"
+          test "$spaces" = "$SPACES_COMMIT" && test "$net" = "$NET_COMMIT"
+          sha256sum "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client"
+          ip -4 -o addr show | awk '{print $2, $4}'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: The server, the Group, the invitation and its Join link
+        timeout-minutes: 4
+        run: node scripts/groups-fresh-live/server-check.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/out"
+
+      - name: Summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/out/server-check.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no server check report" >> "$GITHUB_STEP_SUMMARY"
+          echo "mousse-spaces ${SPACES_COMMIT:-?}, mousse-net ${NET_COMMIT:-?}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report and the server's log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-check
+          # Made-up keys of a throwaway server only; the folders with keys stay on the runner.
+          path: |
+            ${{ runner.temp }}/out/server-check.json
+            ${{ runner.temp }}/out/server-check.md
+            ${{ runner.temp }}/out/server.log
+          retention-days: 14
+          if-no-files-found: warn
