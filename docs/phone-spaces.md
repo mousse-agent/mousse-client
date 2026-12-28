@@ -103,9 +103,9 @@ the top level. `servers` is optional, so a file from before still opens.
 
 ### A local profile, from a fresh install
 
-Not proven in a running app yet, and not announced: no release promises this
-setup before its live tests pass (#502). An enrolled private server is not
-affected.
+Proven on Android in the real app against a real `mousse-spaces` server, on an
+emulator (#510). Not proven on a real phone or on iOS yet (#502). An enrolled
+private server is not affected.
 
 A fresh install offers "Join a Group with a link" on its first screen, next to
 the sign-in, and on the Groups tab of a phone that isn't signed in to Mousse
