@@ -5,6 +5,7 @@
 import { useRef, type ComponentType, useState, type KeyboardEvent } from 'react'
 import { Bot, BotActive, FolderKanban, MessageSquare, Users, type IconComponent, type MascotIconProps } from '../components/icons'
 import { useToastFloor } from '../toast/ToastHost'
+import { useWaitingCount } from '../groups/waitingNotices'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
 import './homeDock.css'
 
@@ -17,7 +18,7 @@ export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent; 
 }
 
 /** The dock's tabs. Arrow keys, Home and End move between them, as in any tab list. */
-export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(tab: DockTab): void }) {
+export function SidebarTabs({ value, onChange, waiting = 0 }: { value: SidebarTab; onChange(tab: DockTab): void; /** What waits for this person in Groups. */ waiting?: number }) {
   const current = dockTabOf(value)
   const refs = useRef<Record<string, HTMLButtonElement | null>>({})
   // The tab the person last picked: its active icon plays its happy wiggle once. Nothing plays on first load.
@@ -54,7 +55,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             id={`m-sidebar-tab-${tab}`}
             aria-selected={active}
             aria-controls={`m-sidebar-panel-${value}`}
-            aria-label={label}
+            aria-label={tab === 'groups' && waiting ? `${label}, ${waiting} waiting for you` : label}
             tabIndex={active ? 0 : -1}
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
             onClick={() => pick(tab)}
@@ -62,6 +63,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             {ActiveIcon
               ? <ActiveIcon size={24} strokeWidth={1.75} cheer={picked === tab} />
               : <Icon size={24} strokeWidth={1.75} />}
+            {tab === 'groups' && waiting > 0 && <span className="m-sidebar-tab__mark" aria-hidden="true" />}
           </button>
         )
       })}
@@ -85,7 +87,7 @@ export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: D
   return (
     <nav ref={dock} className="m-dock" aria-label="Home">
       <div className="m-dock__bar">
-      <SidebarTabs value={tab} onChange={onTab} />
+      <SidebarTabs value={tab} onChange={onTab} waiting={useWaitingCount()} />
       {action && Icon && (
         <button type="button" className="m-dock__create" aria-label={action.label} disabled={action.disabled} onClick={action.onClick}>
           {/* Keyed by tab so the new icon eases in when the tab changes. */}

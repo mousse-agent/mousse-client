@@ -1,12 +1,18 @@
 //! The live watch of one open Group. It never ends without a word: it goes on
 //! from the last message, revision and read mark it had, or tells the app why
-//! it cannot. Only a lost connection is tried again after a wait.
+//! it cannot. Only a lost connection is tried again after a wait. In a Group
+//! with private chat, every gap, also one it starts again from at once, is
+//! told: `ended`, then `resumed`.
 use super::SpacesError;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 use tokio::{
     sync::watch,
@@ -20,15 +26,55 @@ const LAST_WAIT: Duration = Duration::from_secs(30);
 /// A connection that lasted this long was a good one: start anew at once.
 const GOOD: Duration = Duration::from_secs(10);
 
+/// Why a watch that was up starts again without an error: the app went away or
+/// came back, the network or the channels changed.
+pub(crate) const RESTARTING: &str = "restarting";
+
+/// Whether the watch of a Group is up: a server answered it on this session,
+/// and nothing ended it since. The app is told `ended` before it goes down,
+/// and `resumed` or `coverage` once it is up.
+#[derive(Clone, Default)]
+pub(crate) struct Up(Arc<AtomicBool>);
+
+impl Up {
+    pub(crate) fn is_up(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force(&self, up: bool) {
+        self.set(up);
+    }
+
+    fn set(&self, up: bool) {
+        self.0.store(up, Ordering::SeqCst);
+    }
+}
+
+/// Down with the watch, however it ends, also when its task is aborted.
+struct Down(Up);
+
+impl Drop for Down {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// An open watch. Dropping it closes its connection.
 pub(crate) trait Live: Send {
     /// The next event. An error ends the watch.
     fn next(&mut self) -> impl Future<Output = Result<Value, SpacesError>> + Send;
+    /// Private chat is on in the Group: the server said so, and it is not fenced.
+    fn private(&self) -> bool;
 }
 
 impl Live for mousse_spaces_client::Watch {
     async fn next(&mut self) -> Result<Value, SpacesError> {
         Ok(mousse_spaces_client::Watch::next(self).await?)
+    }
+
+    fn private(&self) -> bool {
+        mousse_spaces_client::Watch::private(self)
     }
 }
 
@@ -190,6 +236,14 @@ pub(crate) fn after_opened(input: &mut Value, revision: Option<u64>, opened: imp
     }
 }
 
+/// A change of rights, or one that ends what private chat was allowed: told
+/// at once, never held with others.
+fn revokes(event: &Value) -> bool {
+    let rights = event["reason"] == "permissions" && event["what"] == "rights";
+    let private = event["what"] == "private" && event.get("channelId").is_none();
+    rights || private
+}
+
 /// Nobody refused: the connection, or the way to Plus, was lost, or the Group
 /// changed while the watch began, and a new start reads it again.
 fn lost(error: &SpacesError) -> bool {
@@ -244,9 +298,11 @@ where
 
 /// Watch `group` for one session while the app is in front. `start` opens a
 /// watch and gives the input it used, the answer and the watch. `renew` asks
-/// Plus for a pass once, and `tell` hands an event to the app.
+/// Plus for a pass once, and `tell` hands an event to the app. `up` says
+/// whether the watch is up.
 pub(crate) async fn keep<W, S, R>(
     group: String,
+    up: Up,
     mut signals: Signals,
     mut start: impl FnMut(Value) -> S,
     mut renew: impl FnMut() -> R,
@@ -256,6 +312,7 @@ pub(crate) async fn keep<W, S, R>(
     S: Future<Output = Result<(Value, Value, W), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
+    let down = Down(up);
     let mut place = Place::default();
     let mut wait = Duration::ZERO;
     // Why the watch ended, as the app was told.
@@ -283,6 +340,9 @@ pub(crate) async fn keep<W, S, R>(
         let (error, again) = match begun {
             Ok((mut live, mut moved)) => {
                 let up = Instant::now();
+                let private = live.private();
+                // Before the app hears of it, so what it then asks is allowed.
+                down.0.set(true);
                 if ended.take().is_some() {
                     moved = vec![json!({"reason": "resumed"})];
                 }
@@ -296,7 +356,9 @@ pub(crate) async fn keep<W, S, R>(
                     change["groupId"] = json!(group);
                     tell(change);
                 }
-                let mut held: BTreeMap<(String, String), Value> = BTreeMap::new();
+                // The newest of each kind: by reason, channel and, for one of
+                // the whole Group such as `permissions`, what changed.
+                let mut held: BTreeMap<(String, String, String), Value> = BTreeMap::new();
                 let mut due = up;
                 let mut renewing = pin!(None);
                 let end = 'live: loop {
@@ -337,20 +399,32 @@ pub(crate) async fn keep<W, S, R>(
                         }
                         continue;
                     }
+                    // What this member may do changed: the app hears of it at once.
+                    if revokes(&event) {
+                        tell(event);
+                        continue;
+                    }
                     let more = place.heard(&event);
                     if held.is_empty() {
                         due = Instant::now() + TOGETHER;
                     }
                     let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
-                    held.insert((of("reason"), of("channelId")), event);
+                    held.insert((of("reason"), of("channelId"), of("what")), event);
                     if more {
                         break None;
                     }
                 };
+                down.0.set(false);
                 // What was heard counts as told, so tell it before anything else.
                 held.into_values().for_each(&mut tell);
                 if up.elapsed() >= GOOD {
                     wait = Duration::ZERO;
+                }
+                // With private chat, a gap all the same, also when it starts again at once.
+                if private {
+                    let ended_now = json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": RESTARTING});
+                    tell(ended_now);
+                    ended = Some(RESTARTING.into());
                 }
                 match end {
                     None => continue,
@@ -364,10 +438,14 @@ pub(crate) async fn keep<W, S, R>(
                 (error, again)
             }
         };
-        // The first try after a loss is at once, and without a word. A refusal
-        // that follows a loss is news.
+        // The first try after a loss is at once, and tells no more than that the
+        // watch starts again. A refusal that follows a loss is news.
         let SpacesError::Failed { code } = error;
-        let news = if again { !wait.is_zero() && ended.is_none() } else { ended.as_ref() != Some(&code) };
+        let news = if again {
+            !wait.is_zero() && ended.as_deref().is_none_or(|ended| ended == RESTARTING)
+        } else {
+            ended.as_ref() != Some(&code)
+        };
         if news {
             tell(json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": code}));
             ended = Some(code);

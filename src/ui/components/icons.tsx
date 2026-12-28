@@ -69,6 +69,8 @@ import Search01Icon from '@hugeicons/core-free-icons/Search01Icon'
 import Settings01Icon from '@hugeicons/core-free-icons/Settings01Icon'
 import SmartPhone01Icon from '@hugeicons/core-free-icons/SmartPhone01Icon'
 import SquareLock01Icon from '@hugeicons/core-free-icons/SquareLock01Icon'
+import UserAdd01Icon from '@hugeicons/core-free-icons/UserAdd01Icon'
+import SquareUnlock01Icon from '@hugeicons/core-free-icons/SquareUnlock01Icon'
 import StopIcon from '@hugeicons/core-free-icons/StopIcon'
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
@@ -194,6 +196,8 @@ export const Info = /* @__PURE__ */ createIcon('Info', InformationCircleIcon)
 export const Link2 = /* @__PURE__ */ createIcon('Link2', Link01Icon)
 export const Loader2 = /* @__PURE__ */ createIcon('Loader2', Loading03Icon)
 export const Lock = /* @__PURE__ */ createIcon('Lock', SquareLock01Icon)
+export const UserPlus = /* @__PURE__ */ createIcon('UserPlus', UserAdd01Icon)
+export const Unlock = /* @__PURE__ */ createIcon('Unlock', SquareUnlock01Icon)
 export const LogOut = /* @__PURE__ */ createIcon('LogOut', Logout01Icon)
 export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
 export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)

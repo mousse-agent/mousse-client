@@ -6,7 +6,10 @@ import { useGroups, type Directory } from '../../src/ui/groups/useGroups'
 import { mergeLists } from '../../src/ui/sidebar/model'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 
-vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
+vi.mock('../../src/ui/groups/native', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/ui/groups/native')>(),
+  nativeGroups: vi.fn(),
+}))
 afterEach(cleanup)
 
 let profile = 0

@@ -460,6 +460,13 @@ impl PhonePlus {
         }
     }
 
+    /// The private folder the app gave the engine. Debug builds only: where a
+    /// test driver leaves its hosted test root.
+    #[cfg(debug_assertions)]
+    pub(crate) fn sandbox(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
     pub(crate) fn set_listener(&self, listener: Arc<dyn PlusEvents>) {
         *self.listener.lock().unwrap() = Some(listener);
     }

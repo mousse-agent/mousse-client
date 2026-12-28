@@ -34,6 +34,8 @@ const why: Record<string, string> = {
   rate_limited: LATER,
   not_plus: 'It needs a Mousse Plus plan, and the owner has none right now.',
   trust_failed: 'Its server could not prove that it is the right one, so Mousse did not connect. If this stays, tell the owner.',
+  // A private server's name leads elsewhere than when it was trusted, as from the internet to a home or office network.
+  blocked_address: 'Its server’s address leads somewhere this phone was not told to trust, so Mousse did not connect. Try another network. If this stays, tell the owner.',
   pass_expired: 'The date and time on this phone look wrong. Set them to automatic, then try again.',
   access_denied: 'This device is no longer allowed in this Group.',
   update_required: 'It needs a newer version of Mousse. Update the app.',
@@ -47,6 +49,7 @@ export function whyFailed(code: string): string {
 const short: Record<string, string> = {
   not_plus: 'No Plus plan',
   trust_failed: 'Not trusted',
+  blocked_address: 'Address changed',
   pass_expired: 'Check the clock',
   access_denied: 'Not allowed',
   update_required: 'Update the app',

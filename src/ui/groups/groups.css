@@ -24,6 +24,9 @@
   border-radius: 16px;
   font-weight: 600;
 }
+.mg-unread { display: flex; flex: none; gap: 6px; margin-left: auto; }
+.mg-link .mg-unread small { display: inline-flex; align-items: center; gap: 3px; margin-left: 0; }
+.mg-link .mg-unread svg { width: 12px; color: inherit; }
 .mg-link .mg-off { flex: none; background: none; color: var(--text-secondary); font-weight: 400; }
 .mg-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .mg-branches { margin: 0 0 8px 27px; padding-left: 8px; border-left: 1px solid var(--ui-line-strong); }
@@ -155,7 +158,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg.has-foot:not(.is-own) > .mg-msg__bubble { max-width: calc(100% - 36px); }
 .mg-msg:not(.is-own) > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
 .mg-msg.is-own > .bot-group-time { padding-right: 6px; }
-.mg-msg:not(.is-own) > .mg-msg__under { flex-basis: 100%; padding-left: 36px; }
+.mg-msg:not(.is-own) > .mg-msg__under { flex-basis: 100%; min-width: 0; max-width: 100%; padding-left: 36px; }
 .mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
 .mg-msg__face, .mg-avatar { flex: none; margin-bottom: 2px; }
@@ -241,3 +244,81 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-readers__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mg-list { list-style: none; margin: 0; padding: 0; }
 .mg-name small.mg-plain { text-transform: none; }
+
+/* Writing privately: the lock in the box, who can read it over the box, and what was not sent. */
+.mg-lock-button.is-locked { color: var(--accent-text, var(--accent)); background: var(--accent-tint); border-radius: 50%; }
+.mg-lock-bar, .mg-private-card, .mg-confirm { border-radius: var(--ui-card-radius); background: var(--accent-tint); padding: 8px 12px; font-size: 14px; line-height: 20px; }
+.mg-lock-bar { display: flex; align-items: center; gap: 8px; }
+.mg-lock-bar > svg { flex: none; }
+.mg-lock-bar__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mg-lock-bar__about { display: block; color: var(--text-secondary); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-private-card, .mg-confirm { display: flex; flex-direction: column; gap: 8px; }
+.mg-sheet .mg-private-card p, .mg-sheet .mg-confirm p { margin: 0; color: var(--text-primary); }
+.mg-private-card blockquote { margin: 0; max-height: 80px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.mg-private-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; min-height: 44px; margin-top: 4px; padding: 6px 10px;
+  border: 0; border-radius: 12px; background: var(--accent-tint); color: var(--text-primary); font-size: 13px; text-align: left;
+}
+.mg-card > .mg-private-row { margin: 0; border-radius: 0; background: none; font-size: 14px; }
+.mg-card > .mg-private-row + .mg-private-row { border-top: 1px solid var(--ui-line); }
+.mg-private-row > svg { flex: none; }
+.mg-private-row__words { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-private-row small { flex: none; padding: 0 7px; border-radius: 999px; background: var(--accent-deep); color: white; font-weight: 600; }
+.mg-request { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 4px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.mg-request .m-button { min-height: 44px; padding-inline: 8px; font-size: 13px; }
+.mg-confirm { margin-top: 6px; }
+.mg-confirm dl { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.mg-confirm dl > div { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.mg-confirm dt { color: var(--text-secondary); }
+.mg-confirm dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.mg-since { text-align: center; font-size: 13px; color: var(--text-secondary); }
+.mg-msg.is-own > .mg-msg__under { display: flex; flex-direction: column; align-items: flex-end; max-width: 100%; }
+.m-icon-button:has(> .mg-dot) { position: relative; }
+.mg-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.mg-after { margin-top: 8px; }
+.mg-sheet textarea.m-input { width: 100%; height: auto; padding-block: 10px; line-height: 1.4; resize: vertical; }
+/* An answer that waits for the bot's owner: the whole text, whatever its length, and nothing folded away. */
+.mg-approval { color: var(--text-primary); }
+.mg-approval blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ui-line-strong); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.mg-approval__text { padding: 10px 12px; border-radius: 10px; background: var(--ui-hover); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 22px; }
+.mg-approval__files { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.mg-approval__files small { display: block; color: var(--text-secondary); }
+.mg-approval .is-changed { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.mg-approval .mg-actions { justify-content: flex-end; }
+.mg-loose { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; padding: 0 8px; }
+.mg-sheet .mg-mark { margin: 2px 0 0; font-size: 12.5px; line-height: 18px; color: var(--text-secondary); }
+.mg-waiting { margin-bottom: 12px; }
+.mg-waiting h3 { margin: 0 0 8px; padding-inline: 4px; font-size: 15px; font-weight: 600; }
+.mg-waiting .mg-row > svg:first-child { flex: none; color: var(--accent); }
+.mg-bring { margin: 0; max-height: 40vh; overflow-y: auto; padding: 10px 12px; border-radius: 10px; background: var(--ui-hover); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mg-unfinished { display: flex; flex-direction: column; gap: 8px; }
+/* The way to a private conversation, off the message it is about: a branch, who replied, how many, and Open. */
+.mg-msg__branches { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; }
+.mg-msg:not(.is-own) > .mg-msg__branches { flex-basis: 100%; padding-left: 36px; }
+.mg-msg.is-own > .mg-msg__branches { align-self: stretch; }
+.mg-branch {
+  position: relative; display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; margin: 0; padding: 4px 8px 4px 10px;
+  border: 0; border-radius: 10px; background: none; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: left;
+}
+/* A finger's width to tap, while the row stays compact. */
+.mg-branch::after { content: ''; position: absolute; inset: -6px 0; }
+.mg-branch:active { background: var(--ui-pressed); }
+.mg-branch > svg { flex: none; }
+.mg-branch__line { align-self: flex-start; margin-top: -4px; color: var(--ui-line-strong); }
+.mg-branch__faces { display: flex; flex: none; align-items: center; }
+.mg-branch__face { flex: none; width: 20px; height: 20px; border-radius: 7px; box-shadow: 0 0 0 1.5px var(--app-window-bg); background-color: var(--app-window-bg); }
+.mg-branch__face + .mg-branch__face { margin-left: -6px; }
+/* The one before lies on top, so no initial is covered. */
+.mg-branch__faces { isolation: isolate; }
+.mg-branch__face { position: relative; }
+.mg-branch__face:nth-child(1) { z-index: 4; }
+.mg-branch__face:nth-child(2) { z-index: 3; }
+.mg-branch__face:nth-child(3) { z-index: 2; }
+.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: #151319; font-size: 10px; font-weight: 600; line-height: 1; }
+/* Its number starts past the 6px and the ring of the face that lies over it. */
+.mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
+.mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
+.mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.mg-about { margin: 0 0 8px; padding: 2px 0 2px 12px; border-left: 2px solid var(--ui-line-strong); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.mg-about b { display: block; font-size: 13px; }

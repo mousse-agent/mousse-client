@@ -6,6 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
+- When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
+- Add your own bot to a Group from your phone with Add your bot.
+- In a Group you can make roles and choose who can ask each bot, where the Group’s server supports it.
+- A change in a Group, like who can use a bot or an Allow, first asks for your fingerprint, face or screen lock.
+- Turn on a notification for when a bot needs your OK while the app runs. It never says what it is about.
 - Take control of a bot's browser and its page now fits your phone. Desktop site makes it wide again.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.

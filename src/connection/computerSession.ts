@@ -9,6 +9,7 @@ import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
+import { SessionGroupBots, type GroupBotsLink } from '../ui/groups/ownerComputer'
 import { SessionBackground, type ThreadBackgroundApi, type ThreadNotes } from './backgroundWork'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
@@ -361,6 +362,7 @@ export class RealComputerSession implements ComputerSession {
   readonly quickActions?: QuickActionsApi
   readonly usageLimits?: UsageLimitsApi
   readonly background?: ThreadBackgroundApi
+  readonly groupBots?: GroupBotsLink
   private readonly leaf: SessionLink
   private readonly views: LiveViews
   private readonly threadAccessListeners = new Set<(threadId: string) => void>()
@@ -424,6 +426,7 @@ export class RealComputerSession implements ComputerSession {
         async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)),
       )
       this.background = new SessionBackground(this.leaf, notes)
+      if (this.access?.isMe) this.groupBots = new SessionGroupBots(this.leaf)
     }
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
