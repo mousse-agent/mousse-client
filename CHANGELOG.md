@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Scroll up in a long thread and the text stays under your finger as older messages load.
 - Take control of a bot's browser and its page now fits your phone. Desktop site makes it wide again.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
