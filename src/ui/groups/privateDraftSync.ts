@@ -229,7 +229,8 @@ export function useLockedDraft({ directory, features, groupId, channelId, conver
   }, [read.value, read.failed, slot])
 
   return {
-    others,
+    // Nothing of other devices shows once the Group no longer keeps drafts.
+    others: on ? others : [],
     /** Another device's draft into this box, once nothing here would be lost. */
     open({ id, draft }: PrivateDraft) {
       if (!now.current.empty) return

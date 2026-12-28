@@ -46,6 +46,15 @@ function setup(...without: GroupPermissionMethod[]) {
     open: () => { const view = render(element()); return { again: () => act(async () => { version++; view.rerender(element()) }) } } }
 }
 
+/** The Groups of a sign-in with its live list. Returns what tells it of a change. */
+function live(session: Session) {
+  let change!: (event: Changed) => void
+  const source: GroupsSource = { session: async () => session, listen: async changed => { change = changed; return () => {} } }
+  function App() { const directory = useGroups(true, source); return directory ? <GroupsTree directory={directory} /> : null }
+  render(<App />)
+  return (event: Changed) => act(async () => change(event))
+}
+
 describe('3: the draft of a message that went', () => {
   const place = { groupId: 'atlas', channelId: 'd' }
   /** A sign-in whose requests answer as told. */
@@ -58,10 +67,7 @@ describe('3: the draft of a message that went', () => {
 
   it('goes from the server also when a newer list came before the message was confirmed', async () => {
     const { session, by, plain, drafts, sent } = setup()
-    let change!: (event: Changed) => void
-    const source: GroupsSource = { session: async () => session, listen: async changed => { change = changed; return () => {} } }
-    function App() { const directory = useGroups(true, source); return directory ? <GroupsTree directory={directory} /> : null }
-    render(<App />)
+    const change = live(session)
     fireEvent.click(await screen.findByRole('button', { name: 'Open #design' }, { timeout: 4000 }))
     fireEvent.click(await screen.findByRole('button', { name: 'Write privately' }))
     fireEvent.click(screen.getByRole('button', { name: 'Choose' }))
@@ -76,7 +82,7 @@ describe('3: the draft of a message that went', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await wait(50)
     const lists = sent('groups.list').length
-    await act(async () => change({ groupId: 'atlas', reason: 'revision', revision: '7' }))
+    await change({ groupId: 'atlas', reason: 'revision', revision: '7' })
     await waitFor(() => expect(sent('groups.list').length).toBeGreaterThan(lists))
     await wait(50)
     expect(drafts).toHaveLength(1)
@@ -257,5 +263,51 @@ describe('8: where private conversations can’t be opened', () => {
     view.rerender(line(open))
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(open).toHaveBeenCalledWith('p1')
+  })
+})
+
+it('a change to private conversations that names none only reads them again, and says nothing', async () => {
+  const { session, sent } = setup()
+  const change = live(session)
+  fireEvent.click(await screen.findByRole('button', { name: 'Open #design' }, { timeout: 4000 }))
+  await screen.findByRole('button', { name: /private repl/ })
+  await wait()
+  const before = document.body.textContent, lists = sent('groups.private.list').length
+  await change({ groupId: 'atlas', reason: 'permissions', what: 'private' })
+  await waitFor(() => expect(sent('groups.private.list').length).toBeGreaterThan(lists))
+  await screen.findByRole('button', { name: /private repl/ })
+  await wait()
+  expect(document.body.textContent).toBe(before)
+  expect(screen.queryAllByRole('alert')).toEqual([])
+  expect(screen.queryByRole('dialog', { name: 'Private conversation' })).toBeNull()
+})
+
+describe('drafts, where the Group does not keep them', () => {
+  const far = { id: 'far', draft: { locked: true as const, text: 'Theirs', mentions: [], memberIds: [], botIds: ['scout'], audienceVersion: 0 } }
+  const words = () => document.body.innerHTML
+
+  it('none is asked for, kept or spoken of', async () => {
+    const { open, drafts, sent } = setup('groups.private.drafts.list', 'groups.private.drafts.save')
+    drafts.push(far)
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Write privately' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Mine' } })
+    await wait()
+    expect([...sent('groups.private.drafts.list'), ...sent('groups.private.drafts.save')]).toEqual([])
+    expect(words()).not.toMatch(/another device|other devices|Theirs/)
+  })
+
+  it('one already shown goes when that ends', async () => {
+    const { open, drafts, missing } = setup()
+    const { again } = open()
+    await screen.findByRole('button', { name: 'Write privately' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Mine' } })
+    drafts.push(far)
+    await again()
+    await screen.findByText('Theirs')
+    missing.add('groups.private.drafts.list')
+    await again()
+    await waitFor(() => expect(words()).not.toMatch(/another device|Theirs/))
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Mine')
   })
 })
