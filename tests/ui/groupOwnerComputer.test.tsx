@@ -230,6 +230,18 @@ describe('a computer that is not this person’s own, or only lets them read', (
     await expect(link.list(place)).rejects.toMatchObject({ code: 'not_available' })
     expect(rpc).toHaveBeenCalledTimes(1)
   })
+
+  it('takes no late answer from a connection that ended, also when access is there again', async () => {
+    let state: 'open' | 'closed' = 'open'
+    const answer = held<unknown>()
+    const rpc = vi.fn(() => answer.promise)
+    const link = new SessionGroupBots({ get state() { return state }, access: MINE, routedVersion: async () => 1, rpc })
+    const ended = expect(link.status({ ...place, opId: 'o1' })).rejects.toMatchObject({ code: 'closed' })
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    state = 'closed'
+    answer.done({ state: 'added', botId: 'pip' })
+    await ended
+  })
 })
 
 describe('Add your bot', () => {
@@ -896,12 +908,12 @@ describe('what the phone keeps of an add', () => {
     expect(studio.sent('add')).toEqual([])
   })
 
-  it('does not say that nothing was added while the bot is here', async () => {
+  it('that was refused does not say that nothing was added while the bot is here', async () => {
     const { info, studio } = setup()
     saved(record())
     const good = await studio.connect().link!.list({ groupId: 'atlas', memberId: 'jo' })
-    // Asked for under an access that was taken away and given back: the computer knows no such ask of this one.
-    studio.by.set('status', refused('expired'))
+    // Added on the computer itself, or by another phone, meanwhile.
+    studio.by.set('status', refused('stale_revision'))
     studio.by.set('list', () => ({ ...structuredClone(good), bots: good.bots.map(bot => (bot.mousseBotId === 'm1' ? { ...bot, joined: true } : bot)) }))
     info()
     await openSheet()
@@ -1113,17 +1125,70 @@ describe('what the phone keeps of an add', () => {
     // None of the choices.
     expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
     expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([opId]))
-    studio.state.now = { state: 'refused', code: 'not_available' }
-    await wait(ASK_EVERY_MS)
-    expect(keptIds()).toEqual([])
-    studio.state.now = { state: 'confirm_on_computer' }
-    await waitFor(() => expect(button(/^Pip/)).toBeEnabled())
-    press(/^Pip/)
-    flip('#design')
-    await waitFor(() => expect(button(ADD)).toBeEnabled())
-    press(ADD)
-    expect(await screen.findByText(CONFIRM)).toBeVisible()
-    expect(studio.sent('add').at(-1)!.opId).not.toBe(opId)
+    expect(keptIds()).toEqual([opId])
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
+  describe('from before Full access was taken away and given back', () => {
+    /** The ways in which the computer's `not_available` can fail a call. */
+    const WAYS: [string, () => unknown][] = [
+      ['thrown', lost('not_available')], ['as the reason of a conflict', refuse('not_available')],
+      ['in an envelope', () => ({ ok: false, error: { code: 'not_available', message: 'not available' } })],
+    ]
+    /** Not known, and nothing else: kept, not sent again, not begun anew, and no word of how it ended. */
+    function unsettled({ studio, reread }: ReturnType<typeof setup>, opId: string, sent: number) {
+      expect(screen.getByText(OPEN)).toBeVisible()
+      for (const words of [CONFIRM, 'Adding…', 'Pip was added.', /nothing was added/i, 'Pip is in this Group already.']) expect(screen.queryByText(words)).toBeNull()
+      expect(button('Check status')).toBeEnabled()
+      expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+      expect(keptIds()).toEqual([opId])
+      expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([opId]))
+      expect(studio.sent('add')).toHaveLength(sent)
+      expect(reread).not.toHaveBeenCalled()
+    }
+
+    it.each(WAYS)('it is not known, though it waited for a yes a moment ago (%s)', async (_way, answer) => {
+      const all = setup()
+      await all.begin()
+      press(ADD)
+      await screen.findByText(CONFIRM)
+      // The phone itself saw nothing of it: the same connection, as far as it can tell.
+      all.studio.by.set('status', answer)
+      await wait(ASK_EVERY_MS)
+      const [opId] = keptIds()
+      unsettled(all, opId!, 1)
+      press('Check status')
+      await wait(15 * 60_000)
+      unsettled(all, opId!, 1)
+    })
+
+    it.each(WAYS)('it stays unknown when that very bot is added late, also over restarts (%s)', async (_way, answer) => {
+      const all = setup()
+      const { begin, info, studio } = all
+      const view = await begin()
+      const good = await studio.connect().link!.list({ groupId: 'atlas', memberId: 'jo' })
+      studio.by.set('add', lost())
+      press(ADD)
+      await screen.findByText(OPEN)
+      const [opId] = keptIds()
+      studio.by.set('status', answer)
+      await view.again({ computers: [] })
+      await view.again({ computers: [studio.connect({ grant: 1 })] })
+      await wait(ASK_EVERY_MS)
+      unsettled(all, opId!, 1)
+      // The first ask is committed only now. The list says that the bot is here, as it says to any phone, and no more.
+      studio.by.set('list', () => ({ ...structuredClone(good), bots: good.bots.map(bot => (bot.mousseBotId === 'm1' ? { ...bot, joined: true } : bot)) }))
+      let shown: { unmount(): void } = view
+      for (const grant of [1, 0]) {
+        kill(shown)
+        shown = info({ computers: [studio.connect({ grant })] })
+        await openSheet()
+        await screen.findByText(OPEN)
+        await wait(ASK_EVERY_MS)
+        unsettled(all, opId!, 1)
+        expect(button(/^Pip/)).toBeDisabled()
+      }
+    })
   })
 
   it('is at most three for a computer, and none is dropped for a new one', async () => {

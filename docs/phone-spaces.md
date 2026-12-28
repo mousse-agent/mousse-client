@@ -239,6 +239,8 @@ client does, and the Group's server. The screens show what they are told and sen
     person, and nothing else. If it cannot be kept, nothing is sent.
   - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as
     pending. Only `added` or `refused` from that computer ends it. An error, a timeout or `unknown` says nothing.
+  - An ask from before Full access was taken away and given back is not told of any more: `status` then fails with
+    `not_available`. The phone keeps the ID, shows that it isn't known, and never sends it again.
 - **Private drafts.** A draft stays on this phone. Only where the client and the Group offer to keep drafts would a
   locked one also reach the person's other devices, and then two versions are both kept. Neither does today.
 

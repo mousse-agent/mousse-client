@@ -120,6 +120,9 @@ export function askedComputer(signIn: string, { groupId, memberId }: Place): str
 /**
  * One question about an add. Only the computer's own word ends it, `added` or `refused` with its proof. A call that failed,
  * whatever its code, says nothing of it. Once that word is taken in here, what was kept is let go of.
+ *
+ * `not_available` as a failed call is no end either: the computer doesn't know the ask as this phone's, as after Full access
+ * was taken away and given back. What was last said of it no longer holds, and what became of it is not told.
  */
 async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'status', call: () => Promise<AddState>): Promise<Add | undefined> {
   const mine: Add = { ...add, via: link }
@@ -132,7 +135,8 @@ async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'st
     next = { ...mine, ...said, via: undefined, unanswered: undefined }
   } catch (reason) {
     const never = asks === 'add' && add.state === 'sending' && (reason as { unsent?: unknown } | null)?.unsent === true
-    next = { ...mine, state: never ? 'unsent' : mine.state === 'sending' ? 'unknown' : mine.state, via: undefined, unanswered: true }
+    const disowned = codeOf(reason) === 'not_available'
+    next = { ...mine, state: never ? 'unsent' : mine.state === 'sending' || disowned ? 'unknown' : mine.state, via: undefined, unanswered: true }
   }
   // Forgotten meanwhile, or asked about on another connection since. What was kept stays, and is asked about again.
   if (adds.get(key) !== mine) return undefined

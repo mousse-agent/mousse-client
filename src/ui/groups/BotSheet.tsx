@@ -402,8 +402,8 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
       <div className="mg-sheet mg-stack">
         {told.map(one => {
           const name = nameOf(one.mousseBotId)
-          // This one was refused, and the bot is here all the same: by another phone, or by an ask under an access that was
-          // taken away since, whose end nobody tells this one. Then "nothing was added" would be wrong.
+          // This one was refused, and the bot is here all the same: added on the computer, or by another phone. "Nothing was
+          // added" would then read as if it were not.
           const here = one.state === 'refused' && !!list?.bots.find(own => own.mousseBotId === one.mousseBotId)?.joined
           return (
             <section key={one.opId} className="mg-stack" aria-label={`Adding ${name}`}>

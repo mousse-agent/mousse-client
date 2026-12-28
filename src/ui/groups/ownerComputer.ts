@@ -84,6 +84,9 @@ export class SessionGroupBots implements GroupBotsLink {
   /** As the computer last said, also while a call waits: this person's own, and this phone may write to it. */
   private get own(): boolean { return this.link.access?.level === 'full' && this.link.access.isMe }
 
+  /** A connection that ended says nothing more: the next one may be under another grant of access. */
+  private get open(): boolean { return this.link.state === 'open' }
+
   async offered(): Promise<boolean> {
     // Not a routed link: what its computer has cannot be read, so it is asked nothing.
     if (!this.link.routedVersion || !this.own) return false
@@ -108,12 +111,12 @@ export class SessionGroupBots implements GroupBotsLink {
   private async call<T>(method: string, params: Record<string, unknown>, read: (raw: Record<string, unknown>) => T, options?: RpcOptions): Promise<T> {
     const offered = await this.offered()
     // `unsent`: it never left this phone. Nothing else that fails says so.
-    if (this.link.state !== 'open') throw { code: 'offline', unsent: true }
+    if (!this.open) throw { code: 'offline', unsent: true }
     if (!offered || !this.own) throw { code: 'not_available', unsent: true }
     let raw: Record<string, unknown>
     try { raw = await routedCall(this.link, method, params, options) } catch (error) { throw failure(error) }
     // No longer theirs, or read only, since it was asked: what it says now is for somebody else.
-    if (!this.own) throw { code: 'closed' }
+    if (!this.own || !this.open) throw { code: 'closed' }
     return read(raw)
   }
 }
