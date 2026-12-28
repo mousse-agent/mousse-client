@@ -243,9 +243,10 @@ client does, and the Group's server. The screens show what they are told and sen
     `not_available`. The phone keeps the ID, shows that it isn't known, and never sends it again.
   - Such an ID is set aside (`KeptAdd.aside`): kept for good with no end to it, asked about once on each new connection,
     and in the way of no new request. That takes either the computer's own word that this phone has no Full access any
-    more, or `not_available` for its status and after that a list that names this phone's pending requests without it. A
-    failed call, `unknown`, or a list that doesn't say which are pending is not enough. A new request for the same bot
-    begins at the list, with everything chosen anew and an ID of its own. The computer enforces the limits itself.
+    more, or `not_available` for its status and after that a list that names all of this phone's pending requests
+    without it. A failed call or `unknown` is not enough, and a list without the whole of `pending` is no answer at all.
+    A new request for the same bot begins at the list, with everything chosen anew and an ID of its own. The computer
+    enforces the limits itself.
 - **Private drafts.** A draft stays on this phone. Only where the client and the Group offer to keep drafts would a
   locked one also reach the person's other devices, and then two versions are both kept. Neither does today.
 

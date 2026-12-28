@@ -74,7 +74,7 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
   async function answer(call: Call, params: Record<string, any>) {
     const hand = by.get(call)
     if (hand) return hand(params)
-    if (call === 'list') return { ...await own(), roles: structuredClone(sample.roles), ...(state.pending.length ? { pending: state.pending } : {}) }
+    if (call === 'list') return { ...await own(), roles: structuredClone(sample.roles), pending: state.pending }
     if (call === 'add' && params.snapshotId !== (await own()).snapshotId) return refused('stale_revision')()
     return state.now
   }
@@ -169,7 +169,7 @@ describe('what the computer is asked', () => {
     const pending = [{ opId: 'o1', mousseBotId: 'm1' }]
     studio.by.set('list', () => ({ ...good, pending: pending.map(one => ({ ...one, by: 'x' })), secret: 'x' }))
     expect(await link!.list(place)).toEqual({ ...good, pending })
-    for (const bad of [{ snapshotId: 'x' }, { rolesVersion: 9 }, { roles: undefined }, { roles: { ...good.roles, groupId: 'other' } }, { template: { ...good.template, groupId: 'other' } }, { bots: {} }, { pending: [{ opId: '' }] }, { pending: [{ opId: 'o1', mousseBotId: 'm1' }, { opId: 'o2', mousseBotId: 'm1' }] }]) {
+    for (const bad of [{ snapshotId: 'x' }, { rolesVersion: 9 }, { roles: undefined }, { roles: { ...good.roles, groupId: 'other' } }, { template: { ...good.template, groupId: 'other' } }, { bots: {} }, { pending: undefined }, { pending: null }, { pending: { opId: 'o1', mousseBotId: 'm1' } }, { partial: true }, { next: 'more' }, { pending: [{ opId: '' }] }, { pending: [{ opId: 'o1', mousseBotId: 'm1' }, { opId: 'o2', mousseBotId: 'm1' }] }]) {
       studio.by.set('list', () => ({ ...good, ...bad }))
       await expect(link!.list(place)).rejects.toMatchObject({ code: 'cannot_check' })
     }
@@ -1059,6 +1059,23 @@ describe('what the phone keeps of an add', () => {
     expect(keptIds()).toHaveLength(1)
   })
 
+  it.each([['there are too many', lost('limit')], ['the same bot waits already', refuse('limit')], ['the bot is here already', lost('not_available')]])('stays when the add fails since %s, until its status says that it is ruled out', async (_why, fails) => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.by.set('add', fails)
+    studio.by.set('status', () => ({ state: 'unknown' }))
+    press(ADD)
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    await wait(ASK_EVERY_MS)
+    const [opId] = keptIds()
+    expect(opId).toBeDefined()
+    expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+    studio.by.set('status', refused('expired'))
+    await wait(ASK_EVERY_MS)
+    expect(keptIds()).toEqual([])
+    expect(studio.sent('add').map(params => params.opId)).toEqual([opId])
+  })
+
   it('stays when its ID is held with other choices: that says nothing of what may still be added', async () => {
     const { begin, studio } = setup()
     await begin()
@@ -1140,9 +1157,10 @@ describe('what the phone keeps of an add', () => {
     /** What the computer lists as this phone's, and whether Pip is in the Group. */
     async function lists({ studio }: ReturnType<typeof setup>) {
       const good = await studio.connect().link!.list({ groupId: 'atlas', memberId: 'jo' })
-      return ({ pending, joined = false }: { pending?: Pending[]; joined?: boolean }) => studio.by.set('list', () => {
-        const { roles, pending: _none, pendingSaid: _said, ...rest } = structuredClone(good)
-        return { ...rest, roles, bots: rest.bots.map(bot => (bot.mousseBotId === 'm1' ? { ...bot, joined } : bot)), ...(pending ? { pending } : {}) }
+      /** `part`: what makes it no whole list. */
+      return ({ pending, joined = false, ...part }: { pending?: unknown; joined?: boolean; partial?: true; next?: string }) => studio.by.set('list', () => {
+        const said = structuredClone(good)
+        return { ...said, bots: said.bots.map(bot => (bot.mousseBotId === 'm1' ? { ...bot, joined } : bot)), pending, ...part }
       })
     }
     /** Not known, and nothing else: it waits, and no word tells how it ended. */
@@ -1201,25 +1219,30 @@ describe('what the phone keeps of an add', () => {
       expect(studio.sent('add')).toHaveLength(2)
     })
 
-    it.each<[string, () => unknown, { pending?: Pending[] } | undefined]>([
+    it.each<[string, () => unknown, { pending?: unknown; partial?: true; next?: string }, broken?: true]>([
       ['its status is not known', () => ({ state: 'unknown' }), { pending: [] }],
       ['its status times out', lost(), { pending: [] }],
       ['the phone may not ask', lost('forbidden'), { pending: [] }],
       ['the computer lacks the call', lost('unknown_method'), { pending: [] }],
-      ['the list fails', lost('not_available'), undefined],
+      ['the list fails', lost('not_available'), { pending: [] }, true],
       ['the list does not say what is pending', lost('not_available'), {}],
+      ['the list says it in no way it could', lost('not_available'), { pending: null }],
+      ['the list is only a part', lost('not_available'), { pending: [], partial: true }],
+      ['the list goes on', lost('not_available'), { pending: [], next: 'more' }],
       ['the list still names it', lost('not_available'), { pending: [{ opId: 'old', mousseBotId: 'm1' }] }],
-    ])('it waits on while %s', async (_what, status, said) => {
+    ])('it waits on while %s', async (_what, status, said, broken) => {
       const all = setup()
       const { info, studio } = all
       const list = await lists(all)
       saved(record())
-      studio.by.set('status', status)
-      list({ pending: said?.pending ?? (said ? undefined : []) })
+      studio.by.set('status', () => ({ state: 'unknown' }))
+      list({ pending: [] })
       info()
       await openSheet()
       await screen.findByText(OPEN)
-      if (!said) studio.by.set('list', lost())
+      if (broken) studio.by.set('list', lost())
+      else list(said)
+      studio.by.set('status', status)
       await wait(ASK_EVERY_MS * 3)
       waiting(all, 'old')
       expect(button(/^Pip/)).toBeDisabled()
@@ -1334,6 +1357,58 @@ describe('what the phone keeps of an add', () => {
       expect(screen.queryByText(PAST)).toBeNull()
       await waitFor(() => expect(keptAs('old')!.aside).toBeUndefined())
       expect(all.studio.sent('add')).toEqual([])
+    })
+
+    it('a new pairing carries over no yes: not the choices, not the ID, and not an answer to the pairing before', async () => {
+      const all = setup()
+      const { begin, studio } = all
+      const list = await lists(all)
+      list({ pending: [] })
+      const late = held<unknown>()
+      studio.by.set('add', () => late.promise)
+      const view = await begin()
+      press(ADD)
+      await waitFor(() => expect(studio.sent('add')).toHaveLength(1))
+      const old = studio.sent('add')[0]!.opId as string
+      // Removed and paired again. The computer never said that Full access was over.
+      await view.again({ computers: [] })
+      studio.by.set('status', lost('not_available'))
+      await view.again({ computers: [studio.connect({ grant: 1 })] })
+      if (!sheet()) await openSheet()
+      await putAside(all, old)
+      await act(async () => late.done({ state: 'added', botId: 'pip' }))
+      await wait(ASK_EVERY_MS)
+      await putAside(all, old)
+      expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
+      expect(studio.sent('add')).toHaveLength(1)
+      studio.by.set('status', ({ opId }) => (opId === old ? lost('not_available')() : { state: 'confirm_on_computer' }))
+      await addAnew(all, old)
+      expect(keptAs(old)!.aside).toBe(true)
+    })
+
+    it('the old request wins after it was set aside: the new one ends without a bot, and nothing is told of the old one', async () => {
+      const all = setup()
+      const { info, studio } = all
+      const list = await lists(all)
+      saved(record())
+      let now: unknown = { state: 'confirm_on_computer' }
+      studio.by.set('status', ({ opId }) => (opId === 'old' ? lost('not_available')() : now))
+      list({ pending: [] })
+      info()
+      await openSheet()
+      await putAside(all, 'old')
+      const next = await addAnew(all, 'old')
+      expect(await screen.findByText(CONFIRM)).toBeVisible()
+      // The computer finishes the old one. Only one can have the bot.
+      list({ pending: [], joined: true })
+      now = { state: 'refused', code: 'stale_revision' }
+      await wait(ASK_EVERY_MS)
+      expect(await screen.findByText('Pip is in this Group already.')).toBeVisible()
+      expect(screen.queryByText('Pip was added.')).toBeNull()
+      expect(button(/^Pip/)).toBeDisabled()
+      expect(keptAs('old')!.aside).toBe(true)
+      expect(keptAs(next)).toBeNull()
+      expect(studio.sent('add')).toHaveLength(1)
     })
 
     it('one set aside that surfaces again takes no place from a new one of the same bot', async () => {

@@ -164,8 +164,8 @@ const recordOf = ({ signIn, nodeId, groupId, memberId }: Where, { opId, mousseBo
 const releasing = new Set<string>()
 /**
  * One that the computer just said is not this phone's. It is set aside only if a list read after that, for the same person
- * and Group, names this phone's adds without it. A list that failed, or doesn't say which there are, is no such word. Set
- * aside, it is kept as it was, with no end to it, and holds up no new add.
+ * and Group, names all of this phone's adds without it. A list that failed, or was no whole one, is no such word. Set aside,
+ * it is kept as it was, with no end to it, and holds up no new add.
  */
 async function release(key: string, opId: string, link: GroupBotsLink) {
   if (releasing.has(opId)) return
@@ -173,8 +173,8 @@ async function release(key: string, opId: string, link: GroupBotsLink) {
   try {
     const where = whereOf(key), now = () => adds.get(key)
     const still = () => now()?.opId === opId && !!now()?.disowned
-    const { pending, pendingSaid } = await link.list({ groupId: where.groupId, memberId: where.memberId })
-    if (!pendingSaid || pending.some(one => one.opId === opId) || !still()) return
+    const { pending } = await link.list({ groupId: where.groupId, memberId: where.memberId })
+    if (pending.some(one => one.opId === opId) || !still()) return
     const record = recordOf(where, now()!)
     if (!await setAside(record, still)) return
     // Known again while that was saved. One that ended meanwhile is let go of by itself.

@@ -19,11 +19,8 @@ const STATUS_DEADLINE_MS = 15_000
 
 export type Place = { groupId: string; memberId: string }
 export type AddInput = Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
-/**
- * `roles`: those the list was made with. `pending`: the adds of this phone with no end to them yet, one for each bot.
- * `pendingSaid`: the computer said which those are, also when there are none.
- */
-export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending: Pending[]; pendingSaid: boolean }
+/** `roles`: those the list was made with. `pending`: all adds of this phone with no end to them yet, one for each bot. */
+export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending: Pending[] }
 export type Pending = { opId: string; mousseBotId: string }
 
 const STATES = ['confirm_on_computer', 'adding', 'added', 'refused', 'unknown'] as const
@@ -54,12 +51,15 @@ function ownBots({ groupId }: Place, raw: Record<string, unknown>): OwnBots {
   const { bots, template, snapshotId, rolesVersion } = checkedAnswer('groups.personal.list', { groupId }, raw)
   const roles = checkedAnswer('groups.roles.list', { groupId }, raw.roles)
   if (template.groupId !== groupId || roles.version !== rolesVersion) throw unfit
-  const pending = (raw.pending === undefined ? [] : Array.isArray(raw.pending) ? raw.pending : [raw.pending]).map((one: unknown): Pending => {
+  // Always all of them, also when there are none. Without that, or with only a part, it is no answer: one that isn't named
+  // could still be there.
+  if (!Array.isArray(raw.pending) || raw.partial || raw.next !== undefined) throw unfit
+  const pending = raw.pending.map((one: unknown): Pending => {
     if (!record(one) || !id(one.opId) || !id(one.mousseBotId)) throw unfit
     return { opId: one.opId, mousseBotId: one.mousseBotId }
   })
   if (new Set(pending.map(one => one.mousseBotId)).size !== pending.length) throw unfit
-  return { bots, template, snapshotId, rolesVersion, roles, pending, pendingSaid: raw.pending !== undefined }
+  return { bots, template, snapshotId, rolesVersion, roles, pending }
 }
 
 function addState({ state, code, botId }: Record<string, unknown>): AddState {
