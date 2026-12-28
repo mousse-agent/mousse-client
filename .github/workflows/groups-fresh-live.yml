@@ -100,3 +100,153 @@ jobs:
             ${{ runner.temp }}/out/server.log
           retention-days: 14
           if-no-files-found: warn
+
+  # Then the phone: the real debug APK of the head in target.env, on a GitHub-hosted emulator with a screen-lock PIN.
+  phone:
+    name: fresh-join on the emulator
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    env:
+      AVD: fresh
+      SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+      PIN: '2580'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Seconds, before anything else: the run is of the head named, its Android job passed, and the pull request's merge
+      # commit has exactly the head's tree (so the APK built from it is that head's code). As ci/groups-report does.
+      - name: The APK is the head's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -a; . scripts/groups-fresh-live/target.env; set +a
+          { echo "PR=$PR"; echo "HEAD_SHA=$HEAD_SHA"; echo "RUN_ID=$RUN_ID"; } >> "$GITHUB_ENV"
+          read -r run_head event status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none")] | @tsv')
+          echo "run $RUN_ID: head $run_head, $event, $status, $conclusion"
+          test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
+          android=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .conclusion] | join(",")')
+          echo "Android job: $android"
+          [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass (yet)"; exit 1; }
+          if [ "$event" = pull_request ]; then
+            git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR/merge:refs/remotes/origin/pr-merge"
+            test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "origin/pr-merge^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
+          fi
+
+      - name: Download the debug APK of that run
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk"
+          apk="$RUNNER_TEMP/apk/app-debug.apk"
+          test -s "$apk"
+          { echo "APK=$apk"; echo "APK_SHA256=$(sha256sum "$apk" | cut -d' ' -f1)"; } >> "$GITHUB_ENV"
+
+      - name: The mousse-spaces and mousse-net revisions the phone pins
+        timeout-minutes: 3
+        run: |
+          node scripts/prepare-spaces.mjs
+          { echo "SPACES_COMMIT=$(git -C native/spaces-sources/mousse-spaces rev-parse HEAD)"; echo "NET_COMMIT=$(git -C native/spaces-sources/mousse-net rev-parse HEAD)"; } >> "$GITHUB_ENV"
+
+      - name: Cached server and native client of those revisions
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spaces-bin
+          key: spaces-bin-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.SPACES_COMMIT }}-${{ env.NET_COMMIT }}
+
+      - name: Build the server and the native client (only without the cache)
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          cd native/spaces-sources/mousse-spaces && rustup override set "$RUST_VERSION"
+          CARGO_INCREMENTAL=0 cargo build --release --locked -p mousse-spaces -p mousse-spaces-client --target-dir "$RUNNER_TEMP/spaces-target"
+          mkdir -p "$RUNNER_TEMP/spaces-bin"
+          cp "$RUNNER_TEMP/spaces-target/release/mousse-spaces" "$RUNNER_TEMP/spaces-target/release/mousse-spaces-client" "$RUNNER_TEMP/spaces-bin/"
+          echo "$SPACES_COMMIT $NET_COMMIT" > "$RUNNER_TEMP/spaces-bin/REVISIONS"
+
+      - name: The binaries are of those revisions
+        run: |
+          read -r spaces net < "$RUNNER_TEMP/spaces-bin/REVISIONS"
+          test "$spaces" = "$SPACES_COMMIT" && test "$net" = "$NET_COMMIT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+
+      - name: The emulator, booted, with a screen-lock PIN
+        timeout-minutes: 10
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/phone"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          bash scripts/groups-fresh-live/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/phone/logcat-1.txt"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 20 "$adb" shell locksettings set-pin "$PIN"
+          echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
+
+      - name: fresh-join
+        timeout-minutes: 25
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
+          node scripts/groups-fresh-live/fresh-join.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
+
+      - name: Summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/phone/fresh-join.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no fresh-join report" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo ""
+            echo "App: pull request ${PR:-?}, head ${HEAD_SHA:-?}, CI run ${RUN_ID:-?}, debug APK sha256 ${APK_SHA256:-?}."
+            echo "Server and native client: mousse-spaces ${SPACES_COMMIT:-?}, mousse-net ${NET_COMMIT:-?}."
+            echo "Emulator: ${SYSTEM_IMAGE}, pixel_6, Android ${ANDROID_RELEASE:-?}."
+          } >> "$GITHUB_STEP_SUMMARY"
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/phone/logcat.txt" 2>/dev/null || true
+          { sudo dmesg 2>/dev/null | tail -n 40; free -m; } > "$RUNNER_TEMP/phone/dmesg.txt" 2>&1 || true
+
+      - name: Keep the report, pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-join
+          # Pictures, the screen's text, the report and logs. The folders with the throwaway server's keys stay here.
+          path: |
+            ${{ runner.temp }}/phone/*.png
+            ${{ runner.temp }}/phone/*.txt
+            ${{ runner.temp }}/phone/fresh-join.json
+            ${{ runner.temp }}/phone/fresh-join.md
+            ${{ runner.temp }}/phone/server.log
+            ${{ runner.temp }}/emulator.log
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 20 "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
+          timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true

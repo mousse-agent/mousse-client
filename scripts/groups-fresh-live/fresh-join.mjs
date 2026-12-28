@@ -1,0 +1,329 @@
+// fresh-join on a real emulator: the real Android app, installed fresh and never signed in to Mousse Plus, joins a
+// Group on a real mousse-spaces server by its link, is let in, reads and sends a message, and still has it all after a
+// restart. The other side is only the server and the native client of mousse-spaces. No desktop app, no Plus.
+//
+// node fresh-join.mjs <server binary> <client binary> <out> <apk> <pin>
+// Every step says what showed it: the app (its screen, through Android's accessibility tree), the app's own files
+// (read with run-as, which a debug build allows), the server (its own records or its sockets) or the native client.
+import { execFile } from 'node:child_process'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { promisify } from 'node:util'
+import { joinLinkFacts } from './locator.mjs'
+import { Phone, sleep } from './phone.mjs'
+import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
+
+const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
+if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
+const out = resolve(outArg)
+mkdirSync(out, { recursive: true })
+const phone = new Phone({ out, apk })
+const PROMPT = 'Confirm this change in your Group'
+const GROUP = 'Harbour Bakery'
+const WELCOME = 'Welcome to Harbour Bakery'
+const HELLO = 'Hello from a fresh phone'
+const NAME = 'Jo'
+const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
+
+const facts = { simulated: [
+  'The phone is an Android emulator (google_apis x86_64, KVM), not a real phone.',
+  'The app is the CI debug APK of the head under test: run-as and adb only work on such a build. A person has a release build.',
+  "Screen input is adb's `input tap` and `input text` at the places Android's accessibility tree gives; the screen is read from that tree.",
+  "The PIN is the emulator's real OS screen lock, typed by adb, with no secure hardware behind it.",
+], steps: [], losses: [] }
+const record = (what, shownBy, ok, detail) => {
+  facts.steps.push({ what, shownBy, ok, ...(detail === undefined ? {} : { detail }) })
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what} [${shownBy}]${detail === undefined ? '' : ' ' + JSON.stringify(detail).slice(0, 400)}`)
+}
+async function step(what, shownBy, act) {
+  try {
+    const detail = await act()
+    record(what, shownBy, true, detail)
+    return detail
+  } catch (error) {
+    record(what, shownBy, false, String(error.message ?? error))
+    await phone.picture(`failed-${facts.steps.length}`, `On screen when "${what}" failed`).catch(() => {})
+    throw error
+  }
+}
+
+// ——— The server side ———
+const server = new Server({ binary: resolve(serverBinary), folder: join(out, 'server'), log: join(out, 'server.log') })
+const group = { name: GROUP }
+let owner
+const ownerFolder = join(out, 'mina')
+const openOwner = async () => {
+  owner = new NativeClient({ binary: resolve(clientBinary), folder: ownerFolder })
+  await owner.ready
+  const { groups = [] } = await owner.request('groups.list', {})
+  const listed = groups.find((one) => one.name === GROUP)
+  if (!listed || listed.unreachable) throw new Failed(`the native client lists ${JSON.stringify(groups.map((one) => one.name))}`)
+  group.clientId = listed.groupId
+  const info = await owner.request('groups.info', { groupId: group.clientId })
+  group.general = (info.channels ?? listed.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId
+  return info
+}
+const stopOwner = async () => { await owner?.stop(); owner = undefined }
+/** Connections the server has open now, counted on the runner. With the owner's client stopped, any is the phone's. */
+const connections = async () => {
+  const { stdout } = await promisify(execFile)('ss', ['-Htn', 'state', 'established', `( sport = :${server.port} )`])
+  return stdout.split('\n').filter(Boolean).length
+}
+
+/** What the app keeps, read with run-as: its Groups folder, a profile placed from outside, its own local profile. */
+async function kept() {
+  const files = (await phone.asApp('ls -a no_backup/mousse-groups 2>/dev/null; true')).split(/\s+/).filter((name) => name && name !== '.' && name !== '..')
+  const localId = (await phone.asApp('cat no_backup/mousse-groups/local-profile 2>/dev/null; true')).trim()
+  return { groupsFolder: files.length > 0, profileJson: files.includes('profile.json'), localProfile: !!localId, files }
+}
+/** The servers the app's own client trusts: trusted_servers in its client.sqlite, from a copy with its -wal. */
+async function trusted() {
+  const localId = (await phone.asApp('cat no_backup/mousse-groups/local-profile 2>/dev/null; true')).trim()
+  if (!localId) return []
+  const where = `no_backup/mousse-groups/${localId}`
+  const listed = (await phone.asApp(`ls ${where} 2>/dev/null; true`)).split(/\s+/)
+  if (!listed.includes('client.sqlite')) return []
+  const copy = join(out, 'kept-client.sqlite')
+  for (const suffix of ['', '-wal']) if (listed.includes('client.sqlite' + suffix)) writeFileSync(copy + suffix, await phone.run(['exec-out', `run-as com.ryspa.mousse.client cat ${where}/client.sqlite${suffix}`], { binary: true }))
+  const db = new DatabaseSync(copy)
+  try {
+    return db.prepare('SELECT origin, lower(hex(fingerprint)) AS fingerprint FROM trusted_servers ORDER BY added').all().map((row) => ({ origin: row.origin, fingerprint: row.fingerprint }))
+  } catch (error) {
+    if (/no such table/.test(error.message)) return []
+    throw error
+  } finally {
+    db.close()
+    for (const suffix of ['', '-wal', '-shm']) rmSync(copy + suffix, { force: true })
+  }
+}
+
+/** A fingerprint as the app shows it (in fours, hex or base64), as hex. */
+function asHex(shown) {
+  const plain = shown.replace(/\s+/g, '')
+  if (/^[0-9a-f]{64}$/i.test(plain)) return plain.toLowerCase()
+  return Buffer.from(plain.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('hex')
+}
+
+/** The OS asks for the screen-lock PIN after the app's own question: typed, as a person does. */
+async function answerPin() {
+  await phone.look('the OS asks for the screen-lock PIN', 30_000, () => phone.says(PROMPT))
+  await phone.picture('pin-prompt', 'The OS prompt for the screen-lock PIN, raised by the app before it trusts the server')
+  await phone.shell(`input text ${PIN}`)
+  await phone.shell('input keyevent 66')
+  await phone.look('the OS prompt has gone', 30_000, async () => !(await phone.says(PROMPT)))
+}
+
+async function openChannel() {
+  await phone.look(`#general of ${GROUP} opens`, 60_000, async () => {
+    const screen = await phone.screen()
+    if (screen.some((node) => node.name === WELCOME || node.name.includes(WELCOME))) return true
+    const next = ['Open #general', `Expand ${GROUP}`, 'Open Groups', 'Check status'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
+    if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
+  }, 1500)
+}
+
+// ——— The scenario, from a clean install to a restart ———
+async function freshJoin(attempt) {
+  const locator = await step(`the native client issues a new one-use invitation (attempt ${attempt})`, SHOWN.client, async () => {
+    await openOwner()
+    const answer = await owner.request('groups.invite', { groupId: group.clientId, opId: opId(), action: 'invite.issue', purpose: 'member', expires: Date.now() + 60 * 60_000 })
+    const link = joinLinkFacts(answer.locator)
+    if (link.origin !== `https://${server.address}` || link.fingerprint !== server.fingerprint) throw new Failed(`the link names ${link.origin} ${link.fingerprint}`)
+    await stopOwner()
+    return answer.locator
+  })
+  await step('the server has no connection open (the owner\'s client is stopped)', SHOWN.server, async () => {
+    // A stopped client's connection may take a moment to close.
+    let open
+    for (const end = Date.now() + 15_000; Date.now() < end && (open = await connections()); ) await sleep(500)
+    if (open) throw new Failed(`${open} connection(s)`)
+  })
+  await step('the app is installed fresh and started', SHOWN.app, async () => {
+    await phone.freshInstall()
+    await phone.run(['logcat', '-c'])
+    await phone.start()
+    await phone.look('the first screen is up', 60_000, () => phone.find('Join a Group with a link'))
+  })
+  await step('before the first tap: no Groups folder, no profile.json, no local-profile', SHOWN.files, async () => {
+    const before = await kept()
+    if (before.groupsFolder || before.profileJson || before.localProfile) throw new Failed(JSON.stringify(before))
+    return before
+  })
+  await step('before the first tap: not signed in to Mousse Plus (the first screen offers "Sign in with Mousse ID")', SHOWN.app, async () => {
+    const nodes = await phone.picture('01-first-screen', 'A fresh install: Sign in with Mousse ID, and Join a Group with a link')
+    if (!nodes.some((node) => node.name === 'Sign in with Mousse ID')) throw new Failed('no "Sign in with Mousse ID" on the first screen')
+    if (nodes.some((node) => /Signed in/i.test(node.name))) throw new Failed('the first screen says it is signed in')
+  })
+  await step('"Join a Group with a link" opens the sheet "Join a Group" with its "Invite link" field', SHOWN.app, async () => {
+    await phone.tap('Join a Group with a link')
+    await phone.look('the "Invite link" field', 60_000, async () => (await phone.screen()).some((node) => node.kind === 'EditText' && (node.desc === 'Invite link' || node.hint === 'Invite link')))
+    await phone.picture('02-join-sheet', 'The join sheet, opened from the first screen')
+  })
+  await step('after the tap: a local-profile, still no profile.json', SHOWN.files, async () => {
+    const after = await kept()
+    if (!after.localProfile || after.profileJson) throw new Failed(JSON.stringify(after))
+    return after
+  })
+  await step('after the tap: still no connection to the server', SHOWN.server, async () => {
+    const open = await connections()
+    if (open) throw new Failed(`${open} connection(s)`)
+  })
+  await step('the link, typed in, leads to "This phone doesn’t know this server yet", with no connection yet', SHOWN.app, async () => {
+    await phone.typeInto('Invite link', locator)
+    await phone.tap('Continue')
+    await phone.look('"This phone doesn’t know this server yet"', 30_000, () => phone.says('This phone doesn’t know this server yet'))
+    await phone.picture('03-unknown-server', 'The server is unknown to this phone; nothing was sent yet')
+    const open = await connections()
+    if (open) throw new Failed(`the server has ${open} connection(s) before the check`)
+  })
+  const sampled = { max: 0 }
+  const fingerprint = await step('"Check this server" shows the fingerprint the server says it has (its own key\'s), not only the link\'s', SHOWN.app, async () => {
+    const sampler = setInterval(() => connections().then((n) => { sampled.max = Math.max(sampled.max, n) }, () => {}), 200)
+    try {
+      await phone.tap('Check this server')
+      const node = await phone.look('the fingerprint on screen', 45_000, async () => {
+        const screen = await phone.screen()
+        const failed = screen.find((one) => /Could not|isn’t the one|could not prove|doesn’t connect/.test(one.name))
+        if (failed) throw new Failed(`the app says: ${failed.name}`)
+        const label = screen.findIndex((one) => one.name === 'Server fingerprint')
+        return label >= 0 ? screen.slice(label + 1).find((one) => /^[0-9A-Za-z+/=_-]{1,4}( [0-9A-Za-z+/=_-]{1,4}){7,}$/.test(one.name)) : undefined
+      })
+      await phone.picture('04-fingerprint', 'The fingerprint the app shows after checking the server')
+      const shown = asHex(node.name)
+      if (shown !== server.fingerprint) throw new Failed(`the app shows ${shown}, the server's key gives ${server.fingerprint}`)
+      return { shown: node.name, private: await phone.says('This address is in a private network.') }
+    } finally { clearInterval(sampler) }
+  })
+  // Noted, not judged: a check shorter than the 200 ms between looks is not seen.
+  record('connections to the server seen while the app checked it (sampled every 200 ms)', SHOWN.server, true, { max: sampled.max })
+  await step('"Trust this server", then the phone\'s own PIN prompt, answered with the PIN', SHOWN.app, async () => {
+    await phone.tap('Trust this server')
+    await answerPin()
+    await phone.look('"Join a Group on"', 45_000, () => phone.says('Join a Group on'))
+    return { fingerprint }
+  })
+  await step('the server is trusted in the app\'s own client: its origin and fingerprint', SHOWN.files, async () => {
+    const servers = await trusted()
+    const one = servers.find((row) => row.origin === `https://${server.address}`)
+    if (servers.length !== 1 || !one || one.fingerprint !== server.fingerprint) throw new Failed(JSON.stringify(servers))
+    return one
+  })
+  await step('no join request on the server before "Ask to join"', SHOWN.client, async () => {
+    await openOwner()
+    const { requests = [] } = await owner.request('groups.pending.list', { groupId: group.clientId })
+    if (requests.some((one) => one.displayName === NAME)) throw new Failed(`${requests.length} request(s)`)
+  })
+  const code = await step('the name typed, "Ask to join", and the app shows the code to compare', SHOWN.app, async () => {
+    await phone.typeInto('Your name in this Group', NAME)
+    await phone.tap('Ask to join')
+    await phone.look('the request waits', 45_000, () => phone.says('Your request is waiting for an admin'))
+    const nodes = await phone.picture('05-waiting', 'The request waits for an admin, with the code to compare')
+    return nodes.map((node) => node.name).join(' ').replace(/\s+/g, '').toUpperCase()
+  })
+  await step('the owner\'s native client sees one request with the same code, and lets the phone in', SHOWN.client, async () => {
+    const { requests = [] } = await owner.request('groups.pending.list', { groupId: group.clientId })
+    const mine = requests.filter((one) => one.displayName === NAME && code.includes(one.comparison.toUpperCase()))
+    if (mine.length !== 1) throw new Failed(`${requests.length} request(s), ${mine.length} with the code on the phone`)
+    const { revision } = await owner.request('groups.info', { groupId: group.clientId })
+    await owner.request('groups.pending.decide', { groupId: group.clientId, opId: opId(), expectedRevision: revision, requestId: mine[0].requestId, approve: true })
+    return { comparison: mine[0].comparison }
+  })
+  await step('the phone is in: #general opens with the owner\'s message', SHOWN.app, async () => {
+    await openChannel()
+    await phone.picture('06-in-the-group', 'The phone in #general, with the owner\'s message')
+  })
+  await step('the phone sends a message', SHOWN.app, async () => {
+    const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
+    await phone.shell(`input tap ${box.x} ${box.y}`)
+    await sleep(600)
+    await phone.shell(`input text '${HELLO.replace(/ /g, '%s')}'`)
+    await sleep(600)
+    await phone.tap('Send')
+    await phone.look('the message shows once', 30_000, async () => (await phone.screen()).filter((node) => node.name === HELLO).length === 1)
+  })
+  await step('the owner\'s native client reads it once, from Jo', SHOWN.client, async () => {
+    const info = await owner.request('groups.info', { groupId: group.clientId })
+    const jo = (info.members ?? []).find((one) => one.name === NAME || one.displayName === NAME)
+    if (!jo) throw new Failed(`no member ${NAME}: ${JSON.stringify((info.members ?? []).map((one) => one.name ?? one.displayName))}`)
+    const held = await until0(async () => {
+      const page = await owner.request('groups.open', { groupId: group.clientId, channelId: group.general })
+      const mine = (page.messages ?? []).filter((one) => one.text === HELLO)
+      return mine.length ? mine : 0
+    }, 30_000)
+    if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
+  })
+  await step('after a restart of the app: the Group, the owner\'s message and the phone\'s own are still there', SHOWN.app, async () => {
+    await phone.close()
+    await phone.start()
+    await openChannel()
+    await phone.look('the phone\'s own message after the restart', 30_000, async () => (await phone.screen()).filter((node) => node.name === HELLO).length === 1)
+    await phone.picture('07-after-restart', 'After the app was closed and started again')
+  })
+  await step('after the restart: still a local-profile, no profile.json, the one server trusted', SHOWN.files, async () => {
+    const now = await kept()
+    const servers = await trusted()
+    if (!now.localProfile || now.profileJson || servers.length !== 1) throw new Failed(JSON.stringify({ now, servers }))
+    return { files: now.files, trusted: servers }
+  })
+}
+
+/** `probe` until it gives something other than 0, for a while; gives its last answer. */
+async function until0(probe, ms = 5000) {
+  const end = Date.now() + ms
+  let last
+  while (Date.now() < end) {
+    last = await probe()
+    if (last) return last
+    await sleep(300)
+  }
+  return last
+}
+
+const gone = (error) => /no devices\/emulators found|device offline|error: closed|device '.*' not found/.test(String(error?.message ?? error))
+let failed
+try {
+  await step('the server gets a certificate for the runner\'s private address and its keys', 'server command line', async () => {
+    await server.prepare(privateAddress())
+    await server.keygen('mina.key')
+    Object.assign(group, await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key' }))
+    return { address: server.address, fingerprint: server.fingerprint }
+  })
+  await step('the server starts on that address', SHOWN.server, () => server.start())
+  await step('the owner\'s native client opens and writes a first message in #general', SHOWN.client, async () => {
+    server.provision(ownerFolder, { groups: [group.group], keys: { [group.group]: 'mina.key' } })
+    await openOwner()
+    if (!group.general) throw new Failed('no #general in the Group')
+    await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
+    await stopOwner()
+  })
+  // One attempt; an emulator lost under it means one more from a clean install, and the same loss twice stops the run.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await freshJoin(attempt)
+      break
+    } catch (error) {
+      await stopOwner().catch(() => {})
+      if (!gone(error) || attempt === 2) throw error
+      facts.losses.push({ attempt, said: String(error.message).slice(0, 200) })
+      const { execFileSync } = await import('node:child_process')
+      execFileSync('bash', ['scripts/groups-fresh-live/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, PIN, join(out, `logcat-${attempt + 1}.txt`)], { stdio: 'inherit', timeout: 300_000 })
+      record('the emulator was lost; started again, and fresh-join repeated from a clean install', 'check', true)
+    }
+  }
+} catch (error) {
+  failed = error
+} finally {
+  facts.crashes = await phone.crashes().catch(() => [])
+  await stopOwner().catch(() => {})
+  await server.stop().catch(() => {})
+  facts.server = { address: server.address, fingerprint: server.key && server.fingerprint }
+  writeFileSync(join(out, 'fresh-join.json'), JSON.stringify({ ...facts, pictures: phone.pictures }, null, 2))
+  const lines = ['## fresh-join on the emulator', '', '| | Step | Shown by |', '| --- | --- | --- |',
+    ...facts.steps.map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
+    '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),
+    ...(facts.losses.length ? ['', `Emulator lost ${facts.losses.length} time(s): ${facts.losses.map((one) => `attempt ${one.attempt}`).join(', ')}.`] : []),
+    ...(facts.crashes.length ? ['', '**The app crashed:**', '```', ...facts.crashes.slice(0, 20), '```'] : [])]
+  writeFileSync(join(out, 'fresh-join.md'), lines.join('\n') + '\n')
+}
+if (failed || facts.crashes.length) process.exit(1)
