@@ -117,12 +117,14 @@ export class Server {
   running() { return !!this.child && this.child.exitCode === null && this.child.signalCode === null }
 
   async start() {
-    const args = ['serve', this.data, this.address, this.file('leaf.der'), this.file('leaf.p8'), this.file('server.key'), this.creator]
+    // `serve` binds loopback only; a LAN address needs `serve-public` with the host clients dial (mousse-spaces README,
+    // "Standalone server"). The certificate names that host.
+    const args = ['serve-public', this.data, this.address, this.host, this.file('leaf.der'), this.file('leaf.p8'), this.file('server.key'), this.creator]
     const out = createWriteStream(this.log, { flags: 'a' })
     this.child = spawn(this.binary, args, { cwd: this.folder, env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] })
-    this.child.stdout.pipe(out)
-    this.child.stderr.pipe(out)
-    this.ended = new Promise((done) => this.child.once('exit', (code, signal) => { out.write(`SERVER EXITED ${code ?? signal}\n`); done() }))
+    this.child.stdout.pipe(out, { end: false })
+    this.child.stderr.pipe(out, { end: false })
+    this.ended = new Promise((done) => this.child.once('close', (code, signal) => { out.end(`SERVER EXITED ${code ?? signal}\n`); done() }))
     await until('the server listens', 20_000, () => {
       if (!this.running()) throw new Failed('the server ended while starting')
       return new Promise((done) => {
