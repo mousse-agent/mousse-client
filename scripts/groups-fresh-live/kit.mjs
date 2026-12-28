@@ -161,12 +161,14 @@ export function createKit({ serverBinary, clientBinary, out: outArg, apk, pin })
     async clean() {
       // A freshly booted emulator may keep "Pixel Launcher isn't responding" up for a while: waited out until the screen
       // is clear twice in a row, as ci/groups-report does after a restart, before the app is installed and started.
-      for (let clear = 0, i = 0; clear < 2 && i < 40; i++) {
+      for (let clear = 0, waits = 0, i = 0; clear < 2 && i < 40; i++) {
         const busy = (await phone.screen().catch(() => [])).find((node) => /isn.t responding$/.test(node.name))
         if (busy) {
           clear = 0
-          const wait = await phone.find('Wait')
-          if (wait) await phone.shell(`input tap ${wait.x} ${wait.y}`)
+          if (/Mousse/i.test(busy.name)) throw new Failed(`the app hangs: "${busy.name}"`)
+          // Wait three times; a launcher still frozen then is closed, and Android starts it anew.
+          const press = await phone.find(waits++ < 3 ? 'Wait' : 'Close app')
+          if (press) await phone.shell(`input tap ${press.x} ${press.y}`)
         } else clear++
         await sleep(2000)
       }
