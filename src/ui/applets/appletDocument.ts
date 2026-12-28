@@ -32,7 +32,10 @@ export function appletDocument(source: AppletSource, state?: unknown, appearance
  for(const key of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport'])Object.defineProperty(window,key,{value:undefined,writable:false,configurable:false});
  for(const [key,value] of Object.entries({alert:()=>{},confirm:()=>false,prompt:()=>null,print:()=>{}}))Object.defineProperty(window,key,{value,writable:false,configurable:false});
  const host=window.parent,post=host.postMessage.bind(host);let count=0;setInterval(()=>count=0,1000);
- const send=(type,payload)=>{if(++count>30)return;try{const message=JSON.stringify({type,payload});if(message.length<=65536)post({${json(APPLET_EVENT)}:message},'*')}catch{}};
+ const send=(type,payload)=>{if(++count>30)return;try{const message=JSON.stringify({type,payload});if(message.length<=65536)post({${json(APPLET_EVENT)}:message},toHost)}catch{}};
+ // The browser itself tells the app with each event whether the person just pressed in here; the count tells one press from the next.
+ const toHost='userActivation' in MessageEvent.prototype?{targetOrigin:'*',includeUserActivation:true}:'*';let press=0;
+ for(const type of ['pointerdown','keydown'])addEventListener(type,event=>{if(event.isTrusted&&!event.repeat)press++},true);
  const appearanceTokens=${json(APPLET_APPEARANCE_TOKENS)},defaultAppearance=${json(DEFAULT_APPLET_APPEARANCE)};let currentAppearance;
  const applyAppearance=value=>{
   if(!value||typeof value!=='object'||!['dark','light'].includes(value.colorScheme)||typeof value.theme!=='string'||!/^[a-z0-9-]{1,40}$/.test(value.theme)||typeof value.reducedMotion!=='boolean')return false;
@@ -57,7 +60,7 @@ export function appletDocument(source: AppletSource, state?: unknown, appearance
   const label=typeof options.label==='string'?options.label.slice(0,160):'';if(label){svg.setAttribute('role','img');svg.setAttribute('aria-label',label)}else svg.setAttribute('aria-hidden','true');
   for(const [tag,attributes] of canonical?iconGeometry[canonical]:missingIcon){const node=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attributes)){if(key==='key'||key==='strokeWidth')continue;const attr=key.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase());node.setAttribute(attr,String(value))}svg.appendChild(node)}return svg;
  };
- Object.defineProperty(window,'mousseApplet',{value:Object.freeze({get appearance(){return currentAppearance},icon:makeIcon,iconNames,data:${json(source.data)},state:${json(state)},saveState:value=>send('state',value),resize:height=>send('resize',height),reportError:message=>send('error',String(message).slice(0,2000)),requestConversationInput:text=>send('conversation-input',String(text).slice(0,4000))}),writable:false,configurable:false});
+ Object.defineProperty(window,'mousseApplet',{value:Object.freeze({get appearance(){return currentAppearance},icon:makeIcon,iconNames,data:${json(source.data)},state:${json(state)},saveState:value=>send('state',value),resize:height=>send('resize',height),reportError:message=>send('error',String(message).slice(0,2000)),requestConversationInput:text=>send('conversation-input',{text:String(text).slice(0,4000),press})}),writable:false,configurable:false});
  // The browser's "ResizeObserver loop" notice is harmless, not an applet failure.
  addEventListener('error',event=>{event.preventDefault();const message=String(event.message);if(message.startsWith('ResizeObserver loop'))return;send('error',message.slice(0,2000))});
  addEventListener('unhandledrejection',event=>{event.preventDefault();send('error','An applet promise failed.')});

@@ -272,6 +272,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After the phone changes hands, a Group channel drops a draft with the last person's dictated words, and its Retry.
 - You can dictate into a message that already has text, as on the desktop. The words go where the cursor is.
 - What you read in a thread no longer jumps when the line about a lost connection comes or goes.
+- What you hand back from an applet goes straight into your message, with nothing to confirm first.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

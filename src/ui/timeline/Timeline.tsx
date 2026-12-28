@@ -1051,7 +1051,7 @@ export interface TimelineProps {
   active: boolean
   onApprovePlan?: (markdown: string) => Promise<void>
   /** Adds an applet's request to the message being written. */
-  onAddToDraft?: (text: string) => void
+  onAddToDraft?: TimelineActions['addToDraft']
   /** Send now on the steers the reply waits to take; resolves whether the computer did. */
   onSendSteersNow?: (wait: SteerWaitRef) => Promise<boolean>
   onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>

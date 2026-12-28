@@ -38,6 +38,8 @@ const STOP_MARGIN = '300% 0px'
 const stopped = new Set<string>()
 const savedStates = new Map<string, unknown>()
 const heights = new Map<string, number>()
+/** What each applet last added to the message being written. */
+const lastAdded = new Map<string, string>()
 const SAVED_STATES_MAX = 32
 
 function remember<T>(map: Map<string, T>, key: string, value: T): void {
@@ -120,7 +122,7 @@ export type AppletEvent =
   | { type: 'resize'; height: number }
   | { type: 'state'; state: unknown }
   | { type: 'error'; message: string }
-  | { type: 'conversation-input'; text: string }
+  | { type: 'conversation-input'; text: string; press: number }
 
 /** Reads one event a frame posted; anything malformed or unknown is ignored. */
 export function readAppletEvent(data: unknown): AppletEvent | undefined {
@@ -146,11 +148,29 @@ export function readAppletEvent(data: unknown): AppletEvent | undefined {
     }
     case 'error':
       return { type, message: String(payload ?? 'The applet failed.').slice(0, 2000) }
-    case 'conversation-input':
-      return typeof payload === 'string' && payload.trim() ? { type, text: payload.slice(0, 4000) } : undefined
+    case 'conversation-input': {
+      const { text, press } = (payload ?? {}) as { text?: unknown; press?: unknown }
+      return typeof text === 'string' && text.trim() && typeof press === 'number' ? { type, text: text.slice(0, 4000), press } : undefined
+    }
     default:
       return undefined
   }
+}
+
+/** How long a press lets a page act for the person: the browser's own limit (transient activation). */
+const PRESS_LASTS_MS = 5_000
+
+/**
+ * Whether text a frame hands back comes right after a press in it, one text for each press. Chromium tells with the
+ * event whether the frame that posted it was pressed, which its page can't fake; a screen reader's press is not in the
+ * page's own count, so once the last press that added text has run out, that answer is enough. iOS tells only whether
+ * the app was pressed (its first versions not even that), which a press in the frame also does: the count decides there.
+ */
+function comesFromPress(event: MessageEvent, press: number, last: { press: number; at: number }): boolean {
+  const another = press !== last.press
+  if (!('userActivation' in MessageEvent.prototype)) return another && (navigator.userActivation?.isActive ?? true)
+  const { userActivation } = event as MessageEvent & { userActivation?: UserActivation | null }
+  return userActivation?.isActive === true && (another || Date.now() - last.at >= PRESS_LASTS_MS)
 }
 
 const clampHeight = (height: number) => Math.min(APPLET_HEIGHT.max, Math.max(APPLET_HEIGHT.min, Math.round(height)))
@@ -163,11 +183,11 @@ interface FrameProps {
   /** Inline the frame takes the height the applet asks for; full screen it fills the view. */
   sized: boolean
   onError(message: string): void
-  onRequest(text: string): void
+  onText(text: string): void
 }
 
 /** One running applet: its sandboxed frame and the events it posts. */
-function AppletFrame({ applet, source, generation, sized, onError, onRequest }: FrameProps) {
+function AppletFrame({ applet, source, generation, sized, onError, onText }: FrameProps) {
   const key = keyOf(applet)
   const frame = useRef<HTMLIFrameElement>(null)
   const loads = useRef(0)
@@ -175,8 +195,8 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
   const [height, setHeight] = useState<number>(() => heights.get(key) ?? APPLET_HEIGHT.initial)
   // Built once per start: a new document would restart the applet.
   const html = useMemo(() => appletDocument(source, savedStates.get(key), readAppletAppearance()), [source, key, generation])
-  const handlers = useRef({ onError, onRequest })
-  handlers.current = { onError, onRequest }
+  const handlers = useRef({ onError, onText })
+  handlers.current = { onError, onText }
 
   // Noted before the frame's document runs: if it freezes the app, the note is still there at the next start. The
   // app's own timer firing later shows it did not.
@@ -193,6 +213,7 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
     // The first height it asks for applies at once; later ones settle first, so a burst moves the frame once.
     let first = !heights.has(key)
     let count = 0
+    let handed = { press: 0, at: 0 }
     const reset = setInterval(() => (count = 0), 1_000)
     let resize: ReturnType<typeof setTimeout> | undefined
     const receive = (event: MessageEvent) => {
@@ -221,7 +242,9 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
           handlers.current.onError(message.message)
           return
         case 'conversation-input':
-          handlers.current.onRequest(message.text)
+          if (!comesFromPress(event, message.press, handed)) return
+          handed = { press: message.press, at: Date.now() }
+          handlers.current.onText(message.text)
           return
         default:
           return
@@ -328,7 +351,6 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined')
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
-  const [request, setRequest] = useState<string>()
   const [generation, setGeneration] = useState(0)
   const [loaded, setLoaded] = useState(() => (sourceKey ? loadedSources.get(sourceKey) : undefined))
   const [loading, setLoading] = useState(false)
@@ -399,12 +421,20 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
     setError(message)
     setOn(false)
   }
+  /** Text it hands back goes into the message being written, which is in view once a full screen applet closes. */
+  const takeText = (handed: string) => {
+    if (!addToDraft) return
+    const text = `From applet "${applet.title}":\n${handed}`
+    addToDraft(text, { last: lastAdded.get(applet.appletId), focus: false })
+    lastAdded.set(applet.appletId, text)
+    setOpen(false)
+  }
   const height = heights.get(key) ?? APPLET_HEIGHT.initial
   // One frame at a time: while the applet is open large, the inline copy waits.
   const frame = (sized: boolean) =>
     source && wanted ? (
       // A new frame on every start: Restart's first page load is not the applet leaving its page.
-      <AppletFrame key={generation} applet={applet} source={source} generation={generation} sized={sized} onError={fail} onRequest={setRequest} />
+      <AppletFrame key={generation} applet={applet} source={source} generation={generation} sized={sized} onError={fail} onText={takeText} />
     ) : undefined
   const describe = applet.description ? `${applet.description}\nOpen full screen` : 'Open full screen'
 
@@ -449,24 +479,6 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
             )
           )
         )
-      )}
-      {request && (
-        <aside className="m-applet__request">
-          <p>{request}</p>
-          {addToDraft && (
-            <button
-              type="button"
-              className="m-applet__link"
-              onClick={() => {
-                addToDraft(`From applet "${applet.title}":\n${request}`)
-                setRequest(undefined)
-              }}
-            >
-              Add to message
-            </button>
-          )}
-          <button type="button" className="m-applet__link" onClick={() => setRequest(undefined)}>Dismiss</button>
-        </aside>
       )}
       {open && (
         <AppletView

@@ -161,6 +161,17 @@ export function appendSharedText(current: string, shared: string): string {
   return before ? `${before}\n\n${shared}` : shared
 }
 
+/** Adds `text` in the place of `last` while that still stands in the box as it was added, else after what the box holds. */
+export function withAddedText(current: string, text: string, last?: string): string {
+  const start = last ? current.lastIndexOf(last) : -1
+  const end = start + (last?.length ?? 0)
+  // Words written right against it make it the person's own text.
+  if (start >= 0 && (start === 0 || current[start - 1] === '\n') && (end === current.length || current[end] === '\n')) {
+    return current.slice(0, start) + text + current.slice(end)
+  }
+  return current.trim() ? `${current}\n\n${text}` : text
+}
+
 const CHUNK_BYTES = 8 * 1024 * 1024
 
 type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<Pick<Response, 'ok' | 'body' | 'blob'> & { headers?: Pick<Headers, 'get'> }>

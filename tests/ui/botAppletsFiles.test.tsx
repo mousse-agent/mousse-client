@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { appletSourceHash } from '../../src/connection/applets'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { isBotFileRef, parseAppletRef, parseBotMessage, SessionBots } from '../../src/connection/bots'
@@ -124,20 +124,40 @@ describe('bot applets and files in the chat', () => {
     await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
   })
 
-  it('adds an applet’s request to the bot message being written', async () => {
+  it('adds what an applet hands back to the bot message being written, in the place of what it added before while that is unchanged', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
-    // The chat may draw the message again as it settles, starting the applet in a new frame: ask from the frame there now.
-    const region = () => screen.getByRole('region', { name: 'Applet: Nightly test times' })
-    await waitFor(() => {
-      const frame = region().querySelector('iframe.m-applet__frame') as HTMLIFrameElement
-      window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'conversation-input', payload: 'Why is Windows slow?' }) }, source: frame.contentWindow }))
-      expect(within(region()).getByRole('button', { name: 'Add to message' })).toBeInTheDocument()
-    })
-    fireEvent.click(within(region()).getByRole('button', { name: 'Add to message' }))
     const input = screen.getByPlaceholderText('Message Juno') as HTMLTextAreaElement
-    await waitFor(() => expect(input.value).toContain('From applet "Nightly test times":'))
-    expect(input.value).toContain('Why is Windows slow?')
+    let press = 0
+    // The chat may draw the message again as it settles, starting the applet in a new frame: ask from the frame there now.
+    const hand = async (text: string) => {
+      await waitFor(() => {
+        const frame = screen.getByRole('region', { name: 'Applet: Nightly test times' }).querySelector('iframe.m-applet__frame') as HTMLIFrameElement
+        act(() => { window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'conversation-input', payload: { text, press: ++press } }) }, source: frame.contentWindow })) })
+        expect(input.value).toContain(text)
+      })
+      return input.value
+    }
+    fireEvent.change(input, { target: { value: 'Look at this.' } })
+    expect(await hand('3 done')).toBe('Look at this.\n\nFrom applet "Nightly test times":\n3 done')
+    fireEvent.change(input, { target: { value: `${input.value}\n\nWhat next?` } })
+    expect(await hand('4 done')).toBe('Look at this.\n\nFrom applet "Nightly test times":\n4 done\n\nWhat next?')
+    // Edited, it is the person's own text: the next one goes after it.
+    fireEvent.change(input, { target: { value: 'From applet "Nightly test times":\n4 done, nearly' } })
+    expect(await hand('5 done')).toBe('From applet "Nightly test times":\n4 done, nearly\n\nFrom applet "Nightly test times":\n5 done')
+    // The keyboard stays as it was.
+    expect(input).not.toHaveFocus()
+    // Text that comes while the person types leaves the caret between the same words.
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: `Look here.\n\nFrom applet "Nightly test times":\n5 done\n\nWhat next?` } })
+    input.setSelectionRange(4, 4)
+    await hand('All 6 done')
+    expect([input.selectionStart, input.selectionEnd]).toEqual([4, 4])
+    const next = input.value.indexOf('What next?') + 4
+    input.setSelectionRange(next, next)
+    await hand('7')
+    expect(input.value.slice(input.selectionStart)).toBe(' next?')
+    expect(input).toHaveFocus()
   })
 
   it('shows a picture a reply names in the bot’s files folder, read from its computer', async () => {
