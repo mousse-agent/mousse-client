@@ -22,6 +22,9 @@ function setup({ methods }: { methods?: GroupPermissionMethod[] } = {}) {
   const sample = atlasPrivate(atlasChat({ readers: 'told' }))
   const { session } = sample
   const lists: { answer?: () => Promise<unknown>; groups?: () => Promise<void> } = {}
+  /** Whether the client says it can list them now: this build has the calls, and the Group's live watch is up. */
+  const live = { up: true }
+  session.listsPrivate = groupId => groupId === 'atlas' && live.up
   const plain = session.request
   session.request = (async (method: Method, input: Input<Method>) => {
     if (method === 'groups.features' && methods) { sample.calls.push({ method, input }); return { methods } }
@@ -39,7 +42,7 @@ function setup({ methods }: { methods?: GroupPermissionMethod[] } = {}) {
   }
   render(<App />)
   return {
-    ...sample, lists, signedIn,
+    ...sample, lists, live,
     /** The reads of the whole Group. */
     whole: () => sample.calls.filter(call => call.method === 'groups.private.list' && !('channelId' in (call.input as object))),
     tell: async (event: Partial<Changed> = { reason: 'permissions', what: 'private' }) => { act(() => changed({ groupId: 'atlas', ...event })); await settle() },
@@ -115,6 +118,28 @@ describe('unread private messages in the Groups tree', () => {
     await design()
     await settle()
     expect(whole()).toEqual([])
+    expect(badge()).toBeNull()
+  })
+
+  it('go with the Group’s live watch, and come back with it', async () => {
+    const { live, whole, tell } = setup()
+    await shown()
+    live.up = false
+    await tell()
+    expect(badge()).toBeNull()
+    expect(whole()).toHaveLength(1)
+    live.up = true
+    await tell()
+    await shown()
+    expect(whole()).toHaveLength(2)
+  })
+
+  it('ask a Group nothing at all, not even what it offers, for a client that cannot list them', async () => {
+    const { session, calls, tell } = setup()
+    delete session.listsPrivate
+    await design()
+    await tell()
+    expect(calls.filter(call => call.method === 'groups.features' || call.method === 'groups.private.list')).toEqual([])
     expect(badge()).toBeNull()
   })
 
