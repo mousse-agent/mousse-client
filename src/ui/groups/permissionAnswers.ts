@@ -1,0 +1,146 @@
+import { isAudience } from './audience'
+import { isMessage } from './contract'
+import type { GroupPermissionCalls, GroupPermissionMethod } from './groupPermissions'
+
+/**
+ * What the phone's client answers to a permission call, checked field by field before a screen sees any of it. One that
+ * is not what the contract says is no answer: nothing of it shows, and nothing is guessed.
+ */
+type Check = (value: unknown) => boolean
+type Fields = Record<string, Check>
+
+const text: Check = value => typeof value === 'string'
+const id: Check = value => typeof value === 'string' && value.length > 0
+const flag: Check = value => typeof value === 'boolean'
+const time: Check = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+const count: Check = value => Number.isSafeInteger(value) && (value as number) >= 0
+const counter: Check = value => typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value)
+const one = (...values: string[]): Check => value => typeof value === 'string' && values.includes(value)
+const list = (check: Check): Check => value => Array.isArray(value) && value.every(check)
+const maybe = (check: Check): Check => value => value === undefined || check(value)
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const shape = (fields: Fields): Check => value => record(value) && Object.entries(fields).every(([key, check]) => check(value[key]))
+/** A list whose items are told apart by `key`: the same one twice is no answer. */
+const each = (key: string, fields: Fields): Check => value => list(shape(fields))(value)
+  && new Set((value as Record<string, unknown>[]).map(item => item[key])).size === (value as unknown[]).length
+
+const audience: Check = isAudience
+const receiver = shape({ memberId: id, name: id, why: text, botId: maybe(id) })
+const place = { groupId: id, channelId: id }
+const conversation: Fields = {
+  ...place, conversationId: id, under: maybe(id), startedBy: id, audience, head: counter, count, unread: count,
+  last: maybe(shape({ memberId: id, botId: maybe(id), text, at: maybe(text) })),
+  readsFrom: maybe(shape({ reason: one('added', 'new_owner'), at: text })),
+}
+const page = shape({ ...place, head: counter, floor: maybe(counter), maxRead: maybe(counter), messages: list(isMessage) })
+const receipt = shape({ ...place, clientMessageId: id, messageId: id, sequence: counter })
+
+const holder: Check = value => shape({ kind: one('everyone') })(value) || shape({ kind: one('role'), roleId: id })(value) || shape({ kind: one('person'), memberId: id })(value)
+const holders = list(holder)
+const choice = each('id', { id, name: id, on: flag })
+const roles = shape({ groupId: id, version: count, canEdit: flag, roles: each('roleId', { roleId: id, name: id, memberIds: list(id) }) })
+const agreement: Fields = { agreementId: id, kind: one('joined_role', 'new_group_owner'), memberId: id, roleId: maybe(id), abilityIds: list(id) }
+const rightsBase: Fields = {
+  groupId: id, personal: flag, set: maybe(flag), holdersOnly: maybe(flag), about: text, skills: choice, privateAnswers: maybe(holders), groupOwner: id, canEdit: flag, agreements: each('agreementId', agreement),
+  abilities: each('abilityId', {
+    abilityId: id, name: id, about: text, kind: one('answer', 'read', 'act'), version: count, to: holders,
+    scope: maybe(choice), alone: maybe(flag), paused: maybe(one('changed')),
+  }),
+}
+const rights = shape({ ...rightsBase, botId: id, version: count })
+
+const cardShape = shape({
+  ...place, approvalId: id, conversationId: maybe(id), botId: id, botName: maybe(id), messageId: id, askerId: id, askerName: id, question: text,
+  state: one('open', 'nothing', 'void', 'sending', 'sent', 'rejected', 'today', 'ended'),
+  nothing: maybe(one('not_found', 'failed', 'too_long', 'others_source')), text,
+  files: list(shape({ name: id, bytes: count, hiddenDetails: maybe(value => value === true), preview: maybe(text) })),
+  audience, digest: id, changed: maybe(list(one('readers', 'question', 'text', 'rights', 'source'))), expires: time, until: maybe(time), canToday: flag, sentAs: maybe(id),
+})
+/** One that waits for a yes has something to say yes to: words or files. */
+const card: Check = value => cardShape(value) && ((value as { state: string }).state !== 'open'
+  || /\S/.test((value as { text: string }).text) || (value as { files: unknown[] }).files.length > 0)
+
+const request = shape({
+  ...place, requestId: id, version: count, messageId: id, conversationId: maybe(id), botId: id, askerId: id, opens: maybe(id), owner: maybe(id),
+  state: one('waiting', 'working', 'done', 'cancelled', 'notice'),
+  notice: maybe(one('refused', 'other_reader_not_allowed', 'answered_privately', 'confirm_passing_on', 'confirm_action', 'waiting_for_owner', 'no_answer', 'cannot_check',
+    'bot_away', 'too_many', 'steered_without_right', 'may_have_run')),
+  can: list(text),
+  confirm: maybe(shape({
+    digest: id, ability: id, input: list(shape({ label: text, value: text })), receivers: list(receiver), toBotId: maybe(id), expires: time, as: one('asker', 'resource_owner'),
+  })),
+})
+const draft = shape({
+  locked: value => value === true, text, mentions: list(id), memberIds: list(id), botIds: list(id), audienceVersion: count, under: maybe(id), conversationId: maybe(id),
+})
+const drafts = shape({ drafts: each('id', { id, draft }) })
+const empty: Check = record
+
+const answers: Record<GroupPermissionMethod, Check> = {
+  'groups.features': shape({ methods: list(text) }),
+  'groups.audience': audience,
+  'groups.private.preview': audience,
+  'groups.private.list': shape({ conversations: each('conversationId', conversation) }),
+  'groups.private.start': shape({ conversation: shape(conversation), receipt }),
+  'groups.private.open': page,
+  'groups.private.history': page,
+  'groups.private.send': receipt,
+  'groups.private.people': audience,
+  'groups.private.drafts.list': drafts,
+  'groups.private.drafts.save': drafts,
+  'groups.requests.list': shape({ requests: each('requestId', { requestId: id }) }),
+  'groups.requests.cancel': empty,
+  'groups.requests.confirm': empty,
+  'groups.requests.mine': empty,
+  'groups.roles.list': roles,
+  'groups.roles.save': roles,
+  'groups.roles.remove': roles,
+  'groups.rights.read': rights,
+  'groups.rights.save': rights,
+  'groups.rights.agree': rights,
+  'groups.personal.list': shape({ bots: each('mousseBotId', { mousseBotId: id, name: id, about: text, joined: flag, look: maybe(text) }), template: shape(rightsBase) }),
+  'groups.personal.add': shape({ botId: id }),
+  'groups.approvals.list': shape({ cards: list(card), agreements: each('agreementId', { ...agreement, groupId: id, botId: id, expectedVersion: count }) }),
+  'groups.approvals.decide': card,
+  'groups.approvals.revise': card,
+  'groups.approvals.end': card,
+  'groups.receipts.list': shape({
+    receipts: each('id', { id, at: time, askerId: id, botIds: list(id), ability: text, result: one('read', 'done', 'refused', 'unknown', 'sent_with_ok') }), next: maybe(id),
+  }),
+}
+
+/** Every version an answer carries, as the number the screens compare: the client may write one as a decimal string. */
+function versions(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(versions)
+  if (!record(value)) return value
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, (key === 'version' || key === 'expectedVersion') && counter(item) && Number.isSafeInteger(Number(item)) ? Number(item) : versions(item)]))
+}
+
+/** The one ability of a Group bot so far, in Mousse's own words. */
+const ANSWER = { name: 'Answer questions', about: 'Answer a mention in the channel.' }
+/** A Group bot's right, with only `to` to change: nothing else of its sheet is kept anywhere yet. */
+export type HoldersOnly = { holdersOnly?: true }
+
+/**
+ * The Group's log keeps only who holds the right of a Group bot. Its words are Mousse's own, and are added here. An
+ * ability this app has no words for is no answer, never left out: the person would save the sheet without it.
+ */
+export function groupBotRights(raw: unknown): unknown {
+  if (!record(raw) || raw.personal !== false || 'about' in raw || !Array.isArray(raw.abilities)) return raw
+  return { ...raw, about: '', skills: [], agreements: [], holdersOnly: true,
+    abilities: raw.abilities.map(ability => (record(ability) && ability.abilityId === 'answer' ? { ...ANSWER, ...ability } : ability)) }
+}
+
+/** The place an answer is about must be the one that was asked for. */
+function same(input: Record<string, unknown>, answer: Record<string, unknown>) {
+  return (['groupId', 'channelId', 'conversationId', 'botId', 'clientMessageId', 'approvalId'] as const)
+    .every(key => input[key] === undefined || answer[key] === undefined || input[key] === answer[key])
+}
+
+export function checkedAnswer<M extends GroupPermissionMethod>(method: M, input: GroupPermissionCalls[M][0], raw: unknown): GroupPermissionCalls[M][1] {
+  const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' ? groupBotRights(raw) : raw)
+  if (!answers[method](answer) || !same(input as Record<string, unknown>, answer as Record<string, unknown>)) throw { code: 'cannot_check' }
+  // Where a request stands is one line each: one this app has no words for is left out, and the others show.
+  if (method === 'groups.requests.list') return { requests: (answer as { requests: unknown[] }).requests.filter(request) } as GroupPermissionCalls[M][1]
+  return answer as GroupPermissionCalls[M][1]
+}

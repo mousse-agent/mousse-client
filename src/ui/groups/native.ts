@@ -1,6 +1,7 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, operationId, type Availability, type Changed, type GroupAudience, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
+import { GROUP_PERMISSION_METHODS, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
+import { checkedAnswer } from './permissionAnswers'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
 
 const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
@@ -41,18 +42,47 @@ function channelAudience({ groupId, channelId }: Input<'groups.audience'>, answe
   return { version, everyone: answer.open, laterReadEarlier: true, readers, bots }
 }
 
-/** Both native routes carry arbitrary operation names. Only channel audiences are supported here.
- * In particular, owner-only calls must never be routed to a Group. */
-function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, audienceV1: boolean): Request {
+/** What the native client says of itself: `audienceV1`, and the permission methods this build of it has. */
+type Built = { audienceV1?: boolean; permissionMethods?: unknown }
+
+/**
+ * Both native routes carry any operation name, so what may go is decided here: only what this build of the client has and
+ * the Group last said works in it. Approvals belong to the person, not to a Group. They go only once some Group offers
+ * them, and never with a Group's name.
+ */
+function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, { audienceV1, permissionMethods: built }: Built): Request {
+  const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
+  const offered = new Map<string, ReadonlySet<string>>()
+  async function features(groupId: string) {
+    const channels = audienceV1 === true ? ['groups.audience' as const] : []
+    // A client without any of the others has nothing to say of them.
+    if (!has.size) return channels
+    let asked: GroupPermissionMethod[]
+    try {
+      asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
+    } catch (reason) {
+      offered.delete(groupId)
+      throw reason
+    }
+    const methods = asked.filter(method => has.has(method) && method !== 'groups.features')
+    offered.set(groupId, new Set(methods))
+    return [...new Set([...channels, ...methods])]
+  }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
     if (!permissionMethods.has(method)) return send(method, input)
-    if (method === 'groups.features') return { methods: audienceV1 ? ['groups.audience'] : [] } as Reply<M>
-    if (method !== 'groups.audience' || !audienceV1 || 'conversationId' in input || 'proposed' in input
-      || !('groupId' in input) || !text(input.groupId) || !('channelId' in input) || !text(input.channelId)) {
-      throw { code: 'not_available' }
+    const { groupId, channelId } = input as { groupId?: unknown; channelId?: unknown }
+    if (method === 'groups.features') {
+      if (!text(groupId)) throw { code: 'invalid_request' }
+      return { methods: await features(groupId) } as Reply<M>
     }
-    const channel = { groupId: input.groupId, channelId: input.channelId }
-    return channelAudience(channel, await send('groups.audience', channel)) as Reply<M>
+    if (method === 'groups.audience' && !('conversationId' in input) && !('proposed' in input)) {
+      if (audienceV1 !== true || !text(groupId) || !text(channelId)) throw { code: 'not_available' }
+      return channelAudience({ groupId, channelId }, await send('groups.audience', { groupId, channelId })) as Reply<M>
+    }
+    const allowed = method.startsWith('groups.approvals.') ? [...offered.values()].some(methods => methods.has(method)) : text(groupId) && offered.get(groupId)?.has(method)
+    if (!allowed) throw { code: 'not_available' }
+    const asked = method as GroupPermissionMethod
+    return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], await send(method, input)) as Reply<M>
   }
 }
 
@@ -73,13 +103,13 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
 
 const hosted: GroupsSource = {
   async session() {
-    const { profileId, sessionId, pending, audienceV1 } = await hostedEngine().hostedSession()
+    const { profileId, sessionId, pending, audienceV1, permissionMethods } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
     return {
       profileId, sessionId, chat: true, manage: true, writable: false,
-      request: phoneRequests(send, audienceV1 === true),
+      request: phoneRequests(send, { audienceV1, permissionMethods }),
       watch: (groupId, channelIds) => inOrder(async () => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })),
       unwatch: groupId => inOrder(async () => hostedEngine().hostedUnwatch?.({ sessionId, groupId })),
       creation: {
@@ -113,7 +143,7 @@ const hosted: GroupsSource = {
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean; permissionMethods?: string[] }>
   request<T>(args: { sessionId: string; method: string; input: object }): Promise<T>
   addListener(event: 'groups.changed', callback: (event: Changed) => void): Promise<PluginListenerHandle>
   addListener(event: 'groups.availability', callback: (event: Availability) => void): Promise<PluginListenerHandle>
@@ -144,7 +174,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, writable } = await plugin.session()
+      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, permissionMethods, writable } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
       function send<T>(method: string, input: object) {
         return plugin.request<T>({ sessionId, method, input })
@@ -160,7 +190,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       }
       return {
         profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true,
-        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), audienceV1 === true),
+        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }),
       }
     },
     async listen(change, reset, availability) {
