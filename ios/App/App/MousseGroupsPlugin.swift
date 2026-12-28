@@ -1,6 +1,8 @@
 import Capacitor
 import Foundation
 import LocalAuthentication
+import Network
+import UIKit
 
 /// A change of who may use a bot, and an answer from private notes, need the person: Face ID, Touch ID or the passcode,
 /// asked for here, under the page. The page can neither skip it nor say it was given. A phone without a passcode has
@@ -54,7 +56,7 @@ enum MousseConsent {
 public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseGroupsPlugin"
     public let jsName = "MousseGroups"
-    public let pluginMethods: [CAPPluginMethod] = ["session", "request"]
+    public let pluginMethods: [CAPPluginMethod] = ["session", "request", "watch", "unwatch"]
         .map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
@@ -67,10 +69,28 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         var profileId = ""
         var sessionId = ""
     }
-    /// Written once, on `worker`; read on both queues.
+    /// Written once, on `worker`; read on every queue.
     private let opened = Locked(Opened())
 
+    /// Watches, and what they go by (the app in front, the network). None of it waits for a running request, so it has a
+    /// queue of its own. There a watch and its unwatch keep their order.
+    private let live = DispatchQueue(label: "com.ryspa.mousse.groups.live")
+    private let paths = NWPathMonitor()
+    /// These three only on `live`.
+    private var front = false
+    private var watched: Set<String> = []
+    private var route = GroupsRoute()
+
     override public func load() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(cameToFront), name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(wentAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        DispatchQueue.main.async { [weak self] in self?.show(UIApplication.shared.applicationState != .background) }
+        paths.pathUpdateHandler = { [weak self] path in
+            guard let self, self.route.changed(to: path) else { return }
+            self.opened.value.backend?.networkChanged()
+        }
+        paths.start(queue: live)
         worker.async {
             self.open()
             #if DEBUG && targetEnvironment(simulator)
@@ -80,8 +100,25 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
+        paths.cancel()
         let backend = opened.value.backend
-        worker.async { backend?.shutdown() }
+        let groups = watched
+        worker.async {
+            for group in groups { backend?.unwatch(group) }
+            backend?.shutdown()
+        }
+    }
+
+    @objc private func cameToFront() { show(true) }
+    @objc private func wentAway() { show(false) }
+
+    /// Before the profile is open this is only kept: `open()` tells it.
+    private func show(_ front: Bool) {
+        live.async {
+            self.front = front
+            self.opened.value.backend?.setForeground(front)
+        }
     }
 
     /// Opens the enrolled profile, if there is one. Runs on `worker`.
@@ -91,7 +128,58 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
               let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = record["profileId"] as? String,
               let backend = MousseGroupsBackend.open(root: root, record: record) else { return }
+        backend.listen { [weak self] json in
+            guard let event = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
+            self?.notifyListeners("groups.changed", data: event)
+        }
         opened.value = Opened(backend: backend, profileId: id, sessionId: UUID().uuidString)
+        live.async { backend.setForeground(self.front) }
+    }
+
+    /// Capacitor calls this on each page load, then without a call. Nobody listens to what the last page watched, and a
+    /// watch that goes on would not tell the new one that it is up.
+    override public func removeAllListeners(_ call: CAPPluginCall?) {
+        if let call { return super.removeAllListeners(call) }
+        eventListeners?.removeAllObjects()
+        live.async {
+            for group in self.watched { self.opened.value.backend?.unwatch(group) }
+            self.watched.removeAll()
+        }
+    }
+
+    @objc func watch(_ call: CAPPluginCall) {
+        let given = call.getArray("channelIds") ?? []
+        let channels = given.compactMap { $0 as? String }.filter { !$0.isEmpty }
+        onLive(call) { plugin, backend, groupId in
+            guard !channels.isEmpty, channels.count == given.count else { throw MousseGroupsFailure(code: "invalid_request") }
+            try backend.watch(groupId, channels)
+            plugin.watched.insert(groupId)
+        }
+    }
+
+    @objc func unwatch(_ call: CAPPluginCall) {
+        onLive(call) { plugin, backend, groupId in
+            plugin.watched.remove(groupId)
+            backend.unwatch(groupId)
+        }
+    }
+
+    private func onLive(_ call: CAPPluginCall, _ work: @escaping (MousseGroupsPlugin, MousseGroupsBackend, String) throws -> Void) {
+        let sessionId = call.getString("sessionId")
+        let groupId = call.getString("groupId") ?? ""
+        live.async {
+            let opened = self.opened.value
+            guard let backend = opened.backend, sessionId == opened.sessionId else { return call.reject("closed", "closed") }
+            guard !groupId.isEmpty else { return call.reject("invalid_request", "invalid_request") }
+            do {
+                try work(self, backend, groupId)
+                call.resolve()
+            } catch let failure as MousseGroupsFailure {
+                call.reject(failure.code, failure.code)
+            } catch {
+                call.reject("unavailable", "unavailable")
+            }
+        }
     }
 
     @objc func session(_ call: CAPPluginCall) {
@@ -104,6 +192,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 "channelsV1": ready,
                 "chatV1": ready,
                 "audienceV1": ready,
+                "watchV1": ready,
                 "permissionMethods": opened.backend?.permissionMethods() ?? [],
                 "manageV1": ready,
                 // Group edits are not mapped yet; chatV1 gates sending on its own.
@@ -144,6 +233,26 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("unavailable", "unavailable")
             }
         }
+    }
+}
+
+/// Says when iOS puts the app on another network, or gives it one back. The first is where the app starts, not a change.
+private struct GroupsRoute {
+    private var current: [String]?
+    private var lost = false
+
+    mutating func changed(to path: NWPath) -> Bool {
+        guard path.status == .satisfied else {
+            lost = current != nil
+            return false
+        }
+        // Another Wi-Fi has the same interface, but as a rule another gateway.
+        let now = path.availableInterfaces.prefix(1).map { $0.name } + path.gateways.map { "\($0)" }
+        defer {
+            current = now
+            lost = false
+        }
+        return current != nil && (lost || current != now)
     }
 }
 
@@ -259,6 +368,31 @@ final class MousseGroupsBackend {
     /// The permission calls this build of the client has.
     func permissionMethods() -> [String] { profile.permissionMethods() }
 
+    /// `changed` hears of every watched Group. This and the calls below never wait for a running `request`.
+    func listen(_ changed: @escaping (String) -> Void) { profile.setGroupsListener(listener: Changes(changed)) }
+
+    /// Watches these channels until `unwatch`. Called again, it only changes them.
+    func watch(_ groupId: String, _ channelIds: [String]) throws {
+        do {
+            _ = try profile.watch(groupId: groupId, channelIds: channelIds)
+        } catch SpacesError.Failed(let code) {
+            throw MousseGroupsFailure(code: code)
+        }
+    }
+
+    func unwatch(_ groupId: String) { profile.unwatch(groupId: groupId) }
+
+    /// Whether the app is in front. Not, until told: a watch is up only while it is.
+    func setForeground(_ open: Bool) { profile.setForeground(open: open) }
+
+    func networkChanged() { profile.networkChanged() }
+
+    private final class Changes: GroupsEvents, @unchecked Sendable {
+        private let changed: (String) -> Void
+        init(_ changed: @escaping (String) -> Void) { self.changed = changed }
+        func groupsChanged(eventJson: String) { changed(eventJson) }
+    }
+
     func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String {
         do {
             return try profile.request(operation: operation, inputJson: inputJson, waitedMs: waitedMs)
@@ -347,6 +481,11 @@ final class MousseGroupsKeys: PlatformSpacesSigner {
 final class MousseGroupsBackend {
     static func open(root: URL, record: [String: Any]) -> MousseGroupsBackend? { nil }
     func permissionMethods() -> [String] { [] }
+    func listen(_ changed: @escaping (String) -> Void) {}
+    func watch(_ groupId: String, _ channelIds: [String]) throws { throw MousseGroupsFailure(code: "unavailable") }
+    func unwatch(_ groupId: String) {}
+    func setForeground(_ open: Bool) {}
+    func networkChanged() {}
     func request(_ operation: String, _ inputJson: String, _ waitedMs: UInt64) throws -> String { throw MousseGroupsFailure(code: "unavailable") }
     func shutdown() {}
 }
