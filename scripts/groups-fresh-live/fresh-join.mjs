@@ -157,7 +157,7 @@ async function freshJoin(attempt) {
   })
   await step('"Join a Group with a link" opens the sheet "Join a Group" with its "Invite link" field', SHOWN.app, async () => {
     await phone.tap('Join a Group with a link')
-    await phone.look('the "Invite link" field', 60_000, async () => (await phone.screen()).some((node) => node.kind === 'EditText' && (node.desc === 'Invite link' || node.hint === 'Invite link')))
+    await phone.look('the "Invite link" field', 60_000, async () => phone.field('Invite link', await phone.screen()))
     await phone.picture('02-join-sheet', 'The join sheet, opened from the first screen')
   })
   await step('after the tap: a local-profile, still no profile.json', SHOWN.files, async () => {

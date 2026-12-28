@@ -109,7 +109,8 @@ export class Phone {
     const png = await this.run(['exec-out', 'screencap', '-p'], { binary: true })
     writeFileSync(join(this.out, `${name}.png`), png)
     const nodes = await this.screen().catch(() => [])
-    writeFileSync(join(this.out, `${name}.txt`), nodes.filter((node) => node.name).map((node) => `${node.kind}${node.enabled ? '' : ' (disabled)'}: ${node.name}`).join('\n') + '\n')
+    // Unnamed text fields too: a field without a name of its own is still there.
+    writeFileSync(join(this.out, `${name}.txt`), nodes.filter((node) => node.name || node.kind === 'EditText').map((node) => `${node.kind}${node.enabled ? '' : ' (disabled)'}: ${node.name || '(no name)'}`).join('\n') + '\n')
     this.pictures.push({ name, about })
     return nodes
   }
@@ -136,14 +137,23 @@ export class Phone {
    */
   async typeInto(label, text) {
     if (/['"\\]/.test(text)) throw new Error('a quote cannot be typed')
-    const field = await this.look(`the field "${label}" is on screen`, 20_000, async () => {
-      const nodes = await this.screen()
-      return nodes.findLast((node) => node.enabled && node.kind === 'EditText' && (node.desc === label || node.hint === label || node.text === label))
-    })
+    const field = await this.look(`the field "${label}" is on screen`, 20_000, async () => this.field(label, await this.screen()))
     await this.shell(`input tap ${field.x} ${field.y}`)
     await sleep(600)
     await this.shell(`input text '${text.replace(/ /g, '%s')}'`, { timeout: 60_000 })
     await sleep(600)
+  }
+
+  /**
+   * The text field labelled `label`: one that carries the label itself, or else the first text field below the visible
+   * label (a WebView field with a label beside it may have no name of its own in the accessibility tree).
+   */
+  field(label, nodes) {
+    const named = nodes.findLast((node) => node.enabled && node.kind === 'EditText' && (node.desc === label || node.hint === label || node.text === label))
+    if (named) return named
+    const caption = nodes.findLast((node) => node.kind !== 'EditText' && node.name === label)
+    if (!caption) return undefined
+    return nodes.filter((node) => node.enabled && node.kind === 'EditText' && node.y > caption.y).sort((a, b) => a.y - b.y)[0]
   }
 
   async start() {
