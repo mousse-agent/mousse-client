@@ -2,8 +2,10 @@
 // `uiautomator` for what is on screen (Android's accessibility tree). Nothing taps by calling the app's code.
 //
 // From mousse-client ci/groups-report 621f4a60 (scripts/groups-report/phone.mjs): nodesOf, Phone.run/shell/pid/look/
-// screen/picture/find/tap/start/close/crashes. Left out: the WebView's debug socket, which this check never uses. Added:
-// typing into a named field, the app's own files read with run-as (a debug build's), and a clean install.
+// screen/picture/find/tap/start/close/crashes, page and Devtools. Added:
+// typing into a named field, the app's own files read with run-as (a debug build's), and a clean install. The WebView's
+// debug socket (page and Devtools, also from 621f4a60) is used only to put a link in as a paste would and read the field's
+// value back: a debug build has it, a release build does not.
 import { execFile } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -175,9 +177,70 @@ export class Phone {
   /** A command run as the app (a debug build allows it), inside its own folder. */
   asApp(command, options) { return this.shell(`run-as ${APP} sh -c '${command}'`, options) }
 
+  /** The page in the app's WebView, over its debug socket (a debug build's). */
+  async page() {
+    const pid = await this.look('the app is running', 30_000, () => this.pid())
+    const socket = await this.look('the WebView has a debug socket', 60_000, async () => {
+      const unix = await this.shell('cat /proc/net/unix').catch(() => '')
+      return unix.match(new RegExp(`@(webview_devtools_remote_${pid})\\b`))?.[1]
+    })
+    await this.run(['forward', '--remove-all'])
+    await this.run(['forward', 'tcp:9333', `localabstract:${socket}`])
+    const target = await this.look('the page is listed on the debug socket', 30_000, async () => {
+      const list = await fetch('http://127.0.0.1:9333/json', { signal: AbortSignal.timeout(5000) }).then((response) => response.json()).catch(() => [])
+      return list.find((one) => one.type === 'page' && one.webSocketDebuggerUrl)
+    })
+    return Devtools.open(target.webSocketDebuggerUrl)
+  }
+
   async crashes() {
     const crash = await this.run(['logcat', '-d', '-b', 'crash']).catch(() => '')
     const fatal = (await this.run(['logcat', '-d']).catch(() => '')).split('\n').filter((line) => /FATAL EXCEPTION|ANR in|Fatal signal/.test(line) && line.includes(APP))
     return [...crash.split('\n').filter((line) => line.includes(APP)), ...fatal]
   }
+}
+
+/** A Chrome DevTools connection: commands answered by id. */
+export class Devtools {
+  static open(url) {
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(url)
+      const timer = setTimeout(() => { socket.close(); reject(new Error(`no DevTools connection to ${url} within 10 s`)) }, 10_000)
+      socket.addEventListener('open', () => { clearTimeout(timer); resolve(new Devtools(socket)) }, { once: true })
+      socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error(`no DevTools connection to ${url}`)) }, { once: true })
+    })
+  }
+
+  constructor(socket) {
+    this.socket = socket
+    this.next = 0
+    this.waiting = new Map()
+    socket.addEventListener('message', (message) => {
+      const data = JSON.parse(message.data)
+      const answer = this.waiting.get(data.id)
+      if (!answer) return
+      this.waiting.delete(data.id)
+      if (data.error) answer.reject(new Error(`${data.error.message}`))
+      else answer.resolve(data.result)
+    })
+  }
+
+  /** Every command is bounded: one with no answer in `ms` fails (the page may have gone with a restart). */
+  send(method, params = {}, ms = 30_000) {
+    const id = ++this.next
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error(`${method}: no answer within ${ms / 1000} s`)) }, ms)
+      this.waiting.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value) }, reject: (error) => { clearTimeout(timer); reject(error) } })
+      try { this.socket.send(JSON.stringify({ id, method, params })) } catch (error) { clearTimeout(timer); this.waiting.delete(id); reject(error) }
+    })
+  }
+
+  /** The value of `expression` in the page, awaited. */
+  async evaluate(expression) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (exceptionDetails) throw new Error(`in the page: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
+    return result.value
+  }
+
+  close() { try { this.socket.close() } catch { /* gone already */ } }
 }

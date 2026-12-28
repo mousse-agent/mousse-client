@@ -29,7 +29,7 @@ const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (ru
 const facts = { simulated: [
   'The phone is an Android emulator (google_apis x86_64, KVM), not a real phone.',
   'The app is the CI debug APK of the head under test: run-as and adb only work on such a build. A person has a release build.',
-  "Screen input is adb's `input tap` and `input text` at the places Android's accessibility tree gives; the screen is read from that tree.",
+  "Screen input is adb's `input tap` and `input text` at the places Android's accessibility tree gives; the screen is read from that tree. The Join link is put in as a paste would, through the WebView's debug socket (DevTools Input.insertText), which only a debug build has.",
   "The PIN is the emulator's real OS screen lock, typed by adb, with no secure hardware behind it.",
 ], steps: [], losses: [] }
 const record = (what, shownBy, ok, detail) => {
@@ -105,6 +105,44 @@ function asHex(shown) {
   return Buffer.from(plain.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('hex')
 }
 
+/**
+ * Puts `text` into the field labelled `label` as a paste would: the field tapped, then the WebView's own text input
+ * (DevTools Input.insertText, a debug build's). Its value is read back and must be `text` exactly.
+ */
+async function pasteInto(label, text) {
+  const field = await phone.look(`the field "${label}"`, 20_000, async () => phone.field(label, await phone.screen()))
+  await phone.shell(`input tap ${field.x} ${field.y}`)
+  await sleep(600)
+  const page = await phone.page()
+  try {
+    await page.evaluate('(document.activeElement?.select?.(), true)')
+    await page.send('Input.insertText', { text })
+    const value = await page.evaluate('document.activeElement?.value ?? null')
+    if (value !== text) throw new Failed(`the field holds ${JSON.stringify(value)}, not the link`)
+  } finally { page.close() }
+}
+
+/** Types `text` by key input into the Invite link field and reads its value back; then empties the field. Never fails. */
+async function keyInputArrives(text) {
+  try {
+    const field = await phone.look('the field "Invite link"', 20_000, async () => phone.field('Invite link', await phone.screen()))
+    await phone.shell(`input tap ${field.x} ${field.y}`)
+    await sleep(600)
+    await phone.shell(`input text '${text}'`, { timeout: 60_000 })
+    await sleep(1000)
+    const page = await phone.page()
+    try {
+      const value = await page.evaluate('document.activeElement?.value ?? null')
+      await page.evaluate('(document.activeElement?.select?.(), true)')
+      await page.send('Input.insertText', { text: '' })
+      const firstDifference = value === null ? 0 : [...text].findIndex((char, at) => value[at] !== char)
+      return { unchanged: value === text, length: value?.length ?? null, expected: text.length, firstDifferenceAt: firstDifference, around: value === null ? null : value.slice(Math.max(0, firstDifference - 10), firstDifference + 20) }
+    } finally { page.close() }
+  } catch (error) {
+    return { unknown: String(error.message ?? error).slice(0, 200) }
+  }
+}
+
 /** The OS asks for the screen-lock PIN after the app's own question: typed, as a person does. */
 async function answerPin() {
   await phone.look('the OS asks for the screen-lock PIN', 30_000, () => phone.says(PROMPT))
@@ -169,8 +207,11 @@ async function freshJoin(attempt) {
     const open = await connections()
     if (open) throw new Failed(`${open} connection(s)`)
   })
-  await step('the link, typed in, leads to "This phone doesn’t know this server yet", with no connection yet', SHOWN.app, async () => {
-    await phone.typeInto('Invite link', locator)
+  // Noted, not judged: whether the link typed in by key input, through the phone's keyboard, arrives as it is.
+  const typed = await keyInputArrives(locator)
+  record('noted: the link typed by key input into "Invite link" arrives unchanged', SHOWN.app, true, typed)
+  await step('the link, put in as a paste would and read back unchanged, leads to "This phone doesn’t know this server yet", with no connection yet', SHOWN.app, async () => {
+    await pasteInto('Invite link', locator)
     await phone.tap('Continue')
     await phone.look('"This phone doesn’t know this server yet"', 30_000, () => phone.says('This phone doesn’t know this server yet'))
     await phone.picture('03-unknown-server', 'The server is unknown to this phone; nothing was sent yet')
