@@ -5,8 +5,9 @@ import { RealComputerSession } from '../../src/connection/computerSession'
 import type { Access } from '../../src/net/accessByPerson'
 import { NetError } from '../../src/net/errors'
 import type { GroupPermissionMethod, GroupSummary, Method, Reply } from '../../src/ui/groups/contract'
-import { ASK_EVERY_MS, forgetOwnerAdds, ownerComputer, OwnerComputers, type OwnerComputer } from '../../src/ui/groups/ownerAdds'
-import { SessionGroupBots, type AddInput, type AddState } from '../../src/ui/groups/ownerComputer'
+import type { KeptAdd } from '../../src/ui/groups/keptAdds'
+import { ASK_EVERY_MS, forgetAdds, forgetOwnerAdds, KeptAdds, ownerComputer, OwnerComputers, type OwnerComputer } from '../../src/ui/groups/ownerAdds'
+import { SessionGroupBots, type AddInput, type AddState, type Pending } from '../../src/ui/groups/ownerComputer'
 import { forgetUnsettled } from '../../src/ui/groups/permissionCalls'
 import { RolesAndBots } from '../../src/ui/groups/RolesAndBots'
 import type { Directory } from '../../src/ui/groups/useGroups'
@@ -15,9 +16,24 @@ import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
 
+/** The phone's secure storage. `fails`: what it can't do now; `loses`: it says it saved, and did not. */
+const safe = vi.hoisted(() => ({ values: new Map<string, string>(), isProtected: true, fails: undefined as 'set' | 'get' | 'keys' | 'remove' | undefined, loses: false }))
+vi.mock('../../src/storage', async original => {
+  const able = (call: typeof safe.fails) => { if (safe.fails === call) throw new Error('unavailable') }
+  return { ...await original<typeof import('../../src/storage')>(), groupAddStorage: {
+    isProtected: () => safe.isProtected,
+    get: async (id: string) => { able('get'); return safe.values.get(id) ?? null },
+    set: async (id: string, text: string) => { able('set'); if (!safe.loses) safe.values.set(id, text) },
+    remove: async (id: string) => { able('remove'); safe.values.delete(id) },
+    keys: async () => { able('keys'); return [...safe.values.keys()] },
+  } }
+})
+
 let visibility: DocumentVisibilityState = 'visible'
 beforeEach(() => {
   visibility = 'visible'
+  safe.values.clear()
+  Object.assign(safe, { isProtected: true, fails: undefined, loses: false })
   vi.useFakeTimers({ shouldAdvanceTime: true })
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
 })
@@ -30,7 +46,9 @@ const MOVED = 'Something changed, so nothing was added. This is how it is now: g
 const AWAY = 'Studio Mac can’t be reached now. Nothing is sent, and what you filled in stays here.'
 const lost = (code = 'deadline_exceeded') => () => { throw new NetError(code) }
 const MINE: Access = { level: 'full', isMe: true }
-/** As the computer refuses a call of its own accord. */
+/** The computer's own word that it ended without a bot. */
+const refused = (code: string) => () => ({ state: 'refused', code })
+/** A call that the computer turns away. */
 const refuse = (reason: string) => () => { throw new NetError('conflict', undefined, { reason }) }
 function held<T>() { let done!: (value: T) => void; const promise = new Promise<T>(resolve => { done = resolve }); return { promise, done } }
 const wait = (ms = 20) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -44,13 +62,13 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
   const calls: { call: Call; params: Record<string, any> }[] = []
   /** Answers one call by hand from now on. */
   const by = new Map<Call, (params: any) => unknown>()
-  const state = { version: 1, now: { state: 'confirm_on_computer' } as AddState, pending: undefined as { opId: string; mousseBotId: string } | undefined }
+  const state = { version: 1, now: { state: 'confirm_on_computer' } as AddState & { botId?: string }, pending: [] as Pending[] }
   const own = (): Promise<Reply<'groups.personal.list'>> => sample.request('groups.personal.list', { groupId: 'atlas' })
   async function answer(call: Call, params: Record<string, any>) {
     const hand = by.get(call)
     if (hand) return hand(params)
-    if (call === 'list') return { ...await own(), roles: structuredClone(sample.roles), ...(state.pending ? { pending: state.pending } : {}) }
-    if (call === 'add' && params.snapshotId !== (await own()).snapshotId) return refuse('stale_revision')()
+    if (call === 'list') return { ...await own(), roles: structuredClone(sample.roles), ...(state.pending.length ? { pending: state.pending } : {}) }
+    if (call === 'add' && params.snapshotId !== (await own()).snapshotId) return refused('stale_revision')()
     return state.now
   }
   /** Each connection to it is one of its own. */
@@ -87,12 +105,14 @@ function setup() {
   const reread = vi.fn()
   let version = 1
   let shown: { computers: readonly OwnerComputer[]; key?: string; directory?: object } = { computers: [studio.connect()] }
-  const element = () => (
-    <OwnerComputers.Provider value={shown.computers}>
-      <RolesAndBots key={shown.key} group={group} directory={{
+  const directory = () => ({
         session, sessionVersion: 1, signInCheck: 1, version, groups: [group as GroupSummary], status: 'ready',
         current: () => true, canWrite: () => true, refresh: () => {}, reread, revalidate: async () => undefined, ...shown.directory,
-      } as Directory} />
+  } as Directory)
+  const element = () => (
+    <OwnerComputers.Provider value={shown.computers}>
+      <KeptAdds directory={directory()} />
+      <RolesAndBots key={shown.key} group={group} directory={directory()} />
     </OwnerComputers.Provider>
   )
   function info(first: Partial<typeof shown> = {}) {
@@ -114,6 +134,7 @@ function setup() {
   return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = methods } }
 }
 const offered = () => screen.queryByRole('button', { name: 'Add your bot' })
+const offeredSoon = () => screen.findByRole('button', { name: 'Add your bot' })
 const sheet = () => screen.queryByRole('dialog')
 
 describe('what the computer is asked', () => {
@@ -128,7 +149,7 @@ describe('what the computer is asked', () => {
     for (const one of [missing, plain, silent]) {
       expect(await one.offered()).toBe(false)
       await expect(one.list(place)).rejects.toMatchObject({ code: 'not_available' })
-      await expect(one.add('jo', input)).rejects.toMatchObject({ code: 'not_available' })
+      await expect(one.add('jo', input)).rejects.toMatchObject({ code: 'not_available', unsent: true })
       await expect(one.status({ ...place, opId: 'o1' })).rejects.toMatchObject({ code: 'not_available' })
     }
     expect(rpc).not.toHaveBeenCalled()
@@ -138,14 +159,14 @@ describe('what the computer is asked', () => {
     const studio = computer(atlas())
     const { link } = studio.connect()
     const good = await link!.list(place) as Record<string, any>
-    const pending = { opId: 'o1', mousseBotId: 'm1' }
-    studio.by.set('list', () => ({ ...good, pending, secret: 'x' }))
+    const pending = [{ opId: 'o1', mousseBotId: 'm1' }]
+    studio.by.set('list', () => ({ ...good, pending: pending.map(one => ({ ...one, by: 'x' })), secret: 'x' }))
     expect(await link!.list(place)).toEqual({ ...good, pending })
-    for (const bad of [{ snapshotId: 'x' }, { rolesVersion: 9 }, { roles: undefined }, { roles: { ...good.roles, groupId: 'other' } }, { template: { ...good.template, groupId: 'other' } }, { bots: {} }, { pending: { opId: '' } }]) {
+    for (const bad of [{ snapshotId: 'x' }, { rolesVersion: 9 }, { roles: undefined }, { roles: { ...good.roles, groupId: 'other' } }, { template: { ...good.template, groupId: 'other' } }, { bots: {} }, { pending: [{ opId: '' }] }, { pending: [{ opId: 'o1', mousseBotId: 'm1' }, { opId: 'o2', mousseBotId: 'm1' }] }]) {
       studio.by.set('list', () => ({ ...good, ...bad }))
       await expect(link!.list(place)).rejects.toMatchObject({ code: 'cannot_check' })
     }
-    for (const bad of [{}, { state: 'done' }, { state: 'refused', code: 'because' }, { state: 'added', botId: 7 }]) {
+    for (const bad of [{}, { state: 'done' }, { state: 'refused' }, { state: 'refused', code: 'because' }, { state: 'added' }, { state: 'added', botId: 7 }, { state: 'unknown', code: 'expired' }]) {
       studio.by.set('status', () => bad)
       await expect(link!.status({ ...place, opId: 'o1' })).rejects.toMatchObject({ code: 'cannot_check' })
       studio.by.set('add', () => bad)
@@ -196,7 +217,7 @@ describe('a computer that is not this person’s own, or only lets them read', (
     const ended = expect(waiting).rejects.toMatchObject({ code: 'closed' })
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
     now = access
-    answer.done({ state: 'added' })
+    answer.done({ state: 'added', botId: 'pip' })
     await ended
     expect(await link.offered()).toBe(false)
     await expect(link.list(place)).rejects.toMatchObject({ code: 'not_available' })
@@ -247,7 +268,7 @@ describe('Add your bot', () => {
     expect(screen.getByText('Adding…')).toBeVisible()
     expect(screen.queryByText(/was added/)).toBeNull()
     expect(reread).not.toHaveBeenCalled()
-    studio.state.now = { state: 'added' }
+    studio.state.now = { state: 'added', botId: 'pip' }
     await wait(ASK_EVERY_MS)
     expect(sheet()).toBeNull()
     expect(reread).toHaveBeenCalled()
@@ -341,7 +362,7 @@ describe('an answer that is lost', () => {
       expect(screen.getByText(CONFIRM)).toBeVisible()
     }
     studio.by.clear()
-    studio.state.now = { state: 'added' }
+    studio.state.now = { state: 'added', botId: 'pip' }
     await wait(ASK_EVERY_MS)
     expect(sheet()).toBeNull()
   })
@@ -364,7 +385,6 @@ describe('an add that the computer refuses', () => {
   it.each([
     [{ state: 'added', botId: 'pip' }, undefined],
     [{ state: 'refused', code: 'not_confirmed' }, 'This wasn’t confirmed on Studio Mac, so nothing was added.'],
-    [{ state: 'refused' }, 'Studio Mac didn’t add it.'],
   ] as const)('or takes says so in its first answer too (%o)', async (now, words) => {
     const { begin, studio } = setup()
     await begin()
@@ -388,7 +408,7 @@ describe('an add that the computer refuses', () => {
       group.members = group.members.filter(member => member.memberId !== 'kim')
       roles.roles = []
       roles.version = 4
-      return refuse('stale_revision')()
+      return refused('stale_revision')()
     })
     press(ADD)
     expect(await screen.findByText(MOVED)).toBeVisible()
@@ -434,7 +454,7 @@ describe('an add that the computer refuses', () => {
     const { begin, studio } = setup()
     const view = await begin()
     studio.by.set('list', lost())
-    studio.by.set('add', refuse('stale_revision'))
+    studio.by.set('add', refused('stale_revision'))
     press(ADD)
     await screen.findByText(MOVED)
     await wait()
@@ -493,8 +513,7 @@ describe('a computer that goes away', () => {
     await wait(ASK_EVERY_MS * 2)
     expect(studio.sent('status')).toEqual([])
     await view.again({ computers: [studio.connect()] })
-    expect(studio.sent('status')).toHaveLength(1)
-    expect(studio.sent('status')[0]!.opId).toBe(studio.sent('add')[0]!.opId)
+    expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([studio.sent('add')[0]!.opId]))
     expect(screen.getByText(CONFIRM)).toBeVisible()
   })
 
@@ -510,9 +529,9 @@ describe('a computer that goes away', () => {
 })
 
 describe('an add that is not settled', () => {
-  it('from before a restart is only asked about, and holds up every other', async () => {
+  it('that only the computer lists is only asked about', async () => {
     const { info, studio } = setup()
-    studio.state.pending = { opId: 'old', mousseBotId: 'm1' }
+    studio.state.pending = [{ opId: 'old', mousseBotId: 'm1' }]
     studio.state.now = { state: 'unknown' }
     info()
     fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
@@ -529,7 +548,7 @@ describe('an add that is not settled', () => {
     expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set(['old']))
     expect(studio.sent('add')).toEqual([])
     // It ends there, and the way is free.
-    studio.state.pending = undefined
+    studio.state.pending = []
     studio.state.now = { state: 'refused', code: 'expired' }
     await wait(ASK_EVERY_MS)
     expect(screen.getByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
@@ -541,7 +560,7 @@ describe('an add that is not settled', () => {
     const view = await begin()
     press(ADD)
     await screen.findByText(CONFIRM)
-    studio.state.now = { state: 'added' }
+    studio.state.now = { state: 'added', botId: 'pip' }
     await view.again({ key: 'back' })
     await wait(ASK_EVERY_MS)
     expect(studio.sent('status').length).toBeGreaterThan(0)
@@ -563,22 +582,6 @@ describe('an add that is not settled', () => {
     expect(await screen.findByText(CONFIRM)).toBeVisible()
     await waitFor(() => expect(button(/^Pip/)).toBeDisabled())
     expect(studio.sent('add')).toHaveLength(1)
-  })
-
-  it.each([
-    ['another sign-in', (session: object) => ({ directory: { session: { ...session, sessionId: 'other' }, sessionVersion: 2 } })],
-    ['another access to the computer', (_session: object) => ({})],
-  ])('and what was filled in go with %s', async (which, next) => {
-    const { begin, session, studio } = setup()
-    const view = await begin()
-    press(ADD)
-    await screen.findByText(CONFIRM)
-    await view.again({ ...next(session), computers: [studio.connect(which === 'another sign-in' ? {} : { grant: 1 })] })
-    await wait()
-    expect(screen.queryByText(CONFIRM)).toBeNull()
-    expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
-    expect(studio.sent('add')).toHaveLength(1)
-    expect(studio.sent('status')).toEqual([])
   })
 
   it('and what was filled in go when this person is another member', async () => {
@@ -614,5 +617,246 @@ describe('two computers', () => {
     press(ADD)
     expect(await screen.findByText('Open Mousse on Laptop and confirm it there.')).toBeVisible()
     expect(studio.calls).toEqual([])
+  })
+})
+
+describe('what the phone keeps of an add', () => {
+  const record = (over: Partial<KeptAdd> = {}): KeptAdd => ({ opId: 'old', profileId: 'sample', nodeId: 'studio', groupId: 'atlas', memberId: 'jo', mousseBotId: 'm1', ...over })
+  const saved = (...records: KeptAdd[]) => { for (const one of records) safe.values.set(one.opId, JSON.stringify(one)) }
+  const keptIds = () => [...safe.values.keys()]
+  /** The app is killed: nothing in memory is left, and no answer comes any more. */
+  const kill = (view: { unmount(): void }) => { view.unmount(); forgetOwnerAdds() }
+  const openSheet = async () => fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
+
+  it('is saved before anything goes out, and is only the way back', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    let before: string[] = []
+    studio.by.set('add', () => { before = [...safe.values.values()]; return { state: 'confirm_on_computer' } })
+    press(ADD)
+    await screen.findByText(CONFIRM)
+    expect(before.map(text => JSON.parse(text))).toEqual([record({ opId: studio.sent('add')[0]!.opId })])
+  })
+
+  it.each<[string, Partial<typeof safe>]>([['is refused', { fails: 'set' }], ['did not happen', { loses: true }], ['can’t be read back', { fails: 'get' }], ['can’t be looked through', { fails: 'keys' }]])('sends nothing when the saving %s', async (_what, broken) => {
+    const { begin, studio } = setup()
+    // One of another Group, so there is something to read.
+    saved(record({ groupId: 'other' }))
+    await begin()
+    Object.assign(safe, broken)
+    press(ADD)
+    expect(await screen.findByText('This couldn’t be started. Nothing was sent.')).toBeVisible()
+    await wait(ASK_EVERY_MS)
+    expect(studio.sent('add')).toEqual([])
+    expect(keptIds()).toEqual(['old'])
+    // The next press is a new one.
+    Object.assign(safe, { fails: undefined, loses: false })
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+  })
+
+  it('is let go of when the computer stopped offering it before anything was sent', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.state.version = 0
+    press(ADD)
+    expect(await screen.findByText('This couldn’t be started. Nothing was sent.')).toBeVisible()
+    await wait()
+    expect(studio.sent('add')).toEqual([])
+    expect(keptIds()).toEqual([])
+  })
+
+  it('is not offered where it could not be kept safely', async () => {
+    safe.isProtected = false
+    const { info, studio } = setup()
+    info()
+    await screen.findByRole('button', { name: /^Notes/ })
+    await wait()
+    expect(offered()).toBeNull()
+    expect(studio.calls).toEqual([])
+  })
+
+  it('is asked about after the app was killed between saving and sending, with nothing pending, and never sent', async () => {
+    const { info, own, studio } = setup()
+    own.bots.push({ mousseBotId: 'm3', name: 'Rex', about: '', joined: false })
+    saved(record())
+    studio.state.now = { state: 'unknown' }
+    info()
+    await offeredSoon()
+    await wait()
+    // Without the sheet: every connection is asked once.
+    expect(studio.sent('status')).toEqual([{ groupId: 'atlas', memberId: 'jo', opId: 'old' }])
+    expect(sheet()).toBeNull()
+    await openSheet()
+    expect(await screen.findByRole('button', { name: /^Pip/ })).toHaveTextContent('Not confirmed yet')
+    expect(button(/^Pip/)).toBeDisabled()
+    await wait(15 * 60_000)
+    expect(screen.getByText(OPEN)).toBeVisible()
+    expect(keptIds()).toEqual(['old'])
+    expect(studio.sent('add')).toEqual([])
+    // It holds up no other bot.
+    press(/^Rex/)
+    flip('#design')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    studio.state.now = { state: 'confirm_on_computer' }
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    expect(studio.sent('add')).toEqual([expect.objectContaining({ mousseBotId: 'm3' })])
+    expect(keptIds()).toHaveLength(2)
+  })
+
+  it('finds the end of one that was sent before the app was killed', async () => {
+    const { begin, info, reread, studio } = setup()
+    const view = await begin()
+    studio.by.set('add', () => new Promise(() => {}))
+    press(ADD)
+    await waitFor(() => expect(studio.sent('add')).toHaveLength(1))
+    kill(view)
+    studio.state.now = { state: 'added', botId: 'pip' }
+    info()
+    await waitFor(() => expect(keptIds()).toEqual([]))
+    expect(reread).toHaveBeenCalled()
+    expect(studio.sent('status').map(params => params.opId)).toEqual([studio.sent('add')[0]!.opId])
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
+  it('is asked about again when the app was killed after `added` and before it was taken in', async () => {
+    const { begin, info, reread, studio } = setup()
+    const view = await begin()
+    studio.by.set('add', () => ({ state: 'added', botId: 'pip' }))
+    safe.fails = 'remove'
+    press(ADD)
+    await waitFor(() => expect(sheet()).toBeNull())
+    expect(keptIds()).toHaveLength(1)
+    kill(view)
+    reread.mockClear()
+    safe.fails = undefined
+    studio.state.now = { state: 'added', botId: 'pip' }
+    info()
+    await waitFor(() => expect(keptIds()).toEqual([]))
+    expect(reread).toHaveBeenCalled()
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
+  it.each<[string, () => unknown]>([
+    ['unknown', () => ({ state: 'unknown' })], ['a timeout', lost()], ['a refused call', refuse('not_available')], ['a refused call that names an end', refuse('expired')], ['no permission', lost('forbidden')], ['an answer that is none', () => ({ state: 'refused' })],
+  ])('is not let go of for %s, but for a refusal with its proof', async (_what, answer) => {
+    const { info, studio } = setup()
+    saved(record())
+    studio.by.set('status', answer)
+    info()
+    await openSheet()
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    await wait(ASK_EVERY_MS * 3)
+    expect(keptIds()).toEqual(['old'])
+    expect(screen.getByText(OPEN)).toBeVisible()
+    studio.by.set('status', refused('expired'))
+    await wait(ASK_EVERY_MS)
+    expect(screen.getByText(/^Nobody confirmed this on Studio Mac in time/)).toBeVisible()
+    expect(keptIds()).toEqual([])
+  })
+
+  it('stays, too, when the add itself is turned away without an end', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.by.set('add', refuse('stale_revision'))
+    studio.by.set('status', () => ({ state: 'unknown' }))
+    press(ADD)
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    await wait(ASK_EVERY_MS)
+    expect(keptIds()).toHaveLength(1)
+  })
+
+  it('stays when its ID is held with other choices: that says nothing of what may still be added', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.by.set('add', refused('id_conflict'))
+    studio.by.set('status', () => ({ state: 'unknown' }))
+    press(ADD)
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    await wait(ASK_EVERY_MS)
+    expect(keptIds()).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
+  it('belongs to the person: another neither sees nor asks about it, and it is there when the first returns', async () => {
+    const { begin, session, studio } = setup()
+    const view = await begin()
+    press(ADD)
+    await screen.findByText(CONFIRM)
+    const { opId } = studio.sent('add')[0]!
+    const as = async (profileId: string, sessionId: string) => {
+      // As the list of Groups does with each change of the sign-in.
+      act(() => forgetAdds())
+      await view.again({ directory: { session: { ...session, profileId, sessionId }, sessionVersion: sessionId } })
+      await wait(ASK_EVERY_MS)
+    }
+    await as('else', 's2')
+    expect(screen.queryByText(CONFIRM)).toBeNull()
+    expect(screen.queryByText(OPEN)).toBeNull()
+    expect(studio.sent('status')).toEqual([])
+    expect(keptIds()).toEqual([opId])
+    // The same person, under a sign-in of its own.
+    await as(session.profileId, 's3')
+    expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([opId]))
+    expect(screen.getByText(CONFIRM)).toBeVisible()
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
+  it('counts no answer that comes after the sign-in ended', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    const answer = held<unknown>()
+    studio.by.set('add', () => answer.promise)
+    press(ADD)
+    await waitFor(() => expect(studio.sent('add')).toHaveLength(1))
+    act(() => forgetAdds())
+    await act(async () => answer.done({ state: 'added', botId: 'pip' }))
+    await wait()
+    expect(keptIds()).toHaveLength(1)
+  })
+
+  it('carries nothing but its ID over an access that was taken away and given back', async () => {
+    const { begin, studio } = setup()
+    const view = await begin()
+    studio.by.set('add', lost())
+    press(ADD)
+    await screen.findByText(OPEN)
+    const { opId } = studio.sent('add')[0]!
+    await view.again({ computers: [] })
+    expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
+    studio.by.clear()
+    studio.state.now = { state: 'unknown' }
+    await view.again({ computers: [studio.connect({ grant: 1 })] })
+    await wait(ASK_EVERY_MS)
+    // Neither the choices nor a way to send them again.
+    expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([opId]))
+    studio.state.now = { state: 'refused', code: 'not_available' }
+    await wait(ASK_EVERY_MS)
+    expect(keptIds()).toEqual([])
+    studio.state.now = { state: 'confirm_on_computer' }
+    await waitFor(() => expect(button(/^Pip/)).toBeEnabled())
+    press(/^Pip/)
+    flip('#design')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    expect(studio.sent('add').at(-1)!.opId).not.toBe(opId)
+  })
+
+  it('is at most three for a computer, and none is dropped for a new one', async () => {
+    const { begin, studio } = setup()
+    saved(record({ opId: 'a', groupId: 'x' }), record({ opId: 'b', groupId: 'y' }), record({ opId: 'c', groupId: 'z' }), record({ opId: 'd', nodeId: 'laptop' }), record({ opId: 'e', profileId: 'else' }))
+    studio.state.now = { state: 'unknown' }
+    await begin()
+    press(ADD)
+    expect(await screen.findByText(/^Studio Mac was asked for 3 bots already.*Nothing was sent\.$/)).toBeVisible()
+    expect(studio.sent('add')).toEqual([])
+    expect(keptIds()).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(studio.sent('status').map(params => params.opId).sort()).toEqual(['a', 'b', 'c'])
   })
 })
