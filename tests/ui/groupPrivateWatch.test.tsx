@@ -92,6 +92,7 @@ it('shows nothing of an answer that comes after the watch was lost, and never sa
 it.each([
   ['rights changed, or the Group was handed over', { watchId: 'w1', reason: 'permissions', what: 'rights' }],
   ['something private changed, without a word of where', { reason: 'permissions', what: 'private' }],
+  ['something changed of a kind the app does not know', { reason: 'permissions', what: 'features' }],
   ['the watch began anew', { reason: 'resumed' }],
 ])('takes back all it offered once %s, until the Group says it again', async (_, event) => {
   const at = await open()

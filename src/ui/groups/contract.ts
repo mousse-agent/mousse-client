@@ -165,10 +165,12 @@ export type Changed = Group & {
 /**
  * Whether this word of a Group may have taken something away from this person, without saying what: its rights changed, it
  * was handed over, or its live watch stopped or began anew. All that was known of what they may do or read there goes at
- * once, before anything is asked again. A new message or a read mark names its place, and takes nothing away.
+ * once, before anything is asked again. A new message or a read mark names its place, and takes nothing away. A change of
+ * a kind this app does not know may.
  */
+const TAKES_NOTHING: readonly unknown[] = ['audience', 'requests', 'roles', 'approvals']
 export const mayTakeAccess = ({ reason, what, channelId, conversationId }: Changed) =>
-  ['ended', 'resumed', 'reset'].includes(reason ?? '') || (reason === 'permissions' && (what === 'rights' || (what === 'private' && !channelId && !conversationId)))
+  ['ended', 'resumed', 'reset'].includes(reason ?? '') || (reason === 'permissions' && !TAKES_NOTHING.includes(what) && !(what === 'private' && (channelId || conversationId)))
 
 export type GroupsSource = {
   session(): Promise<Session | undefined>
