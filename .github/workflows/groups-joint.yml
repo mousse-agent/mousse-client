@@ -1,0 +1,204 @@
+# The joint phone + computer check of Groups on a GitHub Linux runner: the real desktop app (mousse, at the bench
+# branch's exact commit) and this phone app on an Android emulator, paired on loopback, against one plain Spaces server.
+# A test branch only: it runs on a push to ci/groups-joint and on nothing else, and needs nothing on main.
+#
+# SIMULATED in every run: the desktop's system confirmation (the bench's stand-in, never Touch ID or an OS check). The
+# phone's own check gives no prompt on an emulator without a screen lock, and the report says so. No Mousse Plus, no
+# account and no recovery service are used. A scenario that is not offered yet is never counted as passed.
+name: Groups joint bench
+
+on:
+  push:
+    branches: [ci/groups-joint]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: groups-joint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DESKTOP_REPOSITORY: mousse-agent/mousse
+  # groups-joint-bench, exactly.
+  DESKTOP_COMMIT: 1409e94a93618025ab658aac4651f07e4274b5cc
+  AVD: joint
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+  PRIVATE_SCENARIOS: private-start,private-phone-removed,private-other-removed,private-lost-send-answer,private-reconnect,private-restart
+
+jobs:
+  joint:
+    name: Joint bench on Linux
+    # Ubuntu 26.04 has kwallet6 with /usr/bin/ksecretd, which the bench's keyring needs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Cheap and first: room, KVM, the keyring's tools, an emulator that boots and a keyring that opens.
+      - name: Make room on the disk, and check it
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift || true
+          sudo docker image prune --all --force > /dev/null || true
+          df -h /
+          free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          echo "free: ${free} GB"
+          [ "$free" -ge 45 ] || { echo "only ${free} GB free: the builds and the run need about 45"; exit 1; }
+
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: The tools the bench needs (kwallet6 for ksecretd, D-Bus, Python, openssl, setpriv)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends kwallet6 dbus python3 openssl util-linux
+          for file in /usr/bin/ksecretd /usr/bin/dbus-daemon /usr/bin/dbus-send /usr/bin/python3 /usr/bin/openssl /usr/bin/setpriv; do
+            test -x "$file" || { echo "missing: $file"; exit 1; }
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: client
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.DESKTOP_REPOSITORY }}
+          ref: ${{ env.DESKTOP_COMMIT }}
+          path: desktop
+          persist-credentials: false
+
+      - name: The desktop is the commit named, and both pin the same Spaces and Net
+        run: |
+          test "$(git -C desktop rev-parse HEAD)" = "$DESKTOP_COMMIT"
+          for pin in $(cat desktop/native/spaces-client/SPACES_COMMIT desktop/native/spaces-client/NET_COMMIT); do
+            grep -q "$pin" client/scripts/prepare-spaces.mjs || { echo "the phone does not pin $pin"; exit 1; }
+          done
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            desktop/package-lock.json
+
+      - name: An emulator that boots, before any long build
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator "$SYSTEM_IMAGE" > /dev/null
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$ANDROID_HOME/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot -read-only > "$RUNNER_TEMP/emulator-check.log" 2>&1 &
+          emulator=$!
+          timeout 300 "$adb" wait-for-device
+          booted=''
+          for _ in $(seq 1 150); do
+            booted=$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$booted" = 1 ] && break
+            sleep 2
+          done
+          "$adb" emu kill > /dev/null 2>&1 || kill "$emulator" || true
+          wait "$emulator" || true
+          "$adb" kill-server
+          [ "$booted" = 1 ] || { echo "the emulator did not boot"; tail -n 60 "$RUNNER_TEMP/emulator-check.log"; exit 1; }
+          echo "the emulator booted"
+
+      - name: The run's own keyring opens (the bench's keyring.mjs)
+        working-directory: desktop
+        run: |
+          node --input-type=module -e "
+            import { mkdtempSync } from 'node:fs'
+            import { join } from 'node:path'
+            import { Keyring, needKeyring } from './scripts/groups-bench/keyring.mjs'
+            needKeyring()
+            const home = mkdtempSync(join(process.env.RUNNER_TEMP, 'keyring-check-'))
+            const keyring = new Keyring({ home, log: () => {} })
+            try { await keyring.start(); console.log('the keyring opened') } finally { await keyring.stop() }
+          "
+
+      - name: The phone half's own tests
+        working-directory: client
+        run: |
+          for file in scripts/joint-check/*.test.mjs scripts/joint-check/*/*.test.mjs; do node --test "$file"; done
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            desktop/native/spaces-client/target
+            desktop/.mousse-dev/groups-bench/builds/managed/cargo
+            client/native/mousse-phone-net/target
+          key: groups-joint-${{ runner.os }}-${{ hashFiles('desktop/native/spaces-client/SPACES_COMMIT', 'desktop/native/net-helper/ENGINE_COMMIT', 'client/native/mousse-phone-net/Cargo.lock', 'client/scripts/prepare-spaces.mjs') }}
+          restore-keys: groups-joint-${{ runner.os }}-
+
+      - name: Install the npm packages of both
+        run: |
+          (cd desktop && npm ci)
+          (cd client && npm ci)
+
+      - name: Prepare the builds (desktop, server, phone, keys, then the debug networking helper)
+        working-directory: desktop
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          node scripts/groups-bench.mjs prepare --phone ../client
+          node scripts/groups-bench.mjs prepare --only managed
+          df -h /
+
+      - name: Run the joint bench
+        id: bench
+        working-directory: desktop
+        run: |
+          set +e
+          node scripts/groups-bench.mjs joint --phone ../client --avd "$AVD" --only pair-and-talk
+          talk=$?
+          node scripts/groups-bench.mjs joint --phone ../client --avd "$AVD" --only "$PRIVATE_SCENARIOS"
+          private=$?
+          echo "pair-and-talk exited $talk, private conversations exited $private"
+          echo "talk=$talk" >> "$GITHUB_OUTPUT"
+          echo "private=$private" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Summary
+        if: always()
+        run: |
+          reports=$(ls desktop/.mousse-dev/groups-bench/runs/*/report.json 2>/dev/null || true)
+          node client/scripts/joint-check/ci/summary.mjs $reports >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the reports, pictures and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: groups-joint-bench
+          path: |
+            desktop/.mousse-dev/groups-bench/runs/
+            desktop/.mousse-dev/groups-bench/builds/*.log
+            ${{ runner.temp }}/emulator-check.log
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Fail unless every run passed
+        if: always()
+        run: |
+          [ "${{ steps.bench.outputs.talk }}" = 0 ] && [ "${{ steps.bench.outputs.private }}" = 0 ] || { echo "not every run passed (see the summary)"; exit 1; }
+
+      # Whatever happened: no emulator, adb server or AVD of this job is left.
+      - name: Clean up
+        if: always()
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true
+          "$ANDROID_HOME/platform-tools/adb" kill-server > /dev/null 2>&1 || true
+          rm -rf "$HOME/.android/avd/$AVD.avd" "$HOME/.android/avd/$AVD.ini" "$RUNNER_TEMP"/keyring-check-*
