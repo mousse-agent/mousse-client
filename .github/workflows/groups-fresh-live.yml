@@ -557,6 +557,8 @@ jobs:
   # The refusals of #502, each from a clean install; independent of the diagnosis.
   refusals:
     name: The refusals of #502
+    # Ran in run 52338526319; off while the diagnosis runs again alone.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     defaults:

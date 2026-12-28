@@ -1,18 +1,19 @@
-// Diagnosis: why the line under #general says "Can't check who can read this right now." on a private server. After
-// the phone is in, and again after a restart, the app's own MousseGroups plugin is asked over the debug socket for
-// session(), groups.list, groups.features, groups.audience and groups.info, each timed, with its answer or its error code;
-// then features and audience once more alone, with the app in the background so its own reads are not running. The
-// owner's native client is asked the same features and audience. Nothing is judged; everything is kept.
+// Diagnosis: does the line under #general ("Can't check who can read this right now.") correct itself on a private
+// server? After the phone is in, and again after a restart, the line is read about twice a second for 30 s from the
+// moment #general shows, with nothing touched and nothing asked over the debug socket. Still "Can't check" then: back to
+// the list and into #general again for 15 s more, and only then the app's own MousseGroups plugin is asked once.
+// Nothing is judged; everything is kept.
 //
 // node diagnose.mjs <server binary> <client binary> <out> <apk> <pin>
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createKit, GROUP, SHOWN, SIMULATED, sleep } from './kit.mjs'
+import { createKit, GROUP, SHOWN, SIMULATED, sleep, WELCOME } from './kit.mjs'
 
 const [serverBinary, clientBinary, out, apk, pin] = process.argv.slice(2)
 const kit = createKit({ serverBinary, clientBinary, out, apk, pin })
 const { phone } = kit
 const NO_READERS = 'Can’t check who can read this right now.'
+const CHECKING = 'Checking who can read this…'
 const facts = { simulated: SIMULATED, notes: [], rounds: [] }
 const note = (what, shownBy, detail) => {
   facts.notes.push({ what, shownBy, detail })
@@ -50,33 +51,42 @@ async function askPlugin(which) {
   } finally { page.close() }
 }
 
-/** The owner's native client asked the same features and audience, timed. */
-async function askOwner() {
-  await kit.openOwner()
-  const timed = async (op, input) => {
-    const from = Date.now()
-    try { const answer = scrub(await kit.owner.request(op, input)); return { ms: Date.now() - from, answer } } catch (error) { return { ms: Date.now() - from, code: error.code ?? null, message: String(error.message).slice(0, 300) } }
+/**
+ * The readers line under #general, read about twice a second for `ms` from now, touching nothing and asking nothing over
+ * the debug socket. Each distinct text with the time since the start, and the text at the end.
+ */
+async function sample(ms) {
+  const from = Date.now()
+  const seen = []
+  while (Date.now() - from < ms) {
+    const names = (await phone.screen().catch(() => [])).map((node) => node.name)
+    const line = names.find((text) => text === NO_READERS || text === CHECKING || text.startsWith('Can read') || text.startsWith('Could read at')) ?? '(no readers line on screen)'
+    if (seen.at(-1)?.text !== line) seen.push({ atMs: Date.now() - from, text: line })
+    await sleep(500)
   }
-  return {
-    features: await timed('groups.features', { groupId: kit.group.clientId }),
-    audience: await timed('groups.audience', { groupId: kit.group.clientId, channelId: kit.group.general }),
-  }
+  return { seen, last: seen.at(-1)?.text ?? null, samplingMs: ms }
 }
 
 async function round(name, picture) {
-  const screen = await phone.picture(picture, `#general ${name}`)
-  const line = screen.find((node) => node.name === NO_READERS || /can read this|Readers|read this/i.test(node.name))
-  note(`${name}: the line under #general`, SHOWN.app, { says: line?.name ?? '(no such line)' })
-  const attempt = (act) => act().catch((error) => ({ error: String(error.message ?? error).slice(0, 300) }))
-  const together = await attempt(() => askPlugin(['list', 'features', 'audience', 'info']))
-  note(`${name}: session, list, features, audience, info, asked one after the other`, SHOWN.plugin, together)
-  // Alone: the app stays in front (in the background Android pauses its page), idle for 20 s so its own reads are done.
-  await sleep(20_000)
-  const alone = await attempt(() => askPlugin(['features', 'audience']))
-  note(`${name}: features and audience again, alone (app in front, idle for 20 s)`, SHOWN.plugin, alone)
-  const owner = await attempt(askOwner)
-  note(`${name}: the owner's native client, the same features and audience`, SHOWN.client, owner)
-  facts.rounds.push({ name, line: line?.name ?? null, together, alone, owner })
+  // Started the moment #general shows: openChannel returns as soon as the owner's message is on screen.
+  const first = await sample(30_000)
+  await phone.picture(picture, `#general ${name}, after 30 s untouched`)
+  note(`${name}: the readers line, read about twice a second for 30 s, untouched`, SHOWN.app, first)
+  const result = { name, first }
+  if (first.last === NO_READERS) {
+    await phone.tap('Back').catch(() => phone.shell('input keyevent 4'))
+    await phone.look('the Groups list', 30_000, () => phone.find('Open #general'))
+    await phone.tap('Open #general')
+    await phone.look('#general again', 30_000, () => phone.says(WELCOME))
+    result.again = await sample(15_000)
+    await phone.picture(`${picture}-again`, `#general ${name}, opened again, after 15 s`)
+    note(`${name}: back to the list and into #general again, 15 s more`, SHOWN.app, result.again)
+    if (result.again.last === NO_READERS) {
+      result.plugin = await askPlugin(['list', 'features', 'audience', 'info']).catch((error) => ({ error: String(error.message ?? error).slice(0, 300) }))
+      note(`${name}: still "Can’t check": the app's own plugin asked once, one call after the other`, SHOWN.plugin, result.plugin)
+    }
+  }
+  facts.rounds.push(result)
 }
 
 let failed
