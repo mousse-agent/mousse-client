@@ -10,7 +10,7 @@ import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
-import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
+import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
 const NO_ACCESS = 'You no longer have access to this channel.'
 
@@ -75,6 +75,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const staleFor = useRef<string>()
   // Reachable again: a later time out of reach checks anew, also if the list then says the same as the last time.
   if (!summary.unreachable) staleFor.current = undefined
+  // The whole Group was refused: nothing saved of its other channels stays either. Its row goes with the list, which is
+  // read once this screen closes: read behind it, each list would have this screen ask again, and be refused again.
+  const groupRefused = useRef(false)
+  const forgetGroup = () => {
+    void groupsScopeOf(request)?.retain(key => !isOfGroup(groupId, key))
+    groupRefused.current = true
+  }
+  const reread = useRef(directory.reread)
+  reread.current = directory.reread
+  useEffect(() => () => { if (groupRefused.current) reread.current?.() }, [])
   // Counts each time something said the channel is gone or refused, so a check that began before it shows nothing.
   const goneTicks = useRef(0)
   // Out of reach: nothing read before stays, as on the info page.
@@ -100,10 +110,13 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
     // Ordered with every other read of the channel: a refusal of one older than a read that answered changes nothing.
     const read = channelRead(groupId, channelId), check = directory.signInCheck
-    const refused = () => {
+    const refused = (_reason?: unknown, whole = false) => {
       forgetSavedChannel(cache, groupId, channelId, under)
       // What the person wrote there stays, to copy or remove; posting stops. Also a late refusal shows at once.
-      if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
+      const lets = loseChannelAfter(groupId, channelId, read)
+      // Also when a later read of the channel was refused first; not when one answered since.
+      if (whole && (lets || isLost(groupId, channelId))) forgetGroup()
+      if (lets && live.current) lost(n => n + 1)
     }
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
@@ -131,11 +144,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         settled.current = true
         setData(undefined)
         // What the person wrote there stays on screen, to copy or remove, until they leave.
-        if (keptText(groupId, channelId)) {
-          // The list is read behind it: where the whole Group was refused, its row and all that is saved of it go too.
-          directory.reread?.()
-          return setError(NO_ACCESS)
-        }
+        if (keptText(groupId, channelId)) return setError(NO_ACCESS)
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
@@ -158,9 +167,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       const cache = groupsScopeOf(request), under = cache?.begin(), since = goneTicks.current
       // Ordered with every other read of the channel: a refusal here keeps the person's text, as everywhere else.
       const read = channelRead(groupId, channelId), check = directory.signInCheck
-      const refused = () => {
+      const refused = (_reason?: unknown, whole = false) => {
         forgetSavedChannel(cache, groupId, channelId, under)
-        if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
+        const lets = loseChannelAfter(groupId, channelId, read)
+        if (whole && (lets || isLost(groupId, channelId))) forgetGroup()
+        if (lets && live.current) lost(n => n + 1)
       }
       void details(request, place, target, refused).then(result => {
         if (!active || !live.current || goneTicks.current !== since) return
@@ -178,7 +189,6 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         }
         if (!isRefusal(code)) return
         refused()
-        directory.reread?.()
         if (active && live.current) setData(undefined)
       })
     })

@@ -22,14 +22,15 @@ export type Target = { groupId: string; channelId?: string; create?: boolean; fa
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
 export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target,
-  refused?: (reason: unknown) => void): Promise<Details> {
+  /** `whole`: the Group itself was refused, not only this channel. */
+  refused?: (reason: unknown, whole: boolean) => void): Promise<Details> {
   const reads = [
     // With each bot's shared look, so the chat shows its face (only given when asked, as on the desktop).
     request('groups.info', { groupId, includeLook: true }),
     channelId ? request('groups.channels.info', { groupId, channelId }) : Promise.resolve(undefined),
   ] as const
   // Told of every refusal, also one that comes after another failure (offline) has already ended this read.
-  if (refused) for (const read of reads) read.catch(reason => { if (isRefusal(codeOf(reason))) refused(reason) })
+  if (refused) for (const read of reads) read.catch(reason => { if (isRefusal(codeOf(reason))) refused(reason, read === reads[0]) })
   const [group, channel] = await Promise.all(reads)
   const me = group.members.find(m => m.memberId === summary.myMemberId)
   const members = new Set(group.members.map(m => m.memberId))

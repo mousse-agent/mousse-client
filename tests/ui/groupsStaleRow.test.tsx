@@ -80,7 +80,13 @@ it.each([['with nothing typed', false], ['with something typed', true]])('asks t
   await waitFor(() => expect(kept(scope, 'g1')).toEqual([false, false]))
   await waitFor(() => expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined())
   // Their own words stay, to copy or remove.
-  if (typing) expect(screen.getByLabelText('What you wrote')).toHaveValue('too late')
+  if (typing) {
+    expect(screen.getByLabelText('What you wrote')).toHaveValue('too late')
+    // It asks once, not again and again.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(asked).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  }
   await waitFor(() => expect(cachedGroups(scope.peek(GROUPS_LIST_KEY))?.map(group => group.groupId)).toEqual(['g2']))
   expect(asked.some(one => one.method === 'groups.send')).toBe(false)
   // The other Group keeps what is its own.
