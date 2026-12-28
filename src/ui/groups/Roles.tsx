@@ -9,8 +9,8 @@ import { Roster, roster } from './Roster'
 import type { Directory } from './useGroups'
 
 /** The Group's roles: named sets of people. A role is also a name to mention, and gives nothing by itself. */
-export function Roles({ directory, group, roles, put, again }: {
-  directory: Directory; group: GroupInfo; roles: GroupRoles; put(roles: GroupRoles): void; again(): void
+export function Roles({ directory, group, roles, mark, accept, again }: {
+  directory: Directory; group: GroupInfo; roles: GroupRoles; mark(): string; accept(began: string, roles: GroupRoles): void; again(): void
 }) {
   const [editing, setEditing] = useState<GroupRole | 'new'>()
   const names = (role: GroupRole) => joinNames(role.memberIds.map(id => group.members.find(m => m.memberId === id)?.name ?? 'Former member')) || 'Nobody yet'
@@ -26,35 +26,39 @@ export function Roles({ directory, group, roles, put, again }: {
         ) : <div key={role.roleId} className="mg-row"><span className="mg-name">@{role.name}<small className="mg-plain">{names(role)}</small></span></div>))}
       </div>
       {roles.canEdit && <div className="mg-actions mg-after"><Button onClick={() => setEditing('new')}>Add role</Button></div>}
-      {editing && <RoleSheet directory={directory} group={group} roles={roles} role={editing === 'new' ? undefined : editing}
-        done={next => { put(next); setEditing(undefined) }} again={again} onClose={() => setEditing(undefined)} />}
+      {editing && roles.canEdit && <RoleSheet directory={directory} group={group} roles={roles} role={editing === 'new' ? undefined : editing}
+        mark={mark} done={(began, next) => { accept(began, next); setEditing(undefined) }} again={again} onClose={() => setEditing(undefined)} />}
     </section>
   )
 }
 
-function RoleSheet({ directory, group, roles, role, done, again, onClose }: {
-  directory: Directory; group: GroupInfo; roles: GroupRoles; role?: GroupRole; done(roles: GroupRoles): void; again(): void; onClose(): void
+function RoleSheet({ directory, group, roles, role, mark, done, again, onClose }: {
+  directory: Directory; group: GroupInfo; roles: GroupRoles; role?: GroupRole; mark(): string; done(began: string, roles: GroupRoles): void; again(): void; onClose(): void
 }) {
-  // Saved for the version it was opened at: a change by somebody else meanwhile is never written over.
-  const [expectedVersion] = useState(roles.version)
-  const [name, setName] = useState(role?.name ?? '')
-  const [memberIds, setMemberIds] = useState(role?.memberIds ?? [])
-  const [removing, setRemoving] = useState(false)
-  const { busy, trouble, held, run } = useChange()
   const { groupId } = group
   const { request } = directory.session
+  const { busy, trouble, held, input, run } = useChange(request, `role:${groupId}:${role?.roleId ?? 'new'}`)
+  // Opened again while a save has no answer: it is still that save, with what it said.
+  const [unsaved] = useState(() => (held === 'save' ? input as { name: string; memberIds: string[] } : undefined))
+  // Saved for the version it was opened at: a change by somebody else meanwhile is never written over.
+  const [expectedVersion] = useState(roles.version)
+  const [name, setName] = useState(unsaved?.name ?? role?.name ?? '')
+  const [memberIds, setMemberIds] = useState(unsaved?.memberIds ?? role?.memberIds ?? [])
+  const [removing, setRemoving] = useState(held === 'remove')
   const good = validName(name.replace(/^@/, ''))
   // A change with no answer may have been made: then the newer version, and the name, are its own.
   const taken = !held && roles.roles.some(other => other.roleId !== role?.roleId && other.name.toLowerCase() === good?.toLowerCase())
   const stale = !held && roles.version !== expectedVersion
   const save = async () => {
-    const answer = await run('save', opId => request('groups.roles.save', { groupId, opId, expectedVersion, ...(role ? { roleId: role.roleId } : {}), name: good!, memberIds: [...memberIds].sort() }))
-    if (answer) done(answer)
+    const began = mark()
+    const answer = await run('save', 'groups.roles.save', { groupId, expectedVersion, ...(role ? { roleId: role.roleId } : {}), name: good!, memberIds: [...memberIds].sort() })
+    if (answer) done(began, answer)
     else again()
   }
   const remove = async () => {
-    const answer = await run('remove', opId => request('groups.roles.remove', { groupId, opId, expectedVersion, roleId: role!.roleId }))
-    if (answer) done(answer)
+    const began = mark()
+    const answer = await run('remove', 'groups.roles.remove', { groupId, expectedVersion, roleId: role!.roleId })
+    if (answer) done(began, answer)
     else again()
   }
   const people = roster(group).people.map(person => ({ ...person, self: false }))

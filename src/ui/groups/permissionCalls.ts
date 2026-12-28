@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { operationId } from './contract'
-import { GROUP_PERMISSION_METHODS, type GroupPermissionMethod } from './groupPermissions'
-import { codeOf } from './problems'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { operationId, type Input, type Request } from './contract'
+import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
+import { codeOf, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
 
 const METHODS = new Set<string>(GROUP_PERMISSION_METHODS)
@@ -40,22 +40,33 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
       if (current()) setHeld({ subject, stamp, value })
     } catch (reason) {
       const failed = codeOf(reason)
+      // Nobody would have seen it. The return to the app reads it.
+      if (failed === UNSEEN) return
       // Only while it cannot be asked. Refused, or an answer that is not one: nothing older counts as current.
       const stays = keep && (unanswered(failed) || failed === 'stale_revision')
       if (current()) setHeld(before => ({ subject, stamp, failed, ...(stays && before.subject === subject ? { value: before.value } : {}) }))
     }
   }, [keep])
-  /** What a change answered: newer than any read still on its way. */
   const put = useCallback((value: T) => {
     ++reads.current
     const { subject, stamp } = latest.current
     setHeld({ subject, stamp, value })
   }, [])
+  /** Where things stood when a change began. */
+  const mark = useCallback(() => JSON.stringify([latest.current.subject, latest.current.stamp]), [])
+  /**
+   * What a change answered. It is the newest there is only if nothing newer was heard of since: else it may show what
+   * was taken away meanwhile, so it says no more than that the change was made, and all is read again.
+   */
+  const accept = useCallback((began: string, value: T) => {
+    if (began === JSON.stringify([latest.current.subject, latest.current.stamp])) put(value)
+    else void again()
+  }, [put, again])
   useEffect(() => { void again() }, [subject, stamp, again])
   useEffect(() => () => { ++reads.current }, [])
   const shows = subject !== undefined && held.subject === subject && (keep || held.stamp === stamp)
   const result: Read<T> = shows ? { value: held.value, failed: held.failed, loading: ready && held.stamp !== stamp } : { loading: ready && subject !== undefined }
-  return { ...result, again, put }
+  return { ...result, again, mark, accept }
 }
 
 export type Features = { /** Not known: neither offered nor said to be missing. */ known: boolean; has(method: GroupPermissionMethod): boolean }
@@ -71,6 +82,7 @@ export function useFeatures(directory: Directory, groupId: string, ready: boolea
   return value ? { known: true, has: method => value.has(method) } : UNKNOWN
 }
 
+const NOT_CONFIRMED = 'No confirmation yet. Try again to finish it.'
 /** Why a change was not made, in the app's own words. The change can be tried again: it carries the same ID. */
 export function permissionTrouble(reason: unknown): string {
   switch (codeOf(reason)) {
@@ -78,6 +90,8 @@ export function permissionTrouble(reason: unknown): string {
     case 'readers_changed':
     case 'approval_void': return 'Something changed, so this was not sent. Check it again.'
     case 'not_confirmed': return 'You didn’t confirm it, so nothing was changed.'
+    case 'invalid_name':
+    case 'name_unavailable': return 'Choose a different name.'
     case 'id_conflict': return 'This was already done differently. Look at it again.'
     case 'expired': return 'This has ended. Nothing was sent.'
     case 'cannot_check': return 'Can’t check who may read this right now. Nothing was changed.'
@@ -85,45 +99,74 @@ export function permissionTrouble(reason: unknown): string {
     case 'not_found':
     case 'not_available':
     case 'unsupported': return 'This isn’t available.'
-    default: return 'No confirmation yet. Try again to finish it.'
+    default: return NOT_CONFIRMED
   }
 }
 
 /** The server may have done it all the same: only the same change may be tried again. */
 const unanswered = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
 
+/** What any one change may be for; everything it says is kept until it is known what became of it. */
+type Unsettled = { key: string; method: GroupPermissionMethod; input: { opId: string }; busy: boolean }
+// By what is changed (one card, one role, one bot). Kept beside the screens: closed and opened again, one still knows
+// what is not settled, and offers nothing else.
+const unsettled = new Map<string, Unsettled>()
+const watchers = new Set<() => void>()
+const watchUnsettled = (watcher: () => void) => { watchers.add(watcher); return () => { watchers.delete(watcher) } }
+function setUnsettled(scope: string, next?: Unsettled) {
+  if (next) unsettled.set(scope, next)
+  else unsettled.delete(scope)
+  for (const watcher of [...watchers]) watcher()
+}
+/** On sign-out, or another person signing in. */
+export function forgetUnsettled() {
+  unsettled.clear()
+  for (const watcher of [...watchers]) watcher()
+}
+
+type Changing = Exclude<GroupPermissionMethod, 'groups.features'>
 /**
- * One change at a time. `key` names exactly what is changed: tried again after a lost answer it goes under the same ID,
- * and until then nothing else may be changed (`held`).
+ * One change at a time of one thing (`scope`). After a lost answer only that change can go again, exactly as it was, with
+ * its ID and the version it was made for: until then nothing else of `scope` may be changed (`held` names it).
  */
-export function useChange() {
-  const [busy, setBusy] = useState(false)
-  const [trouble, setTrouble] = useState('')
-  const [held, setHeld] = useState<{ key: string; opId: string }>()
-  const running = useRef(false)
+export function useChange(request: Request, scope: string) {
+  const now = useSyncExternalStore(watchUnsettled, () => unsettled.get(scope))
+  const [said, setSaid] = useState('')
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
-  /** What it answered; undefined when it was not made, or not known to be. */
-  async function run<T>(key: string, send: (opId: string) => Promise<T>): Promise<T | undefined> {
-    if (running.current || (held && held.key !== key)) return undefined
-    const opId = held?.opId ?? operationId()
-    running.current = true
-    setBusy(true)
-    setTrouble('')
+  async function go<M extends Changing>(change: Unsettled & { method: M }): Promise<GroupPermissionCalls[M][1] | undefined> {
+    const mine = { ...change, busy: true }
+    setUnsettled(scope, mine)
+    setSaid('')
     try {
-      const answer = await send(opId)
-      if (live.current) setHeld(undefined)
-      return answer
+      const answer = await request(change.method, change.input as unknown as Input<M>)
+      // Another person signed in meanwhile: it is not theirs.
+      if (unsettled.get(scope) !== mine) return undefined
+      setUnsettled(scope)
+      return answer as GroupPermissionCalls[M][1]
     } catch (reason) {
-      if (live.current) {
-        setHeld(unanswered(codeOf(reason)) ? { key, opId } : undefined)
-        setTrouble(permissionTrouble(reason))
-      }
+      if (unsettled.get(scope) !== mine) return undefined
+      setUnsettled(scope, unanswered(codeOf(reason)) ? { ...mine, busy: false } : undefined)
+      if (live.current) setSaid(permissionTrouble(reason))
       return undefined
-    } finally {
-      running.current = false
-      if (live.current) setBusy(false)
     }
   }
-  return { busy, trouble, held: held?.key, run }
+  return {
+    busy: !!now?.busy,
+    trouble: said || (now && !now.busy ? NOT_CONFIRMED : ''),
+    held: now?.key,
+    /** What the change that is not settled says. */
+    input: now?.input as Record<string, unknown> | undefined,
+    /** What it answered; undefined when it was not made, or not known to be. `key` names it among those of `scope`. */
+    async run<M extends Changing>(key: string, method: M, input: Omit<GroupPermissionCalls[M][0], 'opId'>): Promise<GroupPermissionCalls[M][1] | undefined> {
+      const before = unsettled.get(scope)
+      if (before?.busy || (before && before.key !== key)) return undefined
+      return go((before ?? { key, method, input: { ...input, opId: operationId() }, busy: false }) as Unsettled & { method: M })
+    },
+    /** The change that is not settled, again. Its answer is only that it was made: what it is for is read anew. */
+    async again(): Promise<boolean> {
+      const before = unsettled.get(scope)
+      return !!before && !before.busy && await go(before as Unsettled & { method: Changing }) !== undefined
+    },
+  }
 }

@@ -1,7 +1,7 @@
 import { Button, Notice } from '../components/primitives'
 import { joinNames } from './audience'
 import type { GroupInfo, GroupRequest, RequestNotice } from './contract'
-import { useChange } from './permissionCalls'
+import { useChange, type Features } from './permissionCalls'
 import type { Directory } from './useGroups'
 
 /** The fixed lines. Only Mousse's own words and the names it knows: nothing here comes from a bot. */
@@ -23,27 +23,27 @@ export function requestWords(notice: RequestNotice, bot: string, owner?: string)
 }
 
 /** Where a request stands, under the message that asked. The Group gives it only to those who can read its answer. */
-export function RequestLine({ request, group, directory, changed, open, ask }: {
+export function RequestLine({ request, group, directory, features, changed, open, ask }: {
   request: GroupRequest
   group: GroupInfo
   directory: Directory
+  features: Features
   /** After a change: read them again. */
   changed(): void
   open(conversationId: string): void
   /** Starts a private message about the question, to these people. */
   ask?(memberIds: string[]): void
 }) {
-  const { busy, trouble, held, run } = useChange()
+  const { busy, trouble, held, run } = useChange(directory.session.request, `request:${request.requestId}`)
   const { groupId, requestId, notice, confirm } = request
   const bot = group.bots.find(b => b.botId === request.botId)?.name ?? 'The bot'
   const nameOf = (id?: string) => group.members.find(m => m.memberId === id)?.name
   const owner = nameOf(request.owner)
   const mine = request.askerId === group.myMemberId
-  const can = new Set(request.can)
+  // What the Group says this person can do here, and this phone can ask for.
+  const can = new Set(request.can.filter(one => (one === 'cancel' ? features.has('groups.requests.cancel') : one === 'confirm' ? features.has('groups.requests.confirm') : one !== 'do_this_myself' || features.has('groups.requests.mine'))))
 
-  const act = (key: string, send: (opId: string) => Promise<unknown>) => run(key, send).then(changed)
-  const call = directory.session.request
-  const cancel = can.has('cancel') && <Button variant="ghost" disabled={busy} onClick={() => void act('cancel', opId => call('groups.requests.cancel', { groupId, requestId, opId }))}>Cancel</Button>
+  const cancel = can.has('cancel') && <Button variant="ghost" disabled={busy} onClick={() => void run('cancel', 'groups.requests.cancel', { groupId, requestId }).then(changed)}>Cancel</Button>
   const said = trouble && <Notice>{trouble}</Notice>
 
   if (request.state === 'done') return null
@@ -52,7 +52,7 @@ export function RequestLine({ request, group, directory, changed, open, ask }: {
     return <div className="mg-request" role="status"><span>{request.state === 'working' ? `${bot} is working on it.` : `${bot} will answer this.`}</span>{cancel}{said}</div>
   }
   if (confirm && (notice === 'confirm_passing_on' || notice === 'confirm_action')) {
-    const decide = (yes: boolean) => void act(`${confirm.digest}:${yes}`, opId => call('groups.requests.confirm', { groupId, requestId, opId, digest: confirm.digest, yes }))
+    const decide = (yes: boolean) => void run(`${confirm.digest}:${yes}`, 'groups.requests.confirm', { groupId, requestId, digest: confirm.digest, yes }).then(changed)
     const to = group.bots.find(b => b.botId === confirm.toBotId)?.name
     const passing = notice === 'confirm_passing_on'
     const owned = confirm.as === 'resource_owner'
@@ -79,7 +79,7 @@ export function RequestLine({ request, group, directory, changed, open, ask }: {
       {notice === 'answered_privately' && request.opens && <Button variant="ghost" onClick={() => open(request.opens!)}>Open</Button>}
       {asksOwner && <Button variant="ghost" onClick={() => ask([request.owner!])}>Ask {owner}</Button>}
       {can.has('ask_privately') && ask && <Button variant="ghost" onClick={() => ask([])}>Ask in a new private conversation</Button>}
-      {can.has('do_this_myself') && <Button variant="ghost" disabled={busy} onClick={() => void act('mine', opId => call('groups.requests.mine', { groupId, requestId, opId }))}>Do this myself</Button>}
+      {can.has('do_this_myself') && <Button variant="ghost" disabled={busy} onClick={() => void run('mine', 'groups.requests.mine', { groupId, requestId }).then(changed)}>Do this myself</Button>}
       {cancel}
       {said}
     </div>

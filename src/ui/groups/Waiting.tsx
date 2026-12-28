@@ -44,14 +44,16 @@ export function useWaiting(directory: Directory, looking: boolean) {
     }
     return none
   }, { keep: true, ready: status === 'ready' })
-  const { value, put } = read
+  const { value, mark, accept } = read
   offered.current = !!value?.offered
   // Told that something waits, maybe while the person is elsewhere: only that is asked, and nothing else is read.
   const ask = useRef(all)
   ask.current = all
   useEffect(() => {
-    if (approvalsHeard && offered.current) void ask.current().then(put, () => {})
-  }, [approvalsHeard, put])
+    if (!approvalsHeard || !offered.current) return
+    const began = mark()
+    void ask.current().then(answer => accept(began, answer), () => {})
+  }, [approvalsHeard, mark, accept])
   useEffect(() => {
     if (!value) return
     setMayBeAsked(session.profileId, value.offered)

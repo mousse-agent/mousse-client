@@ -36,22 +36,22 @@ export function willRead(audience: GroupAudience, answering?: string): string {
 export function ApprovalCard({ card, group, directory, features, changed, now = Date.now() }: {
   card: Card; group: GroupInfo; directory: Directory; features: Features; changed(): void; now?: number
 }) {
-  const { busy, trouble, held, run } = useChange()
   const [editing, setEditing] = useState(false)
   const bot = group.bots.find(one => one.botId === card.botId)?.name ?? 'Your bot'
   const { approvalId, digest } = card
-  const { request } = directory.session
-  const key = (what: string) => `${digest}:${what}`
-  const act = (what: string, send: (opId: string) => Promise<unknown>) => void run(key(what), send).then(changed)
-  const decide = (decision: ApprovalDecision) => act(decision, opId => request('groups.approvals.decide', { approvalId, opId, digest, decision }))
-  const off = (what: string) => busy || (!!held && held !== key(what))
+  // Of this card as it is now: one that changed has a digest of its own, and is decided by itself.
+  const { busy, trouble, held, input, run, again } = useChange(directory.session.request, `approval:${approvalId}:${digest}`)
+  const decide = (decision: ApprovalDecision) => void run(decision, 'groups.approvals.decide', { approvalId, digest, decision }).then(changed)
+  const revise = (what: string, change: { text?: string; memberIds?: string[]; withoutOthersSource?: true }) => void run(what, 'groups.approvals.revise', { approvalId, digest, ...change }).then(changed)
+  const off = (what: string) => busy || (!!held && held !== what)
+  const decides = features.has('groups.approvals.decide')
   const said = trouble && <Notice>{trouble}</Notice>
   const shell = (children: ReactNode) => <section className="mg-confirm mg-approval" aria-label={`${bot} needs your OK`}>{children}{said}</section>
 
   if (card.state === 'today' && card.until !== undefined) {
     return card.until <= now ? null : shell(
       <><p>{bot} can repeat this answer here until {clock(card.until)}.</p>
-        {features.has('groups.approvals.end') && <div className="mg-actions"><Button disabled={off('end')} onClick={() => act('end', opId => request('groups.approvals.end', { approvalId, opId }))}>End now</Button></div>}</>,
+        {features.has('groups.approvals.end') && <div className="mg-actions"><Button disabled={off('end')} onClick={() => void run('end', 'groups.approvals.end', { approvalId }).then(changed)}>End now</Button></div>}</>,
     )
   }
   if (card.state === 'sending') return shell(<p role="status">Sending…</p>)
@@ -62,8 +62,8 @@ export function ApprovalCard({ card, group, directory, features, changed, now = 
     return shell(
       <><p>{words}</p><blockquote dir="auto">{plain(card.question)}</blockquote>
         <div className="mg-actions">
-          {others && features.has('groups.approvals.revise') && <Button variant="primary" disabled={off('without')} onClick={() => act('without', opId => request('groups.approvals.revise', { approvalId, opId, digest, withoutOthersSource: true }))}>Try without it</Button>}
-          <Button disabled={off('reject')} onClick={() => decide('reject')}>{others ? 'Reject' : 'Close'}</Button>
+          {others && features.has('groups.approvals.revise') && <Button variant="primary" disabled={off('without')} onClick={() => revise('without', { withoutOthersSource: true })}>Try without it</Button>}
+          {decides && <Button disabled={off('reject')} onClick={() => decide('reject')}>{others ? 'Reject' : 'Close'}</Button>}
         </div></>,
     )
   }
@@ -81,17 +81,26 @@ export function ApprovalCard({ card, group, directory, features, changed, now = 
       <div className={'mg-approval__text' + (marked.has('text') ? ' is-changed' : '')} dir="auto">{plain(card.text)}</div>
       {card.files.length > 0 && <ul className="mg-approval__files" aria-label="Files">{card.files.map((file, index) => <li key={index}><code>{plain(file.name)}</code>, {size(file.bytes)}{file.hiddenDetails && <small>May contain hidden details</small>}</li>)}</ul>}
       <p className={marked.has('readers') ? 'is-changed' : undefined}><b>Who will read this:</b> {!known ? 'Can’t check right now.' : willRead(card.audience, card.botId)}</p>
-      {over ? <p>This has ended. Nothing was sent.</p> : (
+      {/* An answer changed, and not known to be: that is finished before anything is decided. */}
+      {held === 'revise' && !busy && (
+        <div className="mg-unfinished">
+          <p>You changed this:</p>
+          {typeof input?.text === 'string' && <div className="mg-approval__text" dir="auto">{plain(input.text)}</div>}
+          {Array.isArray(input?.memberIds) && <p>And who reads it.</p>}
+          <Button busy={busy} onClick={() => void again().then(changed)}>Try again</Button>
+        </div>
+      )}
+      {over && !held ? <p>This has ended. Nothing was sent.</p> : decides && (
         <div className="mg-actions">
           <Button disabled={off('reject')} onClick={() => decide('reject')}>Reject</Button>
           {card.canToday && <Button disabled={!known || off('today')} onClick={() => decide('today')}>Allow for Today</Button>}
           <Button variant="primary" disabled={!known || off('once')} onClick={() => decide('once')}>Allow Once</Button>
         </div>
       )}
-      {!over && card.canToday && <small>Today: the same words to the same people, until midnight.</small>}
+      {!over && decides && card.canToday && <small>Today: the same words to the same people, until midnight.</small>}
       {!over && features.has('groups.approvals.revise') && !held && <Button variant="ghost" disabled={busy} onClick={() => setEditing(true)}>Change it</Button>}
       {editing && <ReviseSheet card={card} busy={busy} onClose={() => setEditing(false)}
-        save={change => { setEditing(false); act('revise', opId => request('groups.approvals.revise', { approvalId, opId, digest, ...change })) }} />}
+        save={change => { setEditing(false); revise('revise', change) }} />}
     </>,
   )
 }

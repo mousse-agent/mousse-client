@@ -22,7 +22,7 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
   return (
     <>
       {read.failed && !roles && <><Notice>Could not load the roles.</Notice><Button onClick={() => void read.again()}>Try again</Button></>}
-      {roles && <Roles directory={directory} group={group} put={read.put} again={() => void read.again()}
+      {roles && <Roles directory={directory} group={group} mark={read.mark} accept={read.accept} again={() => void read.again()}
         roles={{ ...roles, canEdit: roles.canEdit && features.has('groups.roles.save') && features.has('groups.roles.remove') }} />}
       {(sheets && bots.length > 0 || canAdd) && (
         <section aria-label="What bots can do">

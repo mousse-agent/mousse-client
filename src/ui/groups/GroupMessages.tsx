@@ -170,7 +170,7 @@ function MessageRow({ message, people, starts, ends, at, under, outgoing, writab
         : <span className="mg-msg__gutter" aria-hidden="true" />}
       <div className="mg-msg__bubble">
         {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')} data-not-words>{sender}</strong> : <span className="m-sr-only" data-not-words>{sender}: </span>}
-        {message.mark?.earlierTo && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
+        {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {asked ? asked.lead && <div className="mg-msg__text" dir="auto">{asked.lead}</div> : <div className="mg-msg__text" dir="auto">{message.text}</div>}
         {asked && (

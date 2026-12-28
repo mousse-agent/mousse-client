@@ -19,9 +19,9 @@ export function AddPeopleSheet({ directory, group, channel, conversationId, audi
   const [before] = useState(audience)
   const [memberIds, setMemberIds] = useState<string[]>([])
   const [botIds, setBotIds] = useState<string[]>([])
-  const { busy, trouble, held, run } = useChange()
   const { groupId } = group, { channelId } = channel
   const { request } = directory.session
+  const { busy, trouble, held, run, again } = useChange(request, `people:${conversationId}`)
   const reads = new Set(before.readers.map(reader => reader.memberId)), there = new Set(before.bots.map(bot => bot.botId))
   const all = roster(group), here = new Set(channelBots(group, channel).map(bot => bot.botId))
   const people = all.people.filter(person => !reads.has(person.id) && (channel.isGeneral || channel.memberIds.includes(person.id)))
@@ -40,11 +40,11 @@ export function AddPeopleSheet({ directory, group, channel, conversationId, audi
   }), ...preview.value.bots.filter(bot => !there.has(bot.botId)).map(bot => bot.name)] : []
   const stale = !held && audience.version !== before.version
   async function add() {
-    if (await run(JSON.stringify([memberIds, botIds]), opId => request('groups.private.people', { groupId, conversationId, opId, audienceVersion: before.version, ...them }))) done()
+    if (held ? await again() : await run('add', 'groups.private.people', { groupId, conversationId, audienceVersion: before.version, ...them })) done()
   }
   return (
     <Sheet open title="Add people" onClose={onClose} dismissible={!busy}
-      footer={<Button variant="primary" busy={busy} disabled={!chosen || !preview.value || stale} onClick={() => void add()}>Add</Button>}>
+      footer={<Button variant="primary" busy={busy} disabled={!held && (!chosen || !preview.value || stale)} onClick={() => void add()}>{held && !busy ? 'Try again' : 'Add'}</Button>}>
       <div className="mg-sheet mg-stack">
         {(trouble || stale) && <Notice>{stale ? 'Who can read this changed. Close this and look again.' : trouble}</Notice>}
         <p>They read only what comes after. What was written before stays closed to them.</p>

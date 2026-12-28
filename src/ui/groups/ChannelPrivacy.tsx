@@ -59,7 +59,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     return (
       <>
         {more}
-        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} changed={() => void requests.again()} open={open}
+        {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} features={features} changed={() => void requests.again()} open={open}
           {...(door.current ? { ask: (memberIds: string[]) => door.current?.ask(message.messageId, memberIds) } : {})} />)}
         {waiting.map(cardOf)}
         {mine.map(one => <PrivateRow key={one.conversationId} conversation={one} group={group!} open={() => open(one.conversationId)} />)}

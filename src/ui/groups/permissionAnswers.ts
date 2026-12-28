@@ -32,7 +32,11 @@ const conversation: Fields = {
   last: maybe(shape({ memberId: id, botId: maybe(id), text, at: maybe(text) })),
   readsFrom: maybe(shape({ reason: one('added', 'new_owner'), at: text })),
 }
-const page = shape({ ...place, head: counter, floor: maybe(counter), maxRead: maybe(counter), messages: list(isMessage) })
+/** As `isMessage`, and every field the chat draws beside it. */
+const message: Check = value => isMessage(value) && shape({
+  botId: maybe(id), mentions: maybe(list(text)), mark: maybe(shape({ okBy: maybe(id), earlierTo: maybe(text) })),
+})(value)
+const page = shape({ ...place, head: counter, floor: maybe(counter), maxRead: maybe(counter), messages: list(message) })
 const receipt = shape({ ...place, clientMessageId: id, messageId: id, sequence: counter })
 
 const holder: Check = value => shape({ kind: one('everyone') })(value) || shape({ kind: one('role'), roleId: id })(value) || shape({ kind: one('person'), memberId: id })(value)
@@ -135,7 +139,10 @@ export function groupBotRights(raw: unknown): unknown {
 }
 
 /** The place an answer is about must be the one that was asked for. */
-function same(input: Record<string, unknown>, answer: Record<string, unknown>) {
+function same(input: Record<string, unknown>, answer: Record<string, unknown>): boolean {
+  // Also of what an answer holds: the conversation that was started, its receipt, and each row of a list.
+  const parts = [answer.conversation, answer.receipt, ...['conversations', 'requests'].flatMap(key => (Array.isArray(answer[key]) ? answer[key] : []))].filter(record)
+  if (parts.some(part => !same({ groupId: input.groupId, channelId: input.channelId, ...('receipt' in answer ? { clientMessageId: input.clientMessageId } : {}) }, part))) return false
   return (['groupId', 'channelId', 'conversationId', 'botId', 'clientMessageId', 'approvalId'] as const)
     .every(key => input[key] === undefined || answer[key] === undefined || input[key] === answer[key])
 }

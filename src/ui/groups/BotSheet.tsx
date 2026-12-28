@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -102,7 +102,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose, seesH
           <div className="mg-card">{line('private', draft.privateAnswers.length ? holderWords(draft.privateAnswers, names, whose) : 'Nobody', 'You see and OK every such answer before it goes.')}</div>
         </section>
       )}
-      {shown && (
+      {canEdit && shown && (
         <HolderSheet title={shown.name} none={unset && !changed(shown.abilityId) ? UNSET : undefined} to={abilityOf(shown.abilityId).to} set={to => change(shown.abilityId, { to })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
           <p>{shown.about}</p>
           {shown.paused && <Notice tone="info">Its tool changed, so nobody can use it now. Look at who can use it, then save.</Notice>}
@@ -115,7 +115,7 @@ function RightsEditor({ rights, draft, set, group, roles, disabled, whose, seesH
           {reads && <p>Where it isn’t Everyone, {reads}</p>}
         </HolderSheet>
       )}
-      {open === 'private' && draft.privateAnswers && (
+      {canEdit && open === 'private' && draft.privateAnswers && (
         <HolderSheet title="Answers from my private notes" to={draft.privateAnswers} set={privateAnswers => set({ ...draft, privateAnswers })} group={group} roles={roles} whose={whose} onClose={() => setOpen(undefined)}>
           <p>They can ask. Nothing goes out until you allow the exact words.</p>
         </HolderSheet>
@@ -150,40 +150,49 @@ export function BotSheet({ directory, features, group, roles, botId, onClose }: 
   const { request } = directory.session
   const bot = group.bots.find(one => one.botId === botId)
   const read = useRead(directory, JSON.stringify([groupId, botId]), () => request('groups.rights.read', { groupId, botId }), { keep: true, ready: settled(directory, groupId) })
-  const rights = read.value
-  // What was changed here, for the version it was changed from.
-  const [edit, setEdit] = useState<{ version: number; draft: Draft }>()
-  const { busy, trouble, held, run } = useChange()
+  const now = read.value
+  // What is being changed, and the version it is changed from: that one shows whole until it is saved or let go.
+  const [changing, setEdit] = useState<{ base: BotRights; draft: Draft }>()
+  const { busy, trouble, held, run, again } = useChange(request, `rights:${groupId}:${botId}`)
   const [receipts, setReceipts] = useState(false)
+  // Whoever may no longer change it sees only what they are told now, and nothing of what they were changing.
+  const edit = now && !now.canEdit ? undefined : changing
+  useEffect(() => { if (now && !now.canEdit) setEdit(undefined) }, [now])
+  const rights = edit?.base ?? now
   // A change with no answer may have been made: then the newer version is its own.
-  const stale = !held && !!edit && !!rights && edit.version !== rights.version
+  const stale = !held && !!edit && !!now && edit.base.version !== now.version
   const draft = edit?.draft ?? (rights && draftOf(rights))
   const canSave = !!rights?.canEdit && features.has('groups.rights.save')
   async function save() {
     if (!edit) return
-    const answer = await run('save', opId => request('groups.rights.save', { groupId, botId, opId, expectedVersion: edit.version, ...edit.draft }))
-    if (answer) { read.put(answer); setEdit(undefined) } else void read.again()
+    const began = read.mark()
+    const answer = await run('save', 'groups.rights.save', { groupId, botId, expectedVersion: edit.base.version, ...edit.draft })
+    if (answer) { read.accept(began, answer); setEdit(undefined) } else void read.again()
   }
   async function agree(agreement: RightAgreement, yes: boolean) {
-    const answer = await run(`${agreement.agreementId}:${yes}`, opId => request('groups.rights.agree', { groupId, botId, opId, expectedVersion: rights!.version, agreementId: agreement.agreementId, yes }))
-    if (answer) read.put(answer)
+    const began = read.mark()
+    const answer = await run(`${agreement.agreementId}:${yes}`, 'groups.rights.agree', { groupId, botId, expectedVersion: now!.version, agreementId: agreement.agreementId, yes })
+    if (answer) read.accept(began, answer)
     else void read.again()
   }
+  // Closed and opened again meanwhile: the save is not in the sheet any more, but it is not settled either.
+  const unfinished = held === 'save' && !edit
   return (
     <Sheet open title={bot?.name ?? 'Bot'} onClose={onClose} dismissible={!busy}
       footer={canSave && edit ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={stale || (!!held && held !== 'save')} onClick={() => void save()}>Save</Button>
         <Button disabled={busy || !!held} onClick={() => setEdit(undefined)}>{stale ? 'See the new version' : 'Undo changes'}</Button></div> : undefined}>
       <div className="mg-sheet mg-stack">
         {(trouble || stale) && <Notice>{stale ? 'Someone else changed this. Nothing was saved.' : trouble}</Notice>}
+        {unfinished && <Button busy={busy} onClick={() => void again().then(() => read.again())}>Try again</Button>}
         {!rights && !edit && (read.failed ? <><Notice>Could not load what this bot can do.</Notice><Button onClick={() => void read.again()}>Try again</Button></> : <p role="status">Loading…</p>)}
         {rights && draft && (
           <>
             <p>{!rights.personal ? 'A bot of this Group.' : bot?.ownerMemberId === group.myMemberId ? 'Your own bot. You read every conversation here that it is in.'
               : `${group.members.find(m => m.memberId === bot?.ownerMemberId)?.name ?? 'Somebody'}’s own bot. Its owner reads every conversation here that it is in.`}</p>
-            {rights.agreements.length > 0 && features.has('groups.rights.agree') && rights.agreements.map(one => (
+            {now && now.agreements.length > 0 && features.has('groups.rights.agree') && now.agreements.map(one => (
               <AgreementCard key={one.agreementId} agreement={one} bot={bot?.name ?? 'the bot'} group={group} roles={roles} busy={busy} held={held} answer={yes => void agree(one, yes)} />
             ))}
-            <RightsEditor whose={!rights.personal ? 'group' : bot?.ownerMemberId === group.myMemberId ? 'mine' : 'theirs'} seesHolders={rights.canEdit} rights={{ ...rights, canEdit: canSave }} draft={draft} set={next => setEdit({ version: edit?.version ?? rights.version, draft: next })} group={group} roles={roles} disabled={busy || !!held || stale} />
+            <RightsEditor whose={!rights.personal ? 'group' : bot?.ownerMemberId === group.myMemberId ? 'mine' : 'theirs'} seesHolders={rights.canEdit} rights={{ ...rights, canEdit: canSave }} draft={draft} set={next => setEdit({ base: rights, draft: next })} group={group} roles={roles} disabled={busy || !!held || stale} />
             {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
             {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} onClose={() => setReceipts(false)} />}
           </>
@@ -203,12 +212,12 @@ export function AddBotSheet({ directory, group, roles, channels, done, onClose }
   const [bot, setBot] = useState<JoinableBot>()
   const [draft, setDraft] = useState<Draft>()
   const [channelId, setChannelId] = useState('')
-  const { busy, trouble, held, run } = useChange()
+  const { busy, trouble, held, run, again } = useChange(request, `add:${groupId}`)
   const template = read.value?.template
   const channel = channels.find(one => one.channelId === channelId)
   async function add() {
     if (!bot || !draft || !channel) return
-    if (await run('add', opId => request('groups.personal.add', { groupId, channelId, mousseBotId: bot.mousseBotId, opId, ...draft }))) done()
+    if (await run('add', 'groups.personal.add', { groupId, channelId, mousseBotId: bot.mousseBotId, ...draft })) done()
   }
   const back = () => { if (bot && !held) { setBot(undefined); setDraft(undefined) } else onClose() }
   return (
@@ -216,6 +225,7 @@ export function AddBotSheet({ directory, group, roles, channels, done, onClose }
       footer={bot && draft ? <div className="mg-actions"><Button variant="primary" busy={busy} disabled={!channel} onClick={() => void add()}>{channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button></div> : undefined}>
       <div className="mg-sheet mg-stack">
         {trouble && <Notice>{trouble}</Notice>}
+        {held && !bot && <Button busy={busy} onClick={() => void again().then(made => { if (made) done() })}>Try again</Button>}
         {!read.value && (read.failed ? <><Notice>Could not load your bots.</Notice><Button onClick={() => void read.again()}>Try again</Button></> : <p role="status">Loading…</p>)}
         {read.value && !bot && (
           <>
@@ -223,7 +233,7 @@ export function AddBotSheet({ directory, group, roles, channels, done, onClose }
             <div className="mg-card">
               {read.value.bots.length === 0 && <p>You have no bots of your own yet.</p>}
               {read.value.bots.map(one => (
-                <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined}
+                <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined || !!held}
                   onClick={() => { setBot(one); setDraft({ ...draftOf(template!), about: one.about }) }}>
                   <span className="mg-name">{one.name}<small className="mg-plain">{one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
                 </button>

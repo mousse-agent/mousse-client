@@ -464,6 +464,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             && !refused.has(groupId) && !permissionsPending.has(groupId)))
           const writes = 'opId' in input || 'clientMessageId' in input
           if (!valid()) return Promise.reject(stale)
+          // As for a channel: to read them marks them as read, so not while nobody sees them.
+          if (method === 'groups.private.open' && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
           if (writes && !sourceSession.manage) return Promise.reject({ code: 'offline' })
           if (channelId !== undefined && !group?.channels.some(c => c.channelId === channelId)) return Promise.reject({ code: 'access_denied' })
           return sourceSession.request(method, input).then(answer => {

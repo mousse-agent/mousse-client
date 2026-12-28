@@ -58,8 +58,8 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const offered = new Map<string, ReadonlySet<string>>()
   async function features(groupId: string) {
     const channels = audienceV1 === true ? ['groups.audience' as const] : []
-    // A client without any of the others has nothing to say of them.
-    if (!has.size) return channels
+    // Without this call, the client has nothing to say of any other.
+    if (!has.has('groups.features')) return channels
     let asked: GroupPermissionMethod[]
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
