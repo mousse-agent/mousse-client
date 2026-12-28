@@ -40,28 +40,34 @@ import { shown, sleep, StepFailed, timing, until } from './step-tools.mjs'
 export const PLACEHOLDER = 'PLACEHOLDER: '
 
 /**
- * What the phone says while it joins, word for word as the app has it. `{host}` and `{group}` are filled in. Entries
- * with `from` are on the screens now and a test checks they are still in that file. The others wait for "Phone identity".
+ * What the phone says while it joins, word for word as the app has it, each with the file it comes from; a test checks
+ * that it is still there. `{host}` and `{group}` are filled in. Words not on the screens yet start with PLACEHOLDER.
  */
 export const FRESH_WORDS = {
-  // On the screens at this commit: src/ui/groups/JoinGroupSheet.tsx and the Groups sheets.
+  // The trust screen: src/ui/groups/TrustServer.tsx.
+  unknownServer: { text: 'This phone doesn’t know this server yet', from: 'src/ui/groups/TrustServer.tsx' },
+  checkServer: { text: 'Check this server', from: 'src/ui/groups/TrustServer.tsx' },
+  trustQuestion: { text: 'Compare it with what the person who runs the server gives you.', from: 'src/ui/groups/TrustServer.tsx' },
+  trust: { text: 'Trust this server', from: 'src/ui/groups/TrustServer.tsx' },
+  notNow: { text: 'Cancel', from: 'src/ui/groups/TrustServer.tsx' },
+  trustNotConfirmed: { text: 'This server was not trusted. Nothing changed.', from: 'src/ui/groups/TrustServer.tsx' },
+  serverMismatch: { text: 'This server isn’t the one this phone knows under that address. Nothing was sent.', from: 'src/ui/groups/TrustServer.tsx' },
+  trustFailed: { text: 'This server could not prove that it is the one in the link. Nothing was sent.', from: 'src/ui/groups/TrustServer.tsx' },
+  blockedAddress: { text: 'This phone doesn’t connect to that address. Nothing was sent.', from: 'src/ui/groups/TrustServer.tsx' },
+  reviewExpired: { text: 'The check ran out. Check the server again.', from: 'src/ui/groups/TrustServer.tsx' },
+  linkExpired: { text: 'This link has expired. Ask for a new one.', from: 'src/ui/groups/TrustServer.tsx' },
+  serverAway: { text: 'Could not reach that server. Try again.', from: 'src/ui/groups/TrustServer.tsx' },
+  // Joining: src/ui/groups/JoinGroupSheet.tsx.
+  joinOn: { text: 'Join a Group on', from: 'src/ui/groups/JoinGroupSheet.tsx' },
+  nameField: { text: 'Your name in this Group', from: 'src/ui/groups/JoinGroupSheet.tsx' },
   askToJoin: { text: 'Ask to join', from: 'src/ui/groups/JoinGroupSheet.tsx' },
-  checkStatus: { text: 'Check status', from: 'src/ui/groups/JoinGroupSheet.tsx' },
-  expiredInvite: { text: 'This invite has expired. Ask for a new link.', from: 'src/ui/groups' },
-  serverAway: { text: 'The server does not answer right now. Try again in a few minutes.', from: 'src/ui/groups' },
-  notVerified: { text: 'Could not verify this server. Check the link and try again.', from: 'src/ui/groups' },
-  addThisPhone: { text: 'Add this phone', from: 'src/ui/groups' },
-  // Due from "Phone identity". Each one is the button or the line the scenario waits for.
-  checkServer: { text: PLACEHOLDER + 'the button that checks the server (groups.server.review)' },
-  trustQuestion: { text: PLACEHOLDER + 'the question naming {host} and its fingerprint, after the check' },
-  trust: { text: PLACEHOLDER + 'the yes to that question (then groups.server.trust after the system check)' },
-  notNow: { text: PLACEHOLDER + 'the no to that question' },
-  trustNotConfirmed: { text: PLACEHOLDER + 'what the phone says when its system check was refused' },
-  serverMismatch: { text: PLACEHOLDER + 'what the phone says when the server is not the one the link names' },
-  keyChanged: { text: PLACEHOLDER + 'what the phone says when a trusted server comes back with another key' },
-  reviewExpired: { text: PLACEHOLDER + 'what the phone says when the check ran out before the yes' },
-  waitingApproval: { text: PLACEHOLDER + 'what the phone says while the join waits for the owner' },
-  deviceWaiting: { text: PLACEHOLDER + 'what the phone says while the owner adds it as their device' },
+  waitingApproval: { text: 'Your request is waiting for an admin. Check that they see the same code:', from: 'src/ui/groups/JoinGroupSheet.tsx' },
+  expiredInvite: { text: 'This invite has expired. Ask for a new link.', from: 'src/ui/groups/JoinGroupSheet.tsx' },
+  joinTrustFailed: { text: 'This phone doesn’t know this server, or its identity changed. Nothing was sent.', from: 'src/ui/groups/JoinGroupSheet.tsx' },
+  // The owner's own phone: src/ui/groups/AddThisPhone.tsx.
+  addThisPhoneOn: { text: 'Add this phone to your Group on', from: 'src/ui/groups/AddThisPhone.tsx' },
+  addThisPhone: { text: 'Add this phone', from: 'src/ui/groups/AddThisPhone.tsx' },
+  deviceWaiting: { text: 'On your computer, open the Group’s settings and find Your devices. Press Add only if it shows this code:', from: 'src/ui/groups/AddThisPhone.tsx' },
 }
 
 const placeholders = (keys) => keys.filter((key) => FRESH_WORDS[key]?.text.startsWith(PLACEHOLDER))
@@ -147,6 +153,10 @@ export const FRESH_ACTIONS = {
       if (next) await phone.touch(next)
     }, every)
   },
+  /** Types into the field with these words as its label. */
+  'fresh.type'(world, { field, text }) {
+    return world.phone.typeInto(freshSay(world, field), text)
+  },
   'fresh.approve': async (world, { kind = 'join' } = {}) => fresh(world).approve({ kind }),
   /** Another server behind the phone's server address, for the rest of the scenario. */
   async 'fresh.impostor'(world, { key = 'same', cert = 'same' }) {
@@ -200,9 +210,10 @@ const KNOWN = new Set([...SHARED, ...Object.keys(FRESH_ACTIONS)])
 
 const server = { via: 'server' }
 const begin = (link = {}) => [['fresh.clean-app'], ['fresh.open-link', link]]
-const review = [['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: 'trustQuestion' }], ['server.join-requests', { count: 0 }]]
-const trust = [['fresh.press', { words: 'trust' }], ['phone.system-check', { yes: true }], ['fresh.sees-group']]
-const join = [['server.join-requests', { count: 0 }], ['fresh.press', { words: 'askToJoin' }], ['fresh.sees', { words: 'waitingApproval' }], ['server.join-requests', { count: 1 }]]
+const review = [['fresh.sees', { words: 'unknownServer' }], ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: 'trustQuestion' }], ['server.join-requests', { count: 0 }]]
+const trust = [['fresh.press', { words: 'trust' }], ['phone.system-check', { yes: true }]]
+const join = [['fresh.sees', { words: 'joinOn' }], ['server.join-requests', { count: 0 }], ['fresh.type', { field: 'nameField', text: 'Ana' }],
+  ['fresh.press', { words: 'askToJoin' }], ['fresh.sees', { words: 'waitingApproval' }], ['server.join-requests', { count: 1 }]]
 const joined = [...begin(), ...review, ...trust, ...join, ['fresh.approve'], ['fresh.sees-group']]
 const nothingKept = [['server.join-requests', { count: 0 }], ['phone.kept', { profile: false, trusted: 0 }]]
 
@@ -225,25 +236,25 @@ export const FRESH_SCENARIOS = [
   {
     name: 'fresh-other-key', about: 'Another server key behind the same address: refused at the check, nothing kept, and the other server hears no join.',
     needs: ['impostor'],
-    steps: [['fresh.impostor', { key: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'notVerified'] }],
+    steps: [['fresh.impostor', { key: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'trustFailed'] }],
       ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ['impostor.contacts', { count: 0 }], ...nothingKept],
   },
   {
     name: 'fresh-other-cert', about: 'Another certificate pin behind the same address: refused, nothing kept.',
     needs: ['impostor'],
-    steps: [['fresh.impostor', { cert: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'notVerified'] }],
+    steps: [['fresh.impostor', { cert: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'trustFailed'] }],
       ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ['impostor.contacts', { count: 0 }], ...nothingKept],
   },
   {
     name: 'fresh-wrong-fingerprint', about: 'The right server, with a link that names another fingerprint: refused, nothing kept.',
-    steps: [...begin({ fingerprint: 'wrong' }), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'notVerified'] }],
+    steps: [...begin({ fingerprint: 'wrong' }), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'trustFailed'] }],
       ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ...nothingKept],
   },
   {
     name: 'fresh-key-changed', about: 'Trusted and joined, then the server comes back with another key: no message is read, no new question, and the old trust stays.',
     needs: ['pin'],
-    steps: [...joined, ['fresh.rotate-key'], ['phone.restart'], ['fresh.sees', { words: 'keyChanged' }], ['fresh.not-offered', { words: ['trustQuestion', 'trust', 'checkServer'] }],
-      ['fresh.open-link'], ['fresh.not-offered', { words: ['trustQuestion', 'trust'] }],
+    steps: [...joined, ['fresh.rotate-key'], ['phone.restart'], ['fresh.not-offered', { words: ['trustQuestion', 'trust', 'checkServer'] }],
+      ['fresh.open-link'], ['fresh.sees', { words: ['serverMismatch', 'joinTrustFailed'] }], ['fresh.not-offered', { words: ['trustQuestion', 'trust', 'checkServer'] }],
       ['server.reads', { count: 0 }], ['phone.kept', { profile: true, trusted: 1 }]],
   },
   {
@@ -254,7 +265,7 @@ export const FRESH_SCENARIOS = [
   },
   {
     name: 'fresh-link-expired', about: 'A link that ran out: said so from the link alone, with nothing to check or join.',
-    steps: [...begin({ expired: true }), ['fresh.sees', { words: 'expiredInvite' }], ['fresh.not-offered', { words: ['checkServer', 'trust', 'askToJoin'] }], ...nothingKept],
+    steps: [...begin({ expired: true }), ['fresh.sees', { words: ['expiredInvite', 'linkExpired'] }], ['fresh.not-offered', { words: ['checkServer', 'trust', 'askToJoin'] }], ...nothingKept],
   },
   {
     name: 'fresh-review-expired', about: 'The check ran out before the yes: nothing is trusted, and the same link checks again.',
@@ -273,31 +284,31 @@ export const FRESH_SCENARIOS = [
     needs: ['pin'],
     steps: [...begin(), ...review, ['link.hold', { ...server, direction: 'down' }], ['fresh.press', { words: 'trust' }], ['phone.system-check', { yes: true }],
       ['phone.kill'], ['link.drop', { ...server, direction: 'down' }], ['link.cut', server], ['link.release', { ...server, direction: 'down' }],
-      ['phone.open'], ['phone.kept', { trusted: 'none-or-whole' }], ['fresh.open-link'], ['fresh.sees', { words: ['checkServer', 'askToJoin'] }],
+      ['phone.open'], ['phone.kept', { trusted: 'none-or-whole' }], ['fresh.open-link'], ['fresh.sees', { words: ['unknownServer', 'joinOn'] }],
       ['server.join-requests', { count: 0 }], ['phone.kept', { trusted: 'none-or-whole' }]],
   },
   {
     name: 'fresh-killed-before-join', about: 'Trusted, then the app is killed before Ask to join: still trusted, no question again, and no join until it is pressed.',
     needs: ['pin'],
-    steps: [...begin(), ...review, ...trust, ['phone.kill'], ['phone.open'], ['phone.kept', { trusted: 1 }], ['fresh.open-link'], ['fresh.not-offered', { words: ['checkServer', 'trustQuestion'] }],
+    steps: [...begin(), ...review, ...trust, ['phone.kill'], ['phone.open'], ['phone.kept', { trusted: 1 }], ['fresh.open-link'], ['fresh.not-offered', { words: ['unknownServer', 'checkServer', 'trustQuestion'] }],
       ...join, ['server.join-requests', { count: 1 }], ['phone.kept', { trusted: 1 }]],
   },
   {
     name: 'fresh-second-link', about: 'A link to another Group on a server already trusted: no question, straight to its name.',
     needs: ['pin'],
-    steps: [...joined, ['fresh.open-link', { group: 'second' }], ['fresh.not-offered', { words: ['checkServer', 'trustQuestion', 'trust'] }], ['fresh.sees', { words: 'askToJoin' }],
+    steps: [...joined, ['fresh.open-link', { group: 'second' }], ['fresh.sees', { words: 'joinOn' }], ['fresh.not-offered', { words: ['unknownServer', 'checkServer', 'trustQuestion', 'trust'] }],
       ['server.join-requests', { count: 0, group: 'second' }], ['phone.kept', { profile: true, trusted: 1 }]],
   },
   {
     name: 'fresh-own-device', about: 'The owner\'s device link, from a clean app: checked, trusted, added from the owner\'s other device, one more device on the server.',
     needs: ['pin'],
-    steps: [...begin({ kind: 'device' }), ...review, ...trust, ['fresh.press', { words: 'addThisPhone' }], ['fresh.sees', { words: 'deviceWaiting' }], ['server.devices', { added: 0 }],
+    steps: [...begin({ kind: 'device' }), ...review, ...trust, ['fresh.sees', { words: 'addThisPhoneOn' }], ['fresh.press', { words: 'addThisPhone' }], ['fresh.sees', { words: 'deviceWaiting' }], ['server.devices', { added: 0 }],
       ['fresh.approve', { kind: 'device' }], ['fresh.sees-group'],
       ['server.devices', { added: 1 }], ['server.join-requests', { count: 0 }], ['phone.kept', { profile: true, trusted: 1 }]],
   },
 ].map((one) => ({ kind: 'fresh', needs: [], ...one }))
 
-const PRESS_WORDS = (steps) => steps.flatMap(([action, args]) => (action === 'fresh.sees' || action === 'fresh.press' || action === 'fresh.not-offered' ? [].concat(args.words) : []))
+const PRESS_WORDS = (steps) => steps.flatMap(([action, args]) => (action === 'fresh.type' ? [args.field] : action === 'fresh.sees' || action === 'fresh.press' || action === 'fresh.not-offered' ? [].concat(args.words) : []))
 
 /**
  * Problems with a scenario's shape, none when it is fit to run: known actions and words; it starts from a clean app; it
@@ -341,6 +352,7 @@ export function missingFor(world, scenario) {
   if (typeof world.fresh?.host !== 'string') missing.push('fresh.host')
   if (world.provision) missing.push('a world without provision (it placed a profile on the phone)')
   if (!world.links?.server) missing.push('links.server (the fault proxy to the Spaces server)')
+  if (scenario.steps.some(([action]) => action === 'fresh.type') && typeof world.phone?.typeInto !== 'function') missing.push('phone.typeInto')
   if (scenario.needs.includes('pin') && world.phone?.confirmation !== 'pin') missing.push('phone.confirmation "pin" (a screen-lock PIN the steps can refuse)')
   if (scenario.needs.includes('pin') && typeof world.phone?.confirmSystem !== 'function') missing.push('phone.confirmSystem')
   if (scenario.needs.includes('impostor') && typeof world.fresh?.impostor !== 'function') missing.push('fresh.impostor')

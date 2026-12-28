@@ -55,17 +55,19 @@ test('the words on the screens now are still in the app', () => {
   }
 })
 
-test('a placeholder never passes: no step may say it, and every scenario using one is not offered', () => {
-  const left = placeholdersLeft()
-  if (!left.length) return
-  assert.throws(() => freshSay({ place }, left[0]), StepFailed)
-  for (const scenario of FRESH_SCENARIOS) {
-    const used = scenario.steps.flatMap(([, args]) => [].concat(args?.words ?? [])).filter((key) => left.includes(key))
-    if (used.length) assert.ok(missingFor(fullWorld(), scenario).some((one) => one.includes(`"${used[0]}"`)), scenario.name)
+test('a placeholder never passes: no step may say it, and a scenario using one is not offered', async () => {
+  FRESH_WORDS.later = { text: PLACEHOLDER + 'words for later' }
+  try {
+    assert.throws(() => freshSay({ place }, 'later'), StepFailed)
+    await assert.rejects(FRESH_ACTIONS['fresh.not-offered'](fullWorld(), { words: 'later' }), StepFailed)
+    const scenario = { name: 'x', needs: [], steps: [['fresh.clean-app'], ['fresh.sees', { words: 'later' }], ['server.join-requests', { count: 0 }], ['phone.kept', { trusted: 0 }]] }
+    assert.ok(missingFor(fullWorld(), scenario).includes('the words "later" (not on the screens yet)'))
+  } finally {
+    delete FRESH_WORDS.later
   }
 })
 
-// Fails on purpose while the screens lack words: the scenarios can't run before "Phone identity" names them.
+// Fails while the screens lack words: no scenario that uses them can run.
 test('no placeholder words are left', () => {
   assert.deepEqual(placeholdersLeft(), [], 'take these from the screens of "Phone identity", then fill them in FRESH_WORDS')
 })
@@ -75,7 +77,7 @@ function fullWorld(over = {}) {
   const fn = async () => {}
   return {
     place, timing: fast, links: { server: {} },
-    phone: { clearData: fn, openUrl: fn, kept: async () => ({ profile: false, trusted: [], benchPlaced: false }), screen: async () => [], touch: fn, killApp: fn, openApp: fn, restart: fn, confirmSystem: fn, confirmation: 'pin' },
+    phone: { clearData: fn, openUrl: fn, kept: async () => ({ profile: false, trusted: [], benchPlaced: false }), screen: async () => [], touch: fn, typeInto: fn, killApp: fn, openApp: fn, restart: fn, confirmSystem: fn, confirmation: 'pin' },
     fresh: { host: 'spaces.example', link: async () => 'mousse://join/x', fingerprint: async () => 'f1', joinRequests: async () => 0, approve: fn, devices: async () => 1, reads: async () => 0, impostor: fn, rotateKey: fn, reviewTtlMs: 10 },
     server: { messages: async () => [] },
     ...over,
