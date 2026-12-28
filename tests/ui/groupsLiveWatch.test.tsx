@@ -240,7 +240,7 @@ describe('a removal of this person or this device, heard by the Group page itsel
     const { list, has, tell } = await page()
     expect(screen.getAllByText(/\bJo\b/).length).toBeGreaterThan(0)
     // A list that began before the removal, and answers after it.
-    let late!: (answer: unknown) => void
+    let late!: (answer: { groups: ReturnType<typeof atlas>[] }) => void
     list.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
     await tell({ reason: 'revision', revision: '9007199254740994' })
     has(removed())
