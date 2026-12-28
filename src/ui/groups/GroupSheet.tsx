@@ -144,6 +144,19 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     }
   }, [who, retry])
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
+  // The Group's live watch while its page is open, as its chat keeps one: that this person or this device was removed
+  // is heard at once (`ended` with a refusal), and the page lets go of the Group. Nothing reads the list on a timer.
+  const { watch, unwatch } = directory.session
+  const general = summary.channels.find(c => c.isGeneral)?.channelId
+  const watching = !summary.unreachable && !summary.discovered && !!channelIds
+  useEffect(() => {
+    // The general channel first: an older server watches only the first few.
+    const ids = channelIds.split(',').sort((a, b) => Number(b === general) - Number(a === general))
+    if (watching) void watch?.(summary.groupId, ids).catch(() => {})
+  }, [directory.sessionVersion, summary.groupId, watching, channelIds, general])
+  const stopWatch = useRef(unwatch)
+  stopWatch.current = unwatch
+  useEffect(() => () => { void stopWatch.current?.(summary.groupId).catch(() => {}) }, [summary.groupId])
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
     let active = true
