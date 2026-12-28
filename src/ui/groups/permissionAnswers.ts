@@ -111,7 +111,8 @@ const answers: Record<GroupPermissionMethod, Check> = {
   'groups.rights.read': rights,
   'groups.rights.save': rights,
   'groups.rights.agree': rights,
-  'groups.personal.list': shape({ bots: each('mousseBotId', { mousseBotId: id, name: id, about: text, joined: flag, look: maybe(text) }), template: shape(rightsBase) }),
+  'groups.personal.list': shape({ bots: each('mousseBotId', { mousseBotId: id, name: id, about: text, joined: flag, look: maybe(text) }), template: shape(rightsBase),
+    snapshotId: value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value), rolesVersion: count }),
   'groups.personal.add': shape({ botId: id }),
   'groups.tools.list': shape({ providers: each('toolId', provider) }),
   'groups.tools.signIn': shape(provider),
@@ -162,7 +163,7 @@ const ofRequest = (one: GroupRequest): GroupRequest => ({
 function versions(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(versions)
   if (!record(value)) return value
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, (key === 'version' || key === 'expectedVersion') && counter(item) && Number.isSafeInteger(Number(item)) ? Number(item) : versions(item)]))
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, (key === 'version' || key === 'expectedVersion' || key === 'rolesVersion') && counter(item) && Number.isSafeInteger(Number(item)) ? Number(item) : versions(item)]))
 }
 
 /** The one ability of a Group bot so far, in Mousse's own words. */
