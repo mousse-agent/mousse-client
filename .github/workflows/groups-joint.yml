@@ -52,6 +52,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          ls -l /dev/kvm || { echo "this runner has no /dev/kvm"; grep -c -E 'vmx|svm' /proc/cpuinfo || true; lsmod | grep kvm || true; exit 1; }
+          # The rule can come too late for this step: then the device is opened up directly.
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+          ls -l /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
 
       - name: The tools the bench needs (kwallet6 for ksecretd, D-Bus, Python, openssl, setpriv)
@@ -173,6 +178,10 @@ jobs:
       - name: Summary
         if: always()
         run: |
+          if [ ! -f client/scripts/joint-check/ci/summary.mjs ]; then
+            printf '## Groups joint bench\n\nThe job ended before the bench ran (see the first failed step).\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           reports=$(ls desktop/.mousse-dev/groups-bench/runs/*/report.json 2>/dev/null || true)
           node client/scripts/joint-check/ci/summary.mjs $reports >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
