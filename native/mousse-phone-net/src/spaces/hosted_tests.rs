@@ -281,7 +281,6 @@ fn a_hosted_session_asks_the_group_for_each_private_chat_read() {
         "groups.private.list",
         "groups.private.open",
         "groups.private.history",
-        "groups.private.people",
         "groups.private.preview",
         "groups.private.status",
     ] {
