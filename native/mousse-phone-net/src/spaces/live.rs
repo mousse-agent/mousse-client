@@ -1,7 +1,8 @@
 //! The live watch of one open Group. It never ends without a word: it goes on
 //! from the last message, revision and read mark it had, or tells the app why
-//! it cannot. Only a lost connection is tried again after a wait. Every gap,
-//! also one it starts again from at once, is told: `ended`, then `resumed`.
+//! it cannot. Only a lost connection is tried again after a wait. In a Group
+//! with private chat, every gap, also one it starts again from at once, is
+//! told: `ended`, then `resumed`.
 use super::SpacesError;
 use serde_json::{json, Value};
 use std::{
@@ -63,11 +64,17 @@ impl Drop for Down {
 pub(crate) trait Live: Send {
     /// The next event. An error ends the watch.
     fn next(&mut self) -> impl Future<Output = Result<Value, SpacesError>> + Send;
+    /// Private chat is on in the Group: the server said so, and it is not fenced.
+    fn private(&self) -> bool;
 }
 
 impl Live for mousse_spaces_client::Watch {
     async fn next(&mut self) -> Result<Value, SpacesError> {
         Ok(mousse_spaces_client::Watch::next(self).await?)
+    }
+
+    fn private(&self) -> bool {
+        mousse_spaces_client::Watch::private(self)
     }
 }
 
@@ -333,6 +340,7 @@ pub(crate) async fn keep<W, S, R>(
         let (error, again) = match begun {
             Ok((mut live, mut moved)) => {
                 let up = Instant::now();
+                let private = live.private();
                 // Before the app hears of it, so what it then asks is allowed.
                 down.0.set(true);
                 if ended.take().is_some() {
@@ -412,11 +420,12 @@ pub(crate) async fn keep<W, S, R>(
                 if up.elapsed() >= GOOD {
                     wait = Duration::ZERO;
                 }
-                // A gap all the same, also when it starts again at once.
-                tell(
-                    json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": RESTARTING}),
-                );
-                ended = Some(RESTARTING.into());
+                // With private chat, a gap all the same, also when it starts again at once.
+                if private {
+                    let ended_now = json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": RESTARTING});
+                    tell(ended_now);
+                    ended = Some(RESTARTING.into());
+                }
                 match end {
                     None => continue,
                     // Whatever it says: a pass that ran out reads as a denial

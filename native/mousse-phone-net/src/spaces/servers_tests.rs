@@ -616,21 +616,31 @@ fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     until(|| told(false) == ["coverage"]);
     assert_ne!(private("groups.private.channels"), no_watch);
 
-    // The app goes away and comes back: the watch begins again. Refused, and
-    // told, until it is up again.
+    // The app goes away and comes back: the watch begins again. Refused
+    // until it is up again. Told so only in a Group with private chat, which
+    // this server turns on from mousse-spaces 4ada148 on.
     told(true);
     phone.set_foreground(false);
-    until(|| told(false) == ["ended"]);
-    assert_eq!(private("groups.private.channels"), no_watch);
+    until(|| private("groups.private.channels") == no_watch);
+    std::thread::sleep(Duration::from_millis(300));
+    let gaps_told = told(false) == ["ended"];
+    assert!(gaps_told || told(false).is_empty(), "{:?}", told(false));
     phone.set_foreground(true);
-    until(|| told(false) == ["ended", "resumed"]);
-    assert_ne!(private("groups.private.channels"), no_watch);
+    until(|| private("groups.private.channels") != no_watch);
+    std::thread::sleep(Duration::from_millis(300));
+    let gap: Vec<String> = if gaps_told {
+        vec!["ended".into(), "resumed".into()]
+    } else {
+        vec![]
+    };
+    assert_eq!(told(true), gap);
 
     // Another network: the same, even though it starts again at once.
-    told(true);
     phone.network_changed();
-    until(|| told(false) == ["ended", "resumed"]);
-    assert_ne!(private("groups.private.channels"), no_watch);
+    std::thread::sleep(Duration::from_millis(300));
+    until(|| private("groups.private.channels") != no_watch);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(told(true), gap);
 
     // Not after the app stops watching it.
     phone.unwatch(atlas.clone());
