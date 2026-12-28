@@ -29,7 +29,9 @@ const CANT_CHECK = 'Can’t check who may read this right now. What you wrote is
  * Refused before anything went. Of any other code it is not known, also of `cannot_check`: that is said too of a message
  * that went and could not be confirmed after. Nor does a refusal say anything of an earlier try of the same message.
  */
-const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_found', 'unsupported', 'stale_revision', 'invalid_request', 'update_required', 'busy'])
+const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_found', 'unsupported', 'stale_revision', 'invalid_request', 'update_required', 'busy', 'reader_not_ready'])
+/** The client refuses a conversation that names a reader whose device can't receive private messages yet. */
+const READER_NOT_READY = 'Someone you chose can’t get private messages on their device yet. What you wrote is saved.'
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
 export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
@@ -150,6 +152,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
     if (sending) return sending.state === 'sending' ? 'Your last private message is still on its way.' : 'Send or remove the message above first.'
     if (!offered) return CANT_CHECK
     if (!chosen) return 'Choose a bot or a person first.'
+    if (read.failed === 'reader_not_ready') return READER_NOT_READY
     if (!audience || read.loading) return CANT_CHECK
     setLock(slot)
     const draftId = takeDraft(slot)
