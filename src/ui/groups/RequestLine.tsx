@@ -30,7 +30,8 @@ export function RequestLine({ request, group, directory, features, changed, open
   features: Features
   /** After a change: read them again. */
   changed(): void
-  open(conversationId: string): void
+  /** Missing where this person can open no private conversation, or is in it. */
+  open?(conversationId: string): void
   /** Starts a private message about the question, to these people. */
   ask?(memberIds: string[]): void
 }) {
@@ -76,7 +77,7 @@ export function RequestLine({ request, group, directory, features, changed, open
   return (
     <div className="mg-request" role="status">
       <span>{requestWords(notice, bot, owner)}</span>
-      {notice === 'answered_privately' && request.opens && <Button variant="ghost" onClick={() => open(request.opens!)}>Open</Button>}
+      {notice === 'answered_privately' && request.opens && open && <Button variant="ghost" onClick={() => open(request.opens!)}>Open</Button>}
       {asksOwner && <Button variant="ghost" onClick={() => ask([request.owner!])}>Ask {owner}</Button>}
       {can.has('ask_privately') && ask && <Button variant="ghost" onClick={() => ask([])}>Ask in a new private conversation</Button>}
       {can.has('do_this_myself') && <Button variant="ghost" disabled={busy} onClick={() => void run('mine', 'groups.requests.mine', { groupId, requestId }).then(changed)}>Do this myself</Button>}

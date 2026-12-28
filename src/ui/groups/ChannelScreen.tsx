@@ -255,7 +255,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
-            recount={directory.recount} writable={confirmed} privacy={hidden.privacy} door={hidden.door} />,
+            recount={directory.recount} writable={confirmed} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding} />,
         )}
         {hidden.screens}
       </div>
