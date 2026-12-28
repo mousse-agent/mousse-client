@@ -10,7 +10,7 @@ import { draftBody, draftPicks, dropDraft, takeDraft, useLockedDraft } from './p
 import { Sheet } from '../components/Sheet'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { ChannelPage } from './ChannelPage'
-import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type PrivateConversation } from './contract'
+import { isMessage, messageText, operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type Message, type PrivateConversation } from './contract'
 import { Branches, GroupMessages, senderName, UnderMessage } from './GroupMessages'
 import { joinHistory } from './history'
 import { mentionChoices } from './groupMentions'
@@ -25,6 +25,8 @@ import { codeOf } from './problems'
 
 /** Without it no way into a private conversation shows: it would lead nowhere. */
 export const canOpenPrivate = (features: Features) => features.has('groups.private.open')
+/** The build can, but the Group's live watch is down: nobody can say now who may read what is private there. */
+export const watchDown = (directory: Directory, groupId: string) => directory.session.listsPrivate?.(groupId) === false
 /** The private conversations of a channel this person can open. Of any other, nothing at all is known here. */
 export function usePrivateList(directory: Directory, features: Features, groupId: string, channelId: string) {
   return useRead(directory, canOpenPrivate(features) && features.has('groups.private.list') ? JSON.stringify([groupId, channelId]) : undefined, async () => {
@@ -98,8 +100,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const [oldFailed, setOldFailed] = useState(false)
   // Not before the Group said what works here: until then it is not known to be gone.
   const gone = isGone(read.failed) || (!listing && !conversation && ready && features.known)
-  // Its live watch is down: nobody can say now who may read it.
-  const unsure = gone && !canOpenPrivate(features) && directory.session.listsPrivate?.(groupId) === false
+  const unsure = gone && !canOpenPrivate(features) && watchDown(directory, groupId)
   useEffect(() => { setOlder(known => (known.length ? [] : known)) }, [gone, directory.accessHeard])
   const page = gone ? undefined : read.value
   const history = page && (joinHistory(older, page) ?? page)
@@ -123,7 +124,8 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
     setBox(n => n + 1)
   }
   const [bringing, setBringing] = useState<string>()
-  const [adding, setAdding] = useState(false)
+  /** Open for these readers. */
+  const [adding, setAdding] = useState<GroupAudience>()
   const [said, setSaid] = useState('')
   const timeline = useRef<HTMLDivElement>(null)
   const end = messages.at(-1)?.messageId
@@ -172,12 +174,12 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const since = conversation?.readsFrom
   return (
     <ChannelPage title="Private conversation" subtitle={`#${channel.name}`} onBack={onBack}
-      actions={!gone && audience && features.has('groups.private.people') && <IconButton label="Add people" onClick={() => setAdding(true)}><UserPlus size={20} /></IconButton>}>
+      actions={!gone && audience && features.has('groups.private.people') && <IconButton label="Add people" onClick={() => setAdding(audience)}><UserPlus size={20} /></IconButton>}>
       <MessageSelectionContext.Provider value={context}>
       <div className="mg-sheet mg-chat">
         {!gone && readers && <ReadersLine shown={readers} place={group.name} isPrivate />}
         <div className="mg-chat__timeline" ref={timeline}>
-          {unsure ? <Notice tone="info">Can’t check who may read this right now.</Notice> : gone ? <NotAvailable /> : (
+          {unsure ? <Notice tone="info">Can’t check who may read this right now.{(text || sendingOf(slot)) && ' What you wrote is saved.'}</Notice> : gone ? <NotAvailable /> : (
             <>
               {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{about.text}</blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
@@ -228,11 +230,11 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
       </div>
       <MessageSelectionBar selection={selection} picked={picked} {...(gone ? {} : { onBring: (ids: string[]) => setBringing(quoteOf(ids)) })} />
       </MessageSelectionContext.Provider>
-      {bringing !== undefined && <BringSheet text={bringing.trimEnd()} place={`#${channel.name}`} onClose={() => setBringing(undefined)} bring={() => {
+      {page && bringing !== undefined && <BringSheet text={bringing.trimEnd()} place={`#${channel.name}`} onClose={() => setBringing(undefined)} bring={() => {
         setBringing(undefined)
         if (!bring(bringing)) setSaid(`Your message box in #${channel.name} holds something private. Send or remove that first.`)
       }} />}
-      {adding && audience && <AddPeopleSheet directory={directory} group={group} channel={channel} conversationId={conversationId} audience={audience} onClose={() => setAdding(false)} done={() => { setAdding(false); void read.again(); changed() }} />}
+      {adding && !gone && <AddPeopleSheet directory={directory} features={features} group={group} channel={channel} conversationId={conversationId} before={adding} audience={audience} onClose={() => setAdding(undefined)} done={() => { setAdding(undefined); void read.again(); changed() }} />}
     </ChannelPage>
   )
 }

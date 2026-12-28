@@ -6,7 +6,7 @@ import { Branches, UnderMessage } from './GroupMessages'
 import { settled, type Features } from './permissionCalls'
 import type { Privacy } from './PrivateBox'
 import { ReplyBranch } from './ReplyBranch'
-import { canOpenPrivate, PrivateListSheet, PrivateScreen, usePrivateList, useRequests } from './PrivateScreen'
+import { canOpenPrivate, PrivateListSheet, PrivateScreen, usePrivateList, useRequests, watchDown } from './PrivateScreen'
 import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
@@ -82,10 +82,13 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     <IconButton label={`Private conversations${unread ? `, ${unread} unread` : ''}`} onClick={() => setListing(true)}><Lock size={20} />{unread > 0 && <span className="mg-dot" />}</IconButton>
   )
   const current = conversations?.find(one => one.conversationId === opened)
+  // One that is open stays while the Group is asked what works here, and while its live watch is down: with it gone, words
+  // meant for few would go on into the channel's box.
+  const stays = canOpenPrivate(features) || !features.known || watchDown(directory, groupId)
   const screens = group && channel && (
     <>
       {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
-      {opened && canOpenPrivate(features) && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
+      {opened && stays && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
         about={current?.under ? held?.find(message => message.messageId === current.under) : undefined}
         conversation={current} listing={checking || list.loading || !!list.failed} bring={words => {
           if (!door.current?.bring(words)) return false

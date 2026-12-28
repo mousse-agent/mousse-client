@@ -7,10 +7,10 @@ import { operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type
 import type { PrivateDraft } from './groupPrivateDrafts'
 import { channelBots } from './groupMentions'
 import { dropDraft, giveDraft, takeDraft } from './privateDraftSync'
+import { choicesOf, PeopleChoice, stillThere } from './PeopleChoice'
 import { settled, useRead, type Features } from './permissionCalls'
 import { forgetPrivate, lockOf, sendingOf, setLock, setSending, watchPrivate, type Lock as Locked, type PrivateSending } from './privateStore'
 import { codeOf, isRefusal } from './problems'
-import { Roster, roster } from './Roster'
 import type { Directory } from './useGroups'
 
 export { forgetPrivate }
@@ -25,8 +25,11 @@ const NEEDED = ['groups.private.preview', 'groups.private.start', 'groups.privat
 export const canWritePrivately = (features?: Features) => !!features && NEEDED.every(method => features.has(method))
 
 const CANT_CHECK = 'Can’t check who may read this right now. What you wrote is saved.'
-/** No answer says nothing of whether it went. */
-const lostAnswer = (code: string) => ['timeout', 'unavailable', 'unknown', 'offline', 'cancelled'].includes(code)
+/**
+ * Refused before anything went. Of any other code it is not known, also of `cannot_check`: that is said too of a message
+ * that went and could not be confirmed after. Nor does a refusal say anything of an earlier try of the same message.
+ */
+const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_found', 'unsupported', 'stale_revision', 'invalid_request', 'update_required', 'busy'])
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
 export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
@@ -47,7 +50,7 @@ export async function attempt<T>(slot: string, sending: PrivateSending, request:
   } catch (reason) {
     if (sendingOf(slot) !== mine) return undefined
     const code = codeOf(reason)
-    const state = code === 'readers_changed' ? 'changed' : lostAnswer(code) ? 'maybe' : 'failed'
+    const state = code === 'readers_changed' ? 'changed' : !mine.tried && NOT_SENT.has(code) ? 'failed' : 'maybe'
     setSending(slot, { ...mine, state, tried: mine.tried || state === 'maybe' })
     return undefined
   }
@@ -91,17 +94,12 @@ export function SendingCard({ slot, now, again, keep, drop, disabled }: {
 }
 
 /** Picks the bots and people a private conversation is for. */
-function WhoSheet({ group, channel, lock, change, onClose }: { group: GroupInfo; channel: ChannelInfo; lock: Locked; change(lock: Locked): void; onClose(): void }) {
-  const all = roster(group)
-  const here = new Set(channelBots(group, channel).map(bot => bot.botId))
-  const people = all.people.filter(person => !person.self && (channel.isGeneral || channel.memberIds.includes(person.id)))
-  const bots = all.bots.filter(bot => here.has(bot.id))
+function WhoSheet({ privacy, group, channel, lock, change, onClose }: { privacy?: Privacy; group: GroupInfo; channel: ChannelInfo; lock: Locked; change(lock: Locked): void; onClose(): void }) {
   return (
     <Sheet open title="Ask privately" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
       <div className="mg-sheet mg-stack">
         <p>Choose who it is for. Everyone who can read it is named over the message box.</p>
-        {bots.length > 0 && <Roster title="Bots" entries={bots} selection={{ ids: lock.botIds, set: botIds => change({ ...lock, botIds }) }} />}
-        {people.length > 0 && <Roster title="People" entries={people} selection={{ ids: lock.memberIds, set: memberIds => change({ ...lock, memberIds }) }} />}
+        <PeopleChoice directory={privacy?.directory} features={privacy?.features} groupId={group.groupId} choices={choicesOf(group, channel, { to: lock })} to={lock} set={to => change({ ...lock, ...to })} />
       </div>
     </Sheet>
   )
@@ -117,7 +115,8 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
   putBack(text: string): void
 }) {
   const offered = canWritePrivately(privacy?.features)
-  const lock = useSyncExternalStore(watchPrivate, () => lockOf(slot))
+  const locked = useSyncExternalStore(watchPrivate, () => lockOf(slot))
+  const lock = locked && { ...locked, ...stillThere(locked, choicesOf(group, channel, { to: locked })) }
   const sending = useSyncExternalStore(watchPrivate, () => sendingOf(slot))
   const [choosing, setChoosing] = useState(false)
   const [unlocking, setUnlocking] = useState(false)
@@ -195,7 +194,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
           {!text.trim() && <IconButton label="Write to everyone instead" onClick={() => setLock(slot)}><X size={18} /></IconButton>}
         </div>
       )}
-      {lock && choosing && <WhoSheet group={group} channel={channel} lock={{ ...lock, botIds }} change={next => setLock(slot, next)} onClose={() => setChoosing(false)} />}
+      {lock && choosing && <WhoSheet privacy={privacy} group={group} channel={channel} lock={{ ...lock, botIds }} change={next => setLock(slot, next)} onClose={() => setChoosing(false)} />}
       {lock && unlocking && (
         <Sheet open title="Write to everyone?" onClose={() => setUnlocking(false)}>
           <div className="mg-sheet mg-stack">
