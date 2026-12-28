@@ -70,7 +70,7 @@ jobs:
 
       - name: Focused tests of the joint check
         run: |
-          for file in scripts/joint-check/*.test.mjs scripts/joint-check/ios/*.test.mjs; do
+          for file in scripts/joint-check/*.test.mjs scripts/joint-check/ios/*.test.mjs scripts/joint-check/android/*.test.mjs; do
             node --test "$file"
           done
 
