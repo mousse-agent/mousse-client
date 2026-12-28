@@ -896,6 +896,21 @@ describe('what the phone keeps of an add', () => {
     expect(studio.sent('add')).toEqual([])
   })
 
+  it('does not say that nothing was added while the bot is here', async () => {
+    const { info, studio } = setup()
+    saved(record())
+    const good = await studio.connect().link!.list({ groupId: 'atlas', memberId: 'jo' })
+    // Asked for under an access that was taken away and given back: the computer knows no such ask of this one.
+    studio.by.set('status', refused('expired'))
+    studio.by.set('list', () => ({ ...structuredClone(good), bots: good.bots.map(bot => (bot.mousseBotId === 'm1' ? { ...bot, joined: true } : bot)) }))
+    info()
+    await openSheet()
+    expect(await screen.findByText('Pip is in this Group already.')).toBeVisible()
+    expect(screen.queryByText(/nothing was added/)).toBeNull()
+    expect(button(/^Pip/)).toBeDisabled()
+    expect(studio.sent('add')).toEqual([])
+  })
+
   it('follows one whose add did arrive after all', async () => {
     const { info, reread, studio } = setup()
     saved(record())
