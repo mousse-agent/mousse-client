@@ -3,10 +3,6 @@ use super::{
     failure, GroupsEvents, PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError,
     SpacesProfileConfig, SpacesPurpose, SpacesServer,
 };
-use crate::{
-    EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
-    PlatformIdentitySigner,
-};
 use mousse_net_core::identity::SoftwareKey;
 use mousse_net_io::{rng::random_bytes, store::hex};
 use mousse_spaces::Server;
@@ -561,24 +557,6 @@ fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
     assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
 }
 
-struct Identity(SoftwareKey);
-
-impl PlatformIdentitySigner for Identity {
-    fn public_key_sec1(&self) -> Result<Vec<u8>, IdentityError> {
-        Ok(self.0.public_key().as_bytes().to_vec())
-    }
-    fn sign_der(&self, record: Vec<u8>) -> Result<Vec<u8>, IdentityError> {
-        Ok(self.0.sign_raw(&record).to_der())
-    }
-}
-
-struct NoEvents;
-
-impl PhoneNetEvents for NoEvents {
-    fn computers_changed(&self, _event: EngineComputersChanged) {}
-    fn pairing_update(&self, _event: PairingUpdate) {}
-}
-
 /// The app's Groups listener: the reason of each event, for one Group.
 struct Heard(Arc<Mutex<Vec<String>>>);
 
@@ -591,25 +569,28 @@ impl GroupsEvents for Heard {
     }
 }
 
+/// Gives what the listener of `phone` was told since the last look, and starts again.
+fn listen(phone: &PhoneSpacesProfile) -> impl Fn(bool) -> Vec<String> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    phone.set_groups_listener(Box::new(Heard(log.clone())));
+    move |forget| {
+        let mut log = log.lock().unwrap();
+        if forget {
+            std::mem::take(&mut *log)
+        } else {
+            log.clone()
+        }
+    }
+}
+
 #[test]
 fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     let runtime = Runtime::new().unwrap();
     let a = Private::start(&runtime, 11, 21, "Atlas");
-    let (root, home) = (Folder::new(), Folder::new());
+    let root = Folder::new();
     let phone = open(&root, a.server(), vec![], &[&a]).unwrap();
     let atlas = named(&listed(&phone), "Atlas");
-    let engine = PhoneNetEngine::new(
-        Box::new(Identity(secret(31))),
-        home.0.to_str().unwrap().into(),
-        "phone".into(),
-        "http://localhost".into(),
-        Box::new(NoEvents),
-    )
-    .unwrap();
-    let log = Arc::new(Mutex::new(Vec::new()));
-    engine.set_groups_listener(Box::new(Heard(log.clone())));
-    let told = || log.lock().unwrap().clone();
-    let forget = || log.lock().unwrap().clear();
+    let told = listen(&phone);
     let no_watch = Err(failure("no_watch"));
     let private = |method: &str| ask(&phone, method, json!({"groupId": atlas}));
 
@@ -624,32 +605,75 @@ fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     // Other reads of the Group are not.
     texts(&phone, (&atlas, &a));
 
+    // The app is not in front yet: no watch starts.
+    phone.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(told(false), Vec::<String>::new());
+    assert_eq!(private("groups.private.channels"), no_watch);
+
     // Up once the server answered the watch, before the app hears `coverage`.
-    phone
-        .clone()
-        .watch(engine.clone(), atlas.clone(), vec![a.general.clone()])
-        .unwrap();
-    until(|| told() == ["coverage"]);
+    phone.set_foreground(true);
+    until(|| told(false) == ["coverage"]);
     assert_ne!(private("groups.private.channels"), no_watch);
 
     // The app goes away and comes back: the watch begins again. Refused, and
     // told, until it is up again.
-    forget();
-    let _ = engine.on_background();
-    until(|| told() == ["ended"]);
+    told(true);
+    phone.set_foreground(false);
+    until(|| told(false) == ["ended"]);
     assert_eq!(private("groups.private.channels"), no_watch);
-    let _ = engine.on_foreground();
-    until(|| told() == ["ended", "resumed"]);
+    phone.set_foreground(true);
+    until(|| told(false) == ["ended", "resumed"]);
     assert_ne!(private("groups.private.channels"), no_watch);
 
     // Another network: the same, even though it starts again at once.
-    forget();
-    engine.on_network_change();
-    until(|| told() == ["ended", "resumed"]);
+    told(true);
+    phone.network_changed();
+    until(|| told(false) == ["ended", "resumed"]);
     assert_ne!(private("groups.private.channels"), no_watch);
 
     // Not after the app stops watching it.
     phone.unwatch(atlas.clone());
     assert_eq!(private("groups.private.channels"), no_watch);
     phone.shutdown().unwrap();
+}
+
+#[test]
+fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
+    let chat = Chat::start();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let told = || log.lock().unwrap().clone();
+    let input = json!({"groupId": chat.group, "channelId": chat.server.general}).to_string();
+    let phone = chat.phone.clone();
+    let stalled = chat
+        .relay
+        .held(move || phone.request("groups.open".into(), input, 29_000));
+    // While a request holds the profile.
+    soon(|| {
+        chat.phone.set_groups_listener(Box::new(Heard(log.clone())));
+        chat.phone.set_foreground(true);
+        let general = || vec![chat.server.general.clone()];
+        chat.phone.watch(chat.group.clone(), general()).unwrap();
+        chat.phone.watch(chat.group.clone(), general()).unwrap();
+        chat.phone.network_changed();
+    });
+    assert_eq!(stalled.join().unwrap(), Err(failure("timeout")));
+    until(|| told().contains(&"coverage".to_owned()));
+
+    // A message, a gap, anything: told no more once shutdown returned.
+    soon(|| chat.phone.shutdown()).unwrap();
+    let before = told();
+    let after = Arc::new(Mutex::new(Vec::new()));
+    chat.phone
+        .set_groups_listener(Box::new(Heard(after.clone())));
+    chat.phone.set_foreground(false);
+    chat.phone.set_foreground(true);
+    chat.phone.network_changed();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((told(), after.lock().unwrap().len()), (before, 0));
+    let general = vec![chat.server.general.clone()];
+    assert_eq!(
+        chat.phone.watch(chat.group.clone(), general),
+        Err(failure("closed"))
+    );
 }

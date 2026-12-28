@@ -10,7 +10,10 @@ use std::{
     future::Future,
     path::Path,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, TryLockError, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, RwLock, TryLockError, Weak,
+    },
     time::Duration,
 };
 use turns::Turns;
@@ -161,6 +164,8 @@ fn private_server(
 
 #[derive(uniffi::Object)]
 pub struct PhoneSpacesProfile {
+    /// This profile, for the watches it starts.
+    me: Weak<Self>,
     profile: Turns<Option<Profile>>,
     /// Held by the one request other than for older pages.
     busy: Mutex<()>,
@@ -172,6 +177,13 @@ pub struct PhoneSpacesProfile {
     word: tokio::sync::watch::Sender<()>,
     /// Lives as long as the profile.
     alive: tokio::sync::watch::Sender<()>,
+    /// The app is in front, as it said last.
+    open: tokio::sync::watch::Sender<bool>,
+    /// The phone is on another network.
+    network: tokio::sync::watch::Sender<()>,
+    /// Held while an event is told, and taken at shutdown: nothing is told after it.
+    listener: RwLock<Option<Arc<dyn GroupsEvents>>>,
+    closed: AtomicBool,
 }
 
 /// How long a read may take, with the wait for its turn. The app gives up then too, and may ask anew: a read that went
@@ -250,13 +262,18 @@ impl PhoneSpacesProfile {
                 .map_err(|_| failure("invalid_request"))?,
             servers,
         )?;
-        Ok(Arc::new(Self {
+        Ok(Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             profile: Turns::new(Some(profile)),
             busy: Mutex::new(()),
             watches: Mutex::new(HashMap::new()),
             opened: Mutex::new(HashMap::new()),
             word: tokio::sync::watch::Sender::new(()),
             alive: tokio::sync::watch::Sender::new(()),
+            open: tokio::sync::watch::Sender::new(false),
+            network: tokio::sync::watch::Sender::new(()),
+            listener: RwLock::new(None),
+            closed: AtomicBool::new(false),
         }))
     }
 
@@ -372,60 +389,71 @@ impl PhoneSpacesProfile {
     }
 
     /// Release the exclusive database and callback. Retry after any active
-    /// call. A read of older pages ends for it.
+    /// call. A read of older pages ends for it. Every watch ends at once, also
+    /// when it has to be retried, and the listener is told nothing after it.
     pub fn shutdown(&self) -> Result<(), SpacesError> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
+        self.end_watches();
         let _busy = acquire(&self.busy)?;
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
-        self.watches
-            .lock()
-            .map_err(|_| failure("unavailable"))?
-            .clear();
         let profile = runtime.block_on(self.profile.lock()).take();
         drop(profile);
         Ok(())
     }
 
+    /// Receives the `groups.changed` events of this profile's watches. Do not
+    /// call this or `shutdown` from the listener itself.
+    pub fn set_groups_listener(&self, listener: Box<dyn GroupsEvents>) {
+        if let Ok(mut slot) = self.listener.write() {
+            if !self.closed.load(Ordering::SeqCst) {
+                *slot = Some(Arc::from(listener));
+            }
+        }
+    }
+
+    /// Whether the app is in front. Watches are kept only then; it starts false.
+    pub fn set_foreground(&self, open: bool) {
+        self.open.send_replace(open);
+    }
+
+    /// The phone is on another network: each watch starts again.
+    pub fn network_changed(&self) {
+        self.network.send_modify(|_| {});
+    }
+
     /// Watch these channels of a Group on a private server until `unwatch` or
-    /// `shutdown`, wherever the app is and whatever becomes of the connection,
-    /// as `PhoneNetEngine::hosted_watch` does on a hosted session: the same
-    /// `groups.changed` events go to the Groups listener of `engine`. Returns
-    /// at once; called again, it only changes the channels.
-    pub fn watch(
-        self: Arc<Self>,
-        engine: Arc<PhoneNetEngine>,
-        group_id: String,
-        channel_ids: Vec<String>,
-    ) -> Result<(), SpacesError> {
+    /// `shutdown`, while the app is in front and whatever becomes of the
+    /// connection, as `PhoneNetEngine::hosted_watch` does on a hosted session:
+    /// the same `groups.changed` events go to this profile's listener (see
+    /// `live.rs`). Returns at once, never behind a request; called again, it
+    /// only changes the channels.
+    pub fn watch(&self, group_id: String, channel_ids: Vec<String>) -> Result<(), SpacesError> {
         if group_id.is_empty() || channel_ids.is_empty() || channel_ids.iter().any(String::is_empty)
         {
             return Err(failure("invalid_request"));
         }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let mut watches = self.watches.lock().map_err(|_| failure("unavailable"))?;
+        // Under the lock that shutdown clears the watches with.
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(failure("closed"));
+        }
         if let Some(watched) = watches.get(&group_id) {
             watched.channels.send_replace(channel_ids);
             return Ok(());
         }
         let channels = tokio::sync::watch::Sender::new(channel_ids);
         let signals = live::Signals {
-            open: engine.app_foreground.subscribe(),
-            network: engine.network_changes.subscribe(),
+            open: self.open.subscribe(),
+            network: self.network.subscribe(),
             session: self.alive.subscribe(),
             word: self.word.subscribe(),
             channels: channels.subscribe(),
         };
         let up = live::Up::default();
-        let listener = engine.groups_listener.lock().ok().and_then(|g| g.clone());
-        let watch = keep_private(
-            Arc::downgrade(&self),
-            group_id.clone(),
-            up.clone(),
-            signals,
-            listener,
-        );
+        let watch = keep_private(self.me.clone(), group_id.clone(), up.clone(), signals);
         let task = runtime.spawn(watch);
         watches.insert(group_id, Watched { channels, task, up });
         Ok(())
@@ -441,16 +469,38 @@ impl PhoneSpacesProfile {
     }
 }
 
+impl PhoneSpacesProfile {
+    /// End every watch, and tell nothing after this returns.
+    fn end_watches(&self) {
+        if let Ok(mut watches) = self.watches.lock() {
+            self.closed.store(true, Ordering::SeqCst);
+            watches.clear();
+        }
+        // Waits for an event that is being told.
+        if let Ok(mut slot) = self.listener.write() {
+            self.closed.store(true, Ordering::SeqCst);
+            *slot = None;
+        }
+    }
+
+    fn tell(&self, event: &serde_json::Value) {
+        if let Ok(slot) = self.listener.read() {
+            if let Some(listener) = slot.as_ref() {
+                listener.groups_changed(event.to_string());
+            }
+        }
+    }
+}
+
 /// The watch of a Group on a private server. No pass is needed there.
 fn keep_private(
     profile: Weak<PhoneSpacesProfile>,
     group: String,
     up: live::Up,
     signals: live::Signals,
-    listener: Option<Arc<dyn GroupsEvents>>,
 ) -> impl Future<Output = ()> + Send + 'static {
     let start = {
-        let group = group.clone();
+        let (profile, group) = (profile.clone(), group.clone());
         move |mut input: serde_json::Value| {
             // Held only while a watch starts, so a profile that is gone ends it.
             let (phone, group) = (profile.upgrade(), group.clone());
@@ -470,8 +520,8 @@ fn keep_private(
     };
     let renew = || std::future::ready(Err::<(), _>(failure("pass_required")));
     let tell = move |event: serde_json::Value| {
-        if let Some(listener) = &listener {
-            listener.groups_changed(event.to_string());
+        if let Some(phone) = profile.upgrade() {
+            phone.tell(&event);
         }
     };
     live::keep(group, up, signals, start, renew, tell)
