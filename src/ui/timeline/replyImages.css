@@ -4,24 +4,54 @@
    shown says its name and why in place, the why in the danger colour, with Retry when reading again may help. */
 @keyframes m-md-picture-in { from { opacity: 0; } to { opacity: 1; } }
 
-.m-md-picture {
-  display: inline-flex;
+/* The box of a picture in a reply, in a thread and in a bot's chat (pictureFrame.ts). It stands on a line of its own:
+   the words before it end above, the words after it start under it. It keeps its place while the picture is read, once
+   shown and when it can't be. A picture whose size is known (--w, --h) has a box in its own shape, as wide as the words,
+   never past its own size or the most a tall one takes; any other is fitted whole into a fixed box. */
+.m-md .m-md-picture {
+  --most-tall: 420px;
+  display: flex;
   align-items: center;
   justify-content: center;
-  width: min(480px, 100%);
+  width: 480px;
+  min-width: 32px;
   max-width: 100%;
   height: 200px;
-  margin: 0.5em 0;
+  min-height: 32px;
+  max-height: var(--most-tall);
+  margin: 10px 0;
   overflow: hidden;
   border-radius: 8px;
-  vertical-align: top;
+  /* With motion turned off every transition still lasts a moment (app.css), which would hold the old size a frame. */
+  transition: none;
 }
-.m-md-picture.is-loading {
-  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
-  animation: m-md-picture-in 150ms ease-out 250ms both;
+/* Its first line is at its top, so a list item that starts with a picture has its mark there, not at the bottom. */
+.m-md .m-md-picture::before { content: '\200b'; align-self: baseline; width: 0; height: 0; }
+.m-md .m-md-picture.is-sized {
+  width: min(calc(var(--w) * 1px), calc(var(--most-tall) * var(--w) / var(--h)));
+  height: auto;
+  aspect-ratio: var(--w) / var(--h);
 }
+/* A phone turned sideways: the screen's height, not the window's, which the keyboard shortens. */
+@media (min-width: 500px) and (max-device-height: 499px) { .m-md .m-md-picture { --most-tall: 260px; } }
+/* A cell is as wide as what is in it, so a picture there has a width of its own. */
+.m-md .m-md-table .m-md-picture { max-width: 180px; margin: 5px 0; }
+.m-md .m-md-table .m-md-picture:not(.is-sized) { height: 120px; }
+/* An icon or a badge stays in its line of words. */
+.m-md .m-md-picture.is-in-line { display: inline-flex; min-width: 0; min-height: 0; margin: 0; border-radius: 0; vertical-align: middle; }
+/* A badge's usual room, until it is drawn. */
+.m-md .m-md-picture.is-in-line:not(.is-sized) { width: 90px; height: 20px; }
+.m-md .m-md-picture.is-in-line.is-failed { width: auto; height: auto; aspect-ratio: auto; }
+.m-md-image { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: none; cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
+.m-md-image:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.m-md .m-md-picture img { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+.m-md .m-md-picture.is-sized img { object-fit: contain; }
+.m-md-picture:not(.is-sized, .is-in-line), .m-md-picture:is(.is-loading, .is-failed) { background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
+.m-md-picture.is-loading { animation: m-md-picture-in 150ms ease-out 250ms both; }
+/* The break after a picture on its own line (Markdown.tsx) is that line's end, not an empty line. */
+:is(.m-md-picture, .bot-file-hold:has(> .m-md-picture)):not(.is-in-line, :has(> .is-in-line)) + .m-md-after-picture { display: none; }
 .m-md-picture__slow { padding: 0 16px; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: center; }
-.m-md-picture.is-failed { height: auto; min-height: 72px; padding: 8px 12px; background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
+.m-md-picture.is-failed { padding: 0 12px; }
 .m-md-picture.is-failed > .m-md-image-blocked { flex-wrap: wrap; justify-content: center; text-align: center; }
 
 .m-md-image-blocked {

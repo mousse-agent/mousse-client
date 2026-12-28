@@ -6,8 +6,7 @@ import type { Token, Tokens } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
 import { lexInWorker, useHighlight } from './useHighlight'
 import { Check, Copy, TextWrap } from './icons'
-import { MessageImage } from './ImageLightbox'
-import { ReplyMarkdownImage } from './ReplyImages'
+import { ReplyMarkdownImage, WebImage } from './ReplyImages'
 import { isThreadPictureSource } from './replyImageSources'
 import { linkLabel, parseMousseLink } from '../lib/mousseLinks'
 import { lexMarkdown, lexRaw } from './markdownLexer'
@@ -136,8 +135,7 @@ function ImageToken({ href, alt, title }: { href: string; alt: string; title?: s
   // A picture file on the thread's computer, read from there (ReplyImages.tsx), or a `data:` picture.
   if (isThreadPictureSource(href)) return <ReplyMarkdownImage src={href} alt={alt} title={title} />
   const src = safeHref(href)
-  // Images open large on a tap, as the desktop's MessageImage.
-  return src && !src.startsWith('mailto:') ? <MessageImage src={src} alt={alt} title={title} /> : <>{alt}</>
+  return src && !src.startsWith('mailto:') ? <WebImage key={src} src={src} alt={alt} title={title} /> : <>{alt}</>
 }
 
 /** A link that is not a web address: opened by the view's `MarkdownLinkOpener` where it has one, else plain words. */
@@ -199,7 +197,10 @@ function plainText(tokens: Token[] | undefined): string {
 
 /** `inLink`: inside a link's own words, where a nested chip would be a button inside a link. */
 function inline(tokens: Token[] | undefined, key = '', inLink = false): ReactNode[] {
-  return (tokens ?? []).map((token, index) => inlineToken(token, `${key}${index}`, inLink))
+  return (tokens ?? []).map((token, index, all) => (token.type === 'br' && all[index - 1]?.type === 'image'
+    // A picture on a line of its own ends that line: a break after it would leave an empty one (replyImages.css).
+    ? <br key={`${key}${index}`} className="m-md-after-picture" />
+    : inlineToken(token, `${key}${index}`, inLink)))
 }
 
 function inlineToken(token: Token, key: string, inLink = false): ReactNode {

@@ -101,6 +101,38 @@ Android and iOS read this from `profile.json` in the app's private
 `mousse-groups` folder. The app never writes that file. Its first server is at
 the top level. `servers` is optional, so a file from before still opens.
 
+### A local profile, from a fresh install
+
+Not proven in a running app yet, and not announced: no release promises this
+setup before its live tests pass (#502). An enrolled private server is not
+affected.
+
+Without `profile.json`, the phone makes a local profile only when the person
+opens a link to a private server or sets one up (`prepare()` of the
+`MousseGroups` plugin, no arguments), never at start. `prepare()` answers `{}`
+once a private session exists: an existing `profile.json`, a local profile from
+before, or a new one. Asked again, it changes nothing.
+
+- The app makes a random 16-byte profile ID once and keeps it as 32 lower-case
+  hex characters in `local-profile` in the same private folder: mode 0700, out
+  of backups, on iOS with complete file protection. It writes a new file and
+  moves it in place, so a crash leaves none or a whole one. Two calls at once
+  make one.
+- A `local-profile` that can't be read is never replaced, since that would lose
+  the Groups in its profile: `prepare()` fails with `broken_profile`. So does
+  a `profile.json` that is there but didn't open. When nothing could be saved
+  it fails with `storage_unavailable`.
+- An existing `profile.json` stays untouched and wins.
+- The client is opened with the private folder, the ID and the signer only
+  (proposed: `PhoneSpacesProfile.local(privateRoot, profileId, signer)`), with
+  no server. The servers the person trusts are kept by the client in its own
+  database, never by the app. Until the bindings have that constructor,
+  `prepare()` fails with `unavailable`.
+- When it opens a profile, the page hears `sessionChanged` once. At the next
+  start a local profile made before is opened again.
+- `groups.server.trust` always needs the person's confirmation on the phone;
+  `groups.server.review` never does.
+
 ```json
 {
   "profileId": "HEX", "address": "192.0.2.5:8443", "caDer": "BASE64",
@@ -116,6 +148,47 @@ the top level. `servers` is optional, so a file from before still opens.
 
 If any part of the file is wrong the profile does not open and Groups are
 unavailable. A server that is down or fails its pin only marks its own Groups.
+
+## Trusting a private server
+
+A Join or device link may lead to a server this phone has not used. The phone
+trusts it only after the person checks it and says yes. Joining and adding
+this phone (`src/ui/groups/JoinGroupSheet.tsx`, `TrustServer.tsx`) go the same
+way:
+
+1. `groups.join.preview {locator}` reads the link offline. `trust` is `known`
+   (go on as before), `new` (the steps below) or `changed` (the end). A
+   client without `trust` is taken as `known`. Any other word stops it.
+2. On a press, `groups.server.review {locator}` contacts the server and proves
+   its key against the link. It sends nothing about the person or the Group
+   and saves nothing.
+3. The phone shows the host, the fingerprint in fours, a line for a private
+   network address and what trust means. The person compares the fingerprint
+   with what the server's owner gives them.
+4. Only "Trust this server" sends `groups.server.trust {operationId,
+   candidateId, fingerprint}`, after the phone's own confirmation. A lost
+   answer sends the same call again. Only `trusted` goes on.
+5. The person then presses Ask to join or Add this phone. Trusting joins
+   nothing by itself.
+
+Never trusted: a server from the link alone, from pairing or from a Plus
+sign-in, or a review whose host or fingerprint differs from the preview's.
+
+What ends it: `changed` in the preview or the review, `trust_failed`,
+`blocked_address`, an expired link, and a client without these calls. A
+check that ran out (`expires`, in milliseconds) is checked again before any
+trust. `unavailable` may be checked again. `not_confirmed` (the confirmation
+was turned down) trusts nothing, and a later yes is a new call. Once trusted,
+a key or pin that changes is `trust_failed` at join or add.
+
+A server trusted by host name is held to the kind of network it was reviewed
+on. Reviewed on the internet, a private address for that name is refused later
+with `blocked_address`, on any call. The app says so and offers no way around
+it. A private server whose name leads to a home or office address only there
+(split DNS) is therefore not reached on that network.
+
+The client saves a trusted server. The app keeps no server, key or fingerprint
+of its own, and never writes `profile.json`.
 
 ## Requests
 
@@ -188,6 +261,71 @@ The phone cannot remove a bot today. Hosted and private sessions both say
 `writable: false`, and the requests allowed on the phone hold no bot removal
 and no `groups.channels.update`. The controls that remove a bot work only in a
 session that is `writable`. Until then, remove a bot on the desktop.
+
+## Who can ask and who can read
+
+The rules are in the desktop's `docs/plans/groups-permissions-architecture.md`. The phone decides none of them. Its
+client does, and the Group's server. The screens show what they are told and send what the person pressed.
+
+- **What is offered.** A method shows only when this build of the client has it (`permissionMethods` on both sessions)
+  and `groups.features` names it for that Group, for this person, now. `src/ui/groups/native.ts` sends nothing else.
+  A method can be switched on in the client without a change here.
+- **Answers.** `src/ui/groups/permissionAnswers.ts` checks each one, field by field, before a screen sees it. One that is
+  not what the contract says is `cannot_check`, and nothing of it shows. `groupPermissions.ts` and
+  `groupPrivateDrafts.ts` are copies of the desktop's files. Change them there first.
+- **Private conversations.** The client gives the desktop and the phone the same raw answers. `src/ui/groups/privateClient.ts`
+  makes the contract of them, as `src/mms/groups/private` does on the desktop: the page with its readers and where this
+  person's reading starts, and each change with what became of it. They are offered only with all nine
+  calls (`PRIVATE_NATIVE`), from the build and from the Group, and only while the Group's live watch is up: from
+  `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. A
+  lost answer is looked up by its ID (`groups.private.status`). The last words of a conversation are never passed on.
+- **The Group's server must be updated** before it has private conversations, on Plus and on a private server alike: one
+  that does not offer `private-v0` names none of the nine calls. The phone then shows nothing of them. Channels, roles and
+  rights go on as the server supports them. The phone goes by what the client and the Group offer, and asks for no service
+  beside the Group's own server.
+- **Putting an old backup of a server back is not supported yet.** An old copy may not know of access that was taken away,
+  or of an approval that was used, since it was made. The phone can't find that out for certain: the server it asks is the
+  one that forgot. Don't put one back into use for a Group with private conversations, approvals or personal bots.
+- **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch. The phone
+  keeps one only for the Group whose chat is open, so the list shows none until it keeps more.
+- **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
+- **A lost answer.** The same change goes again with the same `opId` and the version it was made for. The client must
+  look up the `opId` before it compares versions, or a change that was made would read as somebody else's.
+- **Changes.** `groups.changed` with the reason `permissions` or `revision` makes the phone read again. Until then no
+  reader is named. What the person has open or is writing stays.
+- **While the app is not on screen** only approvals are read, as reading a channel would mark it as read. If the person
+  turned it on, the phone shows a notification of its own, "A bot needs your OK", with nothing more. It works only
+  while the app runs. No server sends anything to a closed app.
+- **The person confirms.** Before the calls in `GROUP_CONSENT_METHODS`, `MousseConsent` (Kotlin and Swift) asks for
+  their face, finger or screen lock, where the phone has one. A plain no, or an end, gives nobody anything and needs none
+  (`needsSystemConsent`). The page can neither skip it nor say that it was given.
+  Refused is `not_confirmed`, and nothing reaches the client.
+- **A right that was never saved** (`set: false`) is nobody's, in every Group alike, whenever it was made. Whoever may
+  change the rights sees "Nobody yet" and grants them on the same sheet as ever. Others see nothing to use. No list that
+  the bot's computer kept counts, also when one is sent along.
+- **When access may have changed** (`mayTakeAccess`: rights, a handover, a watch that stopped or began anew), all that was
+  read of what a person may do or read is dropped at once and asked anew. What they are writing stays, and a locked
+  message stays locked.
+- **Adding a bot of one's own** goes through its owner's computer (the desktop's `docs/plans/groups-phone-admission.md`).
+  The bot and its key stay there. The phone leaves a request, the person reviews it in Mousse on that computer, presses
+  Add there and confirms with the system. `src/ui/groups/ownerComputer.ts` holds the three calls
+  (`groups.phone.personal.list`, `.add`, `.status`) and checks their answers.
+  - It shows only where a paired computer of this same person, with Full access, offers all three. The Group's own client
+    is never asked for it.
+  - The ID is kept in secure storage before anything is sent (`keptAdds.ts`): with the computer, Group, member, bot and
+    person, and nothing else. If it cannot be kept, nothing is sent.
+  - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as
+    pending. Only `added` or `refused` from that computer ends it. An error, a timeout or `unknown` says nothing.
+  - An ask from before Full access was taken away and given back is not told of any more: `status` then fails with
+    `earlier_access`. The phone keeps the ID, shows that it isn't known, and never sends it again.
+  - Such an ID is set aside (`KeptAdd.aside`): kept for good with no end to it, asked about once on each new connection,
+    and in the way of no new request. That takes either the computer's own word that this phone has no Full access any
+    more, or `earlier_access` for its status and after that a list that names all of this phone's pending requests
+    without it. Any other failure, `not_available` too, or `unknown` is not enough, and a list without the whole of
+    `pending` is no answer at all. A new request for the same bot begins at the list, with everything chosen anew and an
+    ID of its own. The computer enforces the limits itself.
+- **Private drafts.** A draft stays on this phone. Only where the client and the Group offer to keep drafts would a
+  locked one also reach the person's other devices, and then two versions are both kept. Neither does today.
 
 ## Profile switches
 

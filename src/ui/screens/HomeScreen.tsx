@@ -19,7 +19,10 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
 import { waysIn } from '../groups/GroupsTree'
+import { KeptAdds, lostFullAccess, ownerComputer, OwnerComputers } from '../groups/ownerAdds'
 import { useGroups } from '../groups/useGroups'
+import { WaitingWatch } from '../groups/Waiting'
+import { listenToNotice, mayBeAsked, OPEN_GROUPS_EVENT } from '../groups/waitingNotices'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
@@ -142,7 +145,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
   // Discover phone Groups even when there is no computer to supply the dock.
   // The Groups tab keeps this same subscription and sheet as computer lists come and go.
-  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
+  // A bot of this person's may wait for a yes: then Groups is read on every tab.
+  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists) || mayBeAsked(), undefined, plusLinked(plus.status))
   async function signIn() {
     if (plus.api && plusLinked(plus.status)) {
       // Plus no longer takes this link. While it is held, the sign-in screen would see it and say it is done.
@@ -155,6 +159,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     }
     router.push({ name: 'plusSignIn' })
   }
+  const ownerComputers = useMemo(() => enrolled.flatMap((computer) => ownerComputer(computer, views.get(computer.nodeId))), [enrolled, views])
+  const lostComputers = useMemo(() => enrolled.flatMap(({ nodeId }) => (lostFullAccess(views.get(nodeId)) ? [nodeId] : [])), [enrolled, views])
   const showDock = !!lists || !!directory?.session.creation
   const connected = enrolled.filter((computer) => views.get(computer.nodeId)?.link === 'open').map((computer) => computer.nodeId).join('\n')
   const storeOf = useRef(useConnectionContext().computer)
@@ -187,6 +193,21 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     saveTab(next)
     if (next === 'projects' || next === 'threads') saveListView(next)
   }, [stopSelecting])
+  // What waits in Groups is opened from a toast or a notification, on whatever screen the person is.
+  const openGroups = useRef(() => {})
+  openGroups.current = () => {
+    changeTab('groups')
+    router.reset()
+  }
+  useEffect(() => {
+    const open = () => openGroups.current()
+    window.addEventListener(OPEN_GROUPS_EVENT, open)
+    const stop = listenToNotice()
+    return () => {
+      window.removeEventListener(OPEN_GROUPS_EVENT, open)
+      stop()
+    }
+  }, [])
   // The bar's Threads tab opens the list or the projects, whichever it showed last.
   const pickDockTab = useCallback((next: DockTab) => {
     if (next === 'threads') {
@@ -275,7 +296,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
 
   const sidebar = (lists || (showDock && tab === 'groups')) && (
     <ErrorBoundary what={tab === 'chats' ? 'the Bots tab' : tab === 'projects' ? 'the Projects tab' : tab === 'groups' ? 'the Groups tab' : 'the thread list'} resetKey={tab}>
-      <Sidebar
+      <OwnerComputers.Provider value={ownerComputers}>{directory && <KeptAdds directory={directory} lost={lostComputers} />}<Sidebar
         lists={lists ?? emptyLists}
         directory={directory}
         tab={tab}
@@ -301,7 +322,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onSwapView={swapView}
         addGroup={addGroup}
         {...(plus.api && plus.status && (!plusLinked(plus.status) || directory?.problem === 'signed_out') ? { onSignIn: () => void signIn() } : {})}
-      />
+      /></OwnerComputers.Provider>
     </ErrorBoundary>
   )
 
@@ -433,6 +454,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
             : computerState}
         </div>
       </div>
+      {directory && tab !== 'groups' && <WaitingWatch directory={directory} />}
       {showDock && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )

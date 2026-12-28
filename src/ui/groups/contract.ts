@@ -64,9 +64,15 @@ type Methods = GroupPermissionCalls & {
   'groups.bots': [Edit & { action: 'bot.remove'; botId: string }, Revision]
   'groups.devices': [
     | { action: 'list'; groupId: string; cursor?: string; revoked?: boolean }
-    | (Edit & { action: 'revoke'; deviceId: string }),
+    | (Edit & { action: 'revoke'; deviceId: string })
+    // Of this phone, by the link of a device that is in the Group. The same call again, under the same ID, goes on with it.
+    | { action: 'add'; operationId: string; locator: string },
     {
       groupId: string
+      /** Of `add`: `pending` has the code to compare, `added` the Group's ID. */
+      operationId?: string
+      state?: 'pending' | 'added'
+      comparison?: string
       group?: string
       memberId?: string
       devices?: DeviceEntry[]
@@ -76,7 +82,13 @@ type Methods = GroupPermissionCalls & {
       deviceId?: string
     },
   ]
-  'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number }]
+  // `kind` is `device` for a link that adds one more device of somebody who is in the Group. Offline. `trust` is whether
+  // this phone knows the link's server: `new` needs a review and a yes first, `changed` ends it. Without it, as `known`.
+  'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number; trust?: 'known' | 'new' | 'changed' }]
+  // Contacts the link's server and proves its key against the link. Saves nothing and sends nothing of the person.
+  'groups.server.review': [{ locator: string }, { candidateId: string; host: string; fingerprint: string; network: 'public' | 'private'; expires: number }]
+  // After the phone's own confirmation. The same call again gives the same answer.
+  'groups.server.trust': [{ operationId: string; candidateId: string; fingerprint: string }, { state: 'trusted' }]
   'groups.join': [{ operationId: string; locator: string; displayName: string }, JoinState]
   'groups.join.status': [{ operationId: string }, JoinState]
   'groups.pending.list': [Group, { groupId: string; requests: JoinRequest[] }]
@@ -132,6 +144,13 @@ export type Session = Availability & {
   creation?: CreationSession
   chat?: boolean
   manage?: boolean
+  /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
+  asksOwner?: boolean
+  /**
+   * This build of the client can list private conversations, and the live watch of this Group is up. Whether the Group
+   * offers them is another question, for `groups.features`.
+   */
+  listsPrivate?(groupId: string): boolean
   watch?(groupId: string, channelIds: string[]): Promise<unknown>
   unwatch?(groupId: string): Promise<void>
 }
@@ -144,6 +163,8 @@ export type Changed = Group & {
   /** Permission events invalidate a view. They never carry the content of the change. */
   what?: GroupPermissionEvent['what']
   conversationId?: string
+  /** The live watch that tells of it. */
+  watchId?: string
   /** With `ended`: why the live watch stopped (a code). */
   error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
@@ -153,6 +174,16 @@ export type Changed = Group & {
   head?: string
   maxRead?: string
 }
+/**
+ * Whether this word of a Group may have taken something away from this person, without saying what: its rights changed, it
+ * was handed over, or its live watch stopped or began anew. All that was known of what they may do or read there goes at
+ * once, before anything is asked again. A new message or a read mark names its place, and takes nothing away. A change of
+ * a kind this app does not know may.
+ */
+const TAKES_NOTHING: readonly unknown[] = ['audience', 'requests', 'roles', 'approvals']
+export const mayTakeAccess = ({ reason, what, channelId, conversationId }: Changed) =>
+  ['ended', 'resumed', 'reset'].includes(reason ?? '') || (reason === 'permissions' && !TAKES_NOTHING.includes(what) && !(what === 'private' && (channelId || conversationId)))
+
 export type GroupsSource = {
   session(): Promise<Session | undefined>
   listen(change: (event: Changed) => void, reset: () => void, availability: (event: Availability) => void): Promise<() => void>

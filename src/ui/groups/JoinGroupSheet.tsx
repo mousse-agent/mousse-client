@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { AddThisPhone, savedPhoneAdd } from './AddThisPhone'
 import { operationId, validName, type Input, type JoinState, type Reply, type Request } from './contract'
+import { CHANGED, TrustServer } from './TrustServer'
 
 type Attempt = Input<'groups.join'>
 type Saved = Partial<Attempt> & { operationId: string }
@@ -45,7 +47,9 @@ export function forgetJoins() {
 const failures: Record<string, string> = {
   expired: 'This invite has expired. Ask for a new link.',
   closed: 'The Group closed this request.',
-  trust_failed: 'This link does not point to a trusted Spaces server.',
+  // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
+  trust_failed: 'This phone doesn’t know this server, or its identity changed. Nothing was sent.',
+  blocked_address: 'This server’s address leads somewhere this phone was not told to trust, so Mousse did not connect. Try another network, then check again.',
   unsupported: 'This phone cannot join that kind of Group yet.',
 }
 
@@ -56,12 +60,20 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   const [link, setLink] = useState(attempt?.locator ?? '')
   const [name, setName] = useState(attempt?.displayName ?? '')
   const [preview, setPreview] = useState<Reply<'groups.join.preview'>>()
+  /** The person trusted the preview's server here. Only then does a `new` one go on. */
+  const [trusted, setTrusted] = useState(false)
+  // A preview answers for the link it read: one typed since makes it stale.
+  const linkNow = useRef(link)
+  linkNow.current = link
   const [state, setState] = useState<JoinState>()
   const [uncertain, setUncertain] = useState(() => !!attempt)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
+  // An add of this phone from before goes on, unless there is a join to finish first.
+  const [adding, setAdding] = useState(() => !attempt && !!savedPhoneAdd(profileId))
+  const device = !attempt && (adding || preview?.kind === 'device')
 
   function track(next?: Saved) {
     remember(profileId, next)
@@ -141,8 +153,31 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
     void send(input)
   }
 
+  function read() {
+    const locator = link.trim()
+    void run(() => request('groups.join.preview', { locator }), next => {
+      if (linkNow.current.trim() !== locator) return
+      // Nothing goes around a server that is not the one this phone knows.
+      if (next.trust === 'changed') return setError(CHANGED)
+      // A word this app does not know is no yes.
+      if (next.trust !== undefined && next.trust !== 'known' && next.trust !== 'new') return setError('Could not read this invite.')
+      setTrusted(false)
+      setPreview(next)
+    }, false)
+  }
+  const backToLink = (message = '') => {
+    setPreview(undefined)
+    setTrusted(false)
+    setError(message)
+  }
+
   let body
-  if (state?.state === 'pending') {
+  if (!attempt && !adding && preview?.trust === 'new' && !trusted) {
+    body = <TrustServer key={link.trim()} request={request} locator={link.trim()} host={preview.host} fingerprint={preview.fingerprint}
+      trusted={() => setTrusted(true)} ended={backToLink} cancel={() => backToLink()} />
+  } else if (device) {
+    body = <AddThisPhone profileId={profileId} request={request} added={joined} stop={() => { setAdding(false); backToLink(); setLink('') }} {...(preview ? { link: link.trim(), host: preview.host } : {})} />
+  } else if (state?.state === 'pending') {
     body = (
       <>
         <p>Your request is waiting for an admin. Check that they see the same code:</p>
@@ -170,7 +205,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
         <Field label="Invite link">
           <input className="m-input" aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
         </Field>
-        <Button disabled={busy || !link.trim()} onClick={() => void run(() => request('groups.join.preview', { locator: link.trim() }), setPreview, false)}>Continue</Button>
+        <Button disabled={busy || !link.trim()} onClick={read}>Continue</Button>
       </>
     )
   } else {
@@ -187,7 +222,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   }
 
   return (
-    <Sheet open title="Join a Group" onClose={close} dismissible={!busy}>
+    <Sheet open title={device ? 'Add this phone' : 'Join a Group'} onClose={close} dismissible={!busy}>
       <div className="mg-sheet mg-stack">
         {error && <Notice>{error}</Notice>}
         {body}

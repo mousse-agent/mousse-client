@@ -10,7 +10,10 @@ import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
-vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
+vi.mock('../../src/ui/groups/native', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/ui/groups/native')>(),
+  nativeGroups: vi.fn(),
+}))
 
 beforeEach(() => {
   installMatchMedia()

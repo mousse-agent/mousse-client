@@ -11,6 +11,7 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.mousse_phone_net.GroupsEvents
 import uniffi.mousse_phone_net.PhoneSpacesProfile
 import uniffi.mousse_phone_net.PlatformSpacesSigner
 import uniffi.mousse_phone_net.SpacesEnrollment
@@ -25,39 +26,46 @@ import uniffi.mousse_phone_net.SpacesServer
  * `{ profileId: hex, address, caDer: b64, spkiSha256: b64, serverPublicKey: b64,
  *    enrollments: [{ groupId: hex, devicePublicKey: b64, keyAlias }], servers }`.
  * The optional `servers` lists further private servers, each with its own `address` to `enrollments` as above.
+ *
+ * Or a local profile with no server yet (`(Context, String, Boolean)`), which the client keeps the servers of itself.
  */
-internal class MousseGroupsUniffiBackend(context: Context, json: String) : MousseGroupsBackend {
-    private val profile: PhoneSpacesProfile
+internal class MousseGroupsUniffiBackend private constructor(private val profile: PhoneSpacesProfile) : MousseGroupsBackend {
+    constructor(context: Context, json: String) : this(enrolled(context, json))
 
-    init {
-        val record = JSONObject(json)
-        val profileId = record.getString("profileId")
-        val directory = File(MousseGroupsStore.root(context), profileId)
-        check(directory.mkdirs() || directory.isDirectory)
-        Os.chmod(directory.absolutePath, "700".toInt(8))
-        val first = server(record)
-        val more = if (record.has("servers")) record.getJSONArray("servers") else JSONArray()
-        val servers = (0 until more.length()).map { server(more.getJSONObject(it)) }
-        profile = PhoneSpacesProfile(
-            SpacesProfileConfig(
-                privateRoot = directory.absolutePath,
-                profileId = hex(profileId),
-                address = first.trust.address,
-                caDer = first.trust.caDer,
-                spkiSha256 = first.trust.spkiSha256,
-                serverPublicKeySec1 = first.trust.serverPublicKeySec1,
-                enrollments = first.trust.enrollments,
-                servers = servers.map { it.trust },
-            ),
-            MousseGroupsKeys(first.keys + servers.flatMap { it.keys }),
-        )
-    }
+    /**
+     * A local profile: only its private folder, its ID ([profileIdHex], 32 hex) and the signer. Throws
+     * [MousseGroupsFailure] (`localProfile`).
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(context: Context, profileIdHex: String, local: Boolean) : this(localProfile(context, profileIdHex))
+
+    override fun permissionMethods(): List<String> = profile.permissionMethods()
 
     override fun request(operation: String, inputJson: String, waitedMs: Long): String = try {
         profile.request(operation, inputJson, waitedMs.toULong())
     } catch (failure: SpacesException.Failed) {
         throw MousseGroupsFailure(failure.code)
     }
+
+    override fun listen(events: MousseGroupsEvents) = profile.setGroupsListener(
+        object : GroupsEvents {
+            override fun groupsChanged(eventJson: String) = events.groupsChanged(eventJson)
+        },
+    )
+
+    override fun watch(groupId: String, channelIds: List<String>) {
+        try {
+            profile.watch(groupId, channelIds)
+        } catch (failure: SpacesException.Failed) {
+            throw MousseGroupsFailure(failure.code)
+        }
+    }
+
+    override fun unwatch(groupId: String) = profile.unwatch(groupId)
+
+    override fun setForeground(open: Boolean) = profile.setForeground(open)
+
+    override fun networkChanged() = profile.networkChanged()
 
     override fun shutdown() {
         profile.shutdown()
@@ -67,6 +75,50 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
     private class Server(val trust: SpacesServer, val keys: List<MousseGroupsKeys.Entry>)
 
     private companion object {
+        fun directory(context: Context, profileId: String): File {
+            val directory = File(MousseGroupsStore.root(context), profileId)
+            check(directory.mkdirs() || directory.isDirectory)
+            Os.chmod(directory.absolutePath, "700".toInt(8))
+            return directory
+        }
+
+        fun enrolled(context: Context, json: String): PhoneSpacesProfile {
+            val record = JSONObject(json)
+            val profileId = record.getString("profileId")
+            val directory = directory(context, profileId)
+            val first = server(record)
+            val more = if (record.has("servers")) record.getJSONArray("servers") else JSONArray()
+            val servers = (0 until more.length()).map { server(more.getJSONObject(it)) }
+            return PhoneSpacesProfile(
+                SpacesProfileConfig(
+                    privateRoot = directory.absolutePath,
+                    profileId = hex(profileId),
+                    address = first.trust.address,
+                    caDer = first.trust.caDer,
+                    spkiSha256 = first.trust.spkiSha256,
+                    serverPublicKeySec1 = first.trust.serverPublicKeySec1,
+                    enrollments = first.trust.enrollments,
+                    servers = servers.map { it.trust },
+                ),
+                MousseGroupsKeys(first.keys + servers.flatMap { it.keys }),
+            )
+        }
+
+        /**
+         * A clean local profile: its private folder, its 16-byte ID and a signer with no keys yet
+         * (`PhoneSpacesProfile.local`). An ID of another form is a broken record, never sent; a client that refuses to
+         * open leaves no profile behind, and says `unavailable`.
+         */
+        fun localProfile(context: Context, profileIdHex: String): PhoneSpacesProfile {
+            if (!Regex("[0-9a-f]{32}").matches(profileIdHex)) throw MousseGroupsFailure("broken_profile")
+            val directory = directory(context, profileIdHex)
+            return try {
+                PhoneSpacesProfile.local(directory.absolutePath, hex(profileIdHex), MousseGroupsKeys(emptyList()))
+            } catch (_: SpacesException) {
+                throw MousseGroupsFailure("unavailable")
+            }
+        }
+
         fun server(row: JSONObject): Server {
             val rows = row.getJSONArray("enrollments")
             val keys = (0 until rows.length()).map { index ->

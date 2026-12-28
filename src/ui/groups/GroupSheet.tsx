@@ -6,6 +6,8 @@ import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter }
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
+import { RolesAndBots } from './RolesAndBots'
+import { joinNames } from './audience'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
@@ -14,19 +16,21 @@ import { codeOf, isRefusal, whyFailed } from './problems'
 import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
-export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
+/** `botId`: with Group info, the bot whose sheet opens over it. */
+export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string; botId?: string }
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
 export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target,
-  refused?: (reason: unknown) => void): Promise<Details> {
+  /** `whole`: the Group itself was refused, not only this channel. */
+  refused?: (reason: unknown, whole: boolean) => void): Promise<Details> {
   const reads = [
     // With each bot's shared look, so the chat shows its face (only given when asked, as on the desktop).
     request('groups.info', { groupId, includeLook: true }),
     channelId ? request('groups.channels.info', { groupId, channelId }) : Promise.resolve(undefined),
   ] as const
   // Told of every refusal, also one that comes after another failure (offline) has already ended this read.
-  if (refused) for (const read of reads) read.catch(reason => { if (isRefusal(codeOf(reason))) refused(reason) })
+  if (refused) for (const read of reads) read.catch(reason => { if (isRefusal(codeOf(reason))) refused(reason, read === reads[0]) })
   const [group, channel] = await Promise.all(reads)
   const me = group.members.find(m => m.memberId === summary.myMemberId)
   const members = new Set(group.members.map(m => m.memberId))
@@ -141,6 +145,19 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     }
   }, [who, retry])
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
+  // The Group's live watch while its page is open, as its chat keeps one: that this person or this device was removed
+  // is heard at once (`ended` with a refusal), and the page lets go of the Group. Nothing reads the list on a timer.
+  const { watch, unwatch } = directory.session
+  const general = summary.channels.find(c => c.isGeneral)?.channelId
+  const watching = !summary.unreachable && !summary.discovered && !!channelIds
+  useEffect(() => {
+    // The general channel first: an older server watches only the first few.
+    const ids = channelIds.split(',').sort((a, b) => Number(b === general) - Number(a === general))
+    if (watching) void watch?.(summary.groupId, ids).catch(() => {})
+  }, [directory.sessionVersion, summary.groupId, watching, channelIds, general])
+  const stopWatch = useRef(unwatch)
+  stopWatch.current = unwatch
+  useEffect(() => () => { void stopWatch.current?.(summary.groupId).catch(() => {}) }, [summary.groupId])
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
     let active = true
@@ -274,6 +291,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     const limited = channel && !channel.isGeneral
     const people = limited ? all.people.filter(p => channel.memberIds.includes(p.id)) : all.people
     const bots = limited ? all.bots.filter(b => channel.botIds.includes(b.id)) : all.bots
+    // A bot brings its owner along, who may be none of the people chosen.
+    const owners = limited ? [...new Set(group.bots.filter(b => channel.botIds.includes(b.botId) && !channel.memberIds.includes(b.ownerMemberId)).map(b => b.ownerMemberId))]
+      .map(id => group.members.find(m => m.memberId === id)?.name ?? 'Somebody') : []
     return (
       <>
         {lock(<div className="mg-hero">
@@ -292,7 +312,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         </div>)}
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
-        {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
+        {!channel && !editing && directory.session.manage && (
+          <YourDevices profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
+        )}
+        {!channel && !editing && <RolesAndBots directory={directory} group={group} first={target.botId} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
           <>
             <div className="mg-card">
@@ -307,7 +330,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             </div>
             <Roster title="People" entries={people} />
             {bots.length > 0 && <Roster title="Bots" entries={bots} />}
-            {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.</p>}
+            {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.{owners.length > 0 && ` ${joinNames(owners)} can read it too, as the owner${owners.length > 1 ? 's' : ''} of a bot here.`}</p>}
           </>
         )}
         </>)}

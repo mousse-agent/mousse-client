@@ -529,6 +529,8 @@ export interface BotChatMessage {
   activationId?: string
   /** A file's name and type; `image` when `attachment` can read it (a computer from before images sends the name only). */
   attachments?: BotChatFile[]
+  /** The size of each picture its words show, by its place in the bot's files folder; absent for one not read yet. */
+  pictures?: Record<string, { width: number; height: number }>
   /** The applets this message published; its text names them as plain lines after `plainFrom`. */
   applets?: BotAppletRef[]
   replyTo?: BotChatQuote
@@ -1638,6 +1640,10 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   const attachments = listOf(value.attachments, (entry): BotChatFile | undefined => (isObject(entry) && str(entry.name)
     ? { name: entry.name as string, ...(str(entry.mime) ? { mime: entry.mime as string } : {}), ...(entry.image === true ? { image: true as const } : {}), ...(isBotFileRef(entry.path) ? { path: entry.path } : {}) }
     : undefined))
+  const side = (size: unknown): size is number => Number.isSafeInteger(size) && (size as number) > 0
+  const pictures = isObject(value.pictures)
+    ? Object.entries(value.pictures).flatMap(([place, info]) => (isObject(info) && side(info.width) && side(info.height) ? [[place, { width: info.width, height: info.height }] as const] : []))
+    : []
   const applets = listOf(value.applets, (entry) => (isObject(entry) ? parseAppletRef(entry.reference) : undefined)).slice(0, APPLETS_PER_MESSAGE)
   const asked = ask(value.ask)
   const action = parseActionCard(value.action)
@@ -1674,6 +1680,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(error ? { error } : {}),
     ...(str(value.activationId) ? { activationId: value.activationId as string } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(pictures.length ? { pictures: Object.fromEntries(pictures) } : {}),
     ...(applets.length ? { applets } : {}),
     ...(reply ? { replyTo: reply } : {}),
     ...(str(value.clientRequestId) ? { clientRequestId: value.clientRequestId as string } : {}),

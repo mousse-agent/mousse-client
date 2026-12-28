@@ -241,6 +241,28 @@ fn no_capacity() -> SpacesError {
     failure("no_capacity")
 }
 
+/// A private read with exactly the fields mousse-spaces requires of it, and
+/// its answer once asked: the Group's reads find no capacity here, while a
+/// change's status is this phone's own record (none yet).
+fn private_read(method: &str, group: &str) -> (serde_json::Value, Result<serde_json::Value, SpacesError>) {
+    let (channel, conversation) = ("06".repeat(16), "08".repeat(16));
+    match method {
+        "groups.private.channels" => (json!({"groupId": group}), Err(no_capacity())),
+        "groups.private.list" => (json!({"groupId": group, "channelId": channel}), Err(no_capacity())),
+        "groups.private.open" => (json!({"groupId": group, "conversationId": conversation}), Err(no_capacity())),
+        "groups.private.history" => (
+            json!({"groupId": group, "conversationId": conversation, "before": "1"}),
+            Err(no_capacity()),
+        ),
+        "groups.private.preview" => (
+            json!({"groupId": group, "channelId": channel, "memberIds": [], "botIds": []}),
+            Err(no_capacity()),
+        ),
+        "groups.private.status" => (json!({"groupId": group, "opId": "op-1"}), Ok(serde_json::Value::Null)),
+        other => panic!("no private read {other}"),
+    }
+}
+
 #[test]
 fn a_hosted_session_offers_the_audience_and_asks_the_group_for_it() {
     let phone = Phone::start();
@@ -252,6 +274,96 @@ fn a_hosted_session_offers_the_audience_and_asks_the_group_for_it() {
     // An operation the phone does not offer is still refused before that.
     let refused = ask(&phone.engine, &phone.session, "groups.bots.reply", target);
     assert!(matches!(&refused, Err(e) if *e != no_capacity()), "{refused:?}");
+}
+
+#[test]
+fn a_hosted_session_names_its_permission_methods_and_asks_the_group_for_roles() {
+    let phone = Phone::start();
+    let session: serde_json::Value = serde_json::from_str(&phone.engine.hosted_session().unwrap()).unwrap();
+    let methods = session["permissionMethods"].as_array().unwrap().clone();
+    for m in ["groups.features", "groups.roles.list", "groups.roles.save", "groups.roles.remove", "groups.rights.read", "groups.rights.save"] {
+        assert!(methods.contains(&json!(m)), "{m}");
+    }
+    // Each reaches the Group like any read, instead of being refused here.
+    let group = json!({"groupId": phone.group});
+    for m in ["groups.features", "groups.roles.list"] {
+        assert_eq!(soon(|| ask(&phone.engine, &phone.session, m, group.clone())), Err(no_capacity()), "{m}");
+    }
+    let bot = json!({"groupId": phone.group, "botId": "07".repeat(16)});
+    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.rights.read", bot)), Err(no_capacity()));
+}
+
+#[test]
+fn a_hosted_session_asks_the_group_for_each_private_chat_read_while_its_watch_is_up() {
+    let phone = Phone::start();
+    let methods = [
+        "groups.private.channels",
+        "groups.private.list",
+        "groups.private.open",
+        "groups.private.history",
+        "groups.private.preview",
+        "groups.private.status",
+    ];
+    // Refused here with this code, or with none asked like any read.
+    let each = |refused: Option<&str>| {
+        for m in methods {
+            let (input, answer) = private_read(m, &phone.group);
+            let expected = refused.map_or(answer, |code| Err(failure(code)));
+            assert_eq!(soon(|| ask(&phone.engine, &phone.session, m, input)), expected, "{m}");
+        }
+    };
+    // Refused here without a watch, and with one the Group has not answered.
+    each(Some("no_watch"));
+    let channels = vec!["06".repeat(16)];
+    phone
+        .engine
+        .hosted_watch(phone.session.clone(), phone.group.clone(), channels)
+        .unwrap();
+    each(Some("no_watch"));
+    // Once it is up, each is asked like any read.
+    let hosted = phone.engine.hosted_snapshot(&phone.session).unwrap();
+    hosted.watches.lock().unwrap()[&phone.group].up.force(true);
+    each(None);
+    // Down again with any gap, or once the app stops watching.
+    hosted.watches.lock().unwrap()[&phone.group].up.force(false);
+    each(Some("no_watch"));
+    hosted.watches.lock().unwrap()[&phone.group].up.force(true);
+    phone
+        .engine
+        .hosted_unwatch(phone.session.clone(), phone.group.clone());
+    each(Some("no_watch"));
+}
+
+#[test]
+fn a_hosted_session_asks_the_group_for_its_requests() {
+    let phone = Phone::start();
+    // A channel's requests, as the page asks for them.
+    let channel = json!({"groupId": phone.group, "channelId": "06".repeat(16)});
+    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.requests.list", channel)), Err(no_capacity()));
+}
+
+#[test]
+fn a_hosted_session_reads_approvals_from_the_profile_without_asking_a_group() {
+    let phone = Phone::start();
+    let before = phone.front.passes.load(SeqCst);
+    // No groupId: the approvals are the profile's own, not any Group's.
+    let read = ask(&phone.engine, &phone.session, "groups.approvals.list", json!({}));
+    for refused in ["unsupported", "invalid_request", "no_capacity"] {
+        assert!(!matches!(&read, Err(e) if *e == failure(refused)), "{read:?}");
+    }
+    assert_eq!(phone.front.passes.load(SeqCst), before);
+}
+
+#[test]
+fn a_hosted_session_refuses_the_owner_s_own_operations() {
+    let phone = Phone::start();
+    let before = phone.front.passes.load(SeqCst);
+    let group = json!({"groupId": phone.group});
+    for m in ["groups.owner.requests", "groups.owner.commit", "groups.wake", "wake"] {
+        let refused = ask(&phone.engine, &phone.session, m, group.clone());
+        assert_eq!(refused, Err(failure("unsupported")), "{m}");
+    }
+    assert_eq!(phone.front.passes.load(SeqCst), before);
 }
 
 #[test]
