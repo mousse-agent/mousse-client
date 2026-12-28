@@ -51,6 +51,8 @@ type Call = 'list' | 'add' | 'status'
 const ADD = 'Add to #design', CONFIRM = 'Open Mousse on Studio Mac and confirm it there.', OPEN = 'Whether Pip was added isn’t known yet.'
 const MOVED = 'Something changed, so nothing was added. This is how it is now: go through it again.'
 const AWAY = 'Studio Mac can’t be reached now. Nothing is sent, and what you filled in stays here.'
+/** After the computer turned the add away with a code: what it said, and that how it ended isn't known yet. */
+const TURNED = (said: string) => `Studio Mac said that ${said}. It hasn’t said how this request ended, so whether Pip was added isn’t known yet. Nothing is sent again.`
 const lost = (code = 'deadline_exceeded') => () => { throw new NetError(code) }
 const MINE: Access = { level: 'full', isMe: true }
 /** The computer's own word that it ended without a bot. */
@@ -1058,21 +1060,25 @@ describe('what the phone keeps of an add', () => {
   it('stays, too, when the add itself is turned away without an end', async () => {
     const { begin, studio } = setup()
     await begin()
-    studio.by.set('add', refuse('stale_revision'))
+    // As the computer turns it away: the code is the error's own.
+    studio.by.set('add', lost('stale_revision'))
     studio.by.set('status', () => ({ state: 'unknown' }))
     press(ADD)
-    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(await screen.findByText(TURNED('the Group changed since this was chosen'))).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(keptIds()).toHaveLength(1)
   })
 
-  it.each([['there are too many', lost('limit')], ['the same bot waits already', refuse('limit')], ['the bot is here already', lost('not_available')]])('stays when the add fails since %s, until its status says that it is ruled out', async (_why, fails) => {
+  it.each([
+    ['there are too many', lost('limit'), 'too many requests wait there'], ['the same bot waits already', refuse('limit'), 'too many requests wait there'],
+    ['the bot is here already', lost('not_available'), 'this isn’t possible right now'],
+  ])('stays when the add fails since %s, until its status says that it is ruled out', async (_why, fails, said) => {
     const { begin, studio } = setup()
     await begin()
     studio.by.set('add', fails)
     studio.by.set('status', () => ({ state: 'unknown' }))
     press(ADD)
-    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(await screen.findByText(TURNED(said))).toBeVisible()
     await wait(ASK_EVERY_MS)
     const [opId] = keptIds()
     expect(opId).toBeDefined()
@@ -1086,10 +1092,10 @@ describe('what the phone keeps of an add', () => {
   it('stays when its ID is held with other choices: that says nothing of what may still be added', async () => {
     const { begin, studio } = setup()
     await begin()
-    studio.by.set('add', refused('id_conflict'))
+    studio.by.set('add', lost('id_conflict'))
     studio.by.set('status', () => ({ state: 'unknown' }))
     press(ADD)
-    expect(await screen.findByText(OPEN)).toBeVisible()
+    expect(await screen.findByText(TURNED('another request has this ID'))).toBeVisible()
     await wait(ASK_EVERY_MS)
     expect(keptIds()).toHaveLength(1)
     expect(screen.queryByRole('button', { name: ADD })).toBeNull()
