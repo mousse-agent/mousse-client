@@ -866,7 +866,7 @@ it('keeps a warning about the second message itself when the first one went', as
   const slow = slowSend(), long = 'x'.repeat(20_000)
   await reopened(slow)
   await tapEarly(long)
-  expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
+  expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
   slow.has('Hello')
   await act(async () => slow.ends[0].confirm())
   expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
