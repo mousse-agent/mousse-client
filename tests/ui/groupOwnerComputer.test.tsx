@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerView } from '../../src/connection/computerStore'
+import { RealComputerSession } from '../../src/connection/computerSession'
+import type { Access } from '../../src/net/accessByPerson'
 import { NetError } from '../../src/net/errors'
 import type { GroupPermissionMethod, GroupSummary, Method, Reply } from '../../src/ui/groups/contract'
 import { ASK_EVERY_MS, forgetOwnerAdds, ownerComputer, OwnerComputers, type OwnerComputer } from '../../src/ui/groups/ownerAdds'
@@ -8,6 +10,7 @@ import { SessionGroupBots, type AddInput, type AddState } from '../../src/ui/gro
 import { forgetUnsettled } from '../../src/ui/groups/permissionCalls'
 import { RolesAndBots } from '../../src/ui/groups/RolesAndBots'
 import type { Directory } from '../../src/ui/groups/useGroups'
+import { fakeComputer } from '../connection/helpers'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
@@ -22,12 +25,16 @@ afterEach(() => { cleanup(); forgetOwnerAdds(); forgetUnsettled(); vi.useRealTim
 
 const PREFIX = 'routed.groups.phone.personal.'
 type Call = 'list' | 'add' | 'status'
-const ADD = 'Add to #design', CONFIRM = 'Confirm this on Studio Mac.', OPEN = 'Whether Pip was added isn’t known yet.'
+const ADD = 'Add to #design', CONFIRM = 'Open Mousse on Studio Mac and confirm it there.', OPEN = 'Whether Pip was added isn’t known yet.'
 const MOVED = 'Something changed, so nothing was added. This is how it is now: go through it again.'
 const AWAY = 'Studio Mac can’t be reached now. Nothing is sent, and what you filled in stays here.'
 const lost = (code = 'deadline_exceeded') => () => { throw new NetError(code) }
+const MINE: Access = { level: 'full', isMe: true }
+/** The way through the Group's own client, for as long as it is there. */
+const BY_CLIENT: GroupPermissionMethod[] = ['groups.personal.list', 'groups.personal.add']
 /** As the computer refuses a call of its own accord. */
 const refuse = (reason: string) => () => { throw new NetError('conflict', undefined, { reason }) }
+function held<T>() { let done!: (value: T) => void; const promise = new Promise<T>(resolve => { done = resolve }); return { promise, done } }
 const wait = (ms = 20) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const press = (name: string | RegExp) => fireEvent.click(button(name))
@@ -52,7 +59,7 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
   const connect = (over: Partial<OwnerComputer> = {}): OwnerComputer => ({
     nodeId, name, grant: 0,
     link: new SessionGroupBots({
-      state: 'open',
+      state: 'open', access: MINE,
       routedVersion: async method => (method.startsWith('groups.phone.personal.') ? state.version : 0),
       rpc: async (method, params) => {
         const call = method.slice(PREFIX.length) as Call
@@ -73,7 +80,7 @@ function setup() {
   const plain = session.request
   /** What the Group's own client was asked. */
   const asked: Method[] = []
-  let without: GroupPermissionMethod[] = []
+  let without = BY_CLIENT
   session.request = (async (method: Method, input: any) => {
     asked.push(method)
     const answer = await plain(method as never, input as never) as any
@@ -106,7 +113,7 @@ function setup() {
     await waitFor(() => expect(button(ADD)).toBeEnabled())
     return view
   }
-  return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = methods } }
+  return { ...sample, studio, asked, reread, info, begin, without: (...methods: GroupPermissionMethod[]) => { without = [...BY_CLIENT, ...methods] } }
 }
 const offered = () => screen.queryByRole('button', { name: 'Add your bot' })
 const sheet = () => screen.queryByRole('dialog')
@@ -117,9 +124,9 @@ describe('what the computer is asked', () => {
 
   it('is nothing unless it offers all three calls', async () => {
     const rpc = vi.fn()
-    const missing = new SessionGroupBots({ state: 'open', rpc, routedVersion: async method => (method.endsWith('.status') ? 0 : 1) })
-    const plain = new SessionGroupBots({ state: 'open', rpc })
-    const silent = new SessionGroupBots({ state: 'open', rpc, routedVersion: async () => { throw new NetError('peer_offline') } })
+    const missing = new SessionGroupBots({ state: 'open', access: MINE, rpc, routedVersion: async method => (method.endsWith('.status') ? 0 : 1) })
+    const plain = new SessionGroupBots({ state: 'open', access: MINE, rpc })
+    const silent = new SessionGroupBots({ state: 'open', access: MINE, rpc, routedVersion: async () => { throw new NetError('peer_offline') } })
     for (const one of [missing, plain, silent]) {
       expect(await one.offered()).toBe(false)
       await expect(one.list(place)).rejects.toMatchObject({ code: 'not_available' })
@@ -158,6 +165,47 @@ describe('what the computer is asked', () => {
   })
 })
 
+describe('a computer that is not this person’s own, or only lets them read', () => {
+  const place = { groupId: 'atlas', memberId: 'jo' }
+
+  it.each<Access>([{ level: 'full', isMe: false }, { level: 'read', isMe: true }, { level: 'read', isMe: false }, { level: 'off', isMe: true }])('offers nothing and is never asked (%o)', async access => {
+    const { link } = fakeComputer({ access })
+    const versions = vi.spyOn(link, 'routedVersion'), rpc = vi.spyOn(link, 'rpc')
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link })
+    expect(session.groupBots).toBeUndefined()
+    const { info } = setup()
+    info({ computers: ownerComputer({ nodeId: 'studio', name: 'Studio Mac' }, { nodeId: 'studio', link: 'open', listsState: 'live', access, session }) })
+    await screen.findByRole('button', { name: /^Notes/ })
+    await wait()
+    expect(offered()).toBeNull()
+    expect([versions.mock.calls, rpc.mock.calls]).toEqual([[], []])
+    session.close()
+  })
+
+  it('is what offers it otherwise', () => {
+    const { link } = fakeComputer({ access: MINE })
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link })
+    expect(session.groupBots).toBeInstanceOf(SessionGroupBots)
+    session.close()
+  })
+
+  it.each<Access | undefined>([{ level: 'full', isMe: false }, { level: 'read', isMe: true }, undefined])('stops at once when it becomes one, also for a call that waits (%o)', async access => {
+    let now: Access | undefined = MINE
+    const answer = held<unknown>()
+    const rpc = vi.fn(() => answer.promise)
+    const link = new SessionGroupBots({ state: 'open', get access() { return now }, routedVersion: async () => 1, rpc })
+    const waiting = link.status({ ...place, opId: 'o1' })
+    const ended = expect(waiting).rejects.toMatchObject({ code: 'closed' })
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    now = access
+    answer.done({ state: 'added' })
+    await ended
+    expect(await link.offered()).toBe(false)
+    await expect(link.list(place)).rejects.toMatchObject({ code: 'not_available' })
+    expect(rpc).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Add your bot', () => {
   it('shows nowhere without a computer that offers it, or a Group that gives its roles', async () => {
     const { info, studio, asked, without } = setup()
@@ -177,7 +225,7 @@ describe('Add your bot', () => {
     without()
     await view.again()
     expect(offered()).toBeVisible()
-    // The Group's own client was asked for none of it, though it names the calls.
+    // The Group's own client was asked for none of it.
     expect(asked.filter(method => method.startsWith('groups.personal.'))).toEqual([])
     expect(studio.calls).toEqual([])
   })
@@ -198,7 +246,7 @@ describe('Add your bot', () => {
     expect(studio.sent('status')).toEqual([{ groupId: 'atlas', memberId: 'jo', opId: added!.opId }])
     studio.state.now = { state: 'adding' }
     await wait(ASK_EVERY_MS)
-    expect(screen.getByText('Studio Mac is adding Pip. It isn’t there yet.')).toBeVisible()
+    expect(screen.getByText('Adding…')).toBeVisible()
     expect(screen.queryByText(/was added/)).toBeNull()
     expect(reread).not.toHaveBeenCalled()
     studio.state.now = { state: 'added' }
@@ -256,6 +304,34 @@ describe('an answer that is lost', () => {
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(first!.opId)
   })
 
+  it('is only asked about once the computer knows of it, however long nobody can say', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.state.now = { state: 'unknown' }
+    press(ADD)
+    expect(await screen.findByText(OPEN)).toBeVisible()
+    await wait(15 * 60_000)
+    // The phone never decides that it is over, and shows no time of its own.
+    expect(screen.getByText(OPEN)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(button('Ask again')).toBeEnabled()
+    expect(studio.sent('add')).toHaveLength(1)
+    expect(new Set(studio.sent('status').map(params => params.opId))).toEqual(new Set([studio.sent('add')[0]!.opId]))
+  })
+
+  it('to the add, which came all the same: the next question says so', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.by.set('add', lost())
+    press(ADD)
+    await screen.findByText(OPEN)
+    expect(button('Try again')).toBeVisible()
+    await wait(ASK_EVERY_MS)
+    expect(screen.getByText(CONFIRM)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(studio.sent('add')).toHaveLength(1)
+  })
+
   it('to the question where it stands: what was known stays, and it is asked again', async () => {
     const { begin, studio } = setup()
     await begin()
@@ -287,6 +363,21 @@ describe('an answer that is lost', () => {
 })
 
 describe('an add that the computer refuses', () => {
+  it.each([
+    [{ state: 'added', botId: 'pip' }, undefined],
+    [{ state: 'refused', code: 'not_confirmed' }, 'This wasn’t confirmed on Studio Mac, so nothing was added.'],
+    [{ state: 'refused' }, 'Studio Mac didn’t add it.'],
+  ] as const)('or takes says so in its first answer too (%o)', async (now, words) => {
+    const { begin, studio } = setup()
+    await begin()
+    studio.by.set('add', () => now)
+    press(ADD)
+    if (words) expect(await screen.findByText(words)).toBeVisible()
+    else await waitFor(() => expect(sheet()).toBeNull())
+    await wait(ASK_EVERY_MS)
+    expect(studio.sent('status')).toEqual([])
+  })
+
   it('for an outdated list: the owner looks again, and presses again', async () => {
     const { begin, group, roles, studio } = setup()
     await begin()
@@ -323,7 +414,7 @@ describe('an add that the computer refuses', () => {
     ['not_confirmed', 'This wasn’t confirmed on Studio Mac, so nothing was added.'],
     ['expired', 'Nobody confirmed this on Studio Mac in time, so nothing was added.'],
     ['cannot_check', 'Studio Mac couldn’t check who may read this, so nothing was added.'],
-    ['not_available', 'This isn’t available on Studio Mac now, so nothing was added.'],
+    ['not_available', 'This isn’t possible right now. Nothing was added.'],
   ] as const)('says why (%s), and the next press is a new one', async (code, words) => {
     const { begin, studio } = setup()
     await begin()
@@ -341,18 +432,22 @@ describe('an add that the computer refuses', () => {
     expect(second!.opId).not.toBe(first!.opId)
   })
 
-  it('asks for no new yes until what is there now was read', async () => {
+  it('asks for no new yes until what is there now was read and looked at', async () => {
     const { begin, studio } = setup()
     const view = await begin()
     studio.by.set('list', lost())
     studio.by.set('add', refuse('stale_revision'))
     press(ADD)
-    await screen.findByText('Something changed, so nothing was added. Look at it again.')
+    await screen.findByText(MOVED)
     await wait()
-    expect(button(ADD)).toBeDisabled()
+    expect(screen.queryByRole('button', { name: ADD })).toBeNull()
+    expect(button('Look again')).toBeDisabled()
     studio.by.clear()
     await view.again()
-    expect(button(ADD)).toBeEnabled()
+    // Also when this phone sees no difference: the computer did.
+    press('Look again')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+    expect(studio.sent('add')).toHaveLength(1)
   })
 
   it('is not offered while the Group’s roles are others than the list was made with', async () => {
@@ -519,7 +614,7 @@ describe('two computers', () => {
     await view.again({ computers: [studio.connect(), laptop.connect()] })
     await waitFor(() => expect(button(ADD)).toBeEnabled())
     press(ADD)
-    expect(await screen.findByText('Confirm this on Laptop.')).toBeVisible()
+    expect(await screen.findByText('Open Mousse on Laptop and confirm it there.')).toBeVisible()
     expect(studio.calls).toEqual([])
   })
 })

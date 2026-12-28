@@ -410,3 +410,203 @@ describe('who holds a right', () => {
     expect(screen.getByRole('dialog').textContent).not.toMatch(/Design|Everyone/)
   })
 })
+
+describe('adding a bot of one’s own', () => {
+  const add = 'Add to #design'
+  const MOVED = 'Something changed, so nothing was added. This is how it is now: go through it again.'
+  async function begin(sample = setup()) {
+    const view = sample.info()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Pip/ }))
+    flip('#design')
+    return { ...sample, view }
+  }
+  const sentTo = (input: Record<string, any>) => (input.abilities as { to: unknown[] }[]).map(one => one.to)
+
+  it('starts at Only me and Nobody, with no calendar chosen, whatever it is offered with', async () => {
+    const sample = setup()
+    sample.own.template.abilities = [freeBusy([calendar('work', 'd1', { on: true })], { to: [EVERYONE] })]
+    sample.own.template.privateAnswers = [KIM]
+    const { sent } = await begin(sample)
+    expect(button(FREE)).toHaveTextContent('Only me')
+    press(add)
+    await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(1))
+    expect(sent('groups.personal.add')[0]).toMatchObject({ privateAnswers: [], abilities: [{ to: [], scope: [], tools: [] }], snapshotId: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    expect(sent('groups.personal.add')[0]).not.toHaveProperty('rolesVersion')
+  })
+
+  it('stays open after a lost answer: only the same goes again, and nothing says that it is here', async () => {
+    const sample = await begin()
+    const { by, own, sent, view } = sample
+    by.set('groups.personal.add', refuse('timeout'))
+    press(add)
+    await screen.findByText(LOST)
+    await waitFor(() => expect(button('Try again')).toBeEnabled())
+    expect(screen.getByRole('switch', { name: '#design' })).toBeDisabled()
+    expect(button(/^Create events/)).toBeDisabled()
+    // It may have been made. This list is no answer to that.
+    own.bots[0]!.joined = true
+    view.unmount()
+    sample.info()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
+    const row = await screen.findByRole('button', { name: /^Pip/ })
+    expect(row).toHaveTextContent('Not confirmed yet')
+    expect(row).toBeDisabled()
+    // Not confirmed on the phone: that says nothing of the first.
+    by.set('groups.personal.add', refuse('not_confirmed'))
+    press('Try again')
+    await settle()
+    expect(screen.getByText(LOST)).toBeVisible()
+    by.delete('groups.personal.add')
+    press('Try again')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const [first, ...rest] = sent('groups.personal.add')
+    expect(rest).toEqual([first, first])
+    // Nothing of it is kept on the phone.
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(first!.snapshotId)
+  })
+
+  it('sends what was lost with the sheet it was said yes to, whatever the list says by now', async () => {
+    const { by, roles, sent, view } = await begin()
+    by.set('groups.personal.add', refuse('timeout'))
+    press(add)
+    await screen.findByText(LOST)
+    roles.version = 4
+    await view.again()
+    expect(screen.queryByText(MOVED)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Look again' })).toBeNull()
+    press('Try again')
+    await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(2))
+    const [first, again] = sent('groups.personal.add')
+    expect(again).toEqual(first)
+  })
+
+  it('stops when what it was opened with changed behind it, until the owner looked again', async () => {
+    const { roles, sent, view } = await begin()
+    await ability(/^Create events/)
+    flip('@Design')
+    roles.roles[0]!.memberIds = ['jo', 'kim', 'sam']
+    roles.version = 4
+    await view.again()
+    expect(await screen.findByText(MOVED)).toBeVisible()
+    expect(screen.queryByRole('dialog', { name: 'Create events' })).toBeNull()
+    expect(screen.queryByRole('button', { name: add })).toBeNull()
+    expect(button(/^Create events/)).toBeDisabled()
+    press('Look again')
+    expect(screen.queryByText(MOVED)).toBeNull()
+    expect(sent('groups.personal.add')).toEqual([])
+    press(add)
+    // The sample takes only the snapshot there is now.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sent('groups.personal.add')).toHaveLength(1)
+  })
+
+  it('is not offered while the roles on screen are others than the list was made with', async () => {
+    const { by, roles, view } = await begin()
+    const before = structuredClone(roles)
+    by.set('groups.roles.list', () => structuredClone(before))
+    roles.version = 4
+    await view.again()
+    expect(await screen.findByText('The roles changed just now, so nothing can be added yet.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: add })).toBeNull()
+    expect(button('Look again')).toBeDisabled()
+    by.delete('groups.roles.list')
+    press('Read the roles again')
+    await waitFor(() => expect(button('Look again')).toBeEnabled())
+    press('Look again')
+    expect(button(add)).toBeEnabled()
+  })
+
+  it('is not offered without the roles, and says why', async () => {
+    const sample = setup()
+    sample.by.set('groups.roles.list', refuse('timeout'))
+    await begin(sample)
+    expect(screen.getByText('Could not read the roles, so nothing can be added now.')).toBeVisible()
+    expect(button(add)).toBeDisabled()
+  })
+
+  it('needs a new yes to what is there now once it was refused, without whoever is gone', async () => {
+    const { by, group, roles, sent } = await begin()
+    await ability(/^Create events/)
+    flip('Kim')
+    flip('@Design')
+    flip('Sam')
+    press('Done')
+    expect(button(/^Create events/)).toHaveTextContent('Kim, Design and Sam')
+    by.set('groups.personal.add', () => {
+      group.members = group.members.filter(member => member.memberId !== 'kim')
+      roles.roles = []
+      roles.version = 4
+      return Promise.reject({ code: 'stale_revision' })
+    })
+    press(add)
+    expect(await screen.findByText(MOVED)).toBeVisible()
+    await settle()
+    expect(sent('groups.personal.add')).toHaveLength(1)
+    expect(button(/^Create events/)).toHaveTextContent('Sam')
+    expect(button(/^Create events/)).not.toHaveTextContent(/Kim|Design|removed|Former/)
+    by.delete('groups.personal.add')
+    press('Look again')
+    press(add)
+    await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(2))
+    const [first, second] = sent('groups.personal.add')
+    expect(second!.opId).not.toBe(first!.opId)
+    expect(second!.snapshotId).not.toBe(first!.snapshotId)
+    expect(sentTo(second!)).toEqual([[], [], [{ kind: 'person', memberId: 'sam' }]])
+  })
+
+  it('asks for no yes until what is there now was read', async () => {
+    const { by, sent, view } = await begin()
+    by.set('groups.personal.add', refuse('stale_revision'))
+    by.set('groups.personal.list', refuse('timeout'))
+    press(add)
+    await screen.findByText('Someone else changed this. Nothing was saved.')
+    await settle()
+    expect(button(add)).toBeDisabled()
+    by.delete('groups.personal.list')
+    await view.again()
+    expect(button(add)).toBeEnabled()
+    expect(sent('groups.personal.add')).toHaveLength(1)
+  })
+
+  it('takes no yes over to a tool that changed', async () => {
+    const sample = setup()
+    sample.own.template.abilities = [freeBusy([calendar('work', 'd1')])]
+    const { by, own } = await begin(sample)
+    await ability(FREE)
+    flip('Kim')
+    flip(/^Work/)
+    press('Done')
+    by.set('groups.personal.add', () => {
+      own.template.abilities = [freeBusy([calendar('work', 'd2')])]
+      return Promise.reject({ code: 'stale_revision' })
+    })
+    press(add)
+    await screen.findByText(MOVED)
+    await waitFor(() => expect(button('Look again')).toBeEnabled())
+    press('Look again')
+    expect(await screen.findByText('Choose what “See when I’m free” covers.')).toBeVisible()
+    expect(button(add)).toBeDisabled()
+  })
+
+  it('goes back to the list when it is here already, from another computer', async () => {
+    const { by, own } = await begin()
+    by.set('groups.personal.add', () => { own.bots[0]!.joined = true; return Promise.reject({ code: 'id_conflict' }) })
+    press(add)
+    expect(await screen.findByRole('button', { name: /^Pip.*Already here/ })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: add })).toBeNull()
+  })
+
+  it('is as it was when the phone was not confirmed, and the next press is a new one', async () => {
+    const { by, sent } = await begin()
+    by.set('groups.personal.add', refuse('not_confirmed'))
+    press(add)
+    expect(await screen.findByText('You didn’t confirm it, so nothing was changed.')).toBeVisible()
+    await waitFor(() => expect(button(add)).toBeEnabled())
+    by.delete('groups.personal.add')
+    press(add)
+    await waitFor(() => expect(sent('groups.personal.add')).toHaveLength(2))
+    const [first, second] = sent('groups.personal.add')
+    expect(second!.opId).not.toBe(first!.opId)
+  })
+})
