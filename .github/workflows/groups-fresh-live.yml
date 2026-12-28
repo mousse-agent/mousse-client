@@ -522,7 +522,7 @@ jobs:
           timeout 20 "$adb" shell locksettings set-pin "$PIN"
           echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
       - name: The diagnosis
-        timeout-minutes: The diagnosis_TIMEOUT
+        timeout-minutes: 20
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           node scripts/groups-fresh-live/diagnose.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
@@ -631,7 +631,7 @@ jobs:
           timeout 20 "$adb" shell locksettings set-pin "$PIN"
           echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
       - name: The refusals
-        timeout-minutes: The refusals_TIMEOUT
+        timeout-minutes: 55
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           node scripts/groups-fresh-live/refusals.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
