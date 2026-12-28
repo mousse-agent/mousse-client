@@ -229,8 +229,13 @@ client does, and the Group's server. The screens show what they are told and sen
 - **When access may have changed** (`mayTakeAccess`: rights, a handover, a watch that stopped or began anew), all that was
   read of what a person may do or read is dropped at once and asked anew. What they are writing stays, and a locked
   message stays locked.
-- **Private drafts.** A locked draft is kept for the person's other devices. An open one never leaves this phone. Two
-  versions are both kept.
+- **Adding a bot of one's own** from the phone is not possible yet, and nothing of it shows. The bot and its key live on
+  its owner's computer, and no key moves to a phone. The phone's client therefore refuses `groups.personal.list` and
+  `groups.personal.add`. The way is to ask that computer, which takes these calls only from a window on it (desktop
+  `registerPermissions.ts`). It would first have to accept them from its owner's paired phone, with the phone's own
+  confirmation, and make sure that both are the same member of the Group. The screens are ready for it.
+- **Private drafts.** A draft stays on this phone. Only where the client and the Group offer to keep drafts would a
+  locked one also reach the person's other devices, and then two versions are both kept. Neither does today.
 
 ## Profile switches
 
