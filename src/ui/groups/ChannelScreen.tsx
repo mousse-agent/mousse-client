@@ -131,7 +131,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         settled.current = true
         setData(undefined)
         // What the person wrote there stays on screen, to copy or remove, until they leave.
-        if (keptText(groupId, channelId)) return setError(NO_ACCESS)
+        if (keptText(groupId, channelId)) {
+          // The list is read behind it: where the whole Group was refused, its row and all that is saved of it go too.
+          directory.reread?.()
+          return setError(NO_ACCESS)
+        }
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
@@ -174,6 +178,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         }
         if (!isRefusal(code)) return
         refused()
+        directory.reread?.()
         if (active && live.current) setData(undefined)
       })
     })

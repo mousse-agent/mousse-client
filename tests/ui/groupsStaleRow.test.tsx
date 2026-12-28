@@ -66,19 +66,21 @@ async function list() {
 const kept = (scope: GroupsCacheScope, groupId: string) => KEYS(groupId).map(key => scope.peek(key) !== undefined)
 const tap = () => fireEvent.click(screen.getByLabelText('Open #g1-general'))
 
-it('asks the server on a tap, offers no sending meanwhile, and lets go of everything of the Group once refused', async () => {
+it.each([['with nothing typed', false], ['with something typed', true]])('asks the server on a tap, offers no sending meanwhile, and lets go of everything of the Group once refused, %s', async (_, typing) => {
   const { scope, asked, removed, refuse } = await list()
+  // Another channel of it, saved and not on screen.
+  scope.write(chatKey('g1', 'side'), savedChat([{ messageId: 'side', sequence: '1', memberId: 'me', text: 'side' }], 1))
   removed()
   tap()
   await waitFor(() => expect(asked.some(one => one.method === 'groups.info' && one.groupId === 'g1')).toBe(true))
-  const box = screen.queryByLabelText('Message')
-  if (box) {
-    fireEvent.change(box, { target: { value: 'too late' } })
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-  }
+  if (typing) fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'too late' } })
+  expect(await screen.findByRole('button', { name: 'Send' })).toBeDisabled()
   await refuse('access_denied')
   await waitFor(() => expect(screen.queryByText('read before in g1')).toBeNull())
   await waitFor(() => expect(kept(scope, 'g1')).toEqual([false, false]))
+  await waitFor(() => expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined())
+  // Their own words stay, to copy or remove.
+  if (typing) expect(screen.getByLabelText('What you wrote')).toHaveValue('too late')
   await waitFor(() => expect(cachedGroups(scope.peek(GROUPS_LIST_KEY))?.map(group => group.groupId)).toEqual(['g2']))
   expect(asked.some(one => one.method === 'groups.send')).toBe(false)
   // The other Group keeps what is its own.
