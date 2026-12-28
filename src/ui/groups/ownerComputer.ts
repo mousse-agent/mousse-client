@@ -1,0 +1,104 @@
+import { routedCall } from '../../connection/terminals'
+import type { RpcOptions, SessionLink } from '../../net/session'
+import type { GroupPermissionCalls, GroupRoles } from './groupPermissions'
+import { checkedAnswer } from './permissionAnswers'
+import { codeOf } from './problems'
+
+/**
+ * Adding a bot of one's own to a Group through the computer it lives on. Its key never leaves that computer, and the
+ * person confirms there: the phone only asks, and is told where it stands. All of the contract with the computer is in
+ * this file. None of it ever goes to the Group's own client.
+ */
+const LIST = 'groups.phone.personal.list'
+const ADD = 'groups.phone.personal.add'
+const STATUS = 'groups.phone.personal.status'
+/** The version of the three calls that this phone knows. A computer that lacks one of them offers none. */
+const SINCE = 1
+/** One question about where an add stands is not waited for longer than this. */
+const STATUS_DEADLINE_MS = 15_000
+
+export type Place = { groupId: string; memberId: string }
+export type AddInput = Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
+/** `roles`: those the list was made with. `pending`: an add that nobody knows the end of, also from before a restart. */
+export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending?: { opId: string; mousseBotId: string } }
+
+const STATES = ['confirm_on_computer', 'adding', 'added', 'refused', 'unknown'] as const
+const CODES = ['not_confirmed', 'stale_revision', 'id_conflict', 'expired', 'not_available', 'cannot_check'] as const
+export type AddCode = (typeof CODES)[number]
+/** Only `added` says that the bot is there, and only `refused` that it is not. */
+export type AddState = { state: (typeof STATES)[number]; code?: AddCode }
+
+export interface GroupBotsLink {
+  /** Whether this computer has all three calls. False when it can't be known. */
+  offered(): Promise<boolean>
+  list(place: Place): Promise<OwnBots>
+  /** Again with the same `opId` and the same input, it is the same add. */
+  add(memberId: string, input: AddInput & { opId: string }): Promise<AddState>
+  status(place: Place & { opId: string }): Promise<AddState>
+}
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => (values as readonly unknown[]).includes(value)
+/** An answer that is not one: nothing of it counts, nor what it is about. */
+const unfit = { code: 'cannot_check' }
+
+function ownBots({ groupId }: Place, raw: Record<string, unknown>): OwnBots {
+  const { bots, template, snapshotId, rolesVersion } = checkedAnswer('groups.personal.list', { groupId }, raw)
+  const roles = checkedAnswer('groups.roles.list', { groupId }, raw.roles)
+  const { pending } = raw
+  if (template.groupId !== groupId || roles.version !== rolesVersion) throw unfit
+  if (pending === undefined) return { bots, template, snapshotId, rolesVersion, roles }
+  if (!record(pending) || !id(pending.opId) || !id(pending.mousseBotId)) throw unfit
+  return { bots, template, snapshotId, rolesVersion, roles, pending: { opId: pending.opId, mousseBotId: pending.mousseBotId } }
+}
+
+function addState({ state, code, botId }: Record<string, unknown>): AddState {
+  if (!oneOf(STATES, state) || (code !== undefined && !oneOf(CODES, code)) || (botId !== undefined && !id(botId))) throw unfit
+  return { state, ...(code ? { code } : {}) }
+}
+
+/** What a failed call was, in the codes that Groups are read with. A code the phone has no word for says nothing. */
+const AS: Readonly<Record<string, string>> = {
+  peer_offline: 'offline', route_unreachable: 'offline', deadline_exceeded: 'timeout', outcome_uncertain: 'unknown', internal: 'unknown', rate_limited: 'unavailable',
+  unknown_method: 'not_available', upgrade_required: 'not_available', unsupported_version: 'not_available', profile_unsupported: 'not_available', forbidden: 'not_available',
+}
+function failure(error: unknown): { code: string } {
+  const code = codeOf(error)
+  const reason = (error as { reason?: unknown } | null)?.reason
+  // A refusal of the call's own comes inside a `conflict`.
+  if (code === 'conflict' && oneOf(CODES, reason)) return { code: reason }
+  return { code: AS[code] ?? code }
+}
+
+export class SessionGroupBots implements GroupBotsLink {
+  constructor(private readonly link: Pick<SessionLink, 'state' | 'rpc' | 'routedVersion'>) {}
+
+  async offered(): Promise<boolean> {
+    // Not a routed link: what its computer has cannot be read, so it is asked nothing.
+    if (!this.link.routedVersion) return false
+    try {
+      const versions = await Promise.all([LIST, ADD, STATUS].map(method => this.link.routedVersion!(method)))
+      return versions.every(version => version >= SINCE)
+    } catch { return false }
+  }
+
+  list(place: Place): Promise<OwnBots> {
+    return this.call(LIST, { ...place }, raw => ownBots(place, raw))
+  }
+
+  add(memberId: string, input: AddInput & { opId: string }): Promise<AddState> {
+    return this.call(ADD, { memberId, ...input }, addState, { idem: input.opId })
+  }
+
+  status(place: Place & { opId: string }): Promise<AddState> {
+    return this.call(STATUS, { ...place }, addState, { deadlineMs: STATUS_DEADLINE_MS })
+  }
+
+  private async call<T>(method: string, params: Record<string, unknown>, read: (raw: Record<string, unknown>) => T, options?: RpcOptions): Promise<T> {
+    if (!await this.offered()) throw { code: this.link.state === 'open' ? 'not_available' : 'offline' }
+    let raw: Record<string, unknown>
+    try { raw = await routedCall(this.link, method, params, options) } catch (error) { throw failure(error) }
+    return read(raw)
+  }
+}

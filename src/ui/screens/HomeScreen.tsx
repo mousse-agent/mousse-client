@@ -19,6 +19,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
 import { waysIn } from '../groups/GroupsTree'
+import { ownerComputer, OwnerComputers } from '../groups/ownerAdds'
 import { useGroups } from '../groups/useGroups'
 import { WaitingWatch } from '../groups/Waiting'
 import { listenToNotice, mayBeAsked, OPEN_GROUPS_EVENT } from '../groups/waitingNotices'
@@ -158,6 +159,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     }
     router.push({ name: 'plusSignIn' })
   }
+  const ownerComputers = useMemo(() => enrolled.flatMap((computer) => ownerComputer(computer, views.get(computer.nodeId))), [enrolled, views])
   const showDock = !!lists || !!directory?.session.creation
   const connected = enrolled.filter((computer) => views.get(computer.nodeId)?.link === 'open').map((computer) => computer.nodeId).join('\n')
   const storeOf = useRef(useConnectionContext().computer)
@@ -293,7 +295,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
 
   const sidebar = (lists || (showDock && tab === 'groups')) && (
     <ErrorBoundary what={tab === 'chats' ? 'the Bots tab' : tab === 'projects' ? 'the Projects tab' : tab === 'groups' ? 'the Groups tab' : 'the thread list'} resetKey={tab}>
-      <Sidebar
+      <OwnerComputers.Provider value={ownerComputers}><Sidebar
         lists={lists ?? emptyLists}
         directory={directory}
         tab={tab}
@@ -319,7 +321,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onSwapView={swapView}
         addGroup={addGroup}
         {...(plus.api && plus.status && (!plusLinked(plus.status) || directory?.problem === 'signed_out') ? { onSignIn: () => void signIn() } : {})}
-      />
+      /></OwnerComputers.Provider>
     </ErrorBoundary>
   )
 
