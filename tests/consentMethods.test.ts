@@ -5,7 +5,7 @@ import { GROUP_CONSENT_METHODS } from '../src/ui/groups/groupPermissions'
 import cases from './fixtures/consentCases.json'
 
 // The phone's own prompt sits in native code, under the page. A call that is in one list only would go without it, or
-// be asked for where the page does not wait. CI builds the native code but runs no tests of it, so this is checked here.
+// be asked for where the page does not wait. CI runs the Android unit tests but builds iOS only, so both are checked here.
 // `MousseConsentTest.kt` runs the same cases.
 const java = 'android/app/src/main/java/com/ryspa/mousse/client/'
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
