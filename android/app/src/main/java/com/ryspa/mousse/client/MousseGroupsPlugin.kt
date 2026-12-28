@@ -113,17 +113,17 @@ class MousseGroupsPlugin : Plugin() {
     @PluginMethod
     fun request(call: PluginCall) {
         val operation = call.getString("method") ?: return call.reject("unsupported", "unsupported")
-        if (!MousseConsent.needs(operation)) return ask(call, operation)
-        MousseConsent.ask(activity) { if (it) ask(call, operation) else call.reject("not_confirmed", "not_confirmed") }
+        val checked = MousseConsent.check(operation, (call.getObject("input") ?: JSObject()).toString())
+        if (!checked.asks) return ask(call, operation, checked.inputJson)
+        MousseConsent.ask(activity) { if (it) ask(call, operation, checked.inputJson) else call.reject("not_confirmed", "not_confirmed") }
     }
 
-    private fun ask(call: PluginCall, operation: String) {
+    private fun ask(call: PluginCall, operation: String, inputJson: String) {
         holder.calls.run(operation) { waitedMs ->
             val current = holder.backend
             if (current == null || call.getString("sessionId") != holder.sessionId) return@run call.reject("closed", "closed")
-            val input = call.getObject("input") ?: JSObject()
             try {
-                call.resolve(JSObject(current.request(operation, input.toString(), waitedMs)))
+                call.resolve(JSObject(current.request(operation, inputJson, waitedMs)))
             } catch (failure: MousseGroupsFailure) {
                 call.reject(failure.code, failure.code)
             } catch (_: Exception) {

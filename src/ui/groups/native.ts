@@ -56,19 +56,23 @@ const asksOwner = ({ permissionMethods: built }: Built) => Array.isArray(built) 
 function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, { audienceV1, permissionMethods: built }: Built): Request {
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
   const offered = new Map<string, ReadonlySet<string>>()
+  /** The latest time each Group was asked. An answer that a later one overtook offers nothing, and takes nothing back. */
+  const latest = new Map<string, number>()
   async function features(groupId: string) {
     const channels = audienceV1 === true ? ['groups.audience' as const] : []
     // Without this call, the client has nothing to say of any other.
     if (!has.has('groups.features')) return channels
+    const turn = (latest.get(groupId) ?? 0) + 1
+    latest.set(groupId, turn)
     let asked: GroupPermissionMethod[]
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
     } catch (reason) {
-      offered.delete(groupId)
+      if (latest.get(groupId) === turn) offered.delete(groupId)
       throw reason
     }
     const methods = asked.filter(method => has.has(method) && method !== 'groups.features')
-    offered.set(groupId, new Set(methods))
+    if (latest.get(groupId) === turn) offered.set(groupId, new Set(methods))
     return [...new Set([...channels, ...methods])]
   }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
@@ -85,7 +89,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     const allowed = method.startsWith('groups.approvals.') ? [...offered.values()].some(methods => methods.has(method)) : text(groupId) && offered.get(groupId)?.has(method)
     if (!allowed) throw { code: 'not_available' }
     const asked = method as GroupPermissionMethod
-    const answer = needsConsent(method) ? await confirming(() => send(method, input)) : await send(method, input)
+    const answer = needsConsent(method, input) ? await confirming(() => send(method, input)) : await send(method, input)
     return checkedAnswer(asked, input as GroupPermissionCalls[GroupPermissionMethod][0], answer) as Reply<M>
   }
 }
@@ -170,7 +174,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         plugin.request<T>({ sessionId, method, input }),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
-          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method) ? 5 * 60_000 : 30_000)
+          timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
         }),
       ])
     } finally {
