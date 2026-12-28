@@ -741,3 +741,24 @@ async fn a_change_of_rights_is_told_as_it_came() {
         }
     }
 }
+
+/// A change of rights, and one that ends private chat, are not held with
+/// others for a moment: the app may no longer do what it shows.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_rights_is_told_at_once() {
+    let phone = Phone::start(5, |_| {}).await;
+    phone.told.lock().unwrap().clear();
+    let rights = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "rights"});
+    let private = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "private"});
+    let features = json!({"ev": "groups.changed", "groupId": GROUP, "watchId": "w1", "reason": "permissions", "what": "features"});
+    phone.sends("c1");
+    phone.node().push(rights.clone());
+    phone.node().push(private.clone());
+    phone.node().push(features.clone());
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(*phone.told.lock().unwrap(), [rights, private]);
+    settle().await;
+    let told = phone.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 4);
+    assert!(told.contains(&features));
+}

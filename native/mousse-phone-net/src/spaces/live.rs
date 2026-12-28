@@ -229,6 +229,14 @@ pub(crate) fn after_opened(input: &mut Value, revision: Option<u64>, opened: imp
     }
 }
 
+/// A change of rights, or one that ends what private chat was allowed: told
+/// at once, never held with others.
+fn revokes(event: &Value) -> bool {
+    let rights = event["reason"] == "permissions" && event["what"] == "rights";
+    let private = event["what"] == "private" && event.get("channelId").is_none();
+    rights || private
+}
+
 /// Nobody refused: the connection, or the way to Plus, was lost, or the Group
 /// changed while the watch began, and a new start reads it again.
 fn lost(error: &SpacesError) -> bool {
@@ -381,6 +389,11 @@ pub(crate) async fn keep<W, S, R>(
                         if renewing.is_none() {
                             renewing.set(Some(renew()));
                         }
+                        continue;
+                    }
+                    // What this member may do changed: the app hears of it at once.
+                    if revokes(&event) {
+                        tell(event);
                         continue;
                     }
                     let more = place.heard(&event);
