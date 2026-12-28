@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } f
 import type { ComputerView } from '../../connection/computerStore'
 import type { Computer } from '../../connection/types'
 import { operationId, type Session } from './contract'
-import { canKeep, keep, keptAdds, letGo, MOST_KEPT } from './keptAdds'
+import { canKeep, keep, keptAdds, letGo, MOST_KEPT, setAllAside, setAside, takeBack, type KeptAdd } from './keptAdds'
 import type { AddCode, AddInput, AddState, GroupBotsLink, Pending, Place } from './ownerComputer'
 import { codeOf } from './problems'
 import type { Directory } from './useGroups'
@@ -10,6 +10,7 @@ import type { Directory } from './useGroups'
 /** One of this person's own computers. `link`: how it is asked, while it is connected. `grant`: another one is another access. */
 export type OwnerComputer = { nodeId: string; name: string; grant: number; link?: GroupBotsLink }
 const NONE: readonly OwnerComputer[] = []
+const NONE_LOST: readonly string[] = []
 /** This person's computers, where the app has any. Without a provider there are none, and nothing is offered. */
 export const OwnerComputers = createContext<readonly OwnerComputer[]>(NONE)
 
@@ -19,6 +20,13 @@ export function ownerComputer({ nodeId, name }: Pick<Computer, 'nodeId' | 'name'
   const link = view.link === 'open' ? view.session?.groupBots : undefined
   return [{ nodeId, name, grant: view.grant ?? 0, ...(link ? { link } : {}) }]
 }
+
+/**
+ * The computer itself said that this phone is somebody else's there, or may no longer change things. Not known, or a
+ * computer that can't be reached, is no such word.
+ */
+export const lostFullAccess = (view: ComputerView | undefined): boolean =>
+  !!view?.access && (view.access.level !== 'full' || (!view.access.isMe && !view.access.isMeUnknown))
 
 // In memory, for all screens: a screen opened again asks no connection a second time.
 const watchers = new Set<() => void>()
@@ -67,6 +75,8 @@ export type Add = {
   full?: true
   /** The last question about it was not answered. */
   unanswered?: true
+  /** It was answered with `not_available`: the computer doesn't know the add as one of this phone's. */
+  disowned?: true
   /** The connection it is asked about on right now. */
   via?: GroupBotsLink
 }
@@ -81,6 +91,8 @@ const whereOf = (key: string) => {
   const [signIn, nodeId, grant, groupId, memberId] = JSON.parse(key) as [string, string, number, string, string]
   return { signIn, nodeId, grant, groupId, memberId }
 }
+/** By `opId`: those kept aside (`KeptAdd.aside`), as far as they were read. None of them is in `adds`. */
+const past = new Map<string, KeptAdd>()
 /** By `opId`: those that open no sheet by themselves. The person closed it, or they are from before a restart. */
 const aside = new Set<string>()
 /** The connections that were asked about what was kept, for whom. */
@@ -93,6 +105,7 @@ function put(key: string, add?: Add) {
 /** Somebody else signs in, or nobody: nothing of it stays in memory, and an answer still to come counts for nothing. What is kept stays. */
 export function forgetAdds() {
   adds.clear()
+  past.clear()
   aside.clear()
   recalled = new WeakMap()
   tell()
@@ -122,7 +135,7 @@ export function askedComputer(signIn: string, { groupId, memberId }: Place): str
  * whatever its code, says nothing of it. Once that word is taken in here, what was kept is let go of.
  *
  * `not_available` as a failed call is no end either: the computer doesn't know the ask as this phone's, as after Full access
- * was taken away and given back. What was last said of it no longer holds, and what became of it is not told.
+ * was taken away and given back. What was last said of it no longer holds, and what became of it is not told (`release`).
  */
 async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'status', call: () => Promise<AddState>): Promise<Add | undefined> {
   const mine: Add = { ...add, via: link }
@@ -132,17 +145,56 @@ async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'st
     const answer = await call()
     // The same ID with other choices: this phone never sends that. Whatever has the ID may still be added.
     const said: AddState = answer.code === 'id_conflict' ? { state: 'unknown' } : answer
-    next = { ...mine, ...said, via: undefined, unanswered: undefined }
+    next = { ...mine, ...said, via: undefined, unanswered: undefined, disowned: undefined }
   } catch (reason) {
     const never = asks === 'add' && add.state === 'sending' && (reason as { unsent?: unknown } | null)?.unsent === true
-    const disowned = codeOf(reason) === 'not_available'
-    next = { ...mine, state: never ? 'unsent' : mine.state === 'sending' || disowned ? 'unknown' : mine.state, via: undefined, unanswered: true }
+    const disowned = (reason as { disowned?: true } | null)?.disowned
+    next = { ...mine, state: never ? 'unsent' : mine.state === 'sending' || disowned ? 'unknown' : mine.state, via: undefined, unanswered: true, disowned: asks === 'status' ? disowned : undefined }
   }
   // Forgotten meanwhile, or asked about on another connection since. What was kept stays, and is asked about again.
   if (adds.get(key) !== mine) return undefined
   put(key, next)
   if (!isOpen(next)) void letGo(next.opId)
+  if (next.disowned) void release(key, next.opId, link)
   return next
+}
+
+const recordOf = ({ signIn, nodeId, groupId, memberId }: Where, { opId, mousseBotId }: Pending): KeptAdd =>
+  ({ opId, profileId: personOf(signIn), nodeId, groupId, memberId, mousseBotId })
+const releasing = new Set<string>()
+/**
+ * One that the computer just said is not this phone's. It is set aside only if a list read after that, for the same person
+ * and Group, names this phone's adds without it. A list that failed, or doesn't say which there are, is no such word. Set
+ * aside, it is kept as it was, with no end to it, and holds up no new add.
+ */
+async function release(key: string, opId: string, link: GroupBotsLink) {
+  if (releasing.has(opId)) return
+  releasing.add(opId)
+  try {
+    const where = whereOf(key), now = () => adds.get(key)
+    const still = () => now()?.opId === opId && !!now()?.disowned
+    const { pending, pendingSaid } = await link.list({ groupId: where.groupId, memberId: where.memberId })
+    if (!pendingSaid || pending.some(one => one.opId === opId) || !still()) return
+    const record = recordOf(where, now()!)
+    if (!await setAside(record, still)) return
+    // Known again while that was saved. One that ended meanwhile is let go of by itself.
+    if (!still()) return isOpen(now()) && now()?.opId === opId ? await takeBack(opId) : undefined
+    past.set(opId, record)
+    put(key)
+  } catch { /* It stays as it is, and is asked about again. */ } finally { releasing.delete(opId) }
+}
+/** This phone's Full access to the computer is over, by its own word: nothing asked for under it can be confirmed any more. */
+function lose(nodeId: string) {
+  for (const [key, add] of [...adds]) {
+    const where = whereOf(key)
+    if (where.nodeId !== nodeId) continue
+    // One not sent yet never is, now.
+    if (isOpen(add) && !(add.state === 'sending' && !add.via)) past.set(add.opId, recordOf(where, add))
+    adds.delete(key)
+  }
+  tell()
+  // Where it can't be saved, each is asked about once there is access again, and set aside then.
+  void setAllAside(nodeId).catch(() => {})
 }
 async function check(where: Where, mousseBotId: string, link: GroupBotsLink): Promise<Add | undefined> {
   const key = keyOf(where, mousseBotId), now = adds.get(key)
@@ -157,6 +209,7 @@ async function check(where: Where, mousseBotId: string, link: GroupBotsLink): Pr
 function adopt(where: Where, { opId, mousseBotId }: Pending) {
   const key = keyOf(where, mousseBotId), now = adds.get(key)
   if (isOpen(now) || now?.opId === opId) return
+  if (past.delete(opId)) void takeBack(opId).catch(() => {})
   // Under an access that was taken away since: nothing of it is carried over but its ID.
   for (const [other, add] of [...adds]) if (add.opId === opId) adds.delete(other)
   aside.add(opId)
@@ -171,7 +224,7 @@ async function keepAndSend(where: Where, link: GroupBotsLink, key: string, made:
   } catch (reason) {
     const code = codeOf(reason)
     // One of this bot is kept from before, and was not asked about yet: that one is the one there is.
-    const kept = code === 'held' && (await keptAdds(personOf(signIn)).catch(() => [])).find(one => one.nodeId === nodeId && one.groupId === groupId && one.memberId === memberId && one.mousseBotId === mousseBotId)
+    const kept = code === 'held' && (await keptAdds(personOf(signIn)).catch(() => [])).find(one => !one.aside && one.nodeId === nodeId && one.groupId === groupId && one.memberId === memberId && one.mousseBotId === mousseBotId)
     if (adds.get(key) !== made) return
     if (kept) {
       adds.delete(key)
@@ -189,8 +242,11 @@ async function keepAndSend(where: Where, link: GroupBotsLink, key: string, made:
 async function recall(signIn: string, { nodeId, grant }: OwnerComputer, link: GroupBotsLink, added: () => void) {
   const kept = (await keptAdds(personOf(signIn))).filter(one => one.nodeId === nodeId)
   if (!recalled.get(link)?.has(signIn)) return
+  for (const one of kept) if (one.aside) past.set(one.opId, one)
+  tell()
   await Promise.all(kept.map(async one => {
     const where = { signIn, nodeId, grant, groupId: one.groupId, memberId: one.memberId }
+    if (one.aside) return recheck(where, one, link, added)
     adopt(where, one)
     const now = adds.get(keyOf(where, one.mousseBotId))
     if (now?.opId !== one.opId) return
@@ -199,11 +255,24 @@ async function recall(signIn: string, { nodeId, grant }: OwnerComputer, link: Gr
     if ((await check(where, one.mousseBotId, link))?.state === 'added') added()
   }))
 }
+/** Asks once about one that was set aside. Not known, or no answer: it stays aside. */
+async function recheck(where: Where, one: KeptAdd, link: GroupBotsLink, added: () => void) {
+  const answer = await link.status({ groupId: where.groupId, memberId: where.memberId, opId: one.opId }).catch(() => undefined)
+  if (!answer || answer.state === 'unknown' || answer.code === 'id_conflict' || past.get(one.opId) !== one) return
+  // The computer still knows it as this phone's.
+  if (answer.state !== 'added' && answer.state !== 'refused') return adopt(where, one)
+  past.delete(one.opId)
+  tell()
+  await letGo(one.opId)
+  if (answer.state === 'added') added()
+}
 /**
  * On each new connection to a computer, also after a restart, asks how what this phone keeps ended. Draws nothing. It
- * never sends an add again.
+ * never sends an add again. `lost`: the computers that said that this phone has no Full access any more.
  */
-export function KeptAdds({ directory }: { directory: Directory }) {
+export function KeptAdds({ directory, lost = NONE_LOST }: { directory: Directory; lost?: readonly string[] }) {
+  const gone = JSON.stringify(lost)
+  useEffect(() => { for (const nodeId of JSON.parse(gone) as string[]) lose(nodeId) }, [gone])
   const computers = useOwnerComputers()
   const signIn = signInOf(directory.session)
   const { reread } = directory
@@ -248,6 +317,8 @@ export function useOwnerAdds(where: Where, link: GroupBotsLink | undefined) {
   }, [ids, link, prefix, signIn, nodeId, grant, groupId, memberId])
   return {
     adds: here,
+    /** Those of this place that were set aside: how they ended isn't known. */
+    past: [...past.values()].filter(one => one.profileId === personOf(signIn) && one.nodeId === nodeId && one.groupId === groupId && one.memberId === memberId),
     of: (mousseBotId: string | undefined) => (mousseBotId === undefined ? undefined : here.find(add => add.mousseBotId === mousseBotId)),
     /** By a press: asks where it stands, now, unless that is being asked already. */
     check: (mousseBotId: string) => { if (link) void check(where, mousseBotId, link) },

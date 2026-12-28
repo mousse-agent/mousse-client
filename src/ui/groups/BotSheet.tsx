@@ -315,19 +315,22 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const list = read.value
   const roles = list?.roles.roles ?? []
   // The bot, and the list its sheet was opened with. A yes is to that one: another is never put in its place unsaid.
-  const [opened, setOpened] = useState<{ bot: JoinableBot; snapshotId: string; rolesVersion: number }>()
+  const [opened, setOpened] = useState<{ bot: JoinableBot; snapshotId: string; rolesVersion: number; /** By ID: its adds set aside by then. */ past: string[] }>()
   const [changed, setChanged] = useState<Form>()
   const [channelId, setChannelId] = useState('')
   const asks = useOwnerAdds({ signIn: signInOf(directory.session), nodeId, grant, groupId, memberId }, link)
   // Of the bot whose sheet this is. One of another bot holds up nothing here.
   const add = asks.of(opened?.bot.mousseBotId)
+  const pastOf = (mousseBotId: string) => asks.past.flatMap(one => (one.mousseBotId === mousseBotId ? [one.opId] : []))
+  // Its add was set aside while this was open. What was filled in goes with it: another one is chosen anew, from the list.
+  const lapsed = !!opened && pastOf(opened.bot.mousseBotId).some(opId => !opened.past.includes(opId))
   const open = isOpen(add)
   // The ID that what is filled in here was sent under.
   const [sentAs, setSentAs] = useState<string>()
   const there = opened && list?.bots.find(one => one.mousseBotId === opened.bot.mousseBotId)
   // One that was sent stays as it was sent. Else it may have gone, or be here already.
   const sent = open && add?.opId === sentAs
-  const bot = open ? (sent ? opened?.bot : undefined) : there && !there.joined ? there : undefined
+  const bot = open ? (sent ? opened?.bot : undefined) : there && !there.joined && !lapsed ? there : undefined
   const start = bot && list && startOf(list.template, bot.about)
   // Nobody and no role that is gone is carried along, nor one that can't be looked up.
   const form = start && (sent ? changed ?? start : asShown(live(changed ?? start, start), group, roles))
@@ -345,8 +348,13 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   latest.current = { refresh, reread: directory.reread, done }
   const pair = apart ? `${list?.snapshotId}:${listing.value?.version}` : ''
   useEffect(() => { if (pair) void latest.current.refresh() }, [pair])
+  useEffect(() => {
+    if (!lapsed) return
+    setOpened(undefined); setChanged(undefined); setChannelId(''); setSentAs(undefined)
+    void latest.current.refresh()
+  }, [lapsed])
   // One the computer still holds, from before this app was started.
-  const pending = list?.pending
+  const pending = read.loading || read.failed ? undefined : list?.pending
   useEffect(() => { for (const one of pending ?? []) asks.adopt(one) }, [pending])
   // Refused, a yes is used up: another counts only for what is read after it.
   const refused = asks.adds.filter(one => one.state === 'refused').map(one => one.opId).join()
@@ -386,7 +394,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const look = () => {
     if (!there || !list) return
     asks.forget(there.mousseBotId)
-    setOpened({ bot: there, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion })
+    setOpened({ bot: there, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion, past: pastOf(there.mousseBotId) })
     setChanged(form)
   }
   const nameOf = (mousseBotId: string) => (list?.bots.find(one => one.mousseBotId === mousseBotId) ?? (opened?.bot.mousseBotId === mousseBotId ? opened.bot : undefined))?.name ?? 'your bot'
@@ -412,6 +420,9 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
             </section>
           )
         })}
+        {[...new Set(asks.past.map(one => one.mousseBotId))].filter(id => (bot ? id === bot.mousseBotId : !isOpen(asks.of(id)))).map(id => (
+          <p key={id}>{`What became of an earlier request for ${nameOf(id)} isn’t known.`}</p>
+        ))}
         {moved && <Notice>Something changed, so nothing was added. This is how it is now: go through it again.</Notice>}
         {!link && !told.some(isOpen) && <Notice tone="info">{`${where} can’t be reached now. Nothing is sent, and what you filled in stays here.`}</Notice>}
         {stuck && <><Notice>{apart ? 'The roles changed just now, so nothing can be added yet.' : 'Could not read the roles, so nothing can be added now.'}</Notice><Button onClick={() => void refresh()}>Read the roles again</Button></>}
@@ -428,7 +439,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
                 const waits = isOpen(asks.of(one.mousseBotId))
                 return (
                   <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined || waits || !link}
-                    onClick={() => { asks.forget(one.mousseBotId); setOpened({ bot: one, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion }); setChanged(undefined) }}>
+                    onClick={() => { asks.forget(one.mousseBotId); setOpened({ bot: one, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion, past: pastOf(one.mousseBotId) }); setChanged(undefined) }}>
                     <span className="mg-name">{one.name}<small className="mg-plain">{waits ? 'Not confirmed yet' : one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
                   </button>
                 )

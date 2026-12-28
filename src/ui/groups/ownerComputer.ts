@@ -19,8 +19,11 @@ const STATUS_DEADLINE_MS = 15_000
 
 export type Place = { groupId: string; memberId: string }
 export type AddInput = Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
-/** `roles`: those the list was made with. `pending`: the adds of this phone with no end to them yet, one for each bot. */
-export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending: Pending[] }
+/**
+ * `roles`: those the list was made with. `pending`: the adds of this phone with no end to them yet, one for each bot.
+ * `pendingSaid`: the computer said which those are, also when there are none.
+ */
+export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending: Pending[]; pendingSaid: boolean }
 export type Pending = { opId: string; mousseBotId: string }
 
 const STATES = ['confirm_on_computer', 'adding', 'added', 'refused', 'unknown'] as const
@@ -56,7 +59,7 @@ function ownBots({ groupId }: Place, raw: Record<string, unknown>): OwnBots {
     return { opId: one.opId, mousseBotId: one.mousseBotId }
   })
   if (new Set(pending.map(one => one.mousseBotId)).size !== pending.length) throw unfit
-  return { bots, template, snapshotId, rolesVersion, roles, pending }
+  return { bots, template, snapshotId, rolesVersion, roles, pending, pendingSaid: raw.pending !== undefined }
 }
 
 function addState({ state, code, botId }: Record<string, unknown>): AddState {
@@ -70,11 +73,14 @@ const AS: Readonly<Record<string, string>> = {
   peer_offline: 'offline', route_unreachable: 'offline', deadline_exceeded: 'timeout', outcome_uncertain: 'unknown', internal: 'unknown', rate_limited: 'unavailable',
   unknown_method: 'not_available', upgrade_required: 'not_available', unsupported_version: 'not_available', profile_unsupported: 'not_available', forbidden: 'not_available',
 }
-function failure(error: unknown): { code: string } {
+/** `disowned`: `not_available` in the computer's own words, and not merely in place of another failure. */
+function failure(error: unknown): { code: string; disowned?: true } {
   const code = codeOf(error)
   const reason = (error as { reason?: unknown } | null)?.reason
   // A refusal of the call's own comes inside a `conflict`.
-  if (code === 'conflict' && oneOf(CODES, reason)) return { code: reason }
+  const said = code === 'conflict' && oneOf(CODES, reason) ? reason : code
+  if (said === 'not_available') return { code: said, disowned: true }
+  if (said !== code) return { code: said }
   return { code: AS[code] ?? code }
 }
 
