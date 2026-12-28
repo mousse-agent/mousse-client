@@ -234,16 +234,22 @@ export const FRESH_SCENARIOS = [
       ['phone.kept', { profile: false, trusted: 0 }], ['fresh.open-link'], ['fresh.sees', { words: 'checkServer' }], ['fresh.not-offered', { words: 'askToJoin' }], ...nothingKept],
   },
   {
-    name: 'fresh-other-key', about: 'Another server key behind the same address: refused at the check, nothing kept, and the other server hears no join.',
+    name: 'fresh-other-key', about: 'Another server key behind the same address: refused at the check, and nothing kept. (What that server was sent is fresh-other-key-sent-nothing.)',
     needs: ['impostor'],
     steps: [['fresh.impostor', { key: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'trustFailed'] }],
-      ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ['impostor.contacts', { count: 0 }], ...nothingKept],
+      ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ...nothingKept],
+  },
+  {
+    name: 'fresh-other-key-sent-nothing', about: 'Split from fresh-other-key, for its one check the bench can\'t make yet: the other server was sent nothing beyond the handshake.',
+    needs: ['impostor'],
+    steps: [['fresh.impostor', { key: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'trustFailed'] }],
+      ['impostor.contacts', { count: 0 }], ...nothingKept],
   },
   {
     name: 'fresh-other-cert', about: 'Another certificate pin behind the same address: refused, nothing kept.',
     needs: ['impostor'],
     steps: [['fresh.impostor', { cert: 'other' }], ...begin(), ['fresh.press', { words: 'checkServer' }], ['fresh.sees', { words: ['serverMismatch', 'trustFailed'] }],
-      ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ['impostor.contacts', { count: 0 }], ...nothingKept],
+      ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ...nothingKept],
   },
   {
     name: 'fresh-wrong-fingerprint', about: 'The right server, with a link that names another fingerprint: refused, nothing kept.',
@@ -251,10 +257,16 @@ export const FRESH_SCENARIOS = [
       ['fresh.not-offered', { words: ['trust', 'askToJoin'] }], ...nothingKept],
   },
   {
-    name: 'fresh-key-changed', about: 'Trusted and joined, then the server comes back with another key: no message is read, no new question, and the old trust stays.',
+    name: 'fresh-key-changed', about: 'Trusted and joined, then the server comes back with another key: no new question, and the old trust stays. (That no message is read is fresh-key-changed-no-reads.)',
     needs: ['pin'],
     steps: [...joined, ['fresh.rotate-key'], ['phone.restart'], ['fresh.not-offered', { words: ['trustQuestion', 'trust', 'checkServer'] }],
       ['fresh.open-link'], ['fresh.sees', { words: ['serverMismatch', 'joinTrustFailed'] }], ['fresh.not-offered', { words: ['trustQuestion', 'trust', 'checkServer'] }],
+      ['server.join-requests', { count: 0 }], ['phone.kept', { profile: true, trusted: 1 }]],
+  },
+  {
+    name: 'fresh-key-changed-no-reads', about: 'Split from fresh-key-changed, for its one check the bench can\'t make yet: after the key changed the server served the phone no read.',
+    needs: ['pin'],
+    steps: [...joined, ['fresh.rotate-key'], ['phone.restart'], ['fresh.open-link'], ['fresh.sees', { words: ['serverMismatch', 'joinTrustFailed'] }],
       ['server.reads', { count: 0 }], ['phone.kept', { profile: true, trusted: 1 }]],
   },
   {

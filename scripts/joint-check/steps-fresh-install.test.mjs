@@ -18,11 +18,11 @@ function sourceOf(path) {
   return readdirSync(full, { recursive: true }).filter((name) => /\.tsx?$/.test(name)).map((name) => readFileSync(join(fileURLToPath(full), name), 'utf8')).join('\n')
 }
 
-test('the eight cases of #502 are each covered by at least one scenario', () => {
+test('the eight cases of #502 are each covered, with the checks the bench can\'t make yet split off', () => {
   const names = FRESH_SCENARIOS.map((one) => one.name)
   for (const name of ['fresh-join', 'fresh-declined', 'fresh-other-key', 'fresh-other-cert', 'fresh-wrong-fingerprint', 'fresh-key-changed',
     'fresh-server-away', 'fresh-link-expired', 'fresh-review-expired', 'fresh-killed-at-check', 'fresh-trust-answer-lost', 'fresh-killed-before-join',
-    'fresh-second-link', 'fresh-own-device']) assert.ok(names.includes(name), name)
+    'fresh-second-link', 'fresh-own-device', 'fresh-other-key-sent-nothing', 'fresh-key-changed-no-reads']) assert.ok(names.includes(name), name)
   assert.equal(new Set(names).size, names.length)
 })
 
@@ -129,4 +129,11 @@ test('a press of words that are not offered fails, never passes', async () => {
 
 test('every truth action is one of the fresh-install actions', () => {
   for (const name of FRESH_TRUTH) assert.equal(typeof FRESH_ACTIONS[name], 'function', name)
+})
+
+test('a check the bench cannot make yet stands in a scenario of its own, never in one that proves more', () => {
+  for (const scenario of FRESH_SCENARIOS) {
+    const later = scenario.steps.filter(([action]) => action === 'server.reads' || action === 'impostor.contacts')
+    if (later.length) assert.match(scenario.name, /-(no-reads|sent-nothing)$/, scenario.name)
+  }
 })
