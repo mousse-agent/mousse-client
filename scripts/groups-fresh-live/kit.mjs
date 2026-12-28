@@ -159,10 +159,21 @@ export function createKit({ serverBinary, clientBinary, out: outArg, apk, pin })
 
     /** The app installed anew and started, on its first screen. */
     async clean() {
+      // A freshly booted emulator may keep "Pixel Launcher isn't responding" up for a while: waited out until the screen
+      // is clear twice in a row, as ci/groups-report does after a restart, before the app is installed and started.
+      for (let clear = 0, i = 0; clear < 2 && i < 40; i++) {
+        const busy = (await phone.screen().catch(() => [])).find((node) => /isn.t responding$/.test(node.name))
+        if (busy) {
+          clear = 0
+          const wait = await phone.find('Wait')
+          if (wait) await phone.shell(`input tap ${wait.x} ${wait.y}`)
+        } else clear++
+        await sleep(2000)
+      }
       await phone.freshInstall()
       await phone.run(['logcat', '-c'])
       await phone.start()
-      await phone.look('the first screen is up', 60_000, () => phone.find('Join a Group with a link'))
+      await phone.look('the first screen is up', 120_000, () => phone.find('Join a Group with a link'))
     },
     /** The join sheet, from the first screen or from Groups. */
     async openJoinSheet() {
