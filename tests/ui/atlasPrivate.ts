@@ -1,9 +1,10 @@
 import type { GroupAudience, GroupPermissionMethod, GroupReader, GroupRequest, Input, Method, PrivateConversation, Request } from '../../src/ui/groups/contract'
+import type { PrivateDraft } from '../../src/ui/groups/groupPrivateDrafts'
 import type { atlasChat } from './atlasChat'
 
 type Sample = ReturnType<typeof atlasChat>
 const PRIVATE: GroupPermissionMethod[] = ['groups.audience', 'groups.private.preview', 'groups.private.start', 'groups.private.list', 'groups.private.open',
-  'groups.private.history', 'groups.private.send', 'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine']
+  'groups.private.history', 'groups.private.send', 'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine', 'groups.private.people', 'groups.private.drafts.list', 'groups.private.drafts.save']
 
 /**
  * The Atlas sample with private conversations and requests, as the contract has them. In memory, for the browser
@@ -37,8 +38,11 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
     { memberId: 'sam', botId: 'scout', text: '48 euros for twenty A3 posters, in September.' },
   ], 1)
   const requests: GroupRequest[] = []
-  const state = { fail: undefined as string | undefined, added: undefined as string | undefined, addedBot: undefined as string | undefined, version: 1 }
+  const state = { fail: undefined as string | undefined, added: undefined as string | undefined, addedBot: undefined as string | undefined, lose: undefined as Method | undefined, version: 1 }
   const calls: { method: Method; input: unknown }[] = []
+  /** Kept drafts, as the service keeps them: an edit replaces the version it names, and nothing else. */
+  const drafts: PrivateDraft[] = []
+  const edits = new Map<string, string>()
   const live = (memberIds: string[], botIds: string[]) => audience([...memberIds, ...(state.added ? [state.added] : [])], state.addedBot ? [...botIds, state.addedBot] : botIds, state.version)
 
   const request = (async (method: Method, input: Input<Method>) => {
@@ -49,7 +53,7 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
       case 'groups.audience': {
         const one = channel.conversationId && conversations.get(channel.conversationId)
         // The version of a channel is the Group's revision, of a private conversation its own.
-        return one ? { ...one.conversation.audience, version: Number(group.revision) } : plain('groups.audience', input as Input<'groups.audience'>)
+        return one ? one.conversation.audience : plain('groups.audience', input as Input<'groups.audience'>)
       }
       case 'groups.private.preview': { const { memberIds, botIds } = input as Input<'groups.private.preview'>; return live(memberIds, botIds) }
       case 'groups.private.list': return { conversations: [...conversations.values()].filter(o => o.conversation.channelId === channel.channelId).map(({ conversation, messages }) => ({
@@ -83,6 +87,27 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
         }
         return { groupId: group.groupId, channelId: 'd', clientMessageId, messageId: said.messageId, sequence: said.sequence }
       }
+      case 'groups.private.people': {
+        const { conversationId, memberIds, botIds, audienceVersion } = input as Input<'groups.private.people'>
+        const { conversation } = conversations.get(conversationId)!
+        if (audienceVersion !== conversation.audience.version) throw { code: 'readers_changed' }
+        const { readers, bots, version } = conversation.audience
+        conversation.audience = audience([...readers.filter(r => r.why === 'chosen').map(r => r.memberId), ...memberIds], [...bots.map(b => b.botId), ...botIds], version + 1)
+        return conversation.audience
+      }
+      case 'groups.private.drafts.list': return structuredClone({ drafts })
+      case 'groups.private.drafts.save': {
+        const { opId, replaces, draft } = input as Input<'groups.private.drafts.save'>, same = JSON.stringify(input)
+        if (edits.has(opId) && edits.get(opId) !== same) throw { code: 'id_conflict' }
+        if (!edits.has(opId)) {
+          edits.set(opId, same)
+          const at = drafts.findIndex(one => one.id === replaces)
+          if (at >= 0) drafts.splice(at, 1)
+          if (draft) drafts.push({ id: opId, draft })
+        }
+        if (state.lose === method) throw { code: 'timeout' }
+        return structuredClone({ drafts })
+      }
       case 'groups.requests.list': return { requests: requests.filter(r => r.channelId === channel.channelId) }
       case 'groups.requests.cancel':
       case 'groups.requests.confirm':
@@ -96,7 +121,7 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
     }
   }) as Request
   Object.assign(session, { request })
-  return { ...sample, request, conversations, requests, state, calls, audience, add }
+  return { ...sample, request, conversations, requests, state, calls, audience, add, drafts }
 }
 /** A request under one of the sample's messages. */
 export const asked = (more: Partial<GroupRequest>): GroupRequest => ({

@@ -4,6 +4,7 @@ import { Button, IconButton, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { isAudience, joinNames, readersWords } from './audience'
 import { operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type PrivateConversation } from './contract'
+import type { PrivateDraft } from './groupPrivateDrafts'
 import { channelBots } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { forgetPrivate, lockOf, sendingOf, setLock, setSending, watchPrivate, type Lock as Locked, type PrivateSending } from './privateStore'
@@ -206,3 +207,35 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
 export const isGone = (code?: string) => !!code && (isRefusal(code) || code === 'not_available')
 export const NOT_AVAILABLE = 'This message isn’t available.'
 export function NotAvailable() { return <Notice tone="info">{NOT_AVAILABLE}</Notice> }
+
+/** Private drafts of this box that another device holds too, or instead: each is kept until the person says otherwise. */
+export function OtherDrafts({ drafts, empty, open, remove }: { drafts: PrivateDraft[]; empty: boolean; open(draft: PrivateDraft): void; remove(draft: PrivateDraft): void }) {
+  return (
+    <>
+      {drafts.map(one => (
+        <div key={one.id} className="mg-private-card" role="group" aria-label="Private draft from another device">
+          <p>Written on another device</p>
+          <blockquote dir="auto">{one.draft.text}</blockquote>
+          <div className="mg-actions">
+            <Button disabled={!empty} onClick={() => open(one)}>Open</Button>
+            <Button variant="ghost" onClick={() => remove(one)}>Remove</Button>
+          </div>
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** One line on who will read it, before private words go to everybody in the channel. They go into its box, not out. */
+export function BringSheet({ text, place, bring, onClose }: { text: string; place: string; bring(): void; onClose(): void }) {
+  return (
+    <Sheet open title={`Bring to ${place}`} onClose={onClose}>
+      <div className="mg-sheet mg-stack">
+        <p>Everyone who can read {place} will be able to read this, and people added later.</p>
+        <blockquote className="mg-bring" dir="auto">{text}</blockquote>
+        <Button variant="primary" onClick={bring}>Put in the message box</Button>
+        <Button onClick={onClose}>Cancel</Button>
+      </div>
+    </Sheet>
+  )
+}

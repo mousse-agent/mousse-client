@@ -6,9 +6,12 @@ import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/con
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request, type Send } from './contract'
 import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
+import { replyQuote } from './replyQuote'
 import { namedBots, type BotToken } from '../lib/composerText'
-import { forgetPrivate, usePrivateBox, type Privacy } from './PrivateBox'
-import { setLock } from './privateStore'
+import type { ChatDoor } from './ChannelPrivacy'
+import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './PrivateBox'
+import { draftBody, draftPicks, forgetDraftSync, useLockedDraft } from './privateDraftSync'
+import { lockOf, sendingOf, setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -40,11 +43,7 @@ type Fill = {
 
 /** `found`: a page had it before this attempt ended. */
 type Pending = { input: Send; busy: boolean; maybe?: boolean; found?: true }
-/** The desktop's reply quote: `> Sender: ` on the first line, `> ` on the rest, then a blank line. */
-export function replyQuote(sender: string, text: string): string {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
-}
+export { replyQuote }
 const noop = () => {}
 function loose(cards: NonNullable<Privacy['loose']>, messages: readonly Message[]) {
   const waiting = cards(new Set(messages.map(message => message.messageId)))
@@ -192,6 +191,7 @@ export function forgetUnconfirmedSends() {
   drafts.clear()
   picks.clear()
   forgetPrivate()
+  forgetDraftSync()
   dictatedOn.clear()
   sending.clear()
   lost.clear()
@@ -267,12 +267,12 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, askPrivately, placeholder = `Message #${channel.name}` }: {
+export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, placeholder = `Message #${channel.name}` }: {
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
   /** Writing privately from this box, where the Group has it. */
   privacy?: Privacy
-  /** Set by the chat: starts a private message about one of its messages, to these people. */
-  askPrivately?: { current?: (messageId: string, memberIds?: string[]) => void }
+  /** Set by the chat: what the private screens over it ask of its box. */
+  door?: ChatDoor
 }) {
   const { groupId } = group, { channelId } = channel
   const timeline = useRef<HTMLDivElement>(null)
@@ -731,7 +731,34 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
     quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now(), asWords: true }),
   })
-  if (askPrivately) askPrivately.current = secret.offered ? secret.ask : undefined
+  const lock = lockOf(slot), out = sendingOf(slot)
+  // Also what is out and not confirmed: until then it is nowhere else.
+  const drafted = useLockedDraft({
+    directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot, empty: !text && !out,
+    body: out ? draftBody({ text: out.input.text, mentions: out.input.mentions, lock: out.input }) : draftBody({ text, mentions: namedBots(text, picks.get(slot) ?? []), lock }),
+    take(body) {
+      const next = body?.text ?? ''
+      if (next) drafts.set(slot, next)
+      else drafts.delete(slot)
+      picks.set(slot, body ? draftPicks(body, channelBots(group, channel)) : [])
+      dictatedOn.delete(slot)
+      const here = new Set(channelBots(group, channel).map(bot => bot.botId))
+      // Somebody who left is not asked any more. Who reads it is said over the box before it can go.
+      setLock(slot, body ? { memberIds: body.memberIds.filter(id => group.members.some(m => m.memberId === id)), botIds: body.botIds.filter(id => here.has(id)), ...(body.under ? { under: body.under } : {}) } : undefined)
+      setTextState(next)
+      setHandedOver(count => count + 1)
+    },
+  })
+  if (door) door.current = secret.offered ? {
+    ask: secret.ask,
+    bring(words) {
+      // Never into a box that is locked for somebody.
+      if (secret.locked && text.trim()) return false
+      setLock(slot)
+      setPrefill({ text: words + (draftOf(slot) ?? ''), key: Date.now(), asWords: true })
+      return true
+    },
+  } : undefined
   const taggable = useMemo(() => mentionChoices(group, channel), [group, channel])
   function composerSend(typed: string, { mentions = [] }: SendExtras): SendResult {
     const sent = sendNow(typed, mentions)
@@ -858,7 +885,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
           {privacy?.loose && messages && loose(privacy.loose, messages)}
-          {secret.bar && <div className="mg-chat__notices">{secret.bar}</div>}
+          {(secret.bar || drafted.others.length > 0) && <div className="mg-chat__notices"><OtherDrafts drafts={drafted.others} empty={!text && !out} open={drafted.open} remove={one => void drafted.remove(one)} />{secret.bar}</div>}
           {(said || tooLong) && (
             <div className="mg-chat__notices">
               {tooLong && <Notice tone="error">Shorten your message to send it.</Notice>}

@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, Lock } from '../components/icons'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronRight, Lock, UserPlus } from '../components/icons'
 import { Composer } from '../components/Composer'
-import { Button, Notice } from '../components/primitives'
+import { Button, IconButton, Notice } from '../components/primitives'
+import { MessageSelectionBar, MessageSelectionContext, useMessageSelection } from '../components/MessageSelection'
+import { namedBots, type BotToken } from '../lib/composerText'
+import { AddPeopleSheet } from './AddPeopleSheet'
+import { replyQuote } from './replyQuote'
+import { draftBody, draftPicks, useLockedDraft } from './privateDraftSync'
 import { Sheet } from '../components/Sheet'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { ChannelPage } from './ChannelPage'
@@ -10,8 +15,8 @@ import { GroupMessages, senderName, UnderMessage } from './GroupMessages'
 import { joinHistory } from './history'
 import { mentionChoices } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
-import { attempt, isGone, NotAvailable, SendingCard } from './PrivateBox'
-import { sendingOf, type PrivateSending } from './privateStore'
+import { attempt, BringSheet, isGone, NotAvailable, OtherDrafts, SendingCard } from './PrivateBox'
+import { sendingOf, watchPrivate, written, type PrivateSending } from './privateStore'
 import { ReadersLine, useReaders } from './Readers'
 import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
@@ -58,7 +63,7 @@ export function PrivateListSheet({ conversations, group, open, onClose }: { conv
 }
 
 /** A private conversation: its readers on top, its own messages and box. */
-export function PrivateScreen({ directory, features, group, channel, conversation, listing, conversationId, writable, onBack }: {
+export function PrivateScreen({ directory, features, group, channel, conversation, listing, conversationId, writable, bring, changed, onBack }: {
   directory: Directory
   features: Features
   group: GroupInfo
@@ -68,6 +73,10 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   listing: boolean
   conversationId: string
   writable: boolean
+  /** Puts words in the channel's box, for everybody there. False when that box is taken. */
+  bring(words: string): boolean
+  /** The readers changed: the list says who they are now. */
+  changed(): void
   onBack(): void
 }) {
   const { groupId } = group, { channelId } = channel
@@ -93,12 +102,25 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const approvals = useApprovals(directory, features, groupId)
   const cards = approvals.value?.cards.filter(card => card.conversationId === conversationId && card.groupId === groupId) ?? []
   const audience = readers?.audience
-  const [text, setText] = useState('')
-  const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
+  const [text, setTextState] = useState(() => written.get(slot)?.text ?? '')
+  const [, repicked] = useState(0)
+  const [box, setBox] = useState(0)
+  const setText = (next: string) => {
+    written.set(slot, { text: next, picks: written.get(slot)?.picks ?? [] })
+    setTextState(next)
+  }
+  /** Other words in the box than it had: a new box takes them, with the bots they name. */
+  const fill = (text: string, picks: BotToken[]) => {
+    written.set(slot, { text, picks })
+    setTextState(text)
+    setBox(n => n + 1)
+  }
+  const [bringing, setBringing] = useState<string>()
+  const [adding, setAdding] = useState(false)
   const [said, setSaid] = useState('')
-  const box = useRef<HTMLDivElement>(null)
+  const timeline = useRef<HTMLDivElement>(null)
   const end = messages.at(-1)?.messageId
-  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight }, [end])
+  useEffect(() => { if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight }, [end])
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
 
@@ -125,13 +147,28 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
     if (old.state !== 'changed') return void send(old)
     if (audience) void send({ ...old, audience, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
   }
+  const out = useSyncExternalStore(watchPrivate, () => sendingOf(slot))
+  const bots = group.bots.filter(bot => audience?.bots.some(one => one.botId === bot.botId))
+  const draft = useLockedDraft({
+    directory, features, groupId, channelId, conversationId, slot, empty: !text && !out,
+    body: gone ? null : draftBody({ ...(out ? out.input : { text, mentions: namedBots(text, written.get(slot)?.picks ?? []) }), conversationId }),
+    take: body => fill(body?.text ?? '', body ? draftPicks(body, bots) : []),
+  })
+  // A long press selects, as in the channel. Bringing words there is a choice of its own, with who will read them.
+  const eligible = useMemo(() => new Set(messages.map(message => message.messageId)), [messages])
+  const selection = useMessageSelection(slot, eligible)
+  const context = useMemo(() => ({ selection, eligible }), [selection, eligible])
+  const picked = messages.filter(message => selection.ids.has(message.messageId)).map(message => ({ id: message.messageId, text: message.text }))
+  const quoteOf = (ids: readonly string[]) => messages.filter(message => ids.includes(message.messageId)).map(message => replyQuote(senderName(message, group), message.text)).join('')
   const first = messages[0]?.sequence
   const since = conversation?.readsFrom
   return (
-    <ChannelPage title="Private conversation" subtitle={`#${channel.name}`} onBack={onBack}>
+    <ChannelPage title="Private conversation" subtitle={`#${channel.name}`} onBack={onBack}
+      actions={!gone && audience && features.has('groups.private.people') && <IconButton label="Add people" onClick={() => setAdding(true)}><UserPlus size={20} /></IconButton>}>
+      <MessageSelectionContext.Provider value={context}>
       <div className="mg-sheet mg-chat">
         {!gone && readers && <ReadersLine shown={readers} place={group.name} isPrivate />}
-        <div className="mg-chat__timeline" ref={box}>
+        <div className="mg-chat__timeline" ref={timeline}>
           {gone ? <NotAvailable /> : (
             <>
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
@@ -161,12 +198,13 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
           <div className="mg-chat__dock">
             <div className="mg-chat__notices">
               <SendingCard slot={slot} now={audience} again={again} disabled={!writable || !audience}
-                {...(text ? {} : { keep: ({ input }: PrivateSending) => setPrefill({ text: input.text, key: Date.now(), asWords: true }) })} />
+                {...(text ? {} : { keep: ({ input }: PrivateSending) => fill(input.text, draftPicks(input, bots)) })} />
+              <OtherDrafts drafts={draft.others} empty={!text && !out} open={draft.open} remove={one => void draft.remove(one)} />
               {said && <Notice tone="info">{said}</Notice>}
             </div>
-            <Composer active={false} sendable={writable} placeholder="Message privately" initialText="" onTextChange={next => { setText(next); setSaid('') }}
-              {...(prefill ? { prefill } : {})} speech={speech} {...(speechComputer ? { dictationComputer: speechComputer } : {})}
-              taggableBots={mentionChoices(group, { botIds: audience?.bots.map(bot => bot.botId) ?? [] })} botPicks={{ onChange: () => {} }}
+            <Composer key={box} active={false} sendable={writable} placeholder="Message privately" initialText={text} onTextChange={next => { setText(next); setSaid('') }}
+              speech={speech} {...(speechComputer ? { dictationComputer: speechComputer } : {})}
+              taggableBots={mentionChoices(group, { botIds: audience?.bots.map(bot => bot.botId) ?? [] })} botPicks={{ initial: written.get(slot)?.picks, onChange: picks => { written.set(slot, { text: written.get(slot)?.text ?? '', picks }); repicked(n => n + 1) } }}
               onSend={(typed, { mentions = [] }) => {
                 if (!messageText(typed)) return false
                 const words = sendingOf(slot) ? 'Send or remove the message above first.' : !audience ? 'Can’t check who may read this right now. What you wrote is saved.' : ''
@@ -178,6 +216,13 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
           </div>
         )}
       </div>
+      <MessageSelectionBar selection={selection} picked={picked} {...(gone ? {} : { onBring: (ids: string[]) => setBringing(quoteOf(ids)) })} />
+      </MessageSelectionContext.Provider>
+      {bringing !== undefined && <BringSheet text={bringing.trimEnd()} place={`#${channel.name}`} onClose={() => setBringing(undefined)} bring={() => {
+        setBringing(undefined)
+        if (!bring(bringing)) setSaid(`Your message box in #${channel.name} holds something private. Send or remove that first.`)
+      }} />}
+      {adding && audience && <AddPeopleSheet directory={directory} group={group} channel={channel} conversationId={conversationId} audience={audience} onClose={() => setAdding(false)} done={() => { setAdding(false); void read.again(); changed() }} />}
     </ChannelPage>
   )
 }

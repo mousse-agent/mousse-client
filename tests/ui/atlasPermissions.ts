@@ -2,7 +2,7 @@ import type { ApprovalCard, BotRights, GroupPermissionMethod, GroupRoles, Input,
 import type { atlasPrivate } from './atlasPrivate'
 
 export const PERMISSIONS: GroupPermissionMethod[] = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
-  'groups.personal.list', 'groups.personal.add', 'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end']
+  'groups.personal.list', 'groups.personal.add', 'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end', 'groups.receipts.list']
 
 /** Roles, rights and approvals for the Atlas sample, in memory. `fail` ends the next change with that code. */
 export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
@@ -60,6 +60,9 @@ export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
       case 'groups.personal.list': { const { botId: _, version: __, ...template } = rights('mine', true); return { bots: [{ mousseBotId: 'm1', name: 'Pip', about: 'Helps with my week.', joined: false }, { mousseBotId: 'm2', name: 'Notes', about: '', joined: true }],
         template: { ...template, abilities: template.abilities.map(one => ({ ...one, to: [] })) } } }
       case 'groups.personal.add': return change(() => ({ botId: 'pip' }))
+      case 'groups.receipts.list': return (input as Input<'groups.receipts.list'>).cursor
+        ? { receipts: [{ id: 'r1', at: 1, askerId: 'gone', botIds: ['notes', 'scout'], ability: 'See when I’m free', result: 'refused' }] }
+        : { receipts: [{ id: 'r3', at: 3, askerId: 'jo', botIds: ['notes'], ability: 'Answer questions', result: 'read' }, { id: 'r2', at: 2, askerId: 'lee', botIds: ['notes'], ability: 'Answer from private notes', result: 'sent_with_ok' }], next: 'c1' }
       case 'groups.approvals.list': return structuredClone({ cards, agreements: [] })
       case 'groups.approvals.decide': return change(() => {
         const { approvalId, digest, decision } = input as Input<'groups.approvals.decide'>, one = cards.find(c => c.approvalId === approvalId)!

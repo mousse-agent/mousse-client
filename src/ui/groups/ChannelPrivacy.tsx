@@ -10,7 +10,8 @@ import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 
-type Ask = { current?: (messageId: string, memberIds?: string[]) => void }
+/** What the channel's chat does for the screens over it. `bring` answers whether its box took the words. */
+export type ChatDoor = { current?: { ask(messageId: string, memberIds?: string[]): void; bring(words: string): boolean } }
 
 /**
  * What a channel shows of private conversations and requests: only those the Group gave this person. Of any other there
@@ -26,7 +27,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const [listing, setListing] = useState(false)
   // One just started or answered may not be listed yet: that is no word that it is gone.
   const [checking, setChecking] = useState(false)
-  const asking = useRef<Ask['current']>()
+  const door = useRef<ChatDoor['current']>()
   const list = usePrivateList(directory, features, groupId, channelId)
   const requests = useRequests(directory, features, { groupId, channelId })
   const conversations = list.value
@@ -59,7 +60,7 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
       <>
         {more}
         {asked.map(one => <RequestLine key={one.requestId} request={one} group={group!} directory={directory} changed={() => void requests.again()} open={open}
-          {...(asking.current ? { ask: (memberIds: string[]) => asking.current?.(message.messageId, memberIds) } : {})} />)}
+          {...(door.current ? { ask: (memberIds: string[]) => door.current?.ask(message.messageId, memberIds) } : {})} />)}
         {waiting.map(cardOf)}
         {mine.map(one => <PrivateRow key={one.conversationId} conversation={one} group={group!} open={() => open(one.conversationId)} />)}
       </>
@@ -73,9 +74,13 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
     <>
       {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
       {opened && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
-        conversation={conversations?.find(one => one.conversationId === opened)} listing={checking || list.loading || !!list.failed} onBack={() => { setOpened(undefined); void list.again() }} />}
+        conversation={conversations?.find(one => one.conversationId === opened)} listing={checking || list.loading || !!list.failed} bring={words => {
+          if (!door.current?.bring(words)) return false
+          setOpened(undefined)
+          return true
+        }} changed={() => void list.again()} onBack={() => { setOpened(undefined); void list.again() }} />}
     </>
   )
   const loose = (shown: ReadonlySet<string>) => cards.filter(card => card.state === 'open' && !shown.has(card.sentAs ?? card.messageId)).map(cardOf)
-  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), asking, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}>{children}</UnderMessage.Provider> }
+  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), door, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}>{children}</UnderMessage.Provider> }
 }
