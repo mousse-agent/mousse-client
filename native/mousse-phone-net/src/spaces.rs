@@ -397,6 +397,7 @@ pub(crate) struct Hosted {
 struct Watched {
     channels: tokio::sync::watch::Sender<Vec<String>>,
     task: tokio::task::JoinHandle<()>,
+    up: live::Up,
 }
 
 impl Drop for Watched {
@@ -1235,8 +1236,9 @@ impl PhoneNetEngine {
             word: hosted.discovery.word.subscribe(),
             channels: channels.subscribe(),
         };
-        let task = runtime.spawn(self.keep_watch(&hosted, group_id.clone(), signals));
-        watches.insert(group_id, Watched { channels, task });
+        let up = live::Up::default();
+        let task = runtime.spawn(self.keep_watch(&hosted, group_id.clone(), up.clone(), signals));
+        watches.insert(group_id, Watched { channels, task, up });
         Ok("{}".into())
     }
 
@@ -1287,6 +1289,7 @@ impl PhoneNetEngine {
         &self,
         hosted: &Arc<Hosted>,
         group: String,
+        up: live::Up,
         signals: live::Signals,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
         // Held only while a watch starts, so an ended session frees its database.
@@ -1336,7 +1339,7 @@ impl PhoneNetEngine {
                 listener.groups_changed(event.to_string());
             }
         };
-        live::keep(group, signals, start, renew, tell)
+        live::keep(group, up, signals, start, renew, tell)
     }
 }
 
