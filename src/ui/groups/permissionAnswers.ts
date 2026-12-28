@@ -1,6 +1,6 @@
 import { isAudience } from './audience'
 import { isMessage } from './contract'
-import type { GroupPermissionCalls, GroupPermissionMethod, GroupRequest } from './groupPermissions'
+import type { ApprovalCard, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupRequest, PendingAgreement } from './groupPermissions'
 
 /**
  * What the phone's client answers to a permission call, checked field by field before a screen sees any of it. One that
@@ -119,6 +119,27 @@ const answers: Record<GroupPermissionMethod, Check> = {
   }),
 }
 
+const ofReader = ({ memberId, name, why, botId }: GroupReader): GroupReader => ({ memberId, name, why, ...(botId && { botId }) })
+const ofAudience = (one: GroupAudience): GroupAudience => ({
+  version: one.version, everyone: one.everyone, laterReadEarlier: one.laterReadEarlier, readers: one.readers.map(ofReader), bots: one.bots.map(({ botId, name }) => ({ botId, name })),
+  ...(one.unconfirmed && { unconfirmed: one.unconfirmed }),
+})
+/** What the owner is asked, and nothing else of the record behind it: not where the answer came from, nor what was tried. */
+const ofCard = (one: ApprovalCard): ApprovalCard => ({
+  groupId: one.groupId, channelId: one.channelId, approvalId: one.approvalId, botId: one.botId, messageId: one.messageId, askerId: one.askerId, askerName: one.askerName, question: one.question,
+  state: one.state, text: one.text, digest: one.digest, expires: one.expires, canToday: one.canToday, audience: ofAudience(one.audience),
+  files: one.files.map(({ name, bytes, hiddenDetails, preview }) => ({ name, bytes, ...(hiddenDetails && { hiddenDetails }), ...(preview !== undefined && { preview }) })),
+  ...(one.conversationId && { conversationId: one.conversationId }), ...(one.botName && { botName: one.botName }), ...(one.nothing && { nothing: one.nothing }),
+  ...(one.changed && { changed: [...one.changed] }), ...(one.sentAs && { sentAs: one.sentAs }), ...(one.until !== undefined && { until: one.until }),
+})
+const ofAgreement = (one: PendingAgreement): PendingAgreement => ({
+  groupId: one.groupId, botId: one.botId, expectedVersion: one.expectedVersion, agreementId: one.agreementId, kind: one.kind, memberId: one.memberId, abilityIds: [...one.abilityIds],
+  ...(one.roleId && { roleId: one.roleId }),
+})
+/** Fields of the owner's own records. A client that sends one of them has not filtered what it gives. */
+const RAW_REQUEST = ['answerReaders', 'status', 'asker', 'actor'], RAW_CARD = ['context', 'answer', 'operations', 'selection', 'pending', 'consent', 'stays']
+const unfiltered = (raw: readonly string[]) => (one: unknown) => record(one) && raw.some(key => key in one)
+
 /** What a request says to this person, and nothing else that came with it: no log, no other readers, no other owner. */
 const ofRequest = (one: GroupRequest): GroupRequest => ({
   groupId: one.groupId, channelId: one.channelId, requestId: one.requestId, version: one.version, messageId: one.messageId, botId: one.botId, askerId: one.askerId, state: one.state, can: [...one.can],
@@ -126,7 +147,7 @@ const ofRequest = (one: GroupRequest): GroupRequest => ({
   ...(one.confirm && { confirm: {
     digest: one.confirm.digest, ability: one.confirm.ability, expires: one.confirm.expires, as: one.confirm.as, ...(one.confirm.toBotId && { toBotId: one.confirm.toBotId }),
     input: one.confirm.input.map(({ label, value }) => ({ label, value })),
-    receivers: one.confirm.receivers.map(({ memberId, name, why, botId }) => ({ memberId, name, why, ...(botId && { botId }) })),
+    receivers: one.confirm.receivers.map(ofReader),
   } }),
 })
 
@@ -174,13 +195,24 @@ function same(input: Record<string, unknown>, answer: Record<string, unknown>): 
 
 export function checkedAnswer<M extends GroupPermissionMethod>(method: M, input: GroupPermissionCalls[M][0], raw: unknown): GroupPermissionCalls[M][1] {
   const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' || method === 'groups.rights.agree' ? unsetIsNobody(groupBotRights(raw)) : raw)
-  if (!answers[method](answer) || !same(input as Record<string, unknown>, answer as Record<string, unknown>)) throw { code: 'cannot_check' }
+  // A changed answer makes a new card, with an ID of its own.
+  const { approvalId, ...rest } = input as Record<string, unknown>
+  const asked = approvalId === undefined || method === 'groups.approvals.revise' ? rest : { ...rest, approvalId }
+  if (!answers[method](answer) || !same(asked, answer as Record<string, unknown>)) throw { code: 'cannot_check' }
   // Where a request stands is one line each: one this app has no words for is left out, and the others show.
   if (method === 'groups.requests.list') {
     const { requests } = answer as { requests: unknown[] }
-    // The records behind them are the bot computer's own. A client that sends those has not filtered them for this person.
-    if (requests.some(one => record(one) && ['answerReaders', 'status', 'asker', 'actor'].some(key => key in one))) throw { code: 'cannot_check' }
+    if (requests.some(unfiltered(RAW_REQUEST))) throw { code: 'cannot_check' }
     return { requests: requests.filter((one): one is GroupRequest => request(one)).map(ofRequest) } as GroupPermissionCalls[M][1]
+  }
+  if (method === 'groups.approvals.list') {
+    const { cards, agreements } = answer as GroupPermissionCalls['groups.approvals.list'][1]
+    if (cards.some(unfiltered(RAW_CARD))) throw { code: 'cannot_check' }
+    return { cards: cards.map(ofCard), agreements: agreements.map(ofAgreement) } as GroupPermissionCalls[M][1]
+  }
+  if (method === 'groups.approvals.decide' || method === 'groups.approvals.revise' || method === 'groups.approvals.end') {
+    if (unfiltered(RAW_CARD)(answer)) throw { code: 'cannot_check' }
+    return ofCard(answer as ApprovalCard) as GroupPermissionCalls[M][1]
   }
   return answer as GroupPermissionCalls[M][1]
 }
