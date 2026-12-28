@@ -287,13 +287,14 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
 
   // Voice chat speaks the replies to its message (threadVoiceMessages).
   const voiceMessages = useMemo(() => threadVoiceMessages(thread.items, !thread.display.live), [thread.items, thread.display.live])
-  // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
+  // What voice chat says is marked spoken. As on the desktop it joins a reply that runs, whatever typed text does: what the
+  // person adds while the agent thinks belongs to what they said before.
   // `since`: the handover count as voice chat took the words (`mark`); once it moved they were the last person's, and go
   // nowhere, also when they waited for a note meanwhile.
   const sendSpoken = (text: string, since = handoverOf(scope)): Promise<boolean> => {
     if (handoverOf(scope) !== since) return Promise.resolve(false)
     return sendVoiceTurn(text, {
-      steering: active && !!options && sendMode === 'steer',
+      steering: active && !!options,
       steer: steerNow,
       send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
     }).then((sent) => {

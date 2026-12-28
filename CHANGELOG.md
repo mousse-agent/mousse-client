@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
+- While you wait for a reply, voice chat beeps quietly instead of saying "Hmm" and other phrases.
 - Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
 - When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
 - Add your own bot to a Group from your phone with Add your bot.

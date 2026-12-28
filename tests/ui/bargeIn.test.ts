@@ -35,6 +35,9 @@ describe('the reply\'s own voice at the start of what was heard', () => {
     ['look at the logs tell me more', 'tell me more'],
     ['the login test. Yes', 'Yes'],
     ['Tell me more', 'Tell me more'],
+    // One word it shares with the reply is the person's own.
+    ['The answer comes later', 'The answer comes later'],
+    ['login Yes', 'Yes'],
     ['', ''],
     // A stop phrase alone is kept, even though the reply says "stop" too.
     ['Stop.', 'Stop.'],

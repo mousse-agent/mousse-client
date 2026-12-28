@@ -131,6 +131,11 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   the same calls again until they get through and sends what is missing, so nothing said is lost. The screen shows
   nothing about it. After Stop it gives up once the link was away for 20 seconds (`PATIENCE_MS`): the words heard stay
   in the message, the error shows, and Retry sends the kept recording again and puts the whole text in their place.
+- **What voice chat sends.** The microphone stays open for the whole voice chat, also while a reply is awaited or spoken.
+  The phone finds the speech in it (`src/ui/speech/speechModel.ts`, `turnDetector.ts`, the desktop's own detector and
+  pauses), and only speech goes to the computer, from 300 ms before its first sound to the pause that ends it. It goes as
+  plain 16 kHz sound (`audio/pcm;rate=16000`, 32 KB for each second of speech), which the computer writes down while it
+  comes, on iOS as on Android.
 - **Voice chat and read aloud.** On Android they go on off screen and with the phone locked
   (`src/ui/speech/backgroundVoice.ts`, `MousseVoiceService`): a foreground service with a notification that controls
   them, during which the engine keeps its connections as on screen (a paused read for 10 minutes, as it cannot go on
