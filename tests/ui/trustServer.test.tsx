@@ -96,6 +96,38 @@ it('goes on to Add this phone after a yes, with a press of its own', async () =>
   expect(one.of('groups.devices')).toEqual([])
 })
 
+it('takes a word it does not know for no yes', async () => {
+  const one = client('trusted-maybe' as 'known')
+  one.open()
+  await read()
+  expect(await screen.findByText('Could not read this invite.')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Ask to join' })).toBeNull()
+  expect(one.calls.map(call => call.method)).toEqual(['groups.join.preview'])
+})
+
+it('stops when the review answers for another host than the link has', async () => {
+  const one = client('new')
+  one.answers['groups.server.review'] = () => ({ candidateId: 'c1', host: 'https://other.example', fingerprint: FINGERPRINT, network: 'public', expires: Date.now() + 300_000 })
+  one.open()
+  await read()
+  fireEvent.click(await screen.findByRole('button', { name: 'Check this server' }))
+  expect(await screen.findByText(CHANGED)).toBeVisible()
+  expect(one.of('groups.server.trust')).toEqual([])
+})
+
+it('cannot be cancelled while a yes is on its way, since that may count already', async () => {
+  const one = client('new')
+  let answer!: (value: unknown) => void
+  one.answers['groups.server.trust'] = () => new Promise(resolve => { answer = resolve })
+  one.open()
+  await review()
+  press('Trust this server')
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  await act(async () => answer({ state: 'trusted' }))
+  expect(await screen.findByRole('button', { name: 'Ask to join' })).toBeVisible()
+  expect(one.of('groups.join')).toEqual([])
+})
+
 it('stops when the review answers with another key than the link has', async () => {
   const one = client('new')
   one.answers['groups.server.review'] = () => ({ candidateId: 'c1', host: 'https://spaces.example', fingerprint: 'ff'.repeat(32), network: 'public', expires: Date.now() + 300_000 })

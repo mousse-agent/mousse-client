@@ -62,7 +62,7 @@ export function TrustServer({ request, locator, host, fingerprint, trusted, ende
     void call(() => request('groups.server.review', { locator }), answer => {
       if (typeof answer?.candidateId !== 'string' || !answer.candidateId || typeof answer.fingerprint !== 'string') {
         setError('Could not check that server. Try again.')
-      } else if (answer.fingerprint.toLowerCase() !== fingerprint.toLowerCase()) ended(CHANGED)
+      } else if (answer.fingerprint.toLowerCase() !== fingerprint.toLowerCase() || answer.host !== host) ended(CHANGED)
       else setReview(answer)
     }, code => {
       if (code === 'expired') ended('This link has expired. Ask for a new one.')
@@ -128,7 +128,8 @@ export function TrustServer({ request, locator, host, fingerprint, trusted, ende
           )}
         </>
       )}
-      <Button variant="ghost" onClick={stop}>Cancel</Button>
+      {/* Not while a yes is on its way: it may count already. */}
+      <Button variant="ghost" disabled={busy && !!asked} onClick={stop}>Cancel</Button>
     </>
   )
 }

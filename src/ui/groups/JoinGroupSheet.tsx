@@ -48,7 +48,7 @@ const failures: Record<string, string> = {
   expired: 'This invite has expired. Ask for a new link.',
   closed: 'The Group closed this request.',
   // A link brings no server the phone has not used before: it ends here, and nothing else is sent.
-  trust_failed: 'This phone doesn’t know that server yet, so this link doesn’t work here.',
+  trust_failed: 'This phone doesn’t know this server, or its identity changed. Nothing was sent.',
   unsupported: 'This phone cannot join that kind of Group yet.',
 }
 
@@ -158,6 +158,8 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
       if (linkNow.current.trim() !== locator) return
       // Nothing goes around a server that is not the one this phone knows.
       if (next.trust === 'changed') return setError(CHANGED)
+      // A word this app does not know is no yes.
+      if (next.trust !== undefined && next.trust !== 'known' && next.trust !== 'new') return setError('Could not read this invite.')
       setTrusted(false)
       setPreview(next)
     }, false)
