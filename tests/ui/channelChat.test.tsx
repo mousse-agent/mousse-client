@@ -853,7 +853,7 @@ it('stops asking for Retry or Remove once Retry is on its way, and after it went
   await reopened(slow)
   await act(async () => slow.ends[0].fail({ code: 'timeout' }))
   await tapEarly()
-  expect(screen.getByText(NOT_SENT)).toBeInTheDocument()
+  expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(screen.queryByText(NOT_SENT)).toBeNull()
   slow.has('Hello')
