@@ -248,9 +248,10 @@ export async function prepareGroups(): Promise<void> {
   if (!preparable || !opens) throw { code: 'not_available' }
   const before = sessionChanges
   await opens()
-  setPreparable(false)
-  // The engine says so itself when a profile was opened by this. Asked twice, the second would close what the first opened.
+  // The engine says so itself when a profile was opened by this. Asked twice, the second would close what the first opened,
+  // and the session read since may have said already that there is still none.
   if (sessionChanges !== before) return
+  setPreparable(false)
   privateWatches.clear()
   for (const reset of [...resets]) reset()
 }
@@ -383,6 +384,8 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       try {
         listeners.push(await plugin.addListener('sessionChanged', () => {
           sessionChanges++
+          // Until the session says so anew.
+          setPreparable(false)
           privateWatches.clear()
           reset()
         }))
