@@ -3,6 +3,7 @@ import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { AddThisPhone, savedPhoneAdd } from './AddThisPhone'
 import { operationId, validName, type Input, type JoinState, type Reply, type Request } from './contract'
+import { CHANGED, TrustServer } from './TrustServer'
 
 type Attempt = Input<'groups.join'>
 type Saved = Partial<Attempt> & { operationId: string }
@@ -58,6 +59,11 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   const [link, setLink] = useState(attempt?.locator ?? '')
   const [name, setName] = useState(attempt?.displayName ?? '')
   const [preview, setPreview] = useState<Reply<'groups.join.preview'>>()
+  /** The person trusted the preview's server here. Only then does a `new` one go on. */
+  const [trusted, setTrusted] = useState(false)
+  // A preview answers for the link it read: one typed since makes it stale.
+  const linkNow = useRef(link)
+  linkNow.current = link
   const [state, setState] = useState<JoinState>()
   const [uncertain, setUncertain] = useState(() => !!attempt)
   const [error, setError] = useState('')
@@ -146,9 +152,28 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
     void send(input)
   }
 
+  function read() {
+    const locator = link.trim()
+    void run(() => request('groups.join.preview', { locator }), next => {
+      if (linkNow.current.trim() !== locator) return
+      // Nothing goes around a server that is not the one this phone knows.
+      if (next.trust === 'changed') return setError(CHANGED)
+      setTrusted(false)
+      setPreview(next)
+    }, false)
+  }
+  const backToLink = (message = '') => {
+    setPreview(undefined)
+    setTrusted(false)
+    setError(message)
+  }
+
   let body
-  if (device) {
-    body = <AddThisPhone profileId={profileId} request={request} added={joined} stop={() => { setAdding(false); setPreview(undefined); setLink('') }} {...(preview ? { link: link.trim(), host: preview.host } : {})} />
+  if (!attempt && !adding && preview?.trust === 'new' && !trusted) {
+    body = <TrustServer key={link.trim()} request={request} locator={link.trim()} host={preview.host} fingerprint={preview.fingerprint}
+      trusted={() => setTrusted(true)} ended={backToLink} cancel={() => backToLink()} />
+  } else if (device) {
+    body = <AddThisPhone profileId={profileId} request={request} added={joined} stop={() => { setAdding(false); backToLink(); setLink('') }} {...(preview ? { link: link.trim(), host: preview.host } : {})} />
   } else if (state?.state === 'pending') {
     body = (
       <>
@@ -177,7 +202,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
         <Field label="Invite link">
           <input className="m-input" aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
         </Field>
-        <Button disabled={busy || !link.trim()} onClick={() => void run(() => request('groups.join.preview', { locator: link.trim() }), setPreview, false)}>Continue</Button>
+        <Button disabled={busy || !link.trim()} onClick={read}>Continue</Button>
       </>
     )
   } else {
