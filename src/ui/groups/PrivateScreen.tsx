@@ -178,7 +178,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
             <>
               {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{about.text}</blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
-              {since && <p className="mg-since">{since.reason === 'added' ? 'You were added here. You read what came after that.' : 'You own the Group now. You read what came after that.'}</p>}
+              {since && <p className="mg-since">{since.reason === 'added' ? 'You were added here. You read what came after that.' : 'You own the Group now. Earlier private messages aren’t shown to you.'}</p>}
               {first && /^[1-9]\d*$/.test(first) && BigInt(first) > 1n && !since && features.has('groups.private.history')
                 && <Button variant="ghost" busy={reading} onClick={() => void more()}>{oldFailed ? 'Try again' : 'Earlier messages'}</Button>}
               {!page && !read.failed && <p role="status">Loading messages…</p>}

@@ -9,7 +9,9 @@ const plugin = vi.hoisted(() => ({
   hostedRequest: async ({ method, inputJson }: { method: string; inputJson: string }) => { plugin.asked.push(method); return plugin.answer(method, JSON.parse(inputJson)) },
   hostedWatch: async () => ({}), hostedUnwatch: async () => {},
   addListener: async (name: string, listener: (event: any) => void) => { plugin.listeners[name] = listener; return { remove: async () => {} } },
-  session: async () => ({ profileId: 'p', sessionId: 'own', channelsV1: true, audienceV1: true, permissionMethods: plugin.built }),
+  watchV1: false, watches: [] as object[],
+  watch: async (args: object) => { plugin.watches.push(args); return {} }, unwatch: async (args: object) => { plugin.watches.push(args) },
+  session: async () => ({ profileId: 'p', sessionId: plugin.sessionId, channelsV1: true, audienceV1: true, permissionMethods: plugin.built, watchV1: plugin.watchV1 }),
   request: async ({ method, input }: { method: string; input: any }) => { plugin.asked.push(method); return plugin.answer(method, input) },
 }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true }, registerPlugin: () => plugin }))
@@ -106,11 +108,33 @@ it('says nothing more in a build without private conversations', async () => {
   expect(heard.map(event => event.reason)).toEqual(['coverage'])
 })
 
-it('offers none on a private server, which the phone does not watch', async () => {
+it('offers none on a private server that the phone cannot watch', async () => {
   plugin.built = ['groups.features', ...NINE]
+  plugin.watchV1 = false
   answers()
   const session = (await nativeGroups()!.session())!
+  expect(session.watch).toBeUndefined()
   expect(session.listsPrivate).toBeUndefined()
   expect((await session.request('groups.features', club)).methods).toEqual(['groups.audience'])
+  await expect(session.request('groups.private.list', dev)).rejects.toEqual(refused)
+})
+
+it('watches a Group on a private server, and offers them there only while that is up', async () => {
+  plugin.built = ['groups.features', ...NINE]
+  plugin.watchV1 = true
+  plugin.watches = []
+  answers()
+  const source = nativeGroups()!
+  const heard: Changed[] = []
+  await source.listen(event => { heard.push(event) }, () => {}, () => {})
+  const session = (await source.session())!
+  await session.watch!('club', ['dev'])
+  expect(plugin.watches).toEqual([{ sessionId: plugin.sessionId, groupId: 'club', channelIds: ['dev'] }])
+  expect((await session.request('groups.features', club)).methods).toEqual(['groups.audience'])
+  plugin.listeners['groups.changed']!({ ...club, reason: 'coverage', notLive: [] })
+  expect(heard.at(-1)).toMatchObject({ reason: 'permissions', what: 'private' })
+  expect((await session.request('groups.features', club)).methods).toContain('groups.private.open')
+  // Another person signs in: what was up for the one before says nothing.
+  plugin.listeners.sessionChanged!({})
   await expect(session.request('groups.private.list', dev)).rejects.toEqual(refused)
 })

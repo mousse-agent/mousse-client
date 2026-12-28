@@ -135,40 +135,74 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
 /**
  * The Groups whose live watch is up, as the engine said last: `coverage` or `resumed` when it began or goes on, `ended`
  * when it stopped. Asking for one says nothing yet. Only then does the phone hear at once that somebody may no longer read.
+ * One for each way to Groups.
  */
-const watches = {
-  session: '', asked: new Set<string>(), up: new Set<string>(), private: false,
-  tell: undefined as ((event: Changed) => void) | undefined,
-  clear() { this.asked.clear(); this.up.clear() },
+function liveWatches() {
+  const asked = new Set<string>(), up = new Set<string>()
+  let current = '', hasPrivate = false
+  let tell: ((event: Changed) => void) | undefined
   /** What works there is asked anew, now that private conversations may, or may no longer. */
-  changed(groupId: string) { if (this.private) this.tell?.({ groupId, reason: 'permissions', what: 'private' }) },
+  const changed = (groupId: string) => { if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
+  const clear = () => { asked.clear(); up.clear() }
+  return {
+    clear,
+    /** What a session needs of it. An older session has no watch that is up. */
+    of(sessionId: string, built: unknown, calls: { watch(groupId: string, channelIds: string[]): Promise<unknown>; unwatch(groupId: string): Promise<unknown> }) {
+      if (current !== sessionId) clear()
+      current = sessionId
+      const names: unknown[] = Array.isArray(built) ? built : []
+      hasPrivate = PRIVATE_NATIVE.every(method => names.includes(method))
+      const watched = (groupId: string) => current === sessionId && up.has(groupId)
+      return {
+        watched,
+        session: {
+          listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
+          watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
+            if (current === sessionId) asked.add(groupId)
+            return calls.watch(groupId, channelIds)
+          }),
+          unwatch: (groupId: string) => inOrder(async () => {
+            if (current === sessionId) {
+              asked.delete(groupId)
+              if (up.delete(groupId)) changed(groupId)
+            }
+            await calls.unwatch(groupId)
+          }),
+        },
+      }
+    },
+    /** Passes on what the engine tells of a Group. Returns how to stop. */
+    hears(change: (event: Changed) => void) {
+      tell = change
+      return {
+        heard(event: Changed) {
+          const { groupId, reason } = event
+          if (reason === 'ended') up.delete(groupId)
+          const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
+          if (began) up.add(groupId)
+          change(event)
+          if (began) changed(groupId)
+        },
+        stop() { if (tell === change) tell = undefined },
+      }
+    },
+  }
 }
+const hostedWatches = liveWatches(), privateWatches = liveWatches()
 
 const hosted: GroupsSource = {
   async session() {
     const { profileId, sessionId, pending, audienceV1, permissionMethods } = await hostedEngine().hostedSession()
-    if (watches.session !== sessionId) watches.clear()
-    watches.session = sessionId
-    watches.private = Array.isArray(permissionMethods) && permissionMethods.includes('groups.private.channels')
     function send<T>(method: string, input: object) {
       return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
     }
-    const watched = (groupId: string) => watches.session === sessionId && watches.up.has(groupId)
+    const { watched, session } = hostedWatches.of(sessionId, permissionMethods, {
+      watch: async (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }),
+      unwatch: async groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }),
+    })
     return {
       profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
-      request: phoneRequests(send, { audienceV1, permissionMethods }, watched),
-      listsPrivate: groupId => watched(groupId) && PRIVATE_NATIVE.every(method => permissionMethods?.includes(method)),
-      watch: (groupId, channelIds) => inOrder(async () => {
-        if (watches.session === sessionId) watches.asked.add(groupId)
-        return hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })
-      }),
-      unwatch: groupId => inOrder(async () => {
-        if (watches.session === sessionId) {
-          watches.asked.delete(groupId)
-          if (watches.up.delete(groupId)) watches.changed(groupId)
-        }
-        return hostedEngine().hostedUnwatch?.({ sessionId, groupId })
-      }),
+      request: phoneRequests(send, { audienceV1, permissionMethods }, watched), ...session,
       creation: {
         pending: pending ? { request: pending } : undefined,
         port: {
@@ -183,26 +217,16 @@ const hosted: GroupsSource = {
   async listen(change, reset) {
     const engine = hostedEngine()
     const listeners: PluginListenerHandle[] = []
-    const stop = () => { for (const listener of listeners) void listener.remove() }
+    const watches = hostedWatches.hears(change)
+    const stop = () => { watches.stop(); for (const listener of listeners) void listener.remove() }
     try {
       listeners.push(await engine.addListener('plusChanged', event => {
         if (event.kind !== 'link') return
-        watches.clear()
+        hostedWatches.clear()
         reset()
       }))
-      listeners.push(await engine.addListener('groups.changed', event => {
-        const { groupId, reason } = event
-        if (reason === 'ended') watches.up.delete(groupId)
-        const began = (reason === 'coverage' || reason === 'resumed') && watches.asked.has(groupId) && !watches.up.has(groupId)
-        if (began) watches.up.add(groupId)
-        change(event)
-        if (began) watches.changed(groupId)
-      }))
-      watches.tell = change
-      return () => {
-        if (watches.tell === change) watches.tell = undefined
-        stop()
-      }
+      listeners.push(await engine.addListener('groups.changed', watches.heard))
+      return stop
     } catch (error) {
       stop()
       throw error
@@ -213,7 +237,9 @@ const hosted: GroupsSource = {
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean; permissionMethods?: string[] }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean; permissionMethods?: string[]; /** It can keep a live watch of a Group. */ watchV1?: boolean }>
+  watch(args: { sessionId: string; groupId: string; channelIds: string[] }): Promise<unknown>
+  unwatch(args: { sessionId: string; groupId: string }): Promise<unknown>
   request<T>(args: { sessionId: string; method: string; input: object }): Promise<T>
   addListener(event: 'groups.changed', callback: (event: Changed) => void): Promise<PluginListenerHandle>
   addListener(event: 'groups.availability', callback: (event: Availability) => void): Promise<PluginListenerHandle>
@@ -245,7 +271,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, permissionMethods, writable } = await plugin.session()
+      const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, permissionMethods, watchV1, writable } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
       function send<T>(method: string, input: object) {
         return plugin.request<T>({ sessionId, method, input })
@@ -259,19 +285,27 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         confirm: (candidateId: string) => send<{state: string; serverHandle?: string}>('groups.confirm', { decision: 'connect', operationId: operationId(), candidateId }),
         'groups.create': (input: GroupCreateRequest) => send<CreationResult>('groups.create', input),
       }
+      const { watched, session } = privateWatches.of(sessionId, permissionMethods, {
+        watch: (groupId, channelIds) => plugin.watch({ sessionId, groupId, channelIds }),
+        unwatch: groupId => plugin.unwatch({ sessionId, groupId }),
+      })
       return {
+        // A build that cannot watch has nothing that needs one either.
+        ...(watchV1 === true ? session : {}),
         profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }),
-        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods },
-          // No live watch of a private server yet, so no private conversations there.
-          () => false),
+        writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }, watched),
       }
     },
     async listen(change, reset, availability) {
       const listeners: PluginListenerHandle[] = []
-      const stop = () => { for (const listener of listeners) void listener.remove() }
+      const watches = privateWatches.hears(change)
+      const stop = () => { watches.stop(); for (const listener of listeners) void listener.remove() }
       try {
-        listeners.push(await plugin.addListener('sessionChanged', reset))
-        listeners.push(await plugin.addListener('groups.changed', change))
+        listeners.push(await plugin.addListener('sessionChanged', () => {
+          privateWatches.clear()
+          reset()
+        }))
+        listeners.push(await plugin.addListener('groups.changed', watches.heard))
         listeners.push(await plugin.addListener('groups.availability', availability))
         return stop
       } catch (error) {
