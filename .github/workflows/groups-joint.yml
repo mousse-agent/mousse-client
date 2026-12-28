@@ -21,7 +21,7 @@ concurrency:
 env:
   DESKTOP_REPOSITORY: mousse-agent/mousse
   # groups-joint-bench, exactly.
-  DESKTOP_COMMIT: 1409e94a93618025ab658aac4651f07e4274b5cc
+  DESKTOP_COMMIT: 04f771a582c04165cd1bcdf462b232e6b5d07d23
   AVD: joint
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
   PRIVATE_SCENARIOS: private-start,private-phone-removed,private-other-removed,private-lost-send-answer,private-reconnect,private-restart
