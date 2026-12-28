@@ -12,7 +12,14 @@ const recorder = () => { const lines = []; return { lines, async step(name, seen
 function privateWorld() {
   const state = { at: 'channel', who: false, readers: false, messages: [], conversations: 0 }
   // Each message has the ID the server gave it, as a receipt and every reader name it.
-  const say = (from, text) => { if (!state.conversations) state.conversations = 1; const messageId = `m${state.messages.length + 1}`; state.messages.push({ from, text, messageId }); return { messageId } }
+  // Each message has the ID the server gave it. A member's send gives the receipt of the real answer's shape
+  // ({ intent, conversationId, receipt: { groupId, channelId, clientMessageId, messageId, sequence } }, as person() takes it apart).
+  const say = (from, text) => {
+    if (!state.conversations) state.conversations = 1
+    const messageId = `m${state.messages.length + 1}`
+    state.messages.push({ from, text, messageId })
+    return { groupId: 'g1', channelId: 'c1', clientMessageId: `c${state.messages.length}`, messageId, sequence: String(state.messages.length) }
+  }
   const phone = {
     seenBy: 'phone screen',
     async screen() {
@@ -43,7 +50,18 @@ function privateWorld() {
     async privateMessages() { return state.messages.map(({ messageId }) => ({ messageId })) },
   }
   const links = { computer: link(), server: link() }
-  return { world: { phone, people: { b: member('Bea', () => true), c: member('Cy', () => false) }, server, links, place, timing: fast }, state, links }
+  // The desktop app as a party: its person, the owner, reads the conversation; it shows only what was sent.
+  const desktopSide = {
+    shown: [],
+    async openList() {},
+    async waitShown(text) { if (!state.messages.some((one) => one.text === text)) throw new StepFailed(`the desktop shows "${text}" by itself: not within 0 s`); return 3 },
+    async open(text) { if (!state.messages.some((one) => one.text === text)) throw new StepFailed(`no row of "${text}"`) },
+    async shownTimes(text) { return state.messages.filter((one) => one.text === text).length },
+    async reply(text) { say('Mina', text) },
+    async conversations() { return state.conversations ? [{ conversationId: 'p1', messages: state.messages.map(({ text, messageId }) => ({ text, messageId })) }] : [] },
+    async removeMember() { state.removed = true },
+  }
+  return { world: { phone, people: { b: member('Bea', () => true), c: member('Cy', () => false) }, server, links, place, timing: fast, desktopSide }, state, links }
 }
 
 /** A toy of the bot owner's OK: Bea asks, the phone decides, the computer runs the action on an OK. */
@@ -271,4 +289,48 @@ test('both links are let go after a failure', async () => {
   world.people.b.privateConversations = async () => []
   await assert.rejects(runScenario(world, SCENARIOS.find((one) => one.name === 'private-start'), { report: recorder() }))
   for (const one of [links.computer, links.server]) assert.deepEqual(one.calls.slice(-3), [['refuse', false], ['release', 'up'], ['release', 'down']])
+})
+
+test('private-start-desktop: the desktop shows it by itself and after opening, answers in its box, and every side holds the same two IDs', async () => {
+  const { world, state } = privateWorld()
+  const report = recorder()
+  await runScenario(world, SCENARIOS.find((one) => one.name === 'private-start-desktop'), { report })
+  assert.deepEqual(state.messages.map((one) => [one.from, one.text]), [['Ann', 'Hello desktop'], ['Mina', 'Hello phone']])
+  const names = report.lines.map(([name]) => name.split(': ')[1].split(' ')[0])
+  assert.ok(names.indexOf('desktop.shows-by-itself') < names.indexOf('desktop.opens-private'), 'by itself is noted apart from, and before, opening')
+  assert.deepEqual(world.observations, [{ what: '"Hello desktop" shown on the desktop by itself', seen: true, afterMs: 3 }])
+  assert.ok(report.lines.some(([, seenBy]) => seenBy === "the desktop app's own screens and data"))
+  assert.equal(SCENARIOS.filter((one) => one.kind === 'private')[0].name, 'private-start-desktop')
+})
+
+test('a desktop that shows the message only after a reload fails the by-itself step', async () => {
+  const { world } = privateWorld()
+  world.desktopSide.waitShown = async (text) => { throw new StepFailed(`the desktop shows "${text}" by itself: not within 0 s`) }
+  await assert.rejects(runScenario(world, SCENARIOS.find((one) => one.name === 'private-start-desktop'), { report: recorder() }), /by itself/)
+})
+
+test("the desktop's own data under another ID, or with a second copy, fails", async () => {
+  const { world, state } = privateWorld()
+  state.conversations = 1
+  state.messages.push({ text: 'Hello desktop', messageId: 'm1' })
+  await ACTIONS['people.private'](world, { who: 'b', conversations: 1, messages: ['Hello desktop'] })
+  world.desktopSide.conversations = async () => [{ conversationId: 'p1', messages: [{ text: 'Hello desktop', messageId: 'm7' }] }]
+  await assert.rejects(ACTIONS['desktop.private'](world, { messages: ['Hello desktop'] }), /the desktop holds "Hello desktop" as m7, not as m1/)
+  world.desktopSide.conversations = async () => [{ conversationId: 'p1', messages: [{ text: 'Hello desktop', messageId: 'm1' }, { text: 'Hello desktop', messageId: 'm1' }] }]
+  await assert.rejects(ACTIONS['desktop.private'](world, { messages: ['Hello desktop', 'Hello desktop'] }), /one message ID twice/)
+})
+
+test('without the desktop app as a party, private-start-desktop is not offered; the other private scenarios still are', async () => {
+  const { world } = privateWorld()
+  delete world.desktopSide
+  await assert.rejects(runScenario(world, SCENARIOS.find((one) => one.name === 'private-start-desktop'), { report: recorder() }),
+    (error) => error instanceof NotOffered && /desktopSide.openList/.test(error.message))
+  await runScenario(world, SCENARIOS.find((one) => one.name === 'private-start'), { report: recorder() })
+})
+
+test('the desktop removes the phone: the phone loses the conversation, the desktop and Bea keep it', async () => {
+  const scenario = SCENARIOS.find((one) => one.name === 'private-desktop-removes-phone')
+  assert.deepEqual(checkScenario(scenario), [])
+  const actions = scenario.steps.map(([action]) => action)
+  assert.ok(actions.indexOf('desktop.remove') < actions.indexOf('phone.sees') && actions.indexOf('phone.sees') < actions.indexOf('desktop.private'))
 })

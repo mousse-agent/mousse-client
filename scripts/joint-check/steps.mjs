@@ -19,7 +19,7 @@
 
 /** Said at the top of every report. A simulated confirmation is never evidence of real OS authentication. */
 import { APPROVAL_ACTIONS, APPROVAL_SCENARIOS, checkDecisions } from './steps-approval.mjs'
-import { PRIVATE_ACTIONS, PRIVATE_SCENARIOS, privateMissing } from './steps-private.mjs'
+import { DESKTOP_ACTIONS, PRIVATE_ACTIONS, PRIVATE_SCENARIOS, privateMissing } from './steps-private.mjs'
 import { checkFreshScenario, FRESH_ACTIONS, FRESH_SCENARIOS, missingFor } from './steps-fresh-install.mjs'
 import { allLinks, linkOf, say, shown, sleep, StepFailed, timing, TRUTH, until } from './step-tools.mjs'
 import { WORDS } from './words.mjs'
@@ -137,7 +137,7 @@ const BOT_ACTIONS = {
   },
 }
 
-export const ACTIONS = { ...BOT_ACTIONS, ...PRIVATE_ACTIONS, ...APPROVAL_ACTIONS, ...FRESH_ACTIONS }
+export const ACTIONS = { ...BOT_ACTIONS, ...PRIVATE_ACTIONS, ...DESKTOP_ACTIONS, ...APPROVAL_ACTIONS, ...FRESH_ACTIONS }
 
 const ask = [['phone.ask'], ['phone.sees', { words: 'confirm' }], ['computer.requests', { count: 1 }]]
 const confirm = [['computer.system-check', { yes: true }], ['computer.add']]
@@ -226,7 +226,7 @@ export function checkScenario({ name, kind = 'bot', steps }) {
   return problems
 }
 
-const SEEN_BY = { server: 'the Spaces server', link: 'the fault proxy', people: "another member's own device", admin: 'the Group owner', computer: 'the desktop app' }
+const SEEN_BY = { desktop: "the desktop app's own screens and data", server: 'the Spaces server', link: 'the fault proxy', people: "another member's own device", admin: 'the Group owner', computer: 'the desktop app' }
 
 /**
  * Runs one scenario. `report.step(name, seenBy, act)` as the bench's report.mjs has it. On a failure it keeps a picture
@@ -236,7 +236,7 @@ const SEEN_BY = { server: 'the Spaces server', link: 'the fault proxy', people: 
 export async function runScenario(world, scenario, { report, reset = async () => {}, pictures } = {}) {
   const problems = checkScenario(scenario)
   if (problems.length) throw new StepFailed(problems.join('; '))
-  const missing = scenario.kind === 'fresh' ? missingFor(world, scenario) : scenario.kind === 'private' ? privateMissing(world) : []
+  const missing = scenario.kind === 'fresh' ? missingFor(world, scenario) : scenario.kind === 'private' ? privateMissing(world, scenario) : []
   if (missing.length) throw new NotOffered(scenario.name, missing)
   world.memo = new Map()
   let failure
