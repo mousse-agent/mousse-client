@@ -190,8 +190,23 @@ fn acquire<T>(slot: &Mutex<T>) -> Result<MutexGuard<'_, T>, SpacesError> {
     })
 }
 
+/// The permission methods the embedded client implements (`groups.features`
+/// says which of them work in a given Group).
+fn permission_methods() -> Vec<String> {
+    mousse_spaces_client::PERMISSION_METHODS
+        .iter()
+        .map(|m| (*m).to_owned())
+        .collect()
+}
+
 #[uniffi::export]
 impl PhoneSpacesProfile {
+    /// The permission methods this build implements at all. A Group offers
+    /// only those `groups.features` also lists for it.
+    pub fn permission_methods(&self) -> Vec<String> {
+        permission_methods()
+    }
+
     #[uniffi::constructor]
     pub fn new(
         config: SpacesProfileConfig,
@@ -259,6 +274,12 @@ impl PhoneSpacesProfile {
                 | Operation::Info
                 | Operation::ChannelInfo
                 | Operation::Audience
+                | Operation::Features
+                | Operation::RolesList
+                | Operation::RolesSave
+                | Operation::RolesRemove
+                | Operation::RightsRead
+                | Operation::RightsSave
                 | Operation::Open
                 | Operation::History
                 | Operation::Send
@@ -292,6 +313,9 @@ impl PhoneSpacesProfile {
                 | Operation::Info
                 | Operation::ChannelInfo
                 | Operation::Audience
+                | Operation::Features
+                | Operation::RolesList
+                | Operation::RightsRead
                 | Operation::Open => {
                     runtime.block_on(within(left, request))?
                 }
@@ -1128,7 +1152,8 @@ impl PhoneNetEngine {
             "profileId": mousse_net_io::store::hex(&endpoint),
             "pending": pending,
             // `groups.audience` is answered on this session.
-            "audienceV1": true
+            "audienceV1": true,
+            "permissionMethods": permission_methods()
         })
         .to_string())
     }

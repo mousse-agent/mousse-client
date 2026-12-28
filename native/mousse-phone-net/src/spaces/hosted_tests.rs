@@ -255,6 +255,23 @@ fn a_hosted_session_offers_the_audience_and_asks_the_group_for_it() {
 }
 
 #[test]
+fn a_hosted_session_names_its_permission_methods_and_asks_the_group_for_roles() {
+    let phone = Phone::start();
+    let session: serde_json::Value = serde_json::from_str(&phone.engine.hosted_session().unwrap()).unwrap();
+    let methods = session["permissionMethods"].as_array().unwrap().clone();
+    for m in ["groups.features", "groups.roles.list", "groups.roles.save", "groups.roles.remove", "groups.rights.read", "groups.rights.save"] {
+        assert!(methods.contains(&json!(m)), "{m}");
+    }
+    // Each reaches the Group like any read, instead of being refused here.
+    let group = json!({"groupId": phone.group});
+    for m in ["groups.features", "groups.roles.list"] {
+        assert_eq!(soon(|| ask(&phone.engine, &phone.session, m, group.clone())), Err(no_capacity()), "{m}");
+    }
+    let bot = json!({"groupId": phone.group, "botId": "07".repeat(16)});
+    assert_eq!(soon(|| ask(&phone.engine, &phone.session, "groups.rights.read", bot)), Err(no_capacity()));
+}
+
+#[test]
 fn a_hosted_chat_is_read_at_once_while_older_pages_get_no_answer() {
     let phone = Phone::start();
     let older = phone.front.held(phone.older());
