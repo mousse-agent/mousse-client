@@ -6,8 +6,8 @@
 //   (`mousse.botrpc`), named by the bot's id; a device may call them when `net.info.bots` names them (Use to watch,
 //   Full to hold and send, read again by the computer on each call).
 // - The pictures come on a `mousse.botview` stream of their own (`RemoteBotBrowsers`): the same messages as a thread's
-//   view (`view`, `update`, `part`, `ack`, `error`), with a `watch` naming the bot. A bot's page is never laid out at
-//   the phone's size: its watch carries no page size.
+//   view (`view`, `update`, `part`, `ack`, `error`), with a `watch` naming the bot. As a thread's, the
+//   page is laid out at the phone's size only while this phone holds it.
 // - A page's file picker is answered only in Mousse on the computer (`bots.browser.files` is its main process's alone).
 import type { ThreadViewHandlers, ThreadViewStream } from '../net/engine/threadView'
 import type { BrowserAck, BrowserFocus, BrowserSent } from './browserInput'
