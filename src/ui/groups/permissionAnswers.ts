@@ -87,7 +87,7 @@ const drafts = shape({ drafts: each('id', { id, draft }) })
 const empty: Check = record
 
 const answers: Record<GroupPermissionMethod, Check> = {
-  'groups.features': shape({ methods: list(text) }),
+  'groups.features': shape({ methods: list(text), private: maybe(flag) }),
   'groups.audience': audience,
   'groups.private.preview': audience,
   'groups.private.list': shape({ conversations: value => each('conversationId', conversation)(value) && (value as { count: number; repliers?: unknown[] }[]).every(one => (one.repliers?.length ?? 0) <= one.count) }),

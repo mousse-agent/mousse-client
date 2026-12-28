@@ -14,7 +14,7 @@ export function useApprovals(directory: Directory, features: Features, groupId: 
 }
 
 /** Characters that hide or turn text around show as what they are: what is approved is what is read. */
-const plain = (text: string) => text.split(/(\s+)/u).map(word => guardTextCharacters(word, 'data')).join('')
+export const plain = (text: string) => text.split(/(\s+)/u).map(word => guardTextCharacters(word, 'data')).join('')
 const size = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`)
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 const CHANGES = { readers: 'who will read it', question: 'the question', text: 'the answer', rights: 'who can ask', source: 'where it comes from' }

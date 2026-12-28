@@ -264,14 +264,36 @@ describe('where a request stands', () => {
 
   it('shows exactly what would be passed on, and confirms that and nothing else, once', async () => {
     const { requests, sent } = setup()
-    requests.push(asked({ notice: 'confirm_passing_on', can: ['confirm'], confirm: { digest: 'd1', ability: 'See when I’m free', input: [{ label: 'From', value: 'Thu 9:00' }], receivers: [{ memberId: 'kim', name: 'Kim', why: 'bot_owner' }], toBotId: 'notes', expires: 1, as: 'asker' } }))
+    requests.push(asked({ notice: 'confirm_passing_on', can: ['confirm'], confirm: { digest: 'd1', ability: 'See when I’m free', input: [{ label: 'From', value: 'Thu 9:00' }], receivers: [{ memberId: 'kim', name: 'Kim', why: 'bot_owner' }], toBotId: 'notes', expires: Date.now() + 60_000, as: 'asker' } }))
     const card = await screen.findByRole('region', { name: 'Ask another bot?' })
     expect(within(card).getByText('Scout wants to ask Notes this.')).toBeVisible()
     expect(within(card).getByText('Thu 9:00')).toBeVisible()
-    expect(within(card).getByText('These people will see it: Kim.')).toBeVisible()
+    expect(within(card).getByText('These people will see it: Kim (Owner of a bot here).')).toBeVisible()
     fireEvent.click(within(card).getByRole('button', { name: 'Ask' }))
     await waitFor(() => expect(sent('groups.requests.confirm')).toEqual([expect.objectContaining({ digest: 'd1', yes: true })]))
     expect(await screen.findByText('Scout is working on it.')).toBeVisible()
+  })
+
+  it('offers no yes where the bot or the people it goes to are not all named, or once it has ended', async () => {
+    const { requests, sent } = setup()
+    const confirm = { digest: 'd1', ability: 'See when I’m free', input: [{ label: 'From', value: 'Thu\u202e 9:00' }], receivers: [{ memberId: 'kim', name: 'Kim', why: 'bot_owner' as const, botId: 'notes' }], toBotId: 'notes', expires: Date.now() + 60_000, as: 'asker' as const }
+    requests.push(
+      asked({ messageId: 'd-4', requestId: 'nobody', notice: 'confirm_passing_on', can: ['confirm'], confirm: { ...confirm, receivers: [] } }),
+      asked({ messageId: 'd-5', requestId: 'which', notice: 'confirm_passing_on', can: ['confirm'], confirm: { ...confirm, toBotId: 'gone' } }),
+      asked({ messageId: 'd-7', requestId: 'over', notice: 'confirm_passing_on', can: ['confirm'], confirm: { ...confirm, expires: 1 } }),
+    )
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Ask another bot?' })).toHaveLength(3))
+    const cards = screen.getAllByRole('region', { name: 'Ask another bot?' })
+    const ended = cards.find(card => within(card).queryByText('This has ended. Nothing was sent.'))!
+    expect(within(ended).queryByRole('button')).toBeNull()
+    for (const card of cards.filter(card => card !== ended)) {
+      expect(within(card).getByText('Can’t check who will see it right now.')).toBeVisible()
+      expect(within(card).getByRole('button', { name: 'Ask' })).toBeDisabled()
+      expect(within(card).getByRole('button', { name: 'Don’t ask' })).toBeEnabled()
+      // What turns text around is shown for what it is.
+      expect(card.textContent).not.toContain('\u202e')
+    }
+    expect(sent('groups.requests.confirm')).toEqual([])
   })
 
   it('writes to the owner as a person, never saying what was refused', async () => {

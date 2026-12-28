@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
-import { joinNames } from './audience'
+import { plain } from './ApprovalCards'
+import { joinNames, reasonWords } from './audience'
 import type { GroupInfo, GroupRequest, RequestNotice } from './contract'
 import { goesOut, useChange, type Features } from './permissionCalls'
 import type { Directory } from './useGroups'
@@ -22,6 +24,20 @@ export function requestWords(notice: RequestNotice, bot: string, owner?: string)
   }
 }
 
+/** Whether something has ended by now, and tells once when it does. */
+function useEnded(expires: number | undefined, tell: () => void) {
+  const [looks, look] = useState(0)
+  const told = useRef(tell)
+  told.current = tell
+  useEffect(() => {
+    if (expires === undefined || expires <= Date.now()) return
+    // A timer can't wait longer than this. It then looks again.
+    const timer = setTimeout(() => { look(n => n + 1); if (expires <= Date.now()) told.current() }, Math.min(expires - Date.now(), 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  }, [expires, looks])
+  return expires !== undefined && expires <= Date.now()
+}
+
 /** Where a request stands, under the message that asked. The Group gives it only to those who can read its answer. */
 export function RequestLine({ request, group, directory, features, changed, open, ask }: {
   request: GroupRequest
@@ -38,6 +54,7 @@ export function RequestLine({ request, group, directory, features, changed, open
   const { groupId, requestId, notice, confirm } = request
   const { busy, trouble, held, lost, run, again } = useChange(directory.session.request, `request:${requestId}`, () => goesOut(directory, groupId))
   const off = (what: string) => busy || (!!held && held !== what)
+  const over = useEnded(confirm?.expires, changed)
   const bot = group.bots.find(b => b.botId === request.botId)?.name ?? 'The bot'
   const nameOf = (id?: string) => group.members.find(m => m.memberId === id)?.name
   const owner = nameOf(request.owner)
@@ -64,15 +81,22 @@ export function RequestLine({ request, group, directory, features, changed, open
     const to = group.bots.find(b => b.botId === confirm.toBotId)?.name
     const passing = notice === 'confirm_passing_on'
     const owned = confirm.as === 'resource_owner'
+    // It goes to exactly the bot and the people named here. Where they can't all be named there is nothing to say yes to.
+    const known = !passing || (!!to && confirm.receivers.length > 0 && !owned)
+    const receivers = confirm.receivers.map(reader => {
+      const why = reasonWords(reader, group.bots)
+      return reader.memberId === group.myMemberId ? 'you' : why ? `${reader.name} (${why})` : reader.name
+    })
     return (
       <section className="mg-confirm" aria-label={passing ? 'Ask another bot?' : 'Confirm action'}>
         <strong>{passing ? `${bot} wants to ask ${to ?? 'another bot'} this.` : `${bot} wants to do this.`}</strong>
-        <p>{confirm.ability}</p>
-        <dl>{confirm.input.map((field, index) => <div key={index}><dt>{field.label}</dt><dd dir="auto">{field.value}</dd></div>)}</dl>
-        {confirm.receivers.length > 0 && <p>These people will see it: {joinNames(confirm.receivers.map(reader => reader.name))}.</p>}
-        {can.has('confirm') && (
+        <p>{plain(confirm.ability)}</p>
+        <dl>{confirm.input.map((field, index) => <div key={index}><dt>{plain(field.label)}</dt><dd dir="auto">{plain(field.value)}</dd></div>)}</dl>
+        {receivers.length > 0 && <p>These people will see it: {joinNames(receivers)}.</p>}
+        {!known && <p>Can’t check who will see it right now.</p>}
+        {over && !held ? <p>This has ended. Nothing was sent.</p> : can.has('confirm') && (
           <div className="mg-actions">
-            <Button variant="primary" disabled={off(`${confirm.digest}:true`)} onClick={() => decide(true)}>{passing ? 'Ask' : owned ? 'Allow Once' : 'Confirm'}</Button>
+            <Button variant="primary" disabled={!known || off(`${confirm.digest}:true`)} onClick={() => decide(true)}>{passing ? 'Ask' : owned ? 'Allow Once' : 'Confirm'}</Button>
             <Button disabled={off(`${confirm.digest}:false`)} onClick={() => decide(false)}>{passing ? 'Don’t ask' : owned ? 'Reject' : 'Don’t do it'}</Button>
           </div>
         )}
@@ -84,7 +108,7 @@ export function RequestLine({ request, group, directory, features, changed, open
   return (
     <div className="mg-request" role="status">
       <span>{requestWords(notice, bot, owner)}</span>
-      {notice === 'answered_privately' && request.opens && open && <Button variant="ghost" onClick={() => open(request.opens!)}>Open</Button>}
+      {(notice === 'answered_privately' || (notice === 'may_have_run' && can.has('open_place'))) && request.opens && open && <Button variant="ghost" onClick={() => open(request.opens!)}>Open</Button>}
       {asksOwner && <Button variant="ghost" onClick={() => ask([request.owner!])}>Ask {owner}</Button>}
       {can.has('ask_privately') && ask && <Button variant="ghost" onClick={() => ask([])}>Ask in a new private conversation</Button>}
       {can.has('do_this_myself') && <Button variant="ghost" disabled={off('mine')} onClick={() => void run('mine', 'groups.requests.mine', { groupId, requestId }).then(changed)}>Do this myself</Button>}
