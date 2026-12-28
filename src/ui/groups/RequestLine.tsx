@@ -1,7 +1,7 @@
 import { Button, Notice } from '../components/primitives'
 import { joinNames } from './audience'
 import type { GroupInfo, GroupRequest, RequestNotice } from './contract'
-import { useChange, type Features } from './permissionCalls'
+import { goesOut, useChange, type Features } from './permissionCalls'
 import type { Directory } from './useGroups'
 
 /** The fixed lines. Only Mousse's own words and the names it knows: nothing here comes from a bot. */
@@ -35,8 +35,9 @@ export function RequestLine({ request, group, directory, features, changed, open
   /** Starts a private message about the question, to these people. */
   ask?(memberIds: string[]): void
 }) {
-  const { busy, trouble, held, run } = useChange(directory.session.request, `request:${request.requestId}`)
   const { groupId, requestId, notice, confirm } = request
+  const { busy, trouble, held, lost, run, again } = useChange(directory.session.request, `request:${requestId}`, () => goesOut(directory, groupId))
+  const off = (what: string) => busy || (!!held && held !== what)
   const bot = group.bots.find(b => b.botId === request.botId)?.name ?? 'The bot'
   const nameOf = (id?: string) => group.members.find(m => m.memberId === id)?.name
   const owner = nameOf(request.owner)
@@ -44,13 +45,19 @@ export function RequestLine({ request, group, directory, features, changed, open
   // What the Group says this person can do here, and this phone can ask for.
   const can = new Set(request.can.filter(one => (one === 'cancel' ? features.has('groups.requests.cancel') : one === 'confirm' ? features.has('groups.requests.confirm') : one !== 'do_this_myself' || features.has('groups.requests.mine'))))
 
-  const cancel = can.has('cancel') && <Button variant="ghost" disabled={busy} onClick={() => void run('cancel', 'groups.requests.cancel', { groupId, requestId }).then(changed)}>Cancel</Button>
-  const said = trouble && <Notice>{trouble}</Notice>
+  const cancel = can.has('cancel') && <Button variant="ghost" disabled={off('cancel')} onClick={() => void run('cancel', 'groups.requests.cancel', { groupId, requestId }).then(changed)}>Cancel</Button>
+  /** `own`: the changes with a button here. A lost one that has none can still be finished. */
+  const said = (...own: (string | false)[]) => (
+    <>
+      {trouble && <Notice>{trouble}</Notice>}
+      {lost && !own.includes(lost) && <Button variant="ghost" busy={busy} onClick={() => void again().then(changed)}>Try again</Button>}
+    </>
+  )
 
   if (request.state === 'done') return null
   if (request.state === 'cancelled') return mine ? <p className="mg-request">Cancelled.</p> : null
   if (request.state !== 'notice' || !notice) {
-    return <div className="mg-request" role="status"><span>{request.state === 'working' ? `${bot} is working on it.` : `${bot} will answer this.`}</span>{cancel}{said}</div>
+    return <div className="mg-request" role="status"><span>{request.state === 'working' ? `${bot} is working on it.` : `${bot} will answer this.`}</span>{cancel}{said(!!cancel && 'cancel')}</div>
   }
   if (confirm && (notice === 'confirm_passing_on' || notice === 'confirm_action')) {
     const decide = (yes: boolean) => void run(`${confirm.digest}:${yes}`, 'groups.requests.confirm', { groupId, requestId, digest: confirm.digest, yes }).then(changed)
@@ -65,11 +72,11 @@ export function RequestLine({ request, group, directory, features, changed, open
         {confirm.receivers.length > 0 && <p>These people will see it: {joinNames(confirm.receivers.map(reader => reader.name))}.</p>}
         {can.has('confirm') && (
           <div className="mg-actions">
-            <Button variant="primary" disabled={busy || held === `${confirm.digest}:false`} onClick={() => decide(true)}>{passing ? 'Ask' : owned ? 'Allow Once' : 'Confirm'}</Button>
-            <Button disabled={busy || held === `${confirm.digest}:true`} onClick={() => decide(false)}>{passing ? 'Don’t ask' : owned ? 'Reject' : 'Don’t do it'}</Button>
+            <Button variant="primary" disabled={off(`${confirm.digest}:true`)} onClick={() => decide(true)}>{passing ? 'Ask' : owned ? 'Allow Once' : 'Confirm'}</Button>
+            <Button disabled={off(`${confirm.digest}:false`)} onClick={() => decide(false)}>{passing ? 'Don’t ask' : owned ? 'Reject' : 'Don’t do it'}</Button>
           </div>
         )}
-        {said}
+        {said(can.has('confirm') && `${confirm.digest}:true`, can.has('confirm') && `${confirm.digest}:false`)}
       </section>
     )
   }
@@ -80,9 +87,9 @@ export function RequestLine({ request, group, directory, features, changed, open
       {notice === 'answered_privately' && request.opens && open && <Button variant="ghost" onClick={() => open(request.opens!)}>Open</Button>}
       {asksOwner && <Button variant="ghost" onClick={() => ask([request.owner!])}>Ask {owner}</Button>}
       {can.has('ask_privately') && ask && <Button variant="ghost" onClick={() => ask([])}>Ask in a new private conversation</Button>}
-      {can.has('do_this_myself') && <Button variant="ghost" disabled={busy} onClick={() => void run('mine', 'groups.requests.mine', { groupId, requestId }).then(changed)}>Do this myself</Button>}
+      {can.has('do_this_myself') && <Button variant="ghost" disabled={off('mine')} onClick={() => void run('mine', 'groups.requests.mine', { groupId, requestId }).then(changed)}>Do this myself</Button>}
       {cancel}
-      {said}
+      {said(!!cancel && 'cancel', can.has('do_this_myself') && 'mine')}
     </div>
   )
 }

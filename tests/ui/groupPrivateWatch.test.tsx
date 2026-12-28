@@ -1,0 +1,116 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import type { Changed } from '../../src/ui/groups/contract'
+import { nativeGroups } from '../../src/ui/groups/native'
+
+const plugin = vi.hoisted(() => ({
+  listeners: {} as Record<string, (event: any) => void>, sessionId: 's1', answer: (_method: string, _input: any): any => undefined,
+  hostedSession: async (): Promise<any> => ({ profileId: 'p', sessionId: plugin.sessionId, pending: null, audienceV1: true, permissionMethods: plugin.built }),
+  built: [] as string[], asked: [] as string[],
+  hostedRequest: async ({ method, inputJson }: { method: string; inputJson: string }) => { plugin.asked.push(method); return plugin.answer(method, JSON.parse(inputJson)) },
+  hostedWatch: async () => ({}), hostedUnwatch: async () => {},
+  addListener: async (name: string, listener: (event: any) => void) => { plugin.listeners[name] = listener; return { remove: async () => {} } },
+  session: async () => ({ profileId: 'p', sessionId: 'own', channelsV1: true, audienceV1: true, permissionMethods: plugin.built }),
+  request: async ({ method, input }: { method: string; input: any }) => { plugin.asked.push(method); return plugin.answer(method, input) },
+}))
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true }, registerPlugin: () => plugin }))
+
+const NINE = ['channels', 'list', 'start', 'open', 'history', 'send', 'people', 'preview', 'status'].map(one => `groups.private.${one}`)
+const club = { groupId: 'club' }, dev = { ...club, channelId: 'dev' }
+const refused = { code: 'not_available' }
+const audience = { version: 1, everyone: false, laterReadEarlier: false, readers: [{ memberId: 'jo', name: 'Jo', why: 'you' }], bots: [] }
+const row = { ...dev, conversationId: 'c1', startedBy: 'jo', audience, head: '1', count: 1, unread: 0, floor: '0', repliers: [{ memberId: 'jo' }] }
+
+function answers(extra: (method: string, input: any) => unknown = () => undefined) {
+  plugin.answer = (method, input) => extra(method, input) ?? ({
+    'groups.features': { methods: NINE }, 'groups.private.channels': { ...club, memberId: 'jo', ownerId: 'jo', channelIds: ['dev'] },
+    'groups.private.list': { conversations: [row] }, 'groups.private.status': null,
+  } as Record<string, unknown>)[method]
+}
+async function open(built = ['groups.features', ...NINE]) {
+  plugin.built = built
+  plugin.asked = []
+  answers()
+  const heard: Changed[] = []
+  const source = nativeGroups(true)!
+  const stop = await source.listen(event => { heard.push(event) }, () => {}, () => {})
+  const session = (await source.session())!
+  return { session, heard, stop, tell: (event: object) => plugin.listeners['groups.changed']!({ ...club, ...event }), offers: async () => (await session.request('groups.features', club)).methods }
+}
+let turn = 0
+afterEach(() => { plugin.sessionId = `s${++turn + 1}` })
+
+it('offers private conversations only once the watch of the Group is up, and says when to ask again', async () => {
+  const { session, heard, tell, offers } = await open()
+  expect(await offers()).toEqual(['groups.audience'])
+  await session.watch!('club', ['dev'])
+  // Asking for a watch is no word that it is up.
+  expect(session.listsPrivate!('club')).toBe(false)
+  await expect(session.request('groups.private.list', dev)).rejects.toEqual(refused)
+  tell({ reason: 'coverage', notLive: [] })
+  expect(heard.at(-1)).toMatchObject({ groupId: 'club', reason: 'permissions', what: 'private' })
+  expect(session.listsPrivate!('club')).toBe(true)
+  expect(await offers()).toContain('groups.private.list')
+  expect((await session.request('groups.private.list', dev)).conversations).toMatchObject([{ conversationId: 'c1', count: 1 }])
+  expect(await session.request('groups.audience', { ...dev, conversationId: 'c1' })).toEqual(audience)
+})
+
+it.each([
+  ['the watch ended', async (at: Awaited<ReturnType<typeof open>>) => at.tell({ reason: 'ended', error: 'unavailable' })],
+  ['the chat was closed', async (at: Awaited<ReturnType<typeof open>>) => at.session.unwatch!('club')],
+  ['the sign-in changed', async () => plugin.listeners.plusChanged!({ kind: 'link' })],
+])('asks for nothing private after %s', async (_, end) => {
+  const at = await open()
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', notLive: [] })
+  await at.offers()
+  await end(at)
+  plugin.asked = []
+  await expect(at.session.request('groups.private.list', dev)).rejects.toEqual(refused)
+  expect(plugin.asked).toEqual([])
+  expect(await at.offers()).toEqual(['groups.audience'])
+})
+
+it('shows nothing of an answer that comes after the watch was lost, and never says that a message did not go', async () => {
+  const at = await open()
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', notLive: [] })
+  await at.offers()
+  answers(method => { if (method === 'groups.private.list') at.tell({ reason: 'ended', error: 'unavailable' }) })
+  await expect(at.session.request('groups.private.list', dev)).rejects.toEqual({ code: 'cannot_check' })
+  at.tell({ reason: 'resumed' })
+  await at.offers()
+  answers((method, input) => {
+    if (method !== 'groups.private.send') return
+    at.tell({ reason: 'ended', error: 'unavailable' })
+    return { intent: { kind: 'send', input }, conversationId: 'c1', receipt: { ...dev, clientMessageId: 'op', messageId: 'm', sequence: '2' } }
+  })
+  await expect(at.session.request('groups.private.send', { ...club, conversationId: 'c1', clientMessageId: 'op', text: 'Hi', mentions: [], audienceVersion: 1 })).rejects.toEqual({ code: 'unavailable' })
+})
+
+it('hears of no other Group, and has no watch to trust in another sign-in', async () => {
+  const at = await open()
+  at.tell({ reason: 'coverage', notLive: [] })
+  expect(at.session.listsPrivate!('club')).toBe(false)
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', notLive: [] })
+  plugin.sessionId = 'other'
+  await nativeGroups(true)!.session()
+  expect(at.session.listsPrivate!('club')).toBe(false)
+})
+
+it('says nothing more in a build without private conversations', async () => {
+  const { session, heard, tell } = await open(['groups.features'])
+  await session.watch!('club', ['dev'])
+  tell({ reason: 'coverage', notLive: [] })
+  await session.unwatch!('club')
+  expect(heard.map(event => event.reason)).toEqual(['coverage'])
+})
+
+it('offers none on a private server, which the phone does not watch', async () => {
+  plugin.built = ['groups.features', ...NINE]
+  answers()
+  const session = (await nativeGroups()!.session())!
+  expect(session.listsPrivate).toBeUndefined()
+  expect((await session.request('groups.features', club)).methods).toEqual(['groups.audience'])
+  await expect(session.request('groups.private.list', dev)).rejects.toEqual(refused)
+})
