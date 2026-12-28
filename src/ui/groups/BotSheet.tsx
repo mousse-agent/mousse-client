@@ -79,7 +79,7 @@ function Covers({ ability: { abilityId, name, scope = [], fields }, set }: { abi
 const toolChanged = ({ scope }: AbilityRight) => !!scope?.some(one => one.tool?.changed)
 
 /** What a bot helps with and who can use it: one line for each ability. Who may not change it only reads it. */
-function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees = 'holders' }: {
+export function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees = 'holders' }: {
   /** `holders`: who holds each right, for whoever may change them. `own`: only what this person can use. `nothing`: that is not known. */
   sees?: 'holders' | 'own' | 'nothing'
   whose: Whose; rights: Pick<BotRights, 'personal' | 'canEdit' | 'groupOwner'> & HoldersOnly; form: Form; set(form: Form): void; group: GroupInfo; roles: GroupRole[]; disabled: boolean
@@ -170,9 +170,9 @@ export function AgreementCard({ agreement, bot, group, roles, busy, held, answer
 }
 
 /** The Group's roles as they were read, and how to read them again. */
-type RolesRead = Read<GroupRoles> & { again(): Promise<void> }
+export type RolesRead = Read<GroupRoles> & { again(): Promise<void> }
 /** Not to be had: that is no word that there are none. */
-const unread = ({ value, failed, loading }: RolesRead) => !!failed || (!value && !loading)
+export const unread = ({ value, failed, loading }: RolesRead) => !!failed || (!value && !loading)
 
 export function BotSheet({ directory, features, group, roles: listing, botId, onClose }: {
   directory: Directory; features: Features; group: GroupInfo; roles: RolesRead; botId: string; onClose(): void
@@ -326,7 +326,8 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const form = start && (sent ? changed ?? start : asShown(live(changed ?? start, start), group, roles))
   const missing = form && !open ? unfinished(form) : undefined
   const channel = channels.find(one => one.channelId === channelId)
-  const moved = !open && !!bot && !!list && !!opened && (list.snapshotId !== opened.snapshotId || list.rolesVersion !== opened.rolesVersion)
+  const moved = !open && !!bot && !!list && !!opened && (list.snapshotId !== opened.snapshotId || list.rolesVersion !== opened.rolesVersion
+    || (add?.state === 'refused' && add.code === 'stale_revision'))
   // The Group's roles as this phone reads them are those the list was made with. If not, both are read once more, and
   // again when asked to.
   const apart = !!list && !!listing.value && list.rolesVersion !== listing.value.version
@@ -335,7 +336,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   latest.current = { refresh, reread: directory.reread, done }
   const pair = apart ? `${list?.snapshotId}:${listing.value?.version}` : ''
   useEffect(() => { if (pair) void latest.current.refresh() }, [pair])
-  // One the computer still holds, from before this app was started or from another phone.
+  // One the computer still holds, from before this app was started.
   const pending = list?.pending
   useEffect(() => { if (pending) adopt(pending) }, [pending, open])
   // Refused, a yes is used up: another counts only for what is read after it.
@@ -382,11 +383,11 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const asked = add && (list?.bots.find(one => one.mousseBotId === add.mousseBotId) ?? (sent ? opened?.bot : undefined))?.name
   const words = add && !added && addWords(add, asked ?? 'your bot', where, !link)
   // Only what is not known is asked for by hand. A step that is known goes on by itself.
-  const retry = open && add?.state === 'unknown' && (add.input
+  const retry = open && add?.state === 'unknown' && (add.input && !add.heard
     ? <Button variant="primary" busy={add.busy} disabled={!link} onClick={again}>Try again</Button>
     : <Button busy={add.busy} disabled={!link} onClick={() => void check()}>Ask again</Button>)
   const footer = sent ? retry
-    : moved ? <Button variant="primary" disabled={!link || apart || (!!refused && readAfter !== refused)} onClick={look}>Look again</Button>
+    : moved ? <Button variant="primary" disabled={!link || apart || (!!refused && readAfter !== refused) || read.loading || !!read.failed} onClick={look}>Look again</Button>
       : bot && <Button variant="primary" disabled={!ready} onClick={press}>{channel ? `Add to #${channel.name}` : 'Choose a channel'}</Button>
   return (
     <Sheet open title={bot ? `Add ${bot.name}` : 'Add your bot'} onClose={close} onBack={back} footer={footer ? <div className="mg-actions">{footer}</div> : undefined}>

@@ -19,13 +19,16 @@ const STATUS_DEADLINE_MS = 15_000
 
 export type Place = { groupId: string; memberId: string }
 export type AddInput = Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
-/** `roles`: those the list was made with. `pending`: an add that nobody knows the end of, also from before a restart. */
+/** `roles`: those the list was made with. `pending`: an add of this phone with no end to it yet, also from before a restart. */
 export type OwnBots = GroupPermissionCalls['groups.personal.list'][1] & { roles: GroupRoles; pending?: { opId: string; mousseBotId: string } }
 
 const STATES = ['confirm_on_computer', 'adding', 'added', 'refused', 'unknown'] as const
 const CODES = ['not_confirmed', 'stale_revision', 'id_conflict', 'expired', 'not_available', 'cannot_check'] as const
 export type AddCode = (typeof CODES)[number]
-/** Only `added` says that the bot is there, and only `refused` that it is not. */
+/**
+ * What both `add` and `status` answer. Only `added` says that the bot is there, and only `refused` that it is not, however
+ * long `unknown` lasts: the phone never decides that by itself.
+ */
 export type AddState = { state: (typeof STATES)[number]; code?: AddCode }
 
 export interface GroupBotsLink {
@@ -72,14 +75,17 @@ function failure(error: unknown): { code: string } {
 }
 
 export class SessionGroupBots implements GroupBotsLink {
-  constructor(private readonly link: Pick<SessionLink, 'state' | 'rpc' | 'routedVersion'>) {}
+  constructor(private readonly link: Pick<SessionLink, 'state' | 'access' | 'rpc' | 'routedVersion'>) {}
+
+  /** As the computer last said, also while a call waits: this person's own, and this phone may write to it. */
+  private get own(): boolean { return this.link.access?.level === 'full' && this.link.access.isMe }
 
   async offered(): Promise<boolean> {
     // Not a routed link: what its computer has cannot be read, so it is asked nothing.
-    if (!this.link.routedVersion) return false
+    if (!this.link.routedVersion || !this.own) return false
     try {
       const versions = await Promise.all([LIST, ADD, STATUS].map(method => this.link.routedVersion!(method)))
-      return versions.every(version => version >= SINCE)
+      return this.own && versions.every(version => version >= SINCE)
     } catch { return false }
   }
 
@@ -99,6 +105,8 @@ export class SessionGroupBots implements GroupBotsLink {
     if (!await this.offered()) throw { code: this.link.state === 'open' ? 'not_available' : 'offline' }
     let raw: Record<string, unknown>
     try { raw = await routedCall(this.link, method, params, options) } catch (error) { throw failure(error) }
+    // No longer theirs, or read only, since it was asked: what it says now is for somebody else.
+    if (!this.own) throw { code: 'closed' }
     return read(raw)
   }
 }

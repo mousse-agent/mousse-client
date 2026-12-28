@@ -1,5 +1,6 @@
 import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
+import type { GroupBotsLink } from '../ui/groups/ownerComputer'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
 import type { FolderList } from './folders'
@@ -955,6 +956,8 @@ export interface ComputerSession {
   readonly background?: ThreadBackgroundApi
   /** A thread's requests for a secret (`secret_request`), answered from the phone where the computer offers it. */
   readonly secretRequests?: SecretRequestsApi
+  /** Adding one of the person's own bots here to a Group. Only on their own computer, and offered only where it has the calls. */
+  readonly groupBots?: GroupBotsLink
   close(): void
 }
 
