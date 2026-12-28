@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { joinLinkFacts } from './locator.mjs'
-import { Phone, sleep } from './phone.mjs'
+import { gone, Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
@@ -280,7 +280,6 @@ async function until0(probe, ms = 5000) {
   return last
 }
 
-const gone = (error) => /no devices\/emulators found|device offline|error: closed|device '.*' not found/.test(String(error?.message ?? error))
 let failed
 try {
   await step('the server gets a certificate for the runner\'s private address and its keys', 'server command line', async () => {

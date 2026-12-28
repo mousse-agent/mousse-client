@@ -12,6 +12,8 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 export const APP = 'com.ryspa.mousse.client'
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+/** The emulator itself is gone, not just a screen that can't be read now. */
+export const gone = (error) => /no devices\/emulators found|device offline|error: closed|device '.*' not found/.test(String(error?.message ?? error))
 
 /** The nodes of a `uiautomator dump`: what each says, its kind, whether it is enabled, and its centre on screen. */
 export function nodesOf(xml) {
@@ -56,7 +58,8 @@ export class Phone {
   async look(what, ms, check, every = 500) {
     const end = Date.now() + ms
     for (;;) {
-      const found = await check()
+      // A screen that can't be read for a moment (an app still starting) is not there yet; a lost emulator fails at once.
+      const found = await check().catch((error) => { if (gone(error) || Date.now() >= end) throw error })
       if (found !== undefined && found !== false && found !== null) return found
       if (Date.now() >= end) {
         const name = `failed-${what.replace(/[^\w]+/g, '-').slice(0, 60)}`
@@ -67,14 +70,20 @@ export class Phone {
     }
   }
 
-  /** What is on screen. `uiautomator` waits for the screen to be idle, so it gets longer, and one more try. */
+  /**
+   * What is on screen. `uiautomator` waits for the screen to be idle and may find no window at all while an app starts
+   * (it then writes no file): three tries, each from an empty file, before it fails and says what uiautomator said.
+   */
   async screen() {
-    try {
-      await this.shell('uiautomator dump /sdcard/fresh-ui.xml > /dev/null', { timeout: 45_000 })
-    } catch {
-      await this.shell('uiautomator dump /sdcard/fresh-ui.xml > /dev/null', { timeout: 45_000 })
+    let said = ''
+    for (let i = 0; i < 3; i++) {
+      await this.shell('rm -f /sdcard/fresh-ui.xml').catch(() => {})
+      said = await this.shell('uiautomator dump /sdcard/fresh-ui.xml 2>&1', { timeout: 45_000 }).catch((error) => { if (gone(error)) throw error; return String(error.message) })
+      const xml = await this.shell('cat /sdcard/fresh-ui.xml 2>/dev/null; true')
+      if (xml.includes('<hierarchy')) return nodesOf(xml)
+      await sleep(1000)
     }
-    return nodesOf(await this.shell('cat /sdcard/fresh-ui.xml'))
+    throw new Error(`the screen could not be read: ${said.trim().slice(0, 200)}`)
   }
 
   /** A picture of the screen, and the screen's contents beside it as text. */
