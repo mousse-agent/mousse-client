@@ -9,10 +9,15 @@ import type { Directory } from './useGroups'
 const RESULT: Record<GroupReceiptLine['result'], string> = {
   read: 'Answered', done: 'Done', refused: 'Refused', unknown: 'May have gone through', sent_with_ok: 'Sent with an OK',
 }
+/** Abilities the Groups client names by ID, in the computer's words, for one no longer in the bot's rights. */
+const KNOWN = new Map([['answer', 'Answer questions'], ['private_answers', 'Answer from private notes'], ['free_busy', 'See when I’m free'], ['create_event', 'Create an event']])
 const when = (at: number) => new Date(at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
-/** What a bot did for whom, as the Group keeps it: who asked, what for and how it ended. It holds no words of anybody. */
-export function ReceiptsSheet({ directory, group, botId, onClose }: { directory: Directory; group: GroupInfo; botId: string; onClose(): void }) {
+/**
+ * What a bot did for whom, as the Group keeps it: who asked, what for and how it ended. It holds no words of anybody.
+ * `abilities`: the bot's rights as the sheet read them, for the name of what it did. An ID is never shown.
+ */
+export function ReceiptsSheet({ directory, group, botId, abilities = [], onClose }: { directory: Directory; group: GroupInfo; botId: string; abilities?: readonly { abilityId: string; name: string }[]; onClose(): void }) {
   const { groupId } = group
   const { request } = directory.session
   const read = useRead(directory, JSON.stringify([groupId, botId]), () => request('groups.receipts.list', { groupId, botId }), { keep: true, ready: settled(directory, groupId) })
@@ -35,6 +40,7 @@ export function ReceiptsSheet({ directory, group, botId, onClose }: { directory:
   }
   const person = (id: string) => (id === group.myMemberId ? 'You' : group.members.find(m => m.memberId === id)?.name ?? 'Former member')
   const bot = (id: string) => group.bots.find(b => b.botId === id)?.name ?? 'a former bot'
+  const ability = (id: string) => abilities.find(one => one.abilityId === id)?.name ?? KNOWN.get(id) ?? 'Something it could do then'
   return (
     <Sheet open title="What it did" onClose={onClose}>
       <div className="mg-sheet mg-stack">
@@ -45,7 +51,7 @@ export function ReceiptsSheet({ directory, group, botId, onClose }: { directory:
           <ul className="mg-card mg-list">
             {lines.map(line => (
               <li key={line.id} className="mg-row">
-                <span className="mg-name">{person(line.askerId)}: {line.ability}
+                <span className="mg-name">{person(line.askerId)}: {ability(line.ability)}
                   <small className="mg-plain">{RESULT[line.result]} · {when(line.at)}{line.botIds.length > 1 && ` · by ${joinNames(line.botIds.map(bot))}`}</small>
                 </span>
               </li>

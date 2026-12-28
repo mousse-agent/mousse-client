@@ -79,7 +79,18 @@ export type Add = {
   earlier?: true
   /** The connection it is asked about on right now. */
   via?: GroupBotsLink
+  /**
+   * The computer turned the `add` call away with this code. That is no end: only `status` can say how it ended, and until
+   * then it isn't known. It is never sent again for it.
+   */
+  turned?: AddRefusal
 }
+/**
+ * The codes the computer refuses an `add` with (`TOLD` in its src/mms/bridge/routed/phoneGroups.ts). A choice it refuses,
+ * such as a bot that joined meanwhile, comes as `not_available`, as does every refusal it doesn't name.
+ */
+export type AddRefusal = 'limit' | 'stale_revision' | 'invalid_params' | 'id_conflict' | 'not_available'
+const REFUSALS: readonly string[] = ['limit', 'stale_revision', 'invalid_params', 'id_conflict', 'not_available']
 export const isOpen = (add: Add | undefined) => !!add && add.state !== 'added' && add.state !== 'refused' && add.state !== 'unsent'
 
 // By sign-in, access to a computer, Group, member and bot. Kept beside the screens, in memory only: closed and opened
@@ -145,13 +156,15 @@ async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'st
     const answer = await call()
     // The same ID with other choices: this phone never sends that. Whatever has the ID may still be added.
     const said: AddState = answer.code === 'id_conflict' ? { state: 'unknown' } : answer
-    next = { ...mine, ...said, via: undefined, unanswered: undefined, earlier: undefined }
+    // `turned` holds until the computer says where it stands: then it has it after all, or it ended.
+    next = { ...mine, ...said, via: undefined, unanswered: undefined, earlier: undefined, turned: said.state === 'unknown' ? mine.turned : undefined }
   } catch (reason) {
     const never = asks === 'add' && add.state === 'sending' && (reason as { unsent?: unknown } | null)?.unsent === true
     const code = codeOf(reason), earlier = code === EARLIER_ACCESS
     next = {
       ...mine, state: never ? 'unsent' : mine.state === 'sending' || earlier || code === 'not_available' ? 'unknown' : mine.state,
       via: undefined, unanswered: true, earlier: asks === 'status' && earlier ? true : undefined,
+      turned: asks === 'add' && !never && REFUSALS.includes(code) ? code as AddRefusal : mine.turned,
     }
   }
   // Forgotten meanwhile, or asked about on another connection since. What was kept stays, and is asked about again.
@@ -344,8 +357,17 @@ export function useOwnerAdds(where: Where, link: GroupBotsLink | undefined) {
   }
 }
 
+/** What the computer said when it turned an `add` away: only that, not how it ended. */
+const TURNED: Readonly<Record<AddRefusal, (computer: string) => string>> = {
+  limit: computer => `${computer} said that too many requests wait there.`,
+  stale_revision: computer => `${computer} said that the Group changed since this was chosen.`,
+  invalid_params: computer => `${computer} didn’t accept what was chosen.`,
+  id_conflict: computer => `${computer} said that another request has this ID.`,
+  not_available: computer => `${computer} said that this isn’t possible right now.`,
+}
+
 /** Where it stands, in plain words. */
-export function addWords({ state, code, full }: Pick<Add, 'state' | 'code' | 'full'>, bot: string, computer: string, away: boolean): string {
+export function addWords({ state, code, full, turned }: Pick<Add, 'state' | 'code' | 'full'> & Pick<Partial<Add>, 'turned'>, bot: string, computer: string, away: boolean): string {
   if (state === 'refused') {
     switch (code) {
       case 'not_confirmed': return `This wasn’t confirmed on ${computer}, so nothing was added.`
@@ -358,6 +380,7 @@ export function addWords({ state, code, full }: Pick<Add, 'state' | 'code' | 'fu
   }
   if (state === 'unsent') return full ? `${computer} was asked for ${MOST_KEPT} bots already, and it isn’t known yet how that ended. Nothing was sent.` : 'This couldn’t be started. Nothing was sent.'
   if (state === 'added') return `${bot} was added.`
+  if (state === 'unknown' && turned) return `${TURNED[turned](computer)} It hasn’t said how this request ended, so whether ${bot} was added isn’t known yet. Nothing is sent again.`
   if (away) return `${computer} can’t be reached now. Whether ${bot} was added isn’t known yet.`
   switch (state) {
     case 'sending': return `Asking ${computer}…`

@@ -15,12 +15,22 @@ function formatAdded(addedAt?: number) {
   return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-// Hosted Groups bind each device via Mousse ID. Members can inspect and revoke
-// their own devices here using a frozen opId command that works under manageV1.
-export function YourDevices({ profileId, group, request }: { profileId: string; group: GroupInfo; request: Request }) {
+/** The label of a revoke of this device. */
+const CURRENT = 'this device'
+/** A refusal of `list`: this client keeps no devices for the person here, so nothing is shown. Anything else is tried again. */
+const REFUSED = new Set(['unsupported', 'unknown_method', 'not_supported', 'method_not_found', 'access_denied', 'not_found'])
+
+// The person's own devices in a Group, hosted or private, where the client answers `list`. They can revoke one with a
+// frozen opId command. Waiting `requests` are not shown: the phone has no action to approve one.
+export function YourDevices({ profileId, group, request, gone }: {
+  profileId: string; group: GroupInfo; request: Request
+  /** This device was revoked from here: the Group is no longer this device's. */
+  gone(): void
+}) {
   const { groupId } = group
   const [devices, setDevices] = useState<DeviceEntry[]>()
   const [failed, setFailed] = useState(false)
+  const [refused, setRefused] = useState(false)
   const [revision, setRevision] = useState(group.revision)
   const [confirming, setConfirming] = useState<string>()
   const live = useRef(true)
@@ -31,13 +41,17 @@ export function YourDevices({ profileId, group, request }: { profileId: string; 
     try {
       const page = await request('groups.devices', { action: 'list', groupId })
       if (live.current && page.groupId === groupId) setDevices((page.devices ?? []).filter(d => !d.revoked))
-    } catch {
-      if (live.current) setFailed(true)
+    } catch (reason) {
+      if (!live.current) return
+      if (REFUSED.has((reason as { code?: string } | null)?.code ?? '')) setRefused(true)
+      else setFailed(true)
     }
   }, [request, groupId])
   useEffect(() => { void load() }, [load])
 
-  const command = useCommand(`devices:${profileId}:${groupId}`, request, result => {
+  const command = useCommand(`devices:${profileId}:${groupId}`, request, (result, done) => {
+    // Also when Try again confirms it: the frozen command, not the list now shown, says which device it was.
+    if (done.label === CURRENT) return gone()
     const next = (result as { revision?: unknown })?.revision
     if (typeof next === 'string') setRevision(next)
     setConfirming(undefined)
@@ -48,6 +62,7 @@ export function YourDevices({ profileId, group, request }: { profileId: string; 
   })
 
   const revoking = command.pending?.input.deviceId
+  if (refused && !command.pending) return null
   return (
     <section className="mg-card mg-stack" aria-label="Your devices">
       <strong>Your devices</strong>
@@ -66,11 +81,13 @@ export function YourDevices({ profileId, group, request }: { profileId: string; 
             </span>
             {confirming === d.deviceId ? (
               <>
+                {d.current && <p>This takes this phone out of the Group. What it shows of the Group goes from it, and it has to
+                  be added again to come back.</p>}
                 <Button variant="danger" disabled={command.busy || !!command.pending}
                   aria-label={`Confirm revoke ${shortId(d.deviceId)}`}
                   onClick={() => command.start('groups.devices', {
                     action: 'revoke', groupId, expectedRevision: revision, deviceId: d.deviceId,
-                  })}>Revoke</Button>
+                  }, d.current ? CURRENT : undefined)}>Revoke</Button>
                 <Button variant="ghost" disabled={command.busy} onClick={() => setConfirming(undefined)}>Cancel</Button>
               </>
             ) : (

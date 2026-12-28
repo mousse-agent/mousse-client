@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { nativeGroups } from '../../src/ui/groups/native'
@@ -217,4 +217,56 @@ it('hands the phone each watch only after the one before it', async () => {
   expect(await stopped).toBe('failed')
   await watched
   expect(calls).toEqual(['unwatch', 'watch'])
+})
+
+describe('a removal of this person or this device, heard by the Group page itself', () => {
+  const refusal = 'This device is no longer allowed in this Group.'
+  const page = async () => {
+    const opened = await mount()
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    await waitFor(() => expect(opened.watch).toHaveBeenCalledWith('atlas', ['g']))
+    return opened
+  }
+  const removed = () => ({ ...atlas(), unreachable: 'access_denied', channels: [], members: [], bots: [] })
+
+  it('watches the Group while its page is open, as its chat does, and stops when it closes', async () => {
+    const { watch, unwatch } = await page()
+    expect(watch).toHaveBeenCalledTimes(1)
+    cleanup()
+    expect(unwatch).toHaveBeenCalledWith('atlas')
+  })
+
+  it('lets go of the Group at once when the watch says access ended, also against a list read before', async () => {
+    const { list, has, tell } = await page()
+    expect(screen.getAllByText(/\bJo\b/).length).toBeGreaterThan(0)
+    // A list that began before the removal, and answers after it.
+    let late!: (answer: { groups: ReturnType<typeof atlas>[] }) => void
+    list.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+    await tell({ reason: 'revision', revision: '9007199254740994' })
+    has(removed())
+    await tell({ reason: 'ended', error: 'access_denied' })
+    expect(await screen.findByText(refusal, { exact: false })).toBeVisible()
+    expect(screen.queryByText(/\bJo\b/)).toBeNull()
+    await act(async () => late({ groups: [atlas()] }))
+    expect(screen.queryByText(/\bJo\b/)).toBeNull()
+    expect(screen.getByText(refusal, { exact: false })).toBeVisible()
+  })
+
+  it('takes a passing loss of the connection for no removal', async () => {
+    const { tell } = await page()
+    for (const error of ['unavailable', 'offline', 'restarting']) await tell({ reason: 'ended', error })
+    expect(screen.getAllByText(/\bJo\b/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(refusal, { exact: false })).toBeNull()
+  })
+
+  it('shows the Group again once this person was added back', async () => {
+    const { has, tell } = await page()
+    has(removed())
+    await tell({ reason: 'ended', error: 'access_denied' })
+    await screen.findByText(refusal, { exact: false })
+    has(atlas())
+    await tell({ reason: 'resumed' })
+    await waitFor(() => expect(screen.getAllByText(/\bJo\b/).length).toBeGreaterThan(0))
+    expect(screen.queryByText(refusal, { exact: false })).toBeNull()
+  })
 })

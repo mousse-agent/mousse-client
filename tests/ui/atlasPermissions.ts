@@ -91,8 +91,9 @@ export function atlasPermissions(sample: ReturnType<typeof atlasPrivate>) {
       case 'groups.personal.list': return structuredClone({ ...own, snapshotId: snapshot(), rolesVersion: roles.version })
       case 'groups.personal.add': return change(() => { if ((input as Input<'groups.personal.add'>).snapshotId !== snapshot()) throw { code: 'stale_revision' }; return { botId: 'pip' } })
       case 'groups.receipts.list': return (input as Input<'groups.receipts.list'>).cursor
-        ? { receipts: [{ id: 'r1', at: 1, askerId: 'gone', botIds: ['notes', 'scout'], ability: 'See when I’m free', result: 'refused' }] }
-        : { receipts: [{ id: 'r3', at: 3, askerId: 'jo', botIds: ['notes'], ability: 'Answer questions', result: 'read' }, { id: 'r2', at: 2, askerId: 'lee', botIds: ['notes'], ability: 'Answer from private notes', result: 'sent_with_ok' }], next: 'c1' }
+        // By ID, as the client sends them: one in Notes's rights, one known but no longer there, one nobody has words for.
+        ? { receipts: [{ id: 'r1', at: 1, askerId: 'gone', botIds: ['notes', 'scout'], ability: 'weather_report', result: 'refused' }] }
+        : { receipts: [{ id: 'r3', at: 3, askerId: 'jo', botIds: ['notes'], ability: 'event', result: 'read' }, { id: 'r2', at: 2, askerId: 'lee', botIds: ['notes'], ability: 'private_answers', result: 'sent_with_ok' }], next: 'c1' }
       case 'groups.approvals.list': return structuredClone({ cards, agreements: [] })
       case 'groups.approvals.decide': return change(() => {
         const { approvalId, digest, decision } = input as Input<'groups.approvals.decide'>, one = cards.find(c => c.approvalId === approvalId)!
