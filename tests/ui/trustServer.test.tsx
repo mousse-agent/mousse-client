@@ -72,7 +72,9 @@ it('checks a new server only on a press, shows what to compare, trusts only on a
   expect(await screen.findByText('https://spaces.example')).toBeVisible()
   expect(one.of('groups.server.review')).toEqual([])
   press('Check this server')
-  expect(await screen.findByLabelText('Server fingerprint')).toHaveTextContent('0a1b 2c3d 0a1b')
+  // As text of its own, so a screen reader says the digits too.
+  expect(await screen.findByText(FINGERPRINT.match(/.{4}/g)!.join(' '))).toBeVisible()
+  expect(screen.getByText('Server fingerprint')).toBeVisible()
   expect(screen.getByText('This address is in a private network.')).toBeVisible()
   expect(screen.getByText(/carries the Group’s messages/)).toBeVisible()
   // Nothing about the person or the Group: only the link.

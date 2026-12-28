@@ -114,7 +114,9 @@ export function TrustServer({ request, locator, host, fingerprint, trusted, ende
       ) : (
         <>
           <strong>{review.host}</strong>
-          <code className="mg-code" aria-label="Server fingerprint">{grouped(review.fingerprint)}</code>
+          {/* The digits are read aloud too: who can't see them compares them all the same. */}
+          <p>Server fingerprint</p>
+          <code className="mg-code">{grouped(review.fingerprint)}</code>
           <p>Compare it with what the person who runs the server gives you.</p>
           {review.network === 'private' && <p>This address is in a private network.</p>}
           <p>If you trust it, this server carries the Group’s messages for this phone.</p>
