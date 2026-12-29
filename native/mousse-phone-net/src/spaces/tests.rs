@@ -490,6 +490,32 @@ fn spaces_list_paging_handles_multiple_pages_cycles_and_errors() {
         .unwrap();
     assert!(!cycle_complete);
 
+    // A cursor given before ends the list too, also when its page brought a new Group.
+    let again = encode(&Value::Map(vec![
+        (
+            1,
+            Value::Array(vec![Value::Map(vec![
+                (1, Value::Bytes(s2.to_vec())),
+                (2, Value::Text("active".into())),
+            ])]),
+        ),
+        (2, Value::Bytes(s1.to_vec())),
+    ]));
+    let calls = std::cell::Cell::new(0usize);
+    let (rows, cursor_complete) = rt
+        .block_on(fetch_discovered_spaces(
+            |_| {
+                let n = calls.get();
+                calls.set(n + 1);
+                let reply = if n == 0 { page1.clone() } else { again.clone() };
+                async move { Some((200, reply)) }
+            },
+            || true,
+        ))
+        .unwrap();
+    assert!(!cursor_complete);
+    assert_eq!((calls.get(), rows.len()), (2, 2));
+
     // Link change cancels discovery immediately.
     let aborted = rt.block_on(fetch_discovered_spaces(
         |_| async { Some((200, page1.clone())) },
