@@ -3,8 +3,6 @@ import { isMessage, type Message, type Page } from './contract'
 /** A run of a channel's messages with no gap. Messages never change once sent; only retention (`floor`) removes them. */
 export type History = Pick<Page, 'head' | 'floor' | 'messages'>
 
-/** The messages a chat keeps on screen, as the desktop. */
-export const SHOWN_MESSAGES = 240
 /** Older pages read to close a gap to the messages shown, as the desktop. */
 export const GAP_PAGES = 4
 /** How long a chat reads older pages at most, so a server that does not answer never holds the newest messages back. */
@@ -26,7 +24,8 @@ const sequenced = (messages: readonly Message[]) => messages.every(m => /^\d+$/.
  * The desktop's `joinGroupHistory`: an older run joined to a newer one, without duplicates. The newer run decides: what
  * of the older run is at or below its `floor` (removed by retention) or past its head (a server restored from a backup)
  * is left out. `null` when messages between them are missing or the two disagree about a message, so a chat never
- * shows a hidden gap or another history.
+ * shows a hidden gap or another history. Every message of both stays: a chat shows as many as were read (the desktop
+ * keeps its newest 240).
  */
 export function joinHistory(older: readonly Message[], newer: History): History | null {
   if (!sequenced(older) || !sequenced(newer.messages) || !/^\d+$/.test(newer.head)) return null
@@ -50,7 +49,7 @@ export function joinHistory(older: readonly Message[], newer: History): History 
     ...kept.filter(m => start === undefined || BigInt(m.sequence) < start),
     ...added,
     ...kept.filter(m => end !== undefined && BigInt(m.sequence) > end),
-  ].slice(-SHOWN_MESSAGES)
+  ]
   return { head: messages.at(-1)?.sequence ?? newer.head, ...(floor ? { floor: String(floor) } : {}), messages }
 }
 

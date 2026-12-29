@@ -17,7 +17,11 @@ export const GROUPS_CACHE_MAX_ENTRIES = 48
 export const GROUPS_CACHE_MAX_BYTES = 4 * 1024 * 1024
 /** An entry larger than this stays in memory only. */
 export const GROUPS_CACHE_MAX_ENTRY_BYTES = 512 * 1024
-/** The newest messages of a channel that are saved; older ones load from the computer, as before. */
+/**
+ * The newest messages of a channel that are saved; older ones load from the computer. The saved copy is only a cache for
+ * a quick open: a chat shows any number of messages, read page by page as the person scrolls up, and however far they
+ * scrolled back, only these are saved, so how much of a channel was read never makes its entry larger.
+ */
 export const GROUPS_CACHE_MESSAGES = 100
 export const GROUPS_CACHE_DB = 'mousse-groups-cache'
 

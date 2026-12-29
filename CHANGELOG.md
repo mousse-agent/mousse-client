@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
 - Groups on the phone set no limits of their own: all your Groups show, and you can add many bots at once.
 - "Worked for" in a thread now counts the time a reply took to write. Before, a long reply could say less than a second.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.

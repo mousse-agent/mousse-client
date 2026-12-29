@@ -343,6 +343,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   /** Refused: nothing read stays or comes back; what the person wrote does, to copy or remove. */
   const takeAway = useCallback(() => {
     endFill()
+    stopEarlier()
     setMessages(undefined)
     setSent(list => list.filter(({ copy }) => !copy))
     setRefusedNow(true)
@@ -364,9 +365,25 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     clearTimeout(fill.current?.timer)
     fill.current = undefined
   }
+  // Older messages read as the person scrolls up, a page at a time, with no cap on how many show (`readEarlier`). Never
+  // while a gap is filled: one of the two reads older pages at a time. `paging`: the page on its way.
+  const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const paging = useRef<object>()
+  // The highest retention floor heard of: nothing at or below it can be read.
+  const retention = useRef(0n)
+  // The channel starts at this message: an older page was empty.
+  const startsAt = useRef<string>()
+  // An older page was refused: none is asked for until a read of the channel answers.
+  const held = useRef(false)
+  const stopEarlier = () => {
+    paging.current = undefined
+    setEarlier('idle')
+  }
+  const heardFloor = (floor: bigint) => { if (floor > retention.current) retention.current = floor }
   useEffect(() => {
     const signedOut = () => {
       endFill()
+      stopEarlier()
       stored.current = null
     }
     signOutListeners.add(signedOut)
@@ -416,6 +433,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     const retain = (f: Fill, floor: bigint) => {
       if (floor <= f.floor) return
       f.floor = floor
+      heardFloor(floor)
       f.base = f.base.filter(m => counter(m?.sequence) > floor)
       f.newest = above(f.newest, floor)
       f.run = above(f.run, floor)
@@ -490,6 +508,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // chat that just opened shows the newest page at once, as the desktop.
       const f: Fill = { base: known, newest: page, run: page, pages: 0, deadline: Date.now() + GAP_MS, showing: first, floor: 0n, owner }
       fill.current = f
+      stopEarlier()
       if (first) setMessages(page.messages)
       owner.save(page.messages)
       retain(f, counter(page.floor))
@@ -573,6 +592,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
       if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) return takeAway()
       setRefusedNow(lost.has(slot))
+      held.current = false
+      heardFloor(counter(page.floor))
       toldGroupAnswered(groupId)
       page = { ...page, messages: pageMessages(slot, page) }
       stored.current?.accept(page)
@@ -666,6 +687,126 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const soon = useRef(readSoon)
   soon.current = readSoon
   useEffect(() => hear?.(groupId, channelId, () => soon.current()), [hear, groupId, channelId])
+
+  /** Whether messages older than those shown can still be read: not past the start of the channel or retention. */
+  const olderLeft = (list = shownMessages.current) => {
+    const lowest = list?.[0]?.sequence
+    if (!lowest || !/^\d+$/.test(lowest) || lowest === startsAt.current) return false
+    return BigInt(lowest) > 1n && BigInt(lowest) > retention.current + 1n
+  }
+  /** Shows a longer run of the chat's messages, and saves its newest as the read that last answered would. */
+  const showLonger = (list: Message[]) => {
+    setMessages(list)
+    const run = newestRun.current
+    if (run && run.owner.order > readFloor) run.owner.save(list)
+  }
+  /**
+   * Reads the page of messages before the oldest shown, as the person scrolls up to them, and joins it under them. One at
+   * a time, and only after a read of the channel answered. An answer after a sign-out, the app leaving the screen, a fill
+   * or a refusal shows nothing; one that does not join with no gap shows nothing either, and says it could not load.
+   */
+  function readEarlier() {
+    const list = shownMessages.current, run = newestRun.current
+    if (!live.current || paging.current || fill.current || held.current || lost.has(slot) || !list?.length
+      || !run || run.owner.order <= readFloor || document.visibilityState !== 'visible' || !olderLeft(list)) return
+    const lowest = list[0]!.sequence, { owner } = run
+    const token = {}
+    paging.current = token
+    setEarlier('loading')
+    const asked = request('groups.history', { groupId, channelId, before: lowest, includeMeta: true, ...askSent(slot) })
+    // As for a gap: a refusal decides nothing by itself, as a read that answered after it may have allowed the channel.
+    // The channel is read anew, which loses it with every other refusal or shows it is still there.
+    asked.catch(reason => {
+      if (!refused(codeOf(reason)) || !live.current || owner.order <= readFloor) return
+      held.current = true
+      if (paging.current === token) stopEarlier()
+      soon.current()
+    })
+    const mine = () => {
+      if (paging.current !== token) return false
+      paging.current = undefined
+      return live.current && owner.order > readFloor
+    }
+    void within(asked, READ_MS).then(older => {
+      if (!mine()) return
+      if (fill.current) return setEarlier('idle')
+      if (older?.groupId !== groupId || older.channelId !== channelId || !Array.isArray(older.messages)) return setEarlier('failed')
+      if (older.messages.every(isMessage)) older = { ...older, messages: pageMessages(slot, older) }
+      stored.current?.accept(older)
+      // Its head may be from before a message read since.
+      accept(givenBy({ ...older, head: undefined }))
+      // Retention that moved up removes what it covers at once, also when the page has no messages.
+      const floor = counter(older.floor)
+      let now = shownMessages.current ?? []
+      const retained = floor > retention.current
+      if (retained) {
+        heardFloor(floor)
+        now = now.filter(m => counter(m.sequence) > floor)
+      }
+      const done = (state: 'idle' | 'failed') => {
+        if (retained) showLonger(now)
+        setEarlier(state)
+      }
+      // What shows begins elsewhere now: the next scroll reads from there.
+      if (now[0]?.sequence !== lowest) return done('idle')
+      const page = older.messages
+      if (!page.length) {
+        startsAt.current = lowest
+        return done('idle')
+      }
+      if (!isRun(page) || BigInt(page.at(-1)!.sequence) >= BigInt(lowest)) return done('failed')
+      const longer = joinHistory(page, { head: now.at(-1)!.sequence, ...(retention.current ? { floor: String(retention.current) } : {}), messages: now })
+      if (!longer) return done('failed')
+      showLonger(longer.messages)
+      setEarlier('idle')
+    }, reason => {
+      if (!mine()) return
+      // Refused: the channel is read anew (above).
+      setEarlier(refused(codeOf(reason)) || codeOf(reason) === UNSEEN ? 'idle' : 'failed')
+    })
+  }
+  const earlierNow = useRef(readEarlier)
+  earlierNow.current = readEarlier
+  const earlierFailed = useRef(false)
+  earlierFailed.current = earlier === 'failed'
+  // Only the person's own scroll up near the top asks for older messages: never a timer, nor a move the chat made itself
+  // (a page that came in moves the view down, a new message to the end). Each drawing takes where the view is anew, so
+  // a move made while drawing counts as none. At the top, or in a chat too short to scroll, a wheel or a drag downwards
+  // asks too. A page that failed is asked again only with Retry.
+  const scrollSeen = useRef(0)
+  useLayoutEffect(() => { if (timeline.current) scrollSeen.current = timeline.current.scrollTop })
+  useEffect(() => {
+    const box = timeline.current
+    if (!box) return
+    let touchY: number | undefined
+    const near = () => box.scrollTop <= Math.max(80, box.clientHeight)
+    const ask = () => { if (earlierFailed.current === false) earlierNow.current() }
+    const scrolled = () => {
+      const up = box.scrollTop < scrollSeen.current
+      scrollSeen.current = box.scrollTop
+      if (up && near()) ask()
+    }
+    const wheeled = (event: WheelEvent) => { if (event.deltaY < 0 && box.scrollTop <= 0) ask() }
+    const touched = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY
+      if (y !== undefined && touchY !== undefined && y > touchY && box.scrollTop <= 0) ask()
+      touchY = event.type === 'touchend' ? undefined : y
+    }
+    box.addEventListener('scroll', scrolled, { passive: true })
+    box.addEventListener('wheel', wheeled, { passive: true })
+    for (const type of ['touchstart', 'touchmove', 'touchend'] as const) box.addEventListener(type, touched, { passive: true })
+    return () => {
+      box.removeEventListener('scroll', scrolled)
+      box.removeEventListener('wheel', wheeled)
+      for (const type of ['touchstart', 'touchmove', 'touchend'] as const) box.removeEventListener(type, touched)
+    }
+  }, [])
+  // Leaving the app lets go of a page on its way: its answer shows nothing.
+  useEffect(() => {
+    const left = () => { if (document.visibilityState !== 'visible' && paging.current) stopEarlier() }
+    document.addEventListener('visibilitychange', left)
+    return () => document.removeEventListener('visibilitychange', left)
+  }, [])
 
   async function send(input: Send) {
     // An earlier attempt with no answer may have gone, whatever this one says.
@@ -866,6 +1007,19 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     resized.observe(box)
     return () => resized.disconnect()
   }, [land])
+  // Above the messages: where older ones load as the person scrolls up, and where they end. Its height stays while
+  // older messages can be read, so the line coming or going moves nothing. Keyboards and screen readers load them with
+  // a button that shows only when it has focus.
+  const oldestShown = shownMessages.current?.[0]?.sequence
+  const moreEarlier = !!messages?.length && !refusedNow && olderLeft()
+  const removed = !moreEarlier && !!oldestShown && /^\d+$/.test(oldestShown) && retention.current > 0n && BigInt(oldestShown) <= retention.current + 1n
+  const earlierLine = !messages?.length || refusedNow || (!moreEarlier && !removed && earlier === 'idle') ? null : (
+    <div className="mg-earlier">
+      <span role="status">{earlier === 'loading' ? 'Loading earlier messages…' : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
+      {earlier === 'failed' && <> · <button type="button" onClick={() => { setEarlier('idle'); readEarlier() }}>Retry</button></>}
+      {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={readEarlier}>Load earlier messages</button>}
+    </div>
+  )
   // A channel no longer readable stops what is read aloud of it.
   useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
   return (
@@ -874,6 +1028,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       <div className="mg-chat__timeline" ref={timeline}>
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
+        {earlierLine}
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
         {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing} writtenAs={writtenAs}
           writable={writable && canPost}
