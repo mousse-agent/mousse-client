@@ -6,6 +6,7 @@ import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools
 import { isNoticeText } from './mousseContent'
 import { isUsageLimitError } from '../lib/usageLimit'
 import { galleryPictureSource } from './replyImageSources'
+import { activeMs, type WaitSpan } from './activeTime'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -694,7 +695,8 @@ const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item
  * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
  * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
  * is no prompt: it joins the turn it arrived in, steered or not, and what the agent does about it follows it there.
- * The line that a run was cut off goes to where that run ends: after a restart it can be written below newer turns.
+ * The line that a run was cut off goes to where that run ends, after the items sent without their run that follow it:
+ * after a restart it can be written below newer turns.
  */
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
@@ -702,7 +704,9 @@ export function groupTurns(items: ChatItem[]): Turn[] {
   for (const item of items) {
     const cutOff = item.turnEnd && item.turnId ? turnOf.get(item.turnId) : undefined
     if (cutOff) {
-      cutOff.replies.splice(cutOff.replies.map(({ turnId }) => turnId).lastIndexOf(item.turnId) + 1, 0, item)
+      let end = cutOff.replies.map(({ turnId }) => turnId).lastIndexOf(item.turnId) + 1
+      while (cutOff.replies[end] && !cutOff.replies[end].turnId) end += 1
+      cutOff.replies.splice(end, 0, item)
       continue
     }
     // A message steered into a running reply joins that reply where it entered it, and so does a notice.
@@ -1056,23 +1060,38 @@ export function turnSections(items: ChatItem[], promptRun?: string): TurnSection
 
 /**
  * How long these items were at work from `startedAt` on, leaving out the time between two runs, when the thread had
- * stopped and nothing had woken it yet. A compaction a person started comes after the turn, maybe hours later, and the
- * line that a restart or a crash cut it off is written once Mousse runs again: neither is part of its time.
+ * stopped and nothing had woken it yet, and the time it waited on the person (an approval, a question, a secret), as on
+ * the desktop. A compaction a person started comes after the turn, maybe hours later: it is no part of its time.
+ *
+ * Mousse may write its line about a restart or a crash only as it starts again: the work ended before it. Undefined when
+ * that work was saved without its end, as nothing says how long it took.
  */
 export function workedMs(items: ChatItem[], startedAt: number): number | undefined {
   if (startedAt <= 0) return undefined
   const runs = new Set<string>()
-  let idle = 0
+  const idle: WaitSpan[] = []
   let end = startedAt
+  let last: ChatItem | undefined
+  let offUntil: number | undefined
   for (const item of items) {
-    if (item.compactionManual || item.turnEnd?.cause === 'daemon_restart' || item.turnEnd?.cause === 'crash') continue
+    if (item.compactionManual) continue
+    if (item.turnEnd?.cause === 'daemon_restart' || item.turnEnd?.cause === 'crash') {
+      if (last?.endedAt === undefined) return undefined
+      offUntil = item.createdAt
+      continue
+    }
+    // The next run can have written before that line was.
+    if (offUntil !== undefined) idle.push({ from: end, to: Math.min(offUntil, item.createdAt) })
+    offUntil = undefined
     if (item.turnId && !runs.has(item.turnId)) {
-      if (runs.size) idle += Math.max(0, item.createdAt - end)
+      if (runs.size) idle.push({ from: end, to: item.createdAt })
       runs.add(item.turnId)
     }
+    if (item.waited?.to !== undefined) idle.push(item.waited)
     end = Math.max(end, item.endedAt ?? item.createdAt)
+    last = item
   }
-  return end - startedAt - idle || undefined
+  return activeMs(startedAt, end, idle) || undefined
 }
 
 /** What `foldTurnWork` knows of one segment of a finished turn. */

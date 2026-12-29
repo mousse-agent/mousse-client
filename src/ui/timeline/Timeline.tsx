@@ -3,9 +3,10 @@
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
-import type { ChatItem, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
+import type { ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
+import { activeMs, type WaitSpan } from './activeTime'
 import { KeepReading, OpeningContext, useOpening } from '../lib/readingPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause, WifiOff } from '../components/icons'
@@ -523,10 +524,13 @@ function ReplyItem({ item: raw, live, nested }: { item: ChatItem; live: boolean;
 
 // ---- Turn decorations ----
 
+const NO_WAITS: readonly WaitSpan[] = []
+
 function WorkStatus({
   live,
   atWork,
   startedAt,
+  waits = NO_WAITS,
   durationMs,
   fold,
   end,
@@ -538,6 +542,8 @@ function WorkStatus({
   /** Whether a running turn was last known to work, not only to be on its way or waiting on the person. */
   atWork: boolean
   startedAt?: number
+  /** When a running turn waited on the person: no part of its time, so the clock stands while it waits. */
+  waits?: readonly WaitSpan[]
   durationMs?: number
   /** A finished turn whose work folds behind this line: the line opens it in place ("Worked for 32s ›"). */
   fold?: { open: boolean; onToggle: () => void }
@@ -566,7 +572,7 @@ function WorkStatus({
     )
   }
   if (live) {
-    const elapsed = startedAt ? Math.max(0, now - startedAt) : undefined
+    const elapsed = startedAt ? activeMs(startedAt, Math.max(startedAt, now), waits) : undefined
     if (elapsed === undefined) return null
     return (
       <div className="m-tl-work" data-testid="work-status" data-live>
@@ -859,6 +865,7 @@ const TurnView = memo(function TurnView({
   endedBadly = false,
   phase,
   waiting = false,
+  asking,
   hideEnd = false,
   unfold,
   start,
@@ -872,6 +879,8 @@ const TurnView = memo(function TurnView({
   /** The running turn's phase, for its live line. */
   phase?: string
   waiting?: boolean
+  /** What the running turn asks the person now. */
+  asking?: readonly PendingQuestions[]
   /** The last turn's Stopped mark gives way while the "Run interrupted" notice shows for it. */
   hideEnd?: boolean
   /** Set anew when the view is sent to a message of this turn (`itemId`): the Worked line opens if it is behind it. */
@@ -984,6 +993,11 @@ const TurnView = memo(function TurnView({
     const id = unfold && hiddenIn.current?.(unfold.itemId)
     if (id !== undefined) setOpenSections((open) => new Set(open).add(id))
   }, [unfold])
+  // The live clock stands while the turn waits on the person, as the finished time leaves that out (`workedMs`).
+  const waits = useMemo<WaitSpan[]>(() => [
+    ...turn.replies.flatMap((item) => item.waited ?? []),
+    ...(asking ?? []).flatMap((request) => (request.askedAt === undefined ? [] : [{ from: request.askedAt }])),
+  ], [turn.replies, asking])
   const renderGroup = (grouped: ChatItem[]) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
     // A run of one finished call is its own row: it says more than "Read 1 file".
@@ -1030,6 +1044,7 @@ const TurnView = memo(function TurnView({
             live={live}
             atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
             startedAt={startedAt ?? turn.user.createdAt}
+            waits={waits}
             {...lineOf(0)}
           />
         )}
@@ -1385,6 +1400,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 endedBadly={last && (display.phase === 'failed' || display.phase === 'stopped')}
                 phase={last && turnRuns ? display.phase : undefined}
                 waiting={last && turnRuns && waiting}
+                asking={last && turnRuns ? display.questions : undefined}
                 {...(last && turnRuns && (display.setup || starting) ? { start: { ...(display.setup ? { setup: display.setup } : {}), starting } } : {})}
                 hideEnd={last && stoppedAfterLast}
                 unfold={unfolded.get(turn.key)}

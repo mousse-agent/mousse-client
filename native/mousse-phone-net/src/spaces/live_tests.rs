@@ -42,6 +42,8 @@ struct Node {
     takes: Duration,
     /// Private chat is on in the Group.
     private: bool,
+    /// What the server's watch says in `limits`, if anything.
+    limits: Option<Value>,
 }
 
 impl Node {
@@ -96,6 +98,9 @@ impl Node {
         let mut ack = json!({"groupId": GROUP, "channels": channels, "revision": self.revision.to_string()});
         if !others.is_empty() {
             ack["notLive"] = json!({"channelIds": others, "reason": "server_update"});
+        }
+        if let Some(limits) = &self.limits {
+            ack["limits"] = limits.clone();
         }
         Ok(ack)
     }
@@ -262,6 +267,17 @@ impl Phone {
         let (coverage, events): (Vec<_>, _) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "coverage");
         *told = events;
         coverage.iter().map(|event| serde_json::from_value(event["notLive"].clone()).unwrap()).collect()
+    }
+
+    /// What the app was told of `limits` since the last look: the reason, `unbounded` and `longBody`. Leaves the rest.
+    fn limits(&self) -> Vec<(String, bool, bool)> {
+        let mut told = self.told.lock().unwrap();
+        let says = |event: &Value| event.get("limits").is_some();
+        let (said, others): (Vec<_>, _) = std::mem::take(&mut *told).into_iter().partition(says);
+        *told = others;
+        let on = |event: &Value, key: &str| event["limits"][key] == json!(true);
+        let of = |event: &Value| (event["reason"].as_str().unwrap().to_owned(), on(event, "unbounded"), on(event, "longBody"));
+        said.iter().map(of).collect()
     }
 
     fn connections(&self) -> usize {
@@ -769,4 +785,61 @@ async fn only_a_group_with_private_chat_is_told_of_each_gap() {
         // Up again either way.
         assert!(phone.up.is_up());
     }
+}
+
+/// The app lifts its caps for a Group only while its watch says the server takes more. Each new watch says it again
+/// when it differs from what the app holds, also one that starts again without a word, and so does the server during
+/// a watch.
+#[tokio::test(start_paused = true)]
+async fn the_app_hears_what_the_server_takes_past_the_old_caps() {
+    let said = |pairs: &[(&str, bool, bool)]| -> Vec<(String, bool, bool)> {
+        pairs.iter().map(|(reason, wide, long)| ((*reason).to_owned(), *wide, *long)).collect()
+    };
+    // An older server: the first word says neither, and nothing more while that holds.
+    let phone = Phone::start(5, |_| {}).await;
+    assert_eq!(phone.limits(), said(&[("coverage", false, false)]));
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.limits(), []);
+
+    // Updated while the watch starts again without a word: told at once. A word that is not `true` is no word.
+    phone.node().limits = Some(json!({"unbounded": true, "longBody": "yes"}));
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("coverage", true, false)]));
+
+    // During the watch: told once, and the watch goes on.
+    let capabilities = |limits: Value| json!({"ev": "groups.changed", "groupId": GROUP, "reason": "capabilities", "limits": limits});
+    phone.node().push(capabilities(json!({"unbounded": true, "longBody": true})));
+    phone.node().push(capabilities(json!({"unbounded": true, "longBody": true})));
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("capabilities", true, true)]));
+    assert_eq!((phone.told(), phone.connections()), (Vec::<String>::new(), 1));
+
+    // Back to an older server, during a watch or while it starts again: told at once, so the app's caps come back.
+    phone.node().push(capabilities(json!({})));
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("capabilities", false, false)]));
+    phone.node().limits = Some(json!({"unbounded": true}));
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("coverage", true, false)]));
+    phone.node().limits = None;
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("coverage", false, false)]));
+
+    // A watch that ended and comes back says it again, as the app forgot it at the end.
+    phone.node().limits = Some(json!({"unbounded": true, "longBody": true}));
+    phone.node().refuses = Some("access_denied");
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.told(), ["ended access_denied"]);
+    phone.node().refuses = None;
+    phone.word.send_modify(|_| {});
+    settle().await;
+    let told = phone.limits();
+    assert_eq!(told.first(), Some(&("resumed".to_owned(), true, true)));
+    assert!(told.iter().all(|(_, wide, long)| *wide && *long));
+    assert_eq!(phone.connections(), 1);
 }

@@ -216,11 +216,28 @@ fn acquire<T>(slot: &Mutex<T>) -> Result<MutexGuard<'_, T>, SpacesError> {
 }
 
 /// The permission methods the embedded client implements (`groups.features`
-/// says which of them work in a given Group).
+/// says which of them work in a given Group), and the names of the old caps it
+/// lifts toward a server that takes more (mousse-spaces#152).
 fn permission_methods() -> Vec<String> {
-    mousse_spaces_client::PERMISSION_METHODS
+    built_names(
+        &mousse_spaces_client::PERMISSION_METHODS,
+        &mousse_spaces_client::CAPABILITIES,
+    )
+}
+
+/// The embedded client lifts its caps toward a server that echoed
+/// `unbounded-v1` or `long-body-v1`. The app lifts its own for a Group only
+/// with this name and that Group's watch saying which in `limits`. One name
+/// for both, as a desktop refuses a client that lists more than 128.
+pub(crate) const LIMITS: &str = "groups.limits";
+
+fn built_names(permission: &[&str], capabilities: &[&str]) -> Vec<String> {
+    let limits = capabilities.contains(&LIMITS).then_some(LIMITS);
+    permission
         .iter()
-        .map(|m| (*m).to_owned())
+        .copied()
+        .chain(limits)
+        .map(str::to_owned)
         .collect()
 }
 

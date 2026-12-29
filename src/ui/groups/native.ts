@@ -1,12 +1,14 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Method, type Reply, type Request } from './contract'
+import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
 
 const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
+/** Named by a build whose client lifts its own caps toward a Group's server that takes more (both of `Limits`). */
+const LIMITS = 'groups.limits'
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -161,13 +163,15 @@ type Standing = { /** The Group's live watch is up. */ watched(groupId: string):
 function liveWatches() {
   // The one that is up, by the ID the engine gives it, if it does.
   const asked = new Set<string>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
+  // What the watch of each Group, up now, said its server takes past the old caps.
+  const lifted = new Map<string, Partial<Limits>>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
   /** What works there is asked anew, now that private conversations may, or may no longer. */
   const changed = (groupId: string) => { bump(groupId); if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
-  const clear = () => { asked.clear(); up.clear(); signIns++ }
+  const clear = () => { asked.clear(); up.clear(); lifted.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -182,6 +186,11 @@ function liveWatches() {
         standing,
         session: {
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
+          limits: (groupId: string): Limits => {
+            const said = watched(groupId) ? lifted.get(groupId) : undefined
+            const lifts = (key: keyof Limits) => said?.[key] === true && names.includes(LIMITS)
+            return { unbounded: lifts('unbounded'), longBody: lifts('longBody') }
+          },
           watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
             // one that goes on: it is begun anew, and says so.
@@ -192,6 +201,7 @@ function liveWatches() {
           unwatch: (groupId: string) => inOrder(async () => {
             if (current === sessionId) {
               asked.delete(groupId)
+              lifted.delete(groupId)
               if (up.delete(groupId)) changed(groupId)
             }
             await calls.unwatch(groupId)
@@ -211,6 +221,11 @@ function liveWatches() {
           if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
           const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
+          // Each watch says it anew, and its server during it. A watch that ended said nothing of the next.
+          if (!up.has(groupId)) lifted.delete(groupId)
+          else if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '') && event.limits && typeof event.limits === 'object') {
+            lifted.set(groupId, { unbounded: event.limits.unbounded === true, longBody: event.limits.longBody === true })
+          }
           change(event)
           if (began) changed(groupId)
         },

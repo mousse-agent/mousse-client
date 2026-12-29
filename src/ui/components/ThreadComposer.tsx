@@ -127,7 +127,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     if (left.notReady) retrySteer(store?.latestSession() ?? session, threadId, left.itemId, way === 'queue' ? undefined : way.steer, signal)
     else if (!left.gone) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
   }
-  /** The reply a steer goes into. Out of reach, a message that waits here started none there. */
+  /** The reply a steer goes into, or Stop ends. Out of reach, a message that waits here started none there. */
   const replying = connected ? active : thread.replying
   /**
    * Steers the running reply. The message shows at the end of the reply at once, where the computer's copy will land,
@@ -364,7 +364,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             status={thread.answerStatus[approval.requestId]} computerName={computerName} draft={drafted} {...(voice.open ? {} : { onWrite: write })}
           />)}
       {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
-        active={active}
+        active={replying}
         away={away}
         inUse={inUse}
         onWanted={(why) => {

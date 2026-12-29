@@ -1647,3 +1647,23 @@ fn a_local_profile_opens_with_no_server_and_reopens() {
     assert!(again.request("groups.list".into(), "{}".into(), 0).is_ok());
     again.shutdown().unwrap();
 }
+
+#[test]
+fn the_app_is_told_of_lifted_caps_only_when_the_embedded_client_says_so() {
+    let permission = ["groups.features", "groups.audience"];
+    assert_eq!(
+        built_names(&permission, &["groups.list", "groups.reply.parts"]),
+        ["groups.features", "groups.audience"]
+    );
+    assert_eq!(
+        built_names(&permission, &["groups.list", LIMITS]),
+        ["groups.features", "groups.audience", "groups.limits"]
+    );
+    // Names of an earlier draft count for nothing.
+    assert_eq!(
+        built_names(&permission, &["groups.unbounded", "groups.long-body"]),
+        ["groups.features", "groups.audience"]
+    );
+    // The client pinned now lifts none: neither does the app.
+    assert!(!permission_methods().iter().any(|name| name == LIMITS));
+}
