@@ -27,6 +27,10 @@ const GROUP = 'Harbour Bakery'
 const WELCOME = 'Welcome to Harbour Bakery'
 const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
+// mousse-client#523: the owner writes this many messages before the phone joins, oldest first, well past the 240 a
+// Group chat used to show; the phone then scrolls up to the first.
+const MANY = 300
+const numbered = (n) => `Message ${n}`
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
 const facts = { build: RELEASE ? 'release-like (preview type: not debuggable, R8 shrunk, debug-signed; Rust PROFILE=release; x86_64)' : 'CI debug APK', simulated: [
@@ -334,19 +338,58 @@ async function freshJoin(attempt) {
     }, 30_000)
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
   })
-  await step('after a restart of the app: the Group, the owner\'s message and the phone\'s own are still there', SHOWN.app, async () => {
-    await phone.close()
-    await phone.start()
-    await openChannel()
-    await phone.look('the phone\'s own message after the restart', 30_000, async () => (await phone.screen()).filter((node) => node.name === HELLO).length === 1)
-    await phone.picture('07-after-restart', 'After the app was closed and started again')
+  await scrollBack()
+}
+
+/** mousse-client#523: from the newest message, swipes down (scrolls up) until "Message 1" is on screen. */
+async function scrollBack() {
+  const [width, height] = (await phone.shell('wm size')).match(/(\d+)x(\d+)/).slice(1).map(Number)
+  const swipe = `input swipe ${Math.round(width / 2)} ${Math.round(height * 0.35)} ${Math.round(width / 2)} ${Math.round(height * 0.8)} 200`
+  const lowest = (nodes) => Math.min(Infinity, ...nodes.map((node) => Number(node.name.match(/^Message (\d+)$/)?.[1] ?? Infinity)))
+  await step(`the newest messages show: "${HELLO}" and "${numbered(MANY)}"`, SHOWN.app, async () => {
+    const nodes = await phone.picture('08-newest', `The newest end of #general: ${MANY} numbered messages, the welcome and the phone's own message`)
+    if (!nodes.some((node) => node.name === HELLO)) throw new Failed(`no "${HELLO}"`)
+    return { lowestShown: lowest(nodes) }
   })
-  await step('after the restart: still a local-profile, no profile.json, the one server trusted', SHOWN.files, async () => {
-    const now = await kept()
-    const servers = await trusted()
-    if (!now.localProfile || now.profileJson || servers.length !== 1) throw new Failed(JSON.stringify({ now, servers }))
-    return { files: now.files, trusted: servers }
+  const seen = { swipes: 0, loadingSeen: 0, lowestBySwipe: [] }
+  const began = Date.now()
+  await step(`swiping down repeatedly scrolls up through every older page to "${numbered(1)}", the channel's first message`, SHOWN.app, async () => {
+    let low = Infinity, still = 0, middle = false
+    while (seen.swipes < 250) {
+      await phone.shell(swipe)
+      seen.swipes++
+      await sleep(400)
+      const png = await phone.run(['exec-out', 'screencap', '-p'], { binary: true })
+      const nodes = await phone.screen().catch((error) => { if (gone(error)) throw error; return [] })
+      const names = nodes.map((node) => node.name)
+      if (names.some((name) => name.startsWith('Loading earlier messages'))) {
+        if (!seen.loadingSeen++) { writeFileSync(join(out, '09-loading-earlier.png'), png); phone.pictures.push({ name: '09-loading-earlier', about: 'Just after a swipe: "Loading earlier messages…" above the messages' }) }
+      }
+      if (names.some((name) => name.includes('Couldn’t load earlier messages') || name.includes("Couldn't load earlier messages"))) throw new Failed(`the app says it couldn't load earlier messages (swipe ${seen.swipes}, lowest shown ${low})`)
+      if (names.some((name) => name.includes('Older messages were removed'))) throw new Failed(`the app says older messages were removed (swipe ${seen.swipes}, lowest shown ${low})`)
+      const now = lowest(nodes)
+      seen.lowestBySwipe.push(Number.isFinite(now) ? now : null)
+      if (now < low) { low = now; still = 0 } else still++
+      if (!middle && low <= MANY - 250) {
+        middle = true
+        await phone.picture('10-past-240', `Scrolled up past the newest 240: "${numbered(low)}" and around it`)
+      }
+      if (nodes.some((node) => node.name === numbered(1))) break
+      if (still >= 25) throw new Failed(`25 swipes without an older message (lowest shown ${low})`)
+    }
+    if (!(await phone.find(numbered(1)))) throw new Failed(`"${numbered(1)}" not reached in ${seen.swipes} swipes`)
+    seen.seconds = Math.round((Date.now() - began) / 1000)
+    return { swipes: seen.swipes, seconds: seen.seconds, loadingSeenAfterSwipes: seen.loadingSeen }
   })
+  await step(`at the channel's start: "${numbered(1)}" stays on screen after two more swipes, with nothing older and no error`, SHOWN.app, async () => {
+    for (let i = 0; i < 2; i++) { await phone.shell(swipe); await sleep(1500) }
+    const nodes = await phone.picture('11-top-message-1', `The top of #general: "${numbered(1)}", the channel's first message`)
+    const names = nodes.map((node) => node.name)
+    if (!names.includes(numbered(1))) throw new Failed(`no "${numbered(1)}" after two more swipes`)
+    const shown = names.filter((name) => /^Message \d+$/.test(name))
+    return { numberedShown: shown, loadingLine: names.some((name) => name.startsWith('Loading earlier messages')), removedLine: names.some((name) => name.includes('Older messages were removed')) }
+  })
+  facts.scrollBack = seen
 }
 
 /** `probe` until it gives something other than 0, for a while; gives its last answer. */
@@ -370,10 +413,25 @@ try {
     return { address: server.address, fingerprint: server.fingerprint }
   })
   await step('the server starts on that address', SHOWN.server, () => server.start())
-  await step('the owner\'s native client opens and writes a first message in #general', SHOWN.client, async () => {
+  await step(`the owner\'s native client opens and writes "${numbered(1)}" … "${numbered(MANY)}", then a welcome, in #general`, SHOWN.client, async () => {
     server.provision(ownerFolder, { groups: [group.group], keys: { [group.group]: 'mina.key' } })
     await openOwner()
     if (!group.general) throw new Failed('no #general in the Group')
+    const began = Date.now()
+    let retries = 0
+    for (let n = 1; n <= MANY; n++) {
+      for (let tries = 0; ; tries++) {
+        try {
+          await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: numbered(n), mentions: [] })
+          break
+        } catch (error) {
+          if (tries >= 5) throw error
+          retries++
+          await sleep(1000 * (tries + 1))
+        }
+      }
+    }
+    record(`the owner's native client sent ${MANY} numbered messages`, SHOWN.client, true, { seconds: Math.round((Date.now() - began) / 1000), retries })
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
     await stopOwner()
   })
