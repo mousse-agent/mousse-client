@@ -70,7 +70,8 @@ export function stubMicrophoneSound() {
     createMediaStreamSource() { return node() }
     createGain() { return { ...node(), gain: param() } }
     createBiquadFilter() { return { ...node(), type: '', frequency: param() } }
-    createOscillator() { return { ...node(), frequency: param(), start: () => undefined, stop: () => undefined, onended: null } }
+    createBuffer() { return { copyToChannel: () => undefined } }
+    createBufferSource() { return { ...node(), buffer: null, loop: false, start: () => undefined, stop: () => undefined, onended: null } }
     resume() { return Promise.resolve() }
     close() { return Promise.resolve() }
   })
