@@ -288,6 +288,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for". One you start stays in view.
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 - Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
+- A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

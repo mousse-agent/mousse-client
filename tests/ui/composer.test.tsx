@@ -258,7 +258,7 @@ describe('composer controls', () => {
     expect(tile).not.toHaveTextContent('shot.png')
     // Many attachments stay in one row that scrolls sideways, so they never push the text box off a short screen.
     const css = readFileSync('src/ui/theme/app.css', 'utf8')
-    expect(css).toMatch(/\.m-composer__attachments:has\(\.m-tile\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
+    expect(css).toMatch(/\.m-composer__attachments\[data-tiles\] \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
     // A picture alone leaves the box empty: the microphone stays beside Send, which can send it.
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()

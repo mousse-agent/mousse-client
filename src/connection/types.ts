@@ -19,6 +19,7 @@ import type { HeardPart } from './heardReply'
 import type { VoiceAsk, VoiceValues } from './voiceAsk'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
+import type { PictureSizes } from './pictureSizes'
 import type { AttachedFileEntry } from './attachedFilesMarker'
 import type { Access } from '../net/accessByPerson'
 import type { NetError } from '../net/errors'
@@ -260,6 +261,8 @@ export interface ChatItem {
   images?: ChatImage[]
   /** Files a reply hands the person (`files_attach`), shown as cards under it. */
   handedFiles?: HandedFileRef[]
+  /** The sizes of the picture files a reply shows, by path. */
+  pictures?: PictureSizes
   /**
    * Files sent with the message that are not images, from its `[Attached files: …]` marker: each by its name, and by
    * its path on the computer when the marker gives one (an older message names them only).
