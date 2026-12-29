@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Take control of a bot's browser and its page now fits your phone. Desktop site makes it wide again.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
+- Scroll up in a long thread and the text stays under your finger as older messages load.
 - "Worked for" under a bot's reply now says how long the bot really worked. Before, time it waited for you counted too.
 - Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
 - Type @ in a Group channel and pick a bot to ask it. Its answer shows to everyone in the channel.
