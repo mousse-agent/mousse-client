@@ -17,6 +17,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 
 /**
@@ -124,13 +125,23 @@ internal object MousseLocalProfile {
 }
 
 /**
+ * Threads for calls into the Groups client. It goes deep: joining a Group overflowed the 1 MB that Android gives a thread
+ * of its own, which ends the app. 8 MB is what a program's main thread has. Only what is used of it takes memory.
+ */
+internal object MousseGroupsThreads : ThreadFactory {
+    private const val STACK_BYTES = 8L * 1024 * 1024
+
+    override fun newThread(work: Runnable) = Thread(null, work, "mousse-groups", STACK_BYTES)
+}
+
+/**
  * Runs each call of the profile off the main thread, one after the other. Only older pages (`groups.history`) run beside
  * them, as they may take long and nobody waits for them: the profile itself lets every other call go first.
  */
 internal class MousseGroupsCalls {
     // PhoneSpacesProfile wants one caller at a time but for older pages, outside any Tokio runtime.
-    private val worker = Executors.newSingleThreadExecutor()
-    private val older = Executors.newCachedThreadPool()
+    private val worker = Executors.newSingleThreadExecutor(MousseGroupsThreads)
+    private val older = Executors.newCachedThreadPool(MousseGroupsThreads)
 
     /** [call] is told how long it waited for its turn, so a read the app gave up on meanwhile is not made. */
     fun run(operation: String = "", call: (waitedMs: Long) -> Unit) {

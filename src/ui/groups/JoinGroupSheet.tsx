@@ -3,6 +3,7 @@ import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { AddThisPhone, savedPhoneAdd } from './AddThisPhone'
 import { operationId, validName, type Input, type JoinState, type Reply, type Request } from './contract'
+import { LINK_FIELD } from './linkField'
 import { CHANGED, TrustServer } from './TrustServer'
 
 type Attempt = Input<'groups.join'>
@@ -193,7 +194,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
         <p>The Group has no record of this request.</p>
         {!attempt?.locator && (
           <Field label="Invite link">
-            <input className="m-input" aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
+            <input className="m-input" {...LINK_FIELD} aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
           </Field>
         )}
         <Button disabled={busy || !(attempt?.locator ?? link.trim())} onClick={applyAgain}>Apply again</Button>
@@ -203,7 +204,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
     body = (
       <>
         <Field label="Invite link">
-          <input className="m-input" aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
+          <input className="m-input" {...LINK_FIELD} aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
         </Field>
         <Button disabled={busy || !link.trim()} onClick={read}>Continue</Button>
       </>

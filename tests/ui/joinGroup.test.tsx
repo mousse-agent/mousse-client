@@ -26,6 +26,14 @@ async function apply(request: ReturnType<typeof vi.fn>) {
   return request.mock.calls.find(c => c[0] === 'groups.join')![1]
 }
 
+it('has the keyboard change nothing in a link', async () => {
+  open(vi.fn())
+  const field = await screen.findByRole('textbox', { name: 'Invite link' })
+  expect(field).toHaveAttribute('autocapitalize', 'none')
+  expect(field).toHaveAttribute('autocorrect', 'off')
+  expect(field).toHaveAttribute('spellcheck', 'false')
+})
+
 it('previews the invite, asks to join and shows the comparison code', async () => {
   const request = vi.fn().mockResolvedValueOnce(preview)
     .mockImplementationOnce(async (_: string, input: { operationId: string }) => pending(input.operationId))

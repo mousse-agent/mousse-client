@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Field, Notice } from '../components/primitives'
 import { operationId, type Request } from './contract'
+import { LINK_FIELD } from './linkField'
 
 /** One for each profile. The ID outlives a restart. The link stays in memory, and is asked for again. */
 type Saved = { operationId: string; locator?: string }
@@ -116,7 +117,7 @@ export function AddThisPhone({ profileId, request, link, host, added, stop }: {
       ) : !locator ? (
         <>
           <p>Paste the link again to go on with adding this phone.</p>
-          <Field label="Link"><input className="m-input" aria-label="Link" value={typed} onChange={event => setTyped(event.target.value)} /></Field>
+          <Field label="Link"><input className="m-input" {...LINK_FIELD} aria-label="Link" value={typed} onChange={event => setTyped(event.target.value)} /></Field>
           <Button disabled={busy || !typed.trim()} onClick={() => void ask({ operationId: saved.operationId, locator: typed.trim() })}>Continue</Button>
         </>
       ) : (
