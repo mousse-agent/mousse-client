@@ -459,7 +459,8 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
         </p>
       )}
       {open ? (
-        <div className="m-applet__idle">Open full screen</div>
+        // The space its page takes here, so the thread stays where its reader left it.
+        <div className="m-applet__idle" style={runnable && !error ? { height } : undefined}>Open full screen</div>
       ) : (
         frame(true) ?? (
           // A failed applet keeps no empty space; its error says what happened.
