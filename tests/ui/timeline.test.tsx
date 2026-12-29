@@ -1,10 +1,11 @@
+import { createRef } from 'react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll } from 'vitest'
 import type { ChatItem, SteerWait, SteerWaitRef, ThreadDisplayState } from '../../src/connection/types'
-import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
+import { JumpToLatest, Timeline, type TurnWindow } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
 import { SubagentProvidersContext } from '../../src/ui/lib/subagentProvider'
@@ -627,19 +628,12 @@ describe('timeline', () => {
     expect(screen.getByText('Pushed. Waiting for the checks.')).toBeInTheDocument()
   })
 
-  it('shows a run of subagent results as rows in one turn, with the replies after them in place once the work opens', async () => {
+  it('shows subagent results as rows in one turn, each over the reply it woke the agent to write', async () => {
     const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
     const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
-    // One turn: the results are no prompts. As on the desktop, they stay in view and the replies between them fold
-    // with the work, counted on the Worked line; the last reply is the answer.
-    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveTextContent('3 replies inside')
-    const rows = () => [...container.querySelectorAll('[data-role="notice"] .m-notice__name')].map((row) => row.textContent)
-    expect(rows()).toEqual(['Actions reviewer', 'Speech model fixer', 'Scroll fixer', 'Actions panel builder', 'Subagent logo builder'])
-    expect(screen.queryByText(/The Actions review is back/)).not.toBeInTheDocument()
-    expect(screen.getByText(/Scrolling is fixed/)).toBeInTheDocument()
-    // Opened, each reply follows the result it answers.
-    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    // One turn: the results are no prompts. Each woke the agent, and as on the desktop every reply stays in view.
+    expect(container.querySelectorAll('.m-tl-turn')).toHaveLength(1)
+    expect(screen.getAllByTestId('work-status').map((line) => line.textContent)).toEqual(['Worked for 1m', 'Continued for 1m', 'Continued for 30s', 'Continued for 3m'])
     const order = [...container.querySelectorAll('[data-role="notice"] .m-notice__name, .m-tl-assistant__text')].map((node) => node.textContent!.slice(0, 24))
     expect(order).toEqual([
       'Three helpers are on it:',
@@ -660,7 +654,9 @@ describe('timeline', () => {
     style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
     document.head.appendChild(style)
     try {
-      const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+      // Without their runs, as an older computer sends them, the replies between the results fold.
+      const thread = noticeThreadItems(at).map((item) => ({ ...item, turnId: undefined }))
+      const { container } = render(<Timeline items={thread} display={idle} active={false} />)
       const blocks = () => [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')]
       const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
       // Folded, the four result messages follow one another: each block after the first starts 1px under the last,
@@ -745,6 +741,67 @@ describe('timeline', () => {
     const texts = [...container.querySelectorAll('.m-tl-answer > :not(.m-collapse), .m-tl-answer .m-collapse__inner > *')].map((node) => node.textContent)
     expect(texts[texts.length - 1]).toContain('All fixed.')
     expect(screen.getByRole('button', { name: /Read 2 files/ })).toBeInTheDocument()
+  })
+
+  describe('a turn a wake-up made go on', () => {
+    const inRun = (turnId: string, item: ChatItem): ChatItem => ({ ...item, turnId })
+    const reply = (id: string, second: number, text: string, more: Partial<ChatItem> = {}): ChatItem => ({ id, role: 'assistant', kind: 'message', text, createdAt: at + second * 1000, status: 'done', ...more })
+    const bash = (id: string, second: number): ChatItem => ({ ...items[2], id, createdAt: at + second * 1000 })
+    const result: ChatItem = {
+      id: 'n', role: 'user', kind: 'message', text: '<mousse_notice kind="subagent_result">done</mousse_notice>', createdAt: at + 600_000, status: 'done',
+      notice: { subagent: [{ delegationId: 'd1', childThreadId: 'c1', title: 'Review the fix', runStatus: 'completed', fullyShown: true }] },
+    }
+    const thread = [items[0], inRun('a', bash('b1', 2)), inRun('a', reply('r1', 5, 'Here is the plan.')), inRun('b', result), inRun('b', bash('b2', 602)), inRun('b', reply('r2', 604, 'The review is in.'))]
+    const lines = () => screen.getAllByTestId('work-status').map((line) => line.textContent)
+
+    it('keeps each answer in view, under a line with the time its own run worked', () => {
+      const { container } = render(<Timeline items={thread} display={idle} active={false} />)
+      expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s'])
+      const text = container.textContent!
+      const order = ['Worked for', 'Here is the plan.', 'Review the fix', 'Continued for', 'The review is in.'].map((part) => text.indexOf(part))
+      expect(order).toEqual([...order].sort((a, b) => a - b))
+      expect(order[0]).toBeGreaterThan(-1)
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      // Each line opens its own work.
+      fireEvent.click(screen.getByRole('button', { name: /Continued for/ }))
+      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+      expect(screen.getByRole('button', { name: /Worked for/ })).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('opens only the line a message it is sent to is behind', () => {
+      const long = [items[0], ...[1, 2, 3, 4, 5].flatMap((n) => [inRun(`run-${n}`, bash(`b${n}`, n * 10)), inRun(`run-${n}`, reply(`r${n}`, n * 10 + 2, `Answer ${n}.`))])]
+      const view = createRef<TurnWindow>()
+      render(<Timeline items={long} display={idle} active={false} windowRef={view} />)
+      expect(lines()).toHaveLength(4)
+      expect(screen.queryByText('Answer 1.')).not.toBeInTheDocument()
+      expect(screen.getByText('Answer 2.')).toBeInTheDocument()
+      act(() => { view.current!.showTurnOf('r1', { openFold: true }) })
+      expect(screen.getByText('Answer 1.')).toBeInTheDocument()
+      expect(screen.getAllByText(/npm test/)).toHaveLength(2)
+    })
+
+    it('says which answer a restart cut off, when a later run went on', () => {
+      const restart: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 8000, status: 'done', turnId: 'a', turnEnd: { cause: 'daemon_restart' } }
+      render(<Timeline items={[...thread.slice(0, 3), restart, ...thread.slice(3)]} display={idle} active={false} />)
+      // The reply was saved without its end: nothing says how long that run worked.
+      expect(lines()).toEqual([expect.stringMatching(/^Interrupted: /), 'Continued for 4s'])
+      expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+    })
+
+    it('is one turn again, all of it in view, while the agent works on', () => {
+      render(<Timeline items={[...thread, inRun('c', bash('b3', 900))]} display={{ ...idle, phase: 'tool_running' }} active />)
+      expect(lines()).toHaveLength(1)
+      expect(lines()[0]).toMatch(/^Working/)
+      expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+    })
+  })
+
+  it('keeps a reply that shows a picture, an applet or a file in view when the agent works on after it', () => {
+    const reply = (id: string, second: number, text: string, more: Partial<ChatItem> = {}): ChatItem => ({ id, role: 'assistant', kind: 'message', text, createdAt: at + second * 1000, status: 'done', ...more })
+    render(<Timeline items={[items[0], reply('p', 1, 'Now:\n\n![Now](https://example.com/now.png)'), reply('n', 2, 'Fixing it.'), items[2], reply('a', 6, 'Fixed.')]} display={idle} active={false} />)
+    expect(screen.getByText('Now:')).toBeInTheDocument()
+    expect(screen.queryByText('Fixing it.')).not.toBeInTheDocument()
+    expect(screen.getByText('Fixed.')).toBeInTheDocument()
   })
 
   it('counts no time for a turn or its subagents while their computer is offline, and says only what is known', () => {

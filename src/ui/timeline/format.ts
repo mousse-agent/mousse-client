@@ -6,6 +6,7 @@ import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools
 import { isNoticeText } from './mousseContent'
 import { isUsageLimitError } from '../lib/usageLimit'
 import { galleryPictureSource } from './replyImageSources'
+import { activeMs, type WaitSpan } from './activeTime'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -988,12 +989,93 @@ function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   }
   if (answer === -1) return replies
   const after = replies.slice(answer + 1)
-  if (!after.some(isActivity)) return replies
-  if (cutOff) return replies
+  const lastCall = after.filter(isActivity).at(-1)
+  if (!lastCall) return replies
+  // Cut off in the run that wrote it. An answer that an earlier run ended on is still the answer.
+  if (cutOff && lastCall.turnId === replies[answer].turnId) return replies
   // The compactions made before that work go with it, in the order they happened.
   const lastWork = after.map(isActivity).lastIndexOf(true)
   const isWork = (item: ChatItem, index: number) => isActivity(item) || (index < lastWork && isWorkCompaction(item))
   return [...replies.slice(0, answer), ...after.filter(isWork), replies[answer], ...after.filter((item, index) => !isWork(item, index))]
+}
+
+/** A Markdown picture in a reply: its words, and its address. */
+const PICTURE = /!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g
+const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g
+
+/** True for a reply that shows something beside its words: pictures, an applet, files it hands over (assistant-blocks.ts `showsMore`). */
+export const showsMore = (item: ChatItem): boolean =>
+  item.role === 'assistant' && item.kind === 'message' && (!!item.parts || !!item.pictures || !!item.handedFiles?.length || item.text.replace(CODE, '').search(PICTURE) !== -1)
+
+/** How many of a turn's newest answers stay in view, when wake-ups made it say several. */
+const ANSWERS_IN_VIEW = 4
+
+/** A part of a finished turn with a line of its own; `id` names it for as long as its answer is in view (the first: ''). */
+export type TurnSection = { id: string; items: ChatItem[] }
+
+/**
+ * The sections of a finished turn, one per answer that stays in view (assistant-blocks.ts `turnSections`). When the
+ * thread is woken (a background task or a subagent finished, a reminder, a restart), what it said before was an answer,
+ * and the new run says its own. The newest answers stay in view, and every one that shows more than words
+ * (`showsMore`); an older one is in the section of the next answer in view, with the work that led to it. A run that
+ * says nothing stays in the section before it. A steered message, and the run it starts, stay in the section they are
+ * in, and items without their run start none.
+ */
+export function turnSections(items: ChatItem[]): TurnSection[] {
+  const stretches: TurnSection[] = []
+  let run: string | undefined
+  items.forEach((item, index) => {
+    const woken = !!item.turnId && !!run && item.turnId !== run && !isSteered(item) && !isSteered(items[index - 1])
+    if (woken || !index) stretches.push({ id: index ? item.id : '', items: [] })
+    stretches.at(-1)!.items.push(item)
+    if (item.turnId && !isSteered(item)) run = item.turnId
+  })
+  const newest = new Set(stretches.filter((stretch) => stretch.items.some(isReplyText)).slice(-ANSWERS_IN_VIEW))
+  const sections: TurnSection[] = []
+  let held: ChatItem[] = []
+  for (const stretch of stretches) {
+    const inView = newest.has(stretch) || stretch.items.some(showsMore)
+    if (!inView && !held.length && sections.length && !stretch.items.some(isReplyText)) {
+      sections.at(-1)!.items.push(...stretch.items)
+      continue
+    }
+    held.push(...stretch.items)
+    if (!inView) continue
+    sections.push({ id: stretch.id, items: held })
+    held = []
+  }
+  return sections.length ? sections : [{ id: '', items }]
+}
+
+/**
+ * How long these items were at work from `startedAt` on, leaving out the time between two runs, when the thread had
+ * stopped and nothing had woken it yet, and the time it waited on the person (an approval, a question, a secret), as on
+ * the desktop. A compaction a person started comes after the turn, maybe hours later: it is no part of its time.
+ *
+ * Mousse may write its line about a restart or a crash only as it starts again: the work ended before it. Undefined when
+ * that work was saved without its end, as nothing says how long it took.
+ */
+export function workedMs(items: ChatItem[], startedAt: number): number | undefined {
+  if (startedAt <= 0) return undefined
+  const runs = new Set<string>()
+  const idle: WaitSpan[] = []
+  let end = startedAt
+  let last: ChatItem | undefined
+  for (const item of items) {
+    if (item.compactionManual) continue
+    if (item.turnId && !runs.has(item.turnId)) {
+      if (runs.size) idle.push({ from: end, to: item.createdAt })
+      runs.add(item.turnId)
+    }
+    if (item.waited?.to !== undefined) idle.push(item.waited)
+    if (item.turnEnd?.cause === 'daemon_restart' || item.turnEnd?.cause === 'crash') {
+      if (last?.endedAt === undefined) return undefined
+      idle.push({ from: end, to: item.createdAt })
+    }
+    end = Math.max(end, item.endedAt ?? item.createdAt)
+    last = item
+  }
+  return activeMs(startedAt, end, idle) || undefined
 }
 
 /** What `foldTurnWork` knows of one segment of a finished turn. */
@@ -1004,6 +1086,8 @@ export type FoldRow = {
   toolsOnly?: boolean
   /** A reply with text (narration, or the answer). */
   text?: boolean
+  /** A reply with text that shows more than words (`showsMore`): it stays in view, whatever follows. */
+  shows?: boolean
   /** Stays in view whatever the fold: an error, a question, a plan, a notice, a marker, an unrecovered failure. */
   keep?: boolean
   /** A notice of the turn's own background work (`isWorkNotice`) or a compaction the agent made (`isWorkCompaction`): it folds with the work and is never the answer. */
@@ -1015,7 +1099,8 @@ export type FoldRow = {
 /**
  * Which segments of a finished turn fold behind its "Worked for" line: the work (thoughts, groups, narration,
  * finished subagents), not the answer. The answer is the last reply with text and no work after it; a turn cut off
- * before it wrote one folds all of its work. What needs the person stays in view.
+ * before it wrote one folds all of its work. What needs the person stays in view, and so does a reply that shows
+ * pictures, an applet or files.
  */
 export function foldTurnWork(rows: FoldRow[]): boolean[] {
   const steer = rows.findIndex((row) => row.kind === 'steer')
@@ -1037,7 +1122,7 @@ function foldPart(rows: FoldRow[]): boolean[] {
   return rows.map((row, index) => {
     if (row.kind === 'tools') return !row.keep
     if (row.kind === 'cards') return !row.running
-    if (row.keep || index === answer) return false
+    if (row.keep || row.shows || index === answer) return false
     return !!row.toolsOnly || !!row.text || !!row.work
   })
 }
@@ -1203,8 +1288,8 @@ export function formatDurationLong(ms: number): string {
 /** "Working · 4m 12s" while a turn runs. */
 export const formatWorkingFor = (ms: number): string => `Working · ${formatDurationShort(ms)}`
 
-/** "Worked for 4m 12s" under a finished turn. */
-export const formatWorkedFor = (ms: number): string => `Worked for ${formatSpanShort(ms)}`
+/** "Worked for 4m 12s" under a finished turn; "Continued for 12s" over what a wake-up made it say after that. */
+export const formatWorkedFor = (ms: number, continued = false): string => `${continued ? 'Continued' : 'Worked'} for ${formatSpanShort(ms)}`
 
 /** "12s" or "2m 5s", for subagent cards. */
 export function formatElapsed(ms: number): string {
@@ -1336,7 +1421,7 @@ export function threadImages(items: ChatItem[], safe: (href: string) => string |
     if (item.role !== 'assistant' || item.kind !== 'message') continue
     const texts = item.parts ? item.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])) : [item.text]
     for (const text of texts)
-      for (const match of text.matchAll(/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+      for (const match of text.matchAll(PICTURE)) {
         // A picture file on the computer stays named by its path: the viewer opens it once read (replyImageSources.ts).
         const src = safe(match[2]) ?? galleryPictureSource(match[2])
         if (src && !src.startsWith('mailto:')) add(src, match[1].trim() || 'Image')

@@ -18,6 +18,8 @@ import {
   searchResults,
   segmentReplies,
   settleFinishedTurn,
+  turnSections,
+  workedMs,
   subagentReport,
   subagentStarted,
   subagentState,
@@ -147,6 +149,47 @@ describe('timeline format', () => {
     // A compaction the agent made before that work goes with it; one after it, or a person's own, stays below the answer.
     const compaction = (id: string, more = {}) => item(id, { role: 'system', kind: 'compaction', ...more })
     expect(settleFinishedTurn([answer, compaction('c1'), compaction('mine', { compactionManual: true }), after, compaction('c2')]).map((entry) => entry.id)).toEqual(['c1', 'z', 'ans', 'mine', 'c2'])
+  })
+
+  describe('the sections of a turn a wake-up made go on', () => {
+    const inRun = (turnId: string | undefined, id: string, more: Partial<ChatItem> = {}): ChatItem => ({ ...item(id, { kind: 'message', text: `Said ${id}`, ...more }), ...(turnId ? { turnId } : {}) })
+    const work = (turnId: string | undefined, id: string) => inRun(turnId, id, { role: 'tool', kind: 'tool', text: '', tool: tool('Read') })
+    /** One run per answer: a call, then what it said. */
+    const runs = (count: number, more: (n: number) => Partial<ChatItem> = () => ({})) =>
+      Array.from({ length: count }, (_, n) => [work(`run-${n}`, `w${n}`), inRun(`run-${n}`, `r${n}`, more(n))]).flat()
+    const steer = item('s', { role: 'user', kind: 'message', text: 'Also this', steered: true })
+    const read = (items: ChatItem[]) => turnSections(items).map((section) => section.items.map(({ id }) => id).join(' '))
+
+    it.each<[string, ChatItem[], string[]]>([
+      ['one run', runs(1), ['w0 r0']],
+      ['a line for each run that answered', runs(2), ['w0 r0', 'w1 r1']],
+      ['an older answer joins the next one in view', runs(6), ['w0 r0 w1 r1 w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
+      ['an older answer with a picture keeps its place', runs(6, (n) => (n ? {} : { text: '![Design](/tmp/a.png)' })), ['w0 r0', 'w1 r1 w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
+      ['a picture written as an example in code is only words', runs(6, (n) => (n ? {} : { text: 'Write `![Design](/tmp/a.png)`.' })), ['w0 r0 w1 r1 w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
+      ['a run that says nothing stays with the answer before it', [...runs(1), work('quiet', 'q'), inRun('last', 'l')], ['w0 r0 q', 'l']],
+      ['a steered message and the run it starts stay where they are', [...runs(1), steer, inRun('next', 'n')], ['w0 r0 s n']],
+      ['items without their run', [work(undefined, 'w'), inRun(undefined, 'a'), inRun(undefined, 'b')], ['w a b']],
+      ['nothing said yet', [work('a', 'w'), work('b', 'x')], ['w x']],
+    ])('%s', (_name, items, sections) => {
+      expect(read(items)).toEqual(sections)
+    })
+
+    it('names a section by its answer, so one that is open stays open as the turn goes on', () => {
+      const named = (count: number) => turnSections(runs(count)).map(({ id }) => id)
+      expect(named(4)).toEqual(['', 'w1', 'w2', 'w3'])
+      expect(named(6)).toEqual(['w2', 'w3', 'w4', 'w5'])
+    })
+
+    it('leaves out the time between two runs, and a compaction a person started later', () => {
+      const at = (turnId: string, from: number, to: number, more: Partial<ChatItem> = {}) => inRun(turnId, `i${from}`, { createdAt: from, endedAt: to, ...more })
+      expect(workedMs([at('a', 1000, 5000), at('b', 60_000, 63_000), at('c', 900_000, 990_000, { compactionManual: true })], 500)).toBe(4500 + 3000)
+      expect(workedMs([], 500)).toBeUndefined()
+      expect(workedMs([at('a', 1000, 5000)], 0)).toBeUndefined()
+    })
+
+    it("keeps an earlier run's answer last when a later run was stopped before it said anything", () => {
+      expect(settleFinishedTurn([inRun('a', 'ans'), work('b', 'w')], true).map(({ id }) => id)).toEqual(['w', 'ans'])
+    })
   })
 
   it('says what a running turn does now', () => {
