@@ -1521,6 +1521,10 @@ describe('what the phone keeps of an add', () => {
     const sent = studio.sent('add')[0]!.opId as string
     expect(screen.queryByText(/asked for \d+ bots already/)).toBeNull()
     expect(keptIds().sort()).toEqual([...waiting.map(one => one.opId), 'd', 'e', sent].sort())
+    // Each of the twelve is asked about, and none of another computer or person.
+    const asked = new Set(studio.sent('status').map(params => params.opId))
+    expect(waiting.filter(one => !asked.has(one.opId))).toEqual([])
+    expect([asked.has('d'), asked.has('e')]).toEqual([false, false])
   })
 })
 
