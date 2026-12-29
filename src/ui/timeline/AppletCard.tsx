@@ -231,16 +231,15 @@ function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameP
           const next = clampHeight(message.height)
           remember(heights, key, next)
           clearTimeout(resize)
-          const take = () => {
+          if (first) {
+            first = false
+            // It just loaded: what the reader has on screen stays. Later it grows down from where it is, as the person
+            // using it expects: what they tapped in it must not move.
             const putBack = frame.current ? wordsBelow(frame.current) : undefined
             flushSync(() => setHeight(next))
             putBack?.()
-          }
-          if (first) {
-            first = false
-            take()
             handlers.current.onSized?.()
-          } else resize = setTimeout(take, 80)
+          } else resize = setTimeout(() => setHeight(next), 80)
           return
         }
         case 'state':

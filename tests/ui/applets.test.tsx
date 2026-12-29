@@ -298,6 +298,16 @@ describe('the place of the words around an applet whose height was not known', (
     expect(words.getBoundingClientRect().top).toBe(was)
   })
 
+  it('grows down from where it is once someone uses it, so what they tapped in it stays', async () => {
+    const { frame, scrolled } = thread('used', 100)
+    post(frame, 'resize', 200)
+    const loaded = scrolled()
+    post(frame, 'resize', 400)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(frame.style.height).toBe('400px')
+    expect(scrolled()).toBe(loaded)
+  })
+
   it('leaves the words above in place when there are more of those', () => {
     const { frame, scrolled } = thread('above', 400)
     post(frame, 'resize', 42)
