@@ -4,6 +4,7 @@ import { appletSourceHash } from '../../src/connection/applets'
 import { toChatItem } from '../../src/connection/timelineItems'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
+import { OPENING_MS } from '../../src/ui/lib/readingPlace'
 import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 
@@ -68,6 +69,9 @@ describe('in-response applets', () => {
     post(frame, 'conversation-input', { text: 'forged', press: 1 }, window)
     expect(onAddToDraft).not.toHaveBeenCalled()
 
+    post(frame, 'resize', 42)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(frame.style.height).toBe('42px')
     post(frame, 'resize', 10_000)
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
     expect(frame.style.height).toBe('540px')
@@ -265,5 +269,65 @@ describe('in-response applets', () => {
     expect(screen.getByText(/could not be read on the phone/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
     expect(screen.getByText('Generating interactive applet…')).toBeInTheDocument()
+  })
+})
+
+describe('the place of the words around an applet whose height was not known', () => {
+  /** A thread of one reply with an applet, in a view 800 px high whose applet starts `above` px under its top. */
+  function thread(id: string, above: number) {
+    const { container } = render(<div style={{ overflowY: 'auto' }}><Timeline items={[reply(id)]} display={idle} active={false} /></div>)
+    const scroller = container.firstElementChild as HTMLElement
+    const frame = container.querySelector('iframe')!
+    let scrolled = 0
+    Object.defineProperties(scroller, { scrollTop: { get: () => scrolled, set: (value: number) => { scrolled = value } }, clientHeight: { value: 800 } })
+    const place = (element: Element, box: () => { top: number; bottom: number }) => { element.getBoundingClientRect = () => box() as DOMRect }
+    const bottom = () => above - scrolled + parseFloat(frame.style.height)
+    place(scroller, () => ({ top: 0, bottom: 800 }))
+    place(frame, () => ({ top: above - scrolled, bottom: bottom() }))
+    const words = frame.closest('.m-applet')!.nextElementSibling!
+    expect(words).toHaveTextContent('Move the slider.')
+    place(words, () => ({ top: bottom(), bottom: bottom() + 100 }))
+    return { frame, words, timeline: container.querySelector<HTMLElement>('.m-tl')!, scrolled: () => scrolled }
+  }
+
+  it.each([['smaller', 42], ['taller', 540]])('keeps the words below in place when it gets %s, for a reader who has more of them in view', (_, height) => {
+    const { frame, words } = thread(`below-${height}`, -100)
+    const was = words.getBoundingClientRect().top
+    post(frame, 'resize', height)
+    expect(frame.style.height).toBe(`${height}px`)
+    expect(words.getBoundingClientRect().top).toBe(was)
+  })
+
+  it('grows down from where it is once someone uses it, so what they tapped in it stays', async () => {
+    const { frame, scrolled } = thread('used', 100)
+    post(frame, 'resize', 200)
+    const loaded = scrolled()
+    post(frame, 'resize', 400)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(frame.style.height).toBe('400px')
+    expect(scrolled()).toBe(loaded)
+  })
+
+  it('leaves the words above in place when there are more of those', () => {
+    const { frame, scrolled } = thread('above', 400)
+    post(frame, 'resize', 42)
+    expect(frame.style.height).toBe('42px')
+    expect(scrolled()).toBe(0)
+  })
+
+  it('shows a thread that opens on it once its height is known, or after a moment', () => {
+    const known = thread('known', 100)
+    expect(known.timeline.style.opacity).toBe('0')
+    post(known.frame, 'resize', 42)
+    expect(known.timeline.style.opacity).toBe('')
+    cleanup()
+    // Opened again, it is known from the start.
+    expect(thread('known', 100).timeline.style.opacity).toBe('')
+    cleanup()
+    vi.useFakeTimers()
+    const silent = thread('silent', 100)
+    expect(silent.timeline.style.opacity).toBe('0')
+    act(() => { vi.advanceTimersByTime(OPENING_MS) })
+    expect(silent.timeline.style.opacity).toBe('')
   })
 })
