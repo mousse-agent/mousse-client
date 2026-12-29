@@ -16,9 +16,6 @@ export type KeptAdd = {
    */
   aside?: true
 }
-/** At most this many that wait for their end, for each person and computer. One more is not begun, and none is dropped. */
-export const MOST_KEPT = 3
-
 const FIELDS = ['opId', 'profileId', 'nodeId', 'groupId', 'memberId', 'mousseBotId'] as const
 const textOf = (add: KeptAdd) => JSON.stringify({ ...Object.fromEntries(FIELDS.map(key => [key, add[key]])), ...(add.aside ? { aside: true } : {}) })
 /** One that can't be made out is not one. It stays where it is: nothing says that it ended. */
@@ -51,12 +48,11 @@ function inTurn<T>(run: () => Promise<T>): Promise<T> {
 /** Those of this person, with those set aside. Throws when they can't be read: that is no word that there are none. */
 export const keptAdds = (profileId: string): Promise<KeptAdd[]> => inTurn(async () => (await read()).filter(add => add.profileId === profileId))
 
-/** Saved, and read back. Throws when it is not, and then nothing may be sent (`too_many`, `held`: there is one of that bot). */
+/** Saved, and read back. Throws when it is not, and then nothing may be sent (`held`: there is one of that bot). There may be any number of other bots. */
 export function keep(add: KeptAdd): Promise<void> {
   return inTurn(async () => {
     const others = (await read()).filter(one => one.profileId === add.profileId && one.nodeId === add.nodeId && !one.aside)
     if (others.some(one => one.groupId === add.groupId && one.mousseBotId === add.mousseBotId)) throw { code: 'held' }
-    if (others.length >= MOST_KEPT) throw { code: 'too_many' }
     try {
       await write(add)
     } catch (reason) {

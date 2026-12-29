@@ -41,7 +41,8 @@ function observeSizes() {
     unobserve() {}
     disconnect() { this.entry.targets = [] }
   })
-  return (target: Element) => { for (const observer of observers) if (observer.targets.includes(target)) observer.callback() }
+  // What `target` is in grows with it.
+  return (target: Element) => { for (const observer of observers) if (observer.targets.some((observed) => observed.contains(target))) observer.callback() }
 }
 
 async function open(options: { tickMs?: number } = {}) {
@@ -364,6 +365,8 @@ describe('older messages put in front of the reader', () => {
       }
       return box(0, 0)
     })
+    // jsdom reads no style sheet: the box scrolls as app.css makes it.
+    scroller.style.overflowY = 'auto'
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => { lay(); return laid } })
     Object.defineProperty(scroller, 'scrollTop', {
@@ -395,20 +398,21 @@ describe('older messages put in front of the reader', () => {
   })
 
   it('keep what the reader looks at in place at the very top, though rows near it were drawn taller meanwhile', async () => {
-    const { scroller, sizes, deliver } = await openLong()
+    const { scroller, sizes, browser, deliver } = await openLong()
     await act(async () => {
       fireEvent.wheel(scroller, { deltaY: -120 })
       scroller.scrollTop = 0
       fireEvent.scroll(scroller)
     })
-    // At the very top the spinner pushes the rows down: m8 is 40 px down the screen.
+    // At the very top the browser holds on to nothing: the spinner still pushes no row down, m8 stays at the top.
     expect(host!.querySelector('.m-loading')).not.toBeNull()
-    expect(scroller.scrollTop).toBe(0)
+    expect(scroller.scrollTop).toBe(40)
     // m8 is drawn at its real height, 700, while the page is on its way: the conversation grows under the reader.
+    browser.holds = false
     sizes.set('m8', 700)
     await act(async () => deliver())
-    // The four messages in front: m8 stays 40 px down the screen, where the reader saw it.
-    expect(scroller.scrollTop).toBe(400 - 40)
+    // The four messages in front, and no spinner: m8 is where the reader saw it.
+    expect(scroller.scrollTop).toBe(400)
   })
 
   it('keep what the reader looks at in place while they are drawn at their real height a frame later', async () => {
@@ -425,23 +429,24 @@ describe('older messages put in front of the reader', () => {
     // what the reader looks at: the reader's row is put back all the same.
     browser.holds = false
     sizes.set('m5', 700)
-    resized(scroller.querySelector('.m-transcript')!)
+    resized(scroller.querySelector('.m-tl')!)
     expect(scroller.scrollTop).toBe(150 + 400 + 600)
   })
 
   it('keep what the reader looks at in place when the last page comes and every row is drawn anew', async () => {
-    const { scroller, sizes, deliver } = await openLong({ last: true })
+    const { scroller, sizes, browser, deliver } = await openLong({ last: true })
     await act(async () => {
       fireEvent.wheel(scroller, { deltaY: -120 })
       scroller.scrollTop = 0
       fireEvent.scroll(scroller)
     })
     const row = host!.querySelector('[data-item-id="m8"]')!
+    browser.holds = false
     sizes.set('m8', 700)
     await act(async () => deliver())
     // Without the line saying there are more, the rows are another turn's, drawn anew: m8 is found again all the same.
     expect(row.isConnected).toBe(false)
-    expect(scroller.scrollTop).toBe(800 - 40)
+    expect(scroller.scrollTop).toBe(800)
   })
 
   it('let go of what the reader looked at once their drag or fling moves the view on', async () => {
@@ -459,7 +464,7 @@ describe('older messages put in front of the reader', () => {
     fireEvent.scroll(scroller)
     browser.holds = false
     sizes.set('m5', 700)
-    resized(scroller.querySelector('.m-transcript')!)
+    resized(scroller.querySelector('.m-tl')!)
     expect(scroller.scrollTop).toBe(300)
   })
 
@@ -474,7 +479,7 @@ describe('older messages put in front of the reader', () => {
     // m8, above what the reader sees, is drawn 134 px taller, and nothing scrolls: m9 moves down the screen.
     browser.holds = false
     sizes.set('m8', 234)
-    resized(scroller.querySelector('.m-transcript')!)
+    resized(scroller.querySelector('.m-tl')!)
     const m9 = () => host!.querySelector('[data-item-id="m9"]')!.getBoundingClientRect().top
     const seen = m9()
     browser.holds = true
@@ -496,7 +501,7 @@ describe('older messages put in front of the reader', () => {
     // A message that came in is drawn at its real height while the view goes to the end: it stays at the end.
     browser.holds = false
     sizes.set('m5', 700)
-    resized(scroller.querySelector('.m-transcript')!)
+    resized(scroller.querySelector('.m-tl')!)
     expect(scroller.scrollTop).toBe(scroller.scrollHeight - 500)
   })
 

@@ -345,10 +345,12 @@ describe('a thread message with pictures on its way', () => {
     expect(sent.querySelector('.m-tile--picture img')).toHaveAttribute('src', expect.stringMatching(/^data:image\//))
   })
 
-  it('shows the reply’s Thinking under a message with pictures still going up, never above it', async () => {
+  it('shows the reply’s Thinking once the computer took a message with pictures, under it, never above it', async () => {
     let finish: () => void = () => undefined
+    let take: () => void = () => undefined
     const real = FakeSession.prototype.send
     vi.spyOn(FakeSession.prototype, 'send').mockImplementation(function (this: FakeSession, threadId, text, options) {
+      take = () => options?.accepted?.({})
       return new Promise<void>((resolve) => { finish = () => resolve(real.call(this, threadId, text, options)) })
     })
     await open()
@@ -357,7 +359,9 @@ describe('a thread message with pictures on its way', () => {
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'The view' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     const outgoing = await screen.findByTestId('outgoing-message')
-    const live = await screen.findByTestId('turn-live')
+    expect(screen.queryByTestId('turn-live')).toBeNull()
+    act(() => take())
+    const live = screen.getByTestId('turn-live')
     expect(outgoing.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(live.closest('.m-tl-turn')).toBe(outgoing.closest('.m-tl-turn'))
     await act(async () => finish())

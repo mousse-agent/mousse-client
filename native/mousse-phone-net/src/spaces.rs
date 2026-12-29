@@ -809,8 +809,8 @@ impl mousse_spaces_client::HostedKeyStore for HostedKeyAdapter {
     }
 }
 
+/// Rows asked for in one page. The list itself has no end but the account's Groups.
 const DISCOVERY_PAGE_LIMIT: u64 = 64;
-const MAX_DISCOVERY_PAGES: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveredSpaceRow {
@@ -887,10 +887,13 @@ where
 {
     let mut after: Option<Id> = None;
     let mut seen_cursors = std::collections::HashSet::<Id>::new();
+    let mut seen_spaces = std::collections::HashSet::<Id>::new();
     let mut collected = Vec::new();
-    let mut complete = false;
+    let complete;
     let mut first_page = true;
-    for _ in 0..MAX_DISCOVERY_PAGES {
+    // Pages are read until Plus says there are no more. A page that goes on but brings no Group not seen yet, or a
+    // cursor given before, ends the list as not whole: a server that only goes round cannot keep the phone reading.
+    loop {
         if !still_current() {
             return None;
         }
@@ -909,6 +912,10 @@ where
             }
             first_page = false;
         }
+        let mut new_space = false;
+        for row in &page {
+            new_space |= seen_spaces.insert(row.space_id);
+        }
         collected.extend(page);
         match next {
             None => {
@@ -916,7 +923,7 @@ where
                 break;
             }
             Some(cursor) => {
-                if !seen_cursors.insert(cursor) {
+                if !new_space || !seen_cursors.insert(cursor) {
                     complete = false;
                     break;
                 }

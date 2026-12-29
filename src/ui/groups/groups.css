@@ -147,6 +147,10 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-chat__timeline > :first-child { margin-top: auto; }
 /* A channel's messages, as the desktop's Group chat (groups.css there): one's own on the right in the accent, everyone
    else's on the left in a bubble with the sender's face or initial at the foot of their run, a bot's tinted with its colour. */
+/* Above a channel's messages while older ones can be read, and where they end: quiet, one line, of a height that stays. */
+.mg-earlier { margin: 0; min-height: 20px; font-size: 13px; line-height: 20px; color: var(--text-secondary); text-align: center; }
+.mg-earlier button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
+.mg-earlier__load:not(:focus-visible) { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mg-messages { --bot-meta: 12.5px; list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
 .mg-msg { display: flex; align-items: flex-end; gap: 8px; min-width: 0; max-width: 86%; margin-top: 3px; --mg-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
 .mg-msg.is-group-start { margin-top: 14px; }

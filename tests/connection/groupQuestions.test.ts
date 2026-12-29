@@ -24,6 +24,20 @@ describe('Group question messages', () => {
     expect(readGroupSettlement(groupQuestionText(asks))).toBeUndefined()
   })
 
+  it('are read at any size, past the desktop’s old limits of 5 choices and 600, 40 and 120 characters', () => {
+    const long = (n: number, c: string) => c.repeat(n)
+    const asks = {
+      question: `${long(5000, 'q')}?`,
+      choices: Array.from({ length: 60 }, (_, n) => ({ label: `${long(300, 'l')} ${n}`, detail: long(1000, 'd') })),
+      other: true,
+    }
+    const text = groupQuestionText(asks, 'Sure.')
+    expect(readGroupQuestion(text)).toEqual({ question: asks, lead: 'Sure.' })
+    expect(readGroupSettlement(`> ${asks.question}\n\nAnswered: ${asks.choices[59]!.label}`)?.question).toBe(asks.question)
+    // Its shape is still checked, at any size: a choice twice is only words.
+    expect(readGroupQuestion(text.replace(`${long(300, 'l')} 1\n`, `${long(300, 'l')} 0\n`))).toBeUndefined()
+  })
+
   it.each([
     ['another number', (t: string) => t.replace('1. Blue', '2. Blue')],
     ['a choice twice', (t: string) => t.replace('Red', 'Blue')],

@@ -12,7 +12,7 @@ import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
-import { keepInPlace, type ScrollMark } from '../lib/keepInPlace'
+import { keepInPlace } from '../lib/keepInPlace'
 import { rowOf, topRow, useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
@@ -164,11 +164,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // a failed last turn as the lists say it.
   const liveState = useMemo((): ThreadLiveState | undefined => {
     if (header?.status?.secret) return { kind: 'waiting', secret: true }
-    if (thread.active && !offline) return { kind: 'working' }
+    if (thread.replying && !offline) return { kind: 'working' }
     if (thread.display.questions.length > 0 || header?.status?.state === 'awaiting_input') return { kind: 'waiting' }
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
-  }, [thread.active, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
+  }, [thread.replying, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
   // While a compaction the person started runs it holds the queue; Send now on the first message skips it. One the agent
   // makes inside its turn holds nothing: the queue waits for the turn, as ever (the desktop's `compactionRunning`).
   const compacting = !offline && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming' && item.compactionManual)
@@ -199,8 +199,6 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const waitingKeys = useMemo(() => new Set(linkWaits ? textSends.filter((item) => item.state === 'waiting').map((item) => item.key) : []), [textSends, linkWaits])
   const outgoing = useOutgoingRows(sendScope, thread.items, waitingKeys)
   const { steerWait, steersTaken } = thread.display
-  // Out of reach, a message that waits on this phone started no reply there.
-  const working = connected ? thread.active : thread.replying
   const sendsGoing = useMemo(() => thread.sendsOnTheWay.filter((send) => !waitingKeys.has(send.key)), [thread.sendsOnTheWay, waitingKeys])
   const queueGoing = useMemo(() => (waitingKeys.size ? { ...queue, items: queue.items.filter((item) => !item.clientRequestId || !waitingKeys.has(item.clientRequestId)) } : queue), [queue, waitingKeys])
   const steersGoing = useMemo(() => queue.steersOnTheWay.filter((steer) => !waitingKeys.has(steer.key)), [queue.steersOnTheWay, waitingKeys])
@@ -263,13 +261,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // another thread, and must not add them there.
   const [addition, setAddition] = useState<AddToDraftOptions & { text: string; key: number; append: true; threadId: string }>()
   const [draftLength, setDraftLength] = useState(0)
-  /**
-   * While a page of older messages is on its way: the oldest message shown, and the message the reader sees at the top
-   * and where its row is on screen (kept up to date until the page comes). Once that oldest message is no longer the
-   * oldest, the page is in front, and the reader's message is put back where it was.
-   */
-  const prepended = useRef<{ first: string | undefined; id?: string; at?: number; from?: ScrollMark }>()
-  /** Lets go of the row held in place after older messages came in. */
+  /** Lets go of the reader's place being put back (`place`). */
   const letGo = useRef<() => void>()
   useEffect(() => () => letGo.current?.(), [])
   // Going to the end (Go to latest, a message sent) lets go of it first, and drops the older turns drawn on the way up.
@@ -310,43 +302,18 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   }, [send, access, accessOpen, started])
   useEffect(() => { onActivityChange?.(thread.active) }, [thread.active, onActivityChange])
 
-  // A view that follows the end stays on it as the conversation changes. Older messages put in front keep what the
-  // reader looks at in place. The browser may have done that already (it keeps what is on screen in place, unless the
-  // view is at the very top), so the view moves by what is still off, not by what was added: rows drawn at their real
-  // height meanwhile change the height too, and are not the page. The new rows are drawn at their real height a frame
-  // later, so the row stays held a moment (keepInPlace).
+  // A view that follows the end stays on it as the conversation changes. A page of older messages comes in front, out of
+  // sight above the turns drawn: a reader still near the top sees it come in. The timeline keeps their place (KeepReading).
+  const readBefore = useRef<string>()
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element) return
-    const held = prepended.current
-    if (held && held.first !== oldest) {
-      prepended.current = undefined
-      if (!following.current) {
-        letGo.current?.()
-        const row = held.id ? rowOf(element, held.id) : null
-        const keep = row && held.at !== undefined ? { row, at: held.at, from: held.from } : undefined
-        // The page is in, out of sight above what was drawn: a reader still at the top sees it come in, with their row
-        // kept in place as it is drawn; otherwise the row is kept in place here.
-        const drawn = element.scrollTop < element.clientHeight * EARLIER_AHEAD && !!turnWindow.current?.showEarlier(keep)
-        if (keep && !drawn) letGo.current = keepInPlace(element, keep.row, keep.at, transcript.current, keep.from)
-        return
-      }
-    } else if (held) Object.assign(held, topRow(element))
+    if (readBefore.current && readBefore.current !== oldest) {
+      readBefore.current = undefined
+      if (!following.current && element.scrollTop < element.clientHeight * EARLIER_AHEAD) turnWindow.current?.showEarlier()
+    }
     land()
   }, [shownItems, thread.display, thread.loadingEarlier, queue.items, oldest, following, land])
-  useEffect(() => { if (!thread.loadingEarlier) prepended.current = undefined }, [thread.loadingEarlier])
-  // A row drawn at its real height while the page is on its way moves what the reader sees, with no scroll: what they
-  // see then is what the page keeps in place.
-  useEffect(() => {
-    const element = scroller.current
-    if (!element || !transcript.current || typeof ResizeObserver === 'undefined') return undefined
-    const observer = new ResizeObserver(() => {
-      const held = prepended.current
-      if (held) Object.assign(held, topRow(element))
-    })
-    observer.observe(transcript.current)
-    return () => observer.disconnect()
-  }, [])
 
   // Scrolling up a long thread: the older turns the phone holds are drawn well before the reader reaches the top, then
   // near the top the page before the oldest message comes from the computer.
@@ -358,7 +325,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     if (element.scrollTop < element.clientHeight * EARLIER_AHEAD && turnWindow.current?.showEarlier()) return
     if (!loadEarlier || !earlierLoadable || thread.loadingEarlier) return
     if (element.scrollTop > 200) return
-    prepended.current = { first: oldest, ...topRow(element) }
+    readBefore.current = oldest
     void loadEarlier()
   }, [loadEarlier, earlierLoadable, thread.loadingEarlier, oldest])
   // A thread shorter than the screen has nothing to scroll: read on until it fills the screen or nothing is left.
@@ -503,16 +470,12 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         data-overscroll=""
         {...{ [QUOTE_SOURCE_ATTRIBUTE]: '' }}
         onScroll={(event) => {
-          // While older messages are on their way, what the reader sees now.
-          const held = prepended.current
-          if (held) Object.assign(held, topRow(event.currentTarget))
           readEarlier()
           checkBack(event.currentTarget)
         }}
       >
-        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={(thread.active && !offline) || undefined}>
+        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={(thread.replying && !offline) || undefined}>
           {connected && thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
-          {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
               <h2 className="m-empty__title">Could not open this thread</h2>
@@ -531,7 +494,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             <Timeline
               items={shownItems}
               display={thread.display}
-              active={working || startingFirst}
+              active={thread.replying || startingFirst}
               starting={startingFirst}
               {...(writes ? { onApprovePlan: approvePlan, onAddToDraft: addToDraft } : {})}
               onSendSteersNow={queue.sendSteersNow}
@@ -549,11 +512,12 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               }
               windowRef={turnWindow}
               away={away}
+              loadingEarlier={thread.loadingEarlier}
             />
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
           )}
-          {!accessLost && (working || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {!accessLost && (thread.replying || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}
@@ -572,7 +536,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         </div>
       </div>
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
-        {thread.items.length > 0 && <JumpToLatest live={thread.active && !offline} shown={away && !back} onClick={toEnd} />}
+        {thread.items.length > 0 && <JumpToLatest live={thread.replying && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         {writes && <SelectionActions source={scroller} />}

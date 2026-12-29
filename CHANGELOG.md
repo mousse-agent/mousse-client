@@ -9,16 +9,27 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
+- A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
+- Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
+- Groups on the phone set no limits of their own: all your Groups show, and you can add many bots at once.
+- "Worked for" in a thread now counts the time a reply took to write. Before, a long reply could say less than a second.
+- The thread you used last now has a faint shade in the thread list, so you can find it again.
+- On a new phone, join a Group on your own server with a link, right from the first screen and without signing in.
+- Closing an applet you opened full screen leaves the thread where you were, instead of jumping to its end.
 - Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
 - When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
+- A small applet in a thread or bot chat takes only the space it needs, with no empty space below it.
+- What you read stays in place when an applet near it loads, also as you open a thread that ends in one.
 - Add your own bot to a Group from your phone with Add your bot.
 - In a Group you can make roles and choose who can ask each bot, where the Group’s server supports it.
 - A change in a Group, like who can use a bot or an Allow, first asks for your fingerprint, face or screen lock.
 - Turn on a notification for when a bot needs your OK while the app runs. It never says what it is about.
 - A picture in a reply stands on its own line, whole and as wide as the words, and nothing moves when it loads.
+- A message you send no longer says Working before your computer has it, for example when the connection is gone.
 - Take control of a bot's browser and its page now fits your phone. Desktop site makes it wide again.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
+- Scroll up in a long thread and the text stays under your finger as older messages load.
 - "Worked for" under a bot's reply now says how long the bot really worked. Before, time it waited for you counted too.
 - Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
 - Type @ in a Group channel and pick a bot to ask it. Its answer shows to everyone in the channel.
@@ -289,6 +300,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for". One you start stays in view.
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 - Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
+- A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

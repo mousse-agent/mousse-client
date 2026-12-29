@@ -4,7 +4,7 @@ import { NetError } from '../../src/net/errors'
 import { readMessageImage, readReplyImage, REPLY_IMAGE_PIECE_BYTES } from '../../src/connection/threadPictures'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import { MessageAttachmentImage } from '../../src/ui/timeline/ReplyImages'
-import { ReplyImageMessage, ThreadPicturesContext, localImagePath, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
+import { ReplyImageMessage, ReplyPictures, ThreadPicturesContext, localImagePath, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
 import { nextPicture, pictureFailure, resetPictures } from '../../src/ui/timeline/pictureStore'
 import { ImageGalleryContext } from '../../src/ui/timeline/ImageLightbox'
 import { threadImages } from '../../src/ui/timeline/format'
@@ -225,6 +225,42 @@ describe('a reply’s picture file', () => {
     // One that can't be shown says so in its box.
     fireEvent.error(screen.getByRole('img', { name: 'Photo' }))
     expect(box("Photo (can't be shown)")).toHaveClass('is-sized')
+  })
+
+  it('has the shape its reply says from the start, and keeps the box it was drawn in', async () => {
+    const reply = (known: string[]) => toChatItem({ id: 'm1', role: 'assistant', content: 'A ![old](/tmp/old.png) and ![new](/tmp/new.png)', timestamp: '2026-01-01T00:00:00Z',
+      shownPictures: [...known.map((name) => ({ name, path: `/tmp/${name}.png`, width: 1200, height: 800 })), { path: '/tmp/odd.png', width: 0, height: 5 }, null] })!
+    const boxes = () => [...document.querySelectorAll<HTMLElement>('.m-md-picture')].map((box) => (box.classList.contains('is-sized') ? box.style.getPropertyValue('--w') : box.classList.contains('is-drawn') ? 'drawn' : 'waits'))
+    const page = (from: ThreadPictureSource, known: string[], writing = false) => (
+      <ThreadPicturesContext.Provider value={from}><ReplyImageMessage.Provider value="m1"><ReplyPictures.Provider value={{ sizes: reply(known).pictures, writing }}>
+        <Markdown text={reply(known).text} />
+      </ReplyPictures.Provider></ReplyImageMessage.Provider></ThreadPicturesContext.Provider>
+    )
+    const arrive = async () => {
+      for (const image of await screen.findAllByRole('img', { name: /^(old|new)$/ })) {
+        Object.defineProperties(image, { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } })
+        fireEvent.load(image)
+      }
+    }
+    expect(reply(['new']).pictures).toEqual({ '/tmp/new.png': { width: 1200, height: 800 } })
+    expect(reply([]).pictures).toBeUndefined()
+    let send = () => {}
+    const sent = new Promise<void>((resolve) => { send = resolve })
+    const from = (prefix: string) => ({ ...source(), prefix, replyImage: vi.fn(async () => { await sent; return { mimeType: 'image/png', bytes: PNG } }) })
+    const [first, second] = [from('first\n'), from('second\n')]
+    const view = render(page(first, ['new']))
+    expect(boxes()).toEqual(['waits', '1200'])
+    await act(async () => send())
+    await arrive()
+    expect(boxes()).toEqual(['drawn', '1200'])
+    // A size said once it is drawn moves nothing.
+    view.rerender(page(first, ['old', 'new']))
+    expect(boxes()).toEqual(['drawn', '1200'])
+    view.unmount()
+    // In a reply still being written, whose sizes are not said yet, it takes its shape as it is drawn.
+    render(page(second, [], true))
+    await arrive()
+    expect(boxes()).toEqual(['1200', '1200'])
   })
 
   it('steps to a read picture file in the viewer', async () => {

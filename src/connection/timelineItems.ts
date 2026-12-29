@@ -21,6 +21,7 @@ import type {
 } from './types'
 import type { DesktopMessage } from './threadProjection'
 import { handedFilesOf } from './handedFiles'
+import { shownPictureSizes } from './pictureSizes'
 import { replaceAttachedFilesMarkers, type AttachedFileEntry } from './attachedFilesMarker'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -466,11 +467,13 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   if (message.hidden) return undefined
   const kind = str(message.kind)
   const createdAt = Date.parse(message.timestamp)
+  const endedAt = Date.parse(str(message.completedAt))
   // The provider a user message's turn ran on, so the turn's subagent rows keep its logo after the thread switches.
   const ranOn = message.role === 'user' && isObject(message.modelSelection) ? str(message.modelSelection.provider).trim() : ''
   const base = {
     id: message.id,
     createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+    ...(Number.isFinite(endedAt) ? { endedAt } : {}),
     ...(str(message.turnId) ? { turnId: str(message.turnId) } : {}),
     ...(message.incomplete === true ? { incomplete: true } : {}),
     ...(ranOn ? { modelProvider: ranOn } : {}),
@@ -602,6 +605,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const handedFiles = handedFilesOf(message.role === 'assistant' ? message.handedFiles ?? message.attachments : message.attachments)
   if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
   const meta = message.role === 'assistant' ? metaOf(message.responseMetadata) : undefined
+  const pictures = message.role === 'assistant' ? shownPictureSizes(message.shownPictures) : undefined
   return {
     ...base,
     role: message.role,
@@ -611,6 +615,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     status: error ? 'error' : streaming ? 'streaming' : 'done',
     ...(images.length ? { images } : {}),
     ...(handedFiles.length ? { handedFiles } : {}),
+    ...(pictures ? { pictures } : {}),
     ...(files.length ? { files } : {}),
     ...(references.length ? { references } : {}),
     ...(error ? { error } : {}),

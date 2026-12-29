@@ -36,7 +36,7 @@ export function SavedThreadPreview({ threadId, items, computerName, connecting =
   const transcript = useRef<HTMLDivElement>(null)
   const top = useRef<HTMLDivElement>(null)
   useTopRoom(top, scroller)
-  const { following, land, toEnd } = useFollowEnd(scroller, transcript)
+  const { following, away, land, toEnd } = useFollowEnd(scroller, transcript)
   useKeptPlace(place, scroller, threadId, following)
   // Another thread's copy (a wide screen keeps this view) opens on its end too, wherever the last one was read.
   useLayoutEffect(() => {
@@ -50,7 +50,7 @@ export function SavedThreadPreview({ threadId, items, computerName, connecting =
       <div ref={top} className="m-thread-top"><div className="m-thread-notice">{notice}</div></div>
       <div ref={scroller} className="m-thread__scroll" data-overscroll="">
         <div ref={transcript} className="m-transcript" role="log">
-          <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} />
+          <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} away={away} />
         </div>
       </div>
       {connecting && <div className="m-thread__composer">

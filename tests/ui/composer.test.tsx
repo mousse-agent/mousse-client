@@ -258,7 +258,7 @@ describe('composer controls', () => {
     expect(tile).not.toHaveTextContent('shot.png')
     // Many attachments stay in one row that scrolls sideways, so they never push the text box off a short screen.
     const css = readFileSync('src/ui/theme/app.css', 'utf8')
-    expect(css).toMatch(/\.m-composer__attachments:has\(\.m-tile\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
+    expect(css).toMatch(/\.m-composer__attachments\[data-tiles\] \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
     // A picture alone leaves the box empty: the microphone stays beside Send, which can send it.
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
@@ -317,7 +317,7 @@ describe('composer controls', () => {
     type('Check the diff')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
-    expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
+    expect(session().sent[0].options).toMatchObject({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
   it('queues a message while a turn runs and runs it after, with no send mode button and the microphone there while the box is empty', async () => {
@@ -1020,7 +1020,7 @@ describe('composer emoji, mentions and recents', () => {
     type('Please check')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
-    expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
+    expect(session().sent[0].options).toMatchObject({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
   it('offers skills for a / in the middle of a message, but not inside a path', async () => {

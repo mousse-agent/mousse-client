@@ -42,6 +42,8 @@ export interface DesktopMessage {
   role: 'user' | 'assistant' | 'system'
   content: string
   timestamp: string
+  /** When a reply stopped streaming; `timestamp` is when it started. */
+  completedAt?: unknown
   turnId?: unknown
   kind?: unknown
   hidden?: boolean
@@ -51,6 +53,8 @@ export interface DesktopMessage {
   images?: unknown
   /** Files the reply hands the person (`files_attach`). */
   handedFiles?: unknown
+  /** What the computer keeps of the picture files the reply shows, with their sizes. */
+  shownPictures?: unknown
   /** What a reader is given in place of `images` and `handedFiles` (`ReaderAttachment`). */
   attachments?: unknown
   thinking?: unknown

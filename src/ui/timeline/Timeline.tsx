@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, use
 import type { ChatItem, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
-import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
+import { KeepReading, OpeningContext, useOpening } from '../lib/readingPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
@@ -37,16 +37,20 @@ import {
   segmentReplies,
   settleFinishedTurn,
   shortPath,
+  showsMore,
   thoughtHeadline,
   threadImages,
   toolFailed,
   turnEdits,
+  turnSections,
   waitingSteersFrom,
+  workedMs,
   workGroupHeading,
   workGroupIcon,
   type FoldRow,
   type Segment,
   type Turn,
+  type TurnSection,
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
@@ -56,7 +60,7 @@ import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
-import { ReplyImageMessage } from './replyImageSources'
+import { ReplyImageMessage, ReplyPictures } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { scrollerOf } from '../lib/scrollerOf'
 import { ReadAloudButton } from '../speech/readAloud'
@@ -70,6 +74,7 @@ import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem, useNow } from './ToolCards'
 import { Collapse } from '../components/Collapse'
+import { Spinner as LoadingSpinner } from '../components/primitives'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
 import { STEER_ROW_PREFIX, steerRowKey, steerWaitWords } from '../lib/steersOnTheWay'
 import { OUTGOING_ROW_PREFIX, OutgoingRow } from './OutgoingMessages'
@@ -376,8 +381,10 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
   const streaming = item.status === 'streaming' && live
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
   const row = useMessageRow(item.id)
+  const pictures = useMemo(() => ({ sizes: item.pictures, writing: streaming }), [item.pictures, streaming])
   return (
     <ReplyImageMessage.Provider value={item.id}>
+    <ReplyPictures.Provider value={pictures}>
     <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
       {item.parts ? (
@@ -409,6 +416,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
         </div>
       )}
     </div>
+    </ReplyPictures.Provider>
     </ReplyImageMessage.Provider>
   )
 })
@@ -522,6 +530,7 @@ function WorkStatus({
   durationMs,
   fold,
   end,
+  continued = false,
   foldedReplies = 0,
   foldedSubagents = 0,
 }: {
@@ -534,6 +543,8 @@ function WorkStatus({
   fold?: { open: boolean; onToggle: () => void }
   /** A finished turn that a Stop, a restart or a crash cut off: "Stopped after 32s". */
   end?: TurnEnd
+  /** The line over what a wake-up made a finished turn say after its first answer. */
+  continued?: boolean
   /** How many replies with text the fold hides, so an earlier answer is not missed. */
   foldedReplies?: number
   /** How many subagents the fold hides. */
@@ -565,7 +576,7 @@ function WorkStatus({
   }
   // A turn with work to open always has its line, even with no time to show.
   if (durationMs === undefined && !end && !fold) return null
-  const finished = <FinishedLabel durationMs={durationMs} end={end} />
+  const finished = <FinishedLabel durationMs={durationMs} end={end} continued={continued} />
   return (
     <div className="m-tl-work" data-testid="work-status">
       {fold ? (
@@ -607,10 +618,11 @@ const TURN_END_WORDS: Record<TurnEnd['cause'], { word: string; detail: string }>
  * A finished turn's line (message-list.tsx FinishedLabel): "Worked for 32s", or "Stopped after 32s" for a turn a Stop,
  * a restart or a crash cut off, with why in its tooltip and for screen readers.
  */
-function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd }) {
+function FinishedLabel({ durationMs, end, continued }: { durationMs?: number; end?: TurnEnd; continued: boolean }) {
   if (!end) {
-    if (durationMs === undefined) return <span>Worked</span>
-    return <span title={`Worked for ${formatDurationLong(durationMs)}`}>{formatWorkedFor(durationMs)}</span>
+    const word = continued ? 'Continued' : 'Worked'
+    if (durationMs === undefined) return <span>{word}</span>
+    return <span title={`${word} for ${formatDurationLong(durationMs)}`}>{formatWorkedFor(durationMs, continued)}</span>
   }
   const { word, detail } = TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user
   const why = end.tools?.length ? `${detail} May have run: ${end.tools.join(', ')}` : detail
@@ -833,10 +845,11 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   // What the thread's monitors, background commands and holds reported folds with the work, as does a compaction the
   // agent made by itself (message-list.tsx foldRowOf).
   if (isWorkNotice(item) || isWorkCompaction(item)) return { kind: 'message', work: true }
-  // Errors, questions, plans, quick actions, other notices, compactions a person started, Mousse's own markers and
-  // applets stay in view.
-  if (item.role !== 'assistant' || item.kind !== 'message' || item.error || item.parts) return { kind: 'message', keep: true }
-  return { kind: 'message', text: !!item.text.trim() }
+  // Errors, questions, plans, quick actions, other notices, compactions a person started and Mousse's own markers stay
+  // in view, and so do pictures, applets and files.
+  if (item.role !== 'assistant' || item.kind !== 'message' || item.error) return { kind: 'message', keep: true }
+  const shows = showsMore(item)
+  return item.text.trim() ? { kind: 'message', text: true, shows } : { kind: 'message', keep: shows }
 }
 
 const TurnView = memo(function TurnView({
@@ -871,13 +884,37 @@ const TurnView = memo(function TurnView({
   folds: number
 }) {
   // Mousse's line that a Stop or a restart cut the turn off shows nothing itself: the Worked line reads it.
-  const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd)?.turnEnd, [turn.replies])
+  const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd), [turn.replies])
   const replies = useMemo(() => (end ? turn.replies.filter((item) => !item.turnEnd) : turn.replies).map(withTool), [turn.replies, end])
   const { flow, nested } = useMemo(() => nestUnderTasks(replies), [replies])
   const cutOff = endedBadly || !!end
-  // A finished turn ends on its answer: the work that led to it comes above it. A cut-off one keeps its order.
-  const ordered = useMemo(() => (live ? flow : settleFinishedTurn(flow, cutOff)), [flow, live, cutOff])
-  const segments = useMemo(() => segmentReplies(ordered, live), [ordered, live])
+  // A turn that ends while its reader is in it does not fold its work away under them: it stays open, each row where it
+  // is, until the view is sent to the latest (`folds`) or the line is tapped.
+  const element = useRef<HTMLDivElement>(null)
+  const [wasLive, setWasLive] = useState(live)
+  const [leftOpen, setLeftOpen] = useState<number>()
+  if (wasLive !== live) {
+    setWasLive(live)
+    if (wasLive && readIn(element.current)) setLeftOpen(folds)
+  }
+  if (leftOpen !== undefined && leftOpen !== folds) setLeftOpen(undefined)
+  const allOpen = leftOpen !== undefined
+  // A finished turn has a line per answer in view. Each ends on its answer: the work that led to it comes above it. A
+  // cut-off one keeps its order.
+  const sections = useMemo<Array<TurnSection & { end?: TurnEnd }>>(() => {
+    if (live) return [{ id: '', items: flow }]
+    const parts = allOpen ? [{ id: '', items: flow }] : turnSections(flow)
+    // The one that was cut off: the one that run is in, as a wake-up can go on after it.
+    const cutRun = end?.turnId
+    const ranHere = parts.map(({ items }) => items.some((item) => item.turnId === cutRun))
+    const cut = cutRun && ranHere.includes(true) ? ranHere.lastIndexOf(true) : parts.length - 1
+    return parts.map((part, index) => {
+      const ended = index === cut ? end?.turnEnd : undefined
+      return { ...part, end: ended, items: settleFinishedTurn(part.items, !!ended || (endedBadly && index === parts.length - 1)) }
+    })
+  }, [flow, live, allOpen, endedBadly, end])
+  const drawnSections = useMemo(() => sections.map((section) => segmentReplies(section.items, live)), [sections, live])
+  const segments = useMemo(() => drawnSections.flat(), [drawnSections])
   // The turn's current run of work is the live row's while the turn runs: it has no group line of its own yet. While
   // the turn waits on the person (an approval, a question) there is no live row, so the work stays a group to read.
   const waitingOnPerson = waiting || phase === 'awaiting_input'
@@ -899,58 +936,45 @@ const TurnView = memo(function TurnView({
   const liveRunKey = liveRun?.items[0]?.id
   // A failure is loud only when nothing came after it and the turn failed or was cut off.
   const recovered = useMemo(() => recoveredFailures(replies, !live && cutOff), [replies, live, cutOff])
-  // Only a turn with a prompt has a Worked line to open its work from.
-  const folded = useMemo(
-    () => (live || !turn.user ? segments.map(() => false) : foldTurnWork(segments.map((segment) => foldRowOf(segment, recovered)))),
-    [segments, live, recovered, turn.user],
-  )
-  const hasFold = folded.some(Boolean)
-  // What the fold hides that is not plain work: replies with text, and subagents.
-  const foldedCounts = useMemo(() => {
-    let replies = 0
-    const subagents = new Set<string>()
-    segments.forEach((segment, index) => {
-      if (!folded[index]) return
-      if (segment.kind === 'cards') segment.items.forEach((item) => subagents.add(item.id))
-      else if (segment.kind === 'item' && segment.item.role === 'assistant' && segment.item.kind === 'message' && segment.item.text.trim()) replies += 1
+  // What each section of a finished turn hides behind its line, how long it was at work, and what it hides that is not
+  // plain work: replies with text, and subagents. Only a turn with a prompt has a line to open its work from.
+  const parts = useMemo(() => {
+    // Everything of the turn by section, also what is drawn inside another row or not at all.
+    const all = sections.map((): ChatItem[] => [])
+    const sectionOf = new Map(sections.flatMap((section, index) => section.items.map((item) => [item.id, index] as const)))
+    let current = 0
+    for (const item of turn.replies) all[(current = sectionOf.get(item.id) ?? current)]!.push(item)
+    return sections.map(({ id, end }, index) => {
+      const segments = drawnSections[index]!
+      const folded = live || !turn.user ? segments.map(() => false) : foldTurnWork(segments.map((segment) => foldRowOf(segment, recovered)))
+      let replies = 0
+      const subagents = new Set<string>()
+      // The messages drawn whether the line is open or not.
+      const inView = new Set<string>()
+      segments.forEach((segment, at) => {
+        const items = segment.kind === 'item' ? [segment.item] : segment.items
+        if (!folded[at]) items.forEach((item) => inView.add(item.id))
+        else if (segment.kind === 'cards') items.forEach((item) => subagents.add(item.id))
+        else if (segment.kind === 'item' && segment.item.role === 'assistant' && segment.item.kind === 'message' && segment.item.text.trim()) replies += 1
+      })
+      const startedAt = index ? all[index]![0]?.createdAt : turn.user?.createdAt
+      return { id, end, segments, folded, replies, subagents: subagents.size, inView, items: new Set(all[index]!.map((item) => item.id)), durationMs: startedAt === undefined ? undefined : workedMs(all[index]!, startedAt) }
     })
-    return { replies, subagents: subagents.size }
-  }, [segments, folded])
-  const [workOpen, setWorkOpen] = useState(false)
-  // A turn that ends while its reader is in it does not fold its work away under them: it stays open, each row where it
-  // is, until the view is sent to the latest (`folds`) or the line is tapped.
-  const element = useRef<HTMLDivElement>(null)
-  const [wasLive, setWasLive] = useState(live)
-  const [leftOpen, setLeftOpen] = useState<number>()
-  if (wasLive !== live) {
-    setWasLive(live)
-    if (wasLive && readIn(element.current)) {
-      setLeftOpen(folds)
-      setWorkOpen(true)
-    }
+  }, [sections, drawnSections, live, recovered, turn.user, turn.replies])
+  const [openSections, setOpenSections] = useState<ReadonlySet<string>>(() => new Set())
+  const isOpen = (id: string) => allOpen || openSections.has(id)
+  const toggleSection = (id: string) => {
+    if (allOpen) setLeftOpen(undefined)
+    else setOpenSections((open) => (open.has(id) ? new Set([...open].filter((other) => other !== id)) : new Set(open).add(id)))
   }
-  if (leftOpen !== undefined && leftOpen !== folds) {
-    setLeftOpen(undefined)
-    setWorkOpen(false)
-  }
-  // The messages drawn whether the Worked line is open or not: a jump to one of them leaves it as it is, so what the
+  // A jump to a message behind a line opens it. One that is drawn already leaves the lines as they are, so what the
   // reader is sent to does not move down while it is lit.
-  const unfoldedIds = useMemo(() => {
-    const ids = new Set<string>()
-    segments.forEach((segment, index) => {
-      if (folded[index]) return
-      if (segment.kind === 'item') ids.add(segment.item.id)
-      else segment.items.forEach((item) => ids.add(item.id))
-    })
-    return ids
-  }, [segments, folded])
-  const unfoldedRef = useRef(unfoldedIds)
-  unfoldedRef.current = unfoldedIds
-  const promptId = turn.user?.id
-  useEffect(() => { if (unfold && unfold.itemId !== promptId && !unfoldedRef.current.has(unfold.itemId)) setWorkOpen(true) }, [unfold, promptId])
-  // A compaction a person started comes after the turn, maybe hours later: it is no part of the turn's time.
-  const lastReplyAt = turn.replies.reduce((latest, item) => (item.compactionManual ? latest : Math.max(latest, item.createdAt)), 0)
-  const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
+  const hiddenIn = useRef<(itemId: string) => string | undefined>()
+  hiddenIn.current = (itemId) => (allOpen ? undefined : parts.find((part) => part.items.has(itemId) && !part.inView.has(itemId))?.id)
+  useEffect(() => {
+    const id = unfold && hiddenIn.current?.(unfold.itemId)
+    if (id !== undefined) setOpenSections((open) => new Set(open).add(id))
+  }, [unfold])
   const renderGroup = (grouped: ChatItem[]) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
     // A run of one finished call is its own row: it says more than "Read 1 file".
@@ -977,6 +1001,17 @@ const TurnView = memo(function TurnView({
       </ToolGroup>
     )
   }
+  // A section's line: how long it worked, what it hides, and whether it was cut off.
+  const lineOf = (index: number) => {
+    const { id, end, durationMs, folded, replies, subagents } = parts[index]!
+    return {
+      durationMs,
+      fold: folded.some(Boolean) ? { open: isOpen(id), onToggle: () => toggleSection(id) } : undefined,
+      end: hideEnd ? undefined : end,
+      foldedReplies: replies,
+      foldedSubagents: subagents,
+    }
+  }
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
       <div ref={element} className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
@@ -986,17 +1021,13 @@ const TurnView = memo(function TurnView({
             live={live}
             atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
             startedAt={startedAt ?? turn.user.createdAt}
-            durationMs={durationMs}
-            fold={hasFold ? { open: workOpen, onToggle: () => setWorkOpen((open) => !open) } : undefined}
-            end={hideEnd ? undefined : end}
-            foldedReplies={foldedCounts.replies}
-            foldedSubagents={foldedCounts.subagents}
+            {...lineOf(0)}
           />
         )}
         <div className="m-tl-answer">
           {(() => {
-            const drawSegment = (segment: (typeof segments)[number], index: number) => {
-              if (index === liveRun?.index) return null
+            const drawSegment = (segment: Segment) => {
+              if (segment === segments[liveRun?.index ?? -1]) return null
               if (segment.kind === 'cards')
                 return (
                   <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
@@ -1012,15 +1043,10 @@ const TurnView = memo(function TurnView({
                 </div>
               )
             }
-            // The work behind "Worked for" folds as one piece when it is one run of segments, as it usually is.
-            const first = folded.indexOf(true)
-            const last = folded.lastIndexOf(true)
-            // Left open for its reader, its rows stay the elements they were: drawn anew, what is read could move.
-            const oneRun = leftOpen === undefined && first >= 0 && folded.slice(first, last + 1).every(Boolean)
-            if (!oneRun) {
-              const rows = segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment, index)))
+            if (live) {
+              const rows = segments.map(drawSegment)
               // What the agent does now, above the steers it has not taken yet.
-              if (live) rows.splice(waitingSteersFrom(segments), 0, (
+              rows.splice(waitingSteersFrom(segments), 0, (
                 <TurnProgressRow
                   key="live"
                   replies={flow}
@@ -1035,11 +1061,32 @@ const TurnView = memo(function TurnView({
               ))
               return rows
             }
-            return [
-              ...segments.slice(0, first).map((segment, index) => drawSegment(segment, index)),
-              <Collapse key="worked-fold" open={workOpen}>{segments.slice(first, last + 1).map((segment, index) => drawSegment(segment, first + index))}</Collapse>,
-              ...segments.slice(last + 1).map((segment, index) => drawSegment(segment, last + 1 + index)),
-            ]
+            return parts.flatMap(({ id, segments, folded }, index) => {
+              const rows: ReactNode[] = []
+              if (index && turn.user) {
+                // Twice the gap above what a wake-up started: it is an answer of its own. What woke the thread stands
+                // over the line, when it is in view.
+                rows.push(<div key={`${id}-gap`} aria-hidden />)
+                while (folded[0] === false && segments[0]!.kind === 'item' && segments[0]!.item.role === 'user') {
+                  rows.push(drawSegment(segments[0]!))
+                  segments = segments.slice(1)
+                  folded = folded.slice(1)
+                }
+                rows.push(<WorkStatus key={`${id}-line`} live={false} atWork={false} continued {...lineOf(index)} />)
+              }
+              // The work behind a line folds as one piece when it is one run of segments, as it usually is.
+              const first = folded.indexOf(true)
+              const last = folded.lastIndexOf(true)
+              // Left open for its reader, its rows stay the elements they were: drawn anew, what is read could move.
+              if (allOpen || first < 0 || !folded.slice(first, last + 1).every(Boolean))
+                return [...rows, ...segments.map((segment, at) => (folded[at] && !isOpen(id) ? null : drawSegment(segment)))]
+              return [
+                ...rows,
+                ...segments.slice(0, first).map(drawSegment),
+                <Collapse key={`${id}-worked-fold`} open={isOpen(id)}>{segments.slice(first, last + 1).map(drawSegment)}</Collapse>,
+                ...segments.slice(last + 1).map(drawSegment),
+              ]
+            })
           })()}
         </div>
         {!live && <EditSummary replies={turn.replies} />}
@@ -1076,20 +1123,19 @@ export interface TimelineProps {
   windowRef?: Ref<TurnWindow>
   /** The reader is away from the end: nothing they may be reading is folded or left out. */
   away?: boolean
+  /** A page of older messages is on its way from the computer. */
+  loadingEarlier?: boolean
   /** A new thread's first message waits for the computer to set the thread up: its turn's live line reads "Starting…". */
   starting?: boolean
 }
 
 /** The turns a long transcript draws: its newest ones, and older ones as the reader scrolls up to them. */
 export interface TurnWindow {
-  /**
-   * Draws older turns the phone holds, keeping what the reader sees in place: the first turn drawn, or the row `keep`
-   * at its top on screen. False when every one is drawn.
-   */
-  showEarlier(keep?: { row: Element; at: number; from?: ScrollMark }): boolean
+  /** Draws older turns the phone holds, keeping what the reader sees in place. False when every one is drawn. */
+  showEarlier(): boolean
   /** Draws the newest turns only again: the reader went to the latest, and older turns drawn on the way up go. */
   showLatest(): void
-  /** Stops keeping the turn the reader saw in place: the view is sent elsewhere (a quote shown). */
+  /** Stops keeping what the reader saw in place: the view is sent elsewhere (a quote shown). */
   letGo(): void
   /**
    * Draws from the turn holding the item `itemId` (and the one before it, for context) in one step, with nothing kept
@@ -1185,7 +1231,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, away = false }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, away = false, loadingEarlier = false }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1216,6 +1262,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   itemsRef.current = items
   const textOf = useCallback((id: string) => itemsRef.current.find((item) => item.id === id)?.text ?? '', [])
   const timelineRef = useRef<HTMLDivElement>(null)
+  const opening = useOpening(timelineRef)
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
   const picked = useMemo<SelectedMessage[]>(
@@ -1223,19 +1270,17 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     [items, selection, eligible],
   )
   // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
-  // were drawn then, for a key that went away), plus any older turn holding a selected message.
-  const [from, setFrom] = useState<{ key: string; count: number }>()
-  useEffect(() => {
-    revealing.current = undefined
-    setFrom(undefined)
-  }, [selectionKey])
+  // were drawn then, for a key that went away), plus any older turn holding a selected message. `jump`: drawn to send
+  // the view to a message, not to add to what the reader sees.
+  const [from, setFrom] = useState<{ key: string; count: number; jump?: true }>()
+  useEffect(() => setFrom(undefined), [selectionKey])
   const fromIndex = from ? turns.findIndex((turn) => turn.key === from.key) : -1
   // While the reader is away from the end, new turns leave out none of those drawn: one of them may be what they read.
-  const drawnFrom = useRef<string>()
+  const drawn = useRef<{ key?: string; from?: typeof from }>({})
   const newest = Math.max(0, turns.length - TURN_WINDOW)
-  const kept = away && !from ? turns.findIndex((turn) => turn.key === drawnFrom.current) : -1
+  const kept = away && !from ? turns.findIndex((turn) => turn.key === drawn.current.key) : -1
   const firstShown = from ? (fromIndex >= 0 ? fromIndex : Math.max(0, turns.length - from.count)) : kept >= 0 ? Math.min(kept, newest) : newest
-  useLayoutEffect(() => { drawnFrom.current = turns[firstShown]?.key })
+  useLayoutEffect(() => { drawn.current = { key: turns[firstShown]?.key, from } })
   const awayRef = useRef(away)
   awayRef.current = away
   const readIn = useCallback((turn: HTMLElement | null) => {
@@ -1257,33 +1302,21 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     })
     return keep
   }, [turns, firstShown, selection.ids, selection.textOf])
-  // The turn the reader saw at the top before older ones were drawn above it, and where it was: it stays there.
-  const revealing = useRef<{ element: Element; top: number; from?: ScrollMark }>()
-  const windowState = useRef({ turns, firstShown, kept: keepMounted.size })
-  windowState.current = { turns, firstShown, kept: keepMounted.size }
-  const showEarlier = useCallback((keep?: { row: Element; at: number; from?: ScrollMark }): boolean => {
-    const { turns: all, firstShown: first, kept } = windowState.current
+  const windowState = useRef({ turns, firstShown })
+  windowState.current = { turns, firstShown }
+  const showEarlier = useCallback((): boolean => {
+    const { turns: all, firstShown: first } = windowState.current
     if (first === 0) return false
-    if (revealing.current) return true
-    const element = timelineRef.current?.querySelectorAll('.m-tl-turn')[kept]
-    if (keep) revealing.current = { element: keep.row, top: keep.at, from: keep.from }
-    else if (element) {
-      const scroller = scrollerOf(timelineRef.current)
-      revealing.current = { element, top: element.getBoundingClientRect().top, from: scroller ? markScroll(scroller) : undefined }
-    }
     const next = Math.max(0, first - TURN_STEP)
     setFrom({ key: all[next]!.key, count: all.length - next })
     return true
   }, [])
-  // The turn the reader saw at the top stays where it was while the older turns are drawn above it (keepInPlace): the
-  // browser does that itself, except at the very top, and except when it holds on to one of the new turns instead.
+  // What keeps the reader's message in place while older turns are drawn above it (KeepReading): the browser does that
+  // itself, except at the very top, and except when it holds on to one of the new turns instead.
   const holding = useRef<() => void>()
-  useEffect(() => () => holding.current?.(), [])
   const letGo = useCallback(() => holding.current?.(), [])
   const showLatest = useCallback(() => {
     letGo()
-    // Older turns about to be drawn are not: nothing is waiting on them any more.
-    revealing.current = undefined
     setFrom(undefined)
     setFolds((count) => count + 1)
   }, [letGo])
@@ -1294,22 +1327,18 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     const index = all.findIndex((turn) => turn.user?.id === itemId || turn.replies.some((item) => item.id === itemId))
     if (index < 0) return false
     letGo()
-    revealing.current = undefined
     const next = Math.max(0, index - 1)
-    setFrom({ key: all[next]!.key, count: all.length - next })
+    setFrom({ key: all[next]!.key, count: all.length - next, jump: true })
     const key = all[index]!.key
     if (options?.openFold) setUnfolded((current) => new Map(current).set(key, { at: Date.now(), itemId, open: options.openItem }))
     return key
   }, [letGo])
   useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo, showTurnOf }), [showEarlier, showLatest, letGo, showTurnOf])
-  useLayoutEffect(() => {
-    const held = revealing.current
-    revealing.current = undefined
-    const scroller = scrollerOf(timelineRef.current)
-    if (!held?.element.isConnected || !scroller) return
-    holding.current?.()
-    holding.current = keepInPlace(scroller, held.element, held.top, timelineRef.current, held.from)
-  }, [from, firstShown])
+  // What stands above the rows drawn: the loading row, the button for older turns, and the oldest row itself. A page can
+  // join the turn that was the oldest.
+  const oldest = turns[firstShown]
+  const oldestRow = oldest && [oldest.user, ...oldest.replies].find((item) => item && item.id !== 'local-earlier')
+  const front = `${loadingEarlier} ${firstShown > 0} ${oldest?.key} ${oldestRow?.id}`
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
   const waiting = display.phase === 'awaiting_input' || display.questions.length > 0
@@ -1317,13 +1346,18 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   // one that waits on the person or on a usage limit still goes on.
   const betweenTurns = !waiting && !display.pause && !!lastTurn?.replies.some((item) => item.compactionManual && item.status === 'streaming')
   const turnRuns = active && !betweenTurns
-  const stoppedAfterLast = display.phase === 'stopped' && !turnRuns
-  const failed = display.phase === 'failed' && !turnRuns && !lastHasError
+  // Under a message still on its way nothing says how the run before it ended.
+  const ended = !turnRuns && !lastTurn?.user?.sending
+  const stoppedAfterLast = display.phase === 'stopped' && ended
+  const failed = display.phase === 'failed' && ended && !lastHasError
 
   return (
     <TimelineActionsContext.Provider value={actions}>
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
+      <OpeningContext.Provider value={opening}>
+      {loadingEarlier && <div className="m-loading"><LoadingSpinner label="Loading earlier messages" /></div>}
+      <KeepReading front={front} on={away && !(from?.jump && from !== drawn.current.from)} content={timelineRef} letGo={holding} />
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
         {firstShown > 0 && (
           <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => showEarlier()}>
@@ -1357,7 +1391,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           </div>
         )}
         {failed && (isUsageLimitError({ message: display.turnError }) ? <UsageLimitNote error={{}} /> : <ErrorBox title="The run failed" message={display.turnError || 'The computer reported an error.'} />)}
-        {display.connectionFailed && !active && (
+        {display.connectionFailed && !active && ended && (
           <div className="m-tl-connection" role="alert" data-testid="connection-failed">
             <span className="m-tl-connection__title">Connection failed</span>
             <span className="m-tl-connection__detail">{display.connectionFailed} Retry from the computer, or send again.</span>
@@ -1377,6 +1411,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}
         canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
       />
+      </OpeningContext.Provider>
       </ImageGalleryContext.Provider>
       </MessageSelectionContext.Provider>
     </TimelineActionsContext.Provider>

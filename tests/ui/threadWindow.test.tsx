@@ -75,11 +75,11 @@ describe('a long thread drawn as the reader scrolls up', () => {
     root = createRoot(host)
     const scroller = () => host!.querySelector<HTMLElement>('.m-thread__scroll')!
     const rows = () => Array.from(scroller().querySelectorAll('[data-item-id], .m-loading'))
-    const sizeOf = (row: Element) => (row.classList.contains('m-loading') ? 40 : row.closest('[data-saved-copy]') ? 100 : browser.row)
+    const sizeOf = (row: Element) => (row.classList.contains('m-loading') ? 40 : row.closest('[data-saved-copy]') ? 100 : browser.sizes.get(row.getAttribute('data-item-id')!) ?? browser.row)
     const height = () => rows().reduce((sum, row) => sum + sizeOf(row), 0)
     let laid = 0
     let top = 0
-    const browser = { holds: true, row: 100 }
+    const browser = { holds: true, row: 100, sizes: new Map<string, number>() }
     const lay = () => {
       const now = height()
       if (now !== laid && top > 0 && browser.holds) top += now - laid
@@ -164,6 +164,25 @@ describe('a long thread drawn as the reader scrolls up', () => {
     // Where the fling took the view, with the new turns above it; not back at 1400.
     expect(scroller().scrollTop).toBe(1100 + TURN_STEP * 200)
     expect(rowTop('q45')).toBe(-100)
+  })
+
+  it('keeps what the reader sees in place while a turn further up is drawn at its real height right after a load', async () => {
+    const observers = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe() { observers.add(this.callback) }
+      unobserve() {}
+      disconnect() { observers.delete(this.callback) }
+    })
+    const { turns, rowTop, browser, scrollTo } = await open()
+    await scrollTo(1400)
+    expect(turns()).toBe(TURN_WINDOW + TURN_STEP)
+    const reading = rowTop('q47')
+    // A turn between the newly drawn ones and the view turns out taller. The browser makes up for it by itself.
+    browser.sizes.set('a42', 148)
+    await act(async () => { for (const callback of [...observers]) callback() })
+    expect(rowTop('q47')).toBe(reading)
+    vi.unstubAllGlobals()
   })
 
   it('keeps what the reader sees in place at the very top too, where the browser does not', async () => {
