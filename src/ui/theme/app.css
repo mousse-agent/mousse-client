@@ -1083,7 +1083,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 /* Attachments as 88px tiles (attachmentTile.css) in one row that never wraps: it scrolls sideways, so many attachments
    never push the text box and Send off a short screen with the keyboard up. Its height stays one tile. A picked skill
    is a chip in the middle of the tiles' height. */
-.m-composer__attachments:has(.m-tile) {
+.m-composer__attachments[data-tiles] {
   flex-wrap: nowrap;
   /* The 8px padding above and to the right keeps the scroll edge clear of each Remove's 48px tap area: a corner
      button's reaches 8px past its tile, a chip's 11px past its chip. */
@@ -1096,8 +1096,8 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
   mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
 }
-.m-composer__attachments:has(.m-tile)::-webkit-scrollbar { display: none; }
-.m-composer__attachments:has(.m-tile) > * { flex: none; }
+.m-composer__attachments[data-tiles]::-webkit-scrollbar { display: none; }
+.m-composer__attachments[data-tiles] > * { flex: none; }
 /* A shared file while the WebView reads it: its tile with a spinner, and "Getting it ready…" across its foot. */
 .m-composer__readying { position: relative; display: inline-flex; }
 .m-composer__readying-text {

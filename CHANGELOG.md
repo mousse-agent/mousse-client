@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Scroll up in a long thread and the text stays under your finger as older messages load.
+- The thread you used last now has a faint shade in the thread list, so you can find it again.
 - On a new phone, join a Group on your own server with a link, right from the first screen and without signing in.
 - Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
 - When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
@@ -18,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Take control of a bot's browser and its page now fits your phone. Desktop site makes it wide again.
 - A Group channel says who can read it, over its messages. Tap the line to see every reader and why.
 - Groups are now a standard part of the app, in every build.
+- Scroll up in a long thread and the text stays under your finger as older messages load.
 - "Worked for" under a bot's reply now says how long the bot really worked. Before, time it waited for you counted too.
 - Attached Markdown, text, code, PDFs, sounds and videos open in Mousse. Open in another app is one tap away.
 - Type @ in a Group channel and pick a bot to ask it. Its answer shows to everyone in the channel.
@@ -288,6 +289,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for". One you start stays in view.
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 - Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
+- A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

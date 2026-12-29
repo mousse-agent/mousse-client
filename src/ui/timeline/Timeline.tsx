@@ -56,7 +56,7 @@ import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
-import { ReplyImageMessage } from './replyImageSources'
+import { ReplyImageMessage, ReplyPictures } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { scrollerOf } from '../lib/scrollerOf'
 import { ReadAloudButton } from '../speech/readAloud'
@@ -377,8 +377,10 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
   const streaming = item.status === 'streaming' && live
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
   const row = useMessageRow(item.id)
+  const pictures = useMemo(() => ({ sizes: item.pictures, writing: streaming }), [item.pictures, streaming])
   return (
     <ReplyImageMessage.Provider value={item.id}>
+    <ReplyPictures.Provider value={pictures}>
     <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
       {item.parts ? (
@@ -410,6 +412,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
         </div>
       )}
     </div>
+    </ReplyPictures.Provider>
     </ReplyImageMessage.Provider>
   )
 })

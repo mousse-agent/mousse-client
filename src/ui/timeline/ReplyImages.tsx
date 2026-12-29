@@ -151,7 +151,7 @@ function ShownPicture({ frame, src, alt, title, onError }: { frame: Frame; src: 
 
 /** A picture the phone shows as its address says: one from the web, or a `data:` picture. */
 export function WebImage({ src, alt, title }: { src: string; alt?: string; title?: string }) {
-  const frame = useShownFrame(src, src)
+  const frame = useShownFrame(src, { src })
   const [broken, setBroken] = useState(false)
   if (broken) {
     return (
@@ -189,7 +189,7 @@ function RemoteReplyImage({ source, messageId, src, path, label }: { source: Thr
   const key = replyKey(source, messageId, path)
   const image = usePicture(key, read && (() => read(messageId, src)), near)
   // The same box in every state, so the words around it never move.
-  const frame = useShownFrame(key)
+  const frame = useShownFrame(key, { path })
   // Bytes that turned out not to draw say so in the same place.
   const [brokenUrl, setBrokenUrl] = useState<string>()
   if (image.step === 'ready' && brokenUrl !== image.url) {

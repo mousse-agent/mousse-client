@@ -21,6 +21,7 @@ import type {
 } from './types'
 import type { DesktopMessage } from './threadProjection'
 import { handedFilesOf } from './handedFiles'
+import { shownPictureSizes } from './pictureSizes'
 import { replaceAttachedFilesMarkers, type AttachedFileEntry } from './attachedFilesMarker'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -602,6 +603,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const handedFiles = handedFilesOf(message.role === 'assistant' ? message.handedFiles ?? message.attachments : message.attachments)
   if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
   const meta = message.role === 'assistant' ? metaOf(message.responseMetadata) : undefined
+  const pictures = message.role === 'assistant' ? shownPictureSizes(message.shownPictures) : undefined
   return {
     ...base,
     role: message.role,
@@ -611,6 +613,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     status: error ? 'error' : streaming ? 'streaming' : 'done',
     ...(images.length ? { images } : {}),
     ...(handedFiles.length ? { handedFiles } : {}),
+    ...(pictures ? { pictures } : {}),
     ...(files.length ? { files } : {}),
     ...(references.length ? { references } : {}),
     ...(error ? { error } : {}),
