@@ -1341,7 +1341,7 @@ describe('what the phone keeps of an add', () => {
       expect(keptAs('old')!.aside).toBeUndefined()
     })
 
-    it('all three of them leave room for three new ones, also after restarts and when one is added late', async () => {
+    it('three set aside stay so and a new one goes, also after restarts and when one is added late', async () => {
       const all = setup()
       const { info, studio } = all
       const list = await lists(all)
@@ -1510,16 +1510,17 @@ describe('what the phone keeps of an add', () => {
     })
   })
 
-  it('is at most three for a computer, and none is dropped for a new one', async () => {
+  it('has no most for a computer: past the old three, one more is sent and none is dropped', async () => {
     const { begin, studio } = setup()
-    saved(record({ opId: 'a', groupId: 'x' }), record({ opId: 'b', groupId: 'y' }), record({ opId: 'c', groupId: 'z' }), record({ opId: 'd', nodeId: 'laptop' }), record({ opId: 'e', profileId: 'else' }))
+    const waiting = Array.from({ length: 12 }, (_, n) => record({ opId: `w${n}`, groupId: `g${n}` }))
+    saved(...waiting, record({ opId: 'd', nodeId: 'laptop' }), record({ opId: 'e', profileId: 'else' }))
     studio.state.now = { state: 'unknown' }
     await begin()
     press(ADD)
-    expect(await screen.findByText(/^Studio Mac was asked for 3 bots already.*Nothing was sent\.$/)).toBeVisible()
-    expect(studio.sent('add')).toEqual([])
-    expect(keptIds()).toEqual(['a', 'b', 'c', 'd', 'e'])
-    expect(studio.sent('status').map(params => params.opId).sort()).toEqual(['a', 'b', 'c'])
+    await waitFor(() => expect(studio.sent('add')).toHaveLength(1))
+    const sent = studio.sent('add')[0]!.opId as string
+    expect(screen.queryByText(/asked for \d+ bots already/)).toBeNull()
+    expect(keptIds().sort()).toEqual([...waiting.map(one => one.opId), 'd', 'e', sent].sort())
   })
 })
 

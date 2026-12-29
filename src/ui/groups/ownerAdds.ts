@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } f
 import type { ComputerView } from '../../connection/computerStore'
 import type { Computer } from '../../connection/types'
 import { operationId, type Session } from './contract'
-import { canKeep, keep, keptAdds, letGo, MOST_KEPT, setAllAside, setAside, takeBack, type KeptAdd } from './keptAdds'
+import { canKeep, keep, keptAdds, letGo, setAllAside, setAside, takeBack, type KeptAdd } from './keptAdds'
 import { EARLIER_ACCESS, type AddCode, type AddInput, type AddState, type GroupBotsLink, type Pending, type Place } from './ownerComputer'
 import { codeOf } from './problems'
 import type { Directory } from './useGroups'
@@ -71,8 +71,6 @@ export type Add = {
   /** `sending`: not answered yet. `added`, `refused` and `unsent` (it never left the phone) are the end of it; any other is not. */
   state: 'sending' | 'unsent' | AddState['state']
   code?: AddCode
-  /** `unsent`, since there are as many already as there may be. */
-  full?: true
   /** The last question about it was not answered. */
   unanswered?: true
   /** The computer said that it was asked for under an access that is over. */
@@ -246,7 +244,7 @@ async function keepAndSend(where: Where, link: GroupBotsLink, key: string, made:
       adds.delete(key)
       return adopt(where, kept)
     }
-    put(key, { ...made, state: 'unsent', ...(code === 'too_many' ? { full: true as const } : {}) })
+    put(key, { ...made, state: 'unsent' })
     return
   }
   // Somebody else signed in while it was kept: it was never sent, and is not now.
@@ -367,7 +365,7 @@ const TURNED: Readonly<Record<AddRefusal, (computer: string) => string>> = {
 }
 
 /** Where it stands, in plain words. */
-export function addWords({ state, code, full, turned }: Pick<Add, 'state' | 'code' | 'full'> & Pick<Partial<Add>, 'turned'>, bot: string, computer: string, away: boolean): string {
+export function addWords({ state, code, turned }: Pick<Add, 'state' | 'code'> & Pick<Partial<Add>, 'turned'>, bot: string, computer: string, away: boolean): string {
   if (state === 'refused') {
     switch (code) {
       case 'not_confirmed': return `This wasn’t confirmed on ${computer}, so nothing was added.`
@@ -378,7 +376,7 @@ export function addWords({ state, code, full, turned }: Pick<Add, 'state' | 'cod
       default: return `${computer} didn’t add it.`
     }
   }
-  if (state === 'unsent') return full ? `${computer} was asked for ${MOST_KEPT} bots already, and it isn’t known yet how that ended. Nothing was sent.` : 'This couldn’t be started. Nothing was sent.'
+  if (state === 'unsent') return 'This couldn’t be started. Nothing was sent.'
   if (state === 'added') return `${bot} was added.`
   if (state === 'unknown' && turned) return `${TURNED[turned](computer)} It hasn’t said how this request ended, so whether ${bot} was added isn’t known yet. Nothing is sent again.`
   if (away) return `${computer} can’t be reached now. Whether ${bot} was added isn’t known yet.`
