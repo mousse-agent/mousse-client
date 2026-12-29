@@ -48,7 +48,7 @@ function inTurn<T>(run: () => Promise<T>): Promise<T> {
 /** Those of this person, with those set aside. Throws when they can't be read: that is no word that there are none. */
 export const keptAdds = (profileId: string): Promise<KeptAdd[]> => inTurn(async () => (await read()).filter(add => add.profileId === profileId))
 
-/** Saved, and read back. Throws when it is not, and then nothing may be sent (`held`: there is one of that bot). There may be any number of other bots.. */
+/** Saved, and read back. Throws when it is not, and then nothing may be sent (`held`: there is one of that bot). There may be any number of other bots. */
 export function keep(add: KeptAdd): Promise<void> {
   return inTurn(async () => {
     const others = (await read()).filter(one => one.profileId === add.profileId && one.nodeId === add.nodeId && !one.aside)
