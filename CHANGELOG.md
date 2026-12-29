@@ -9,9 +9,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
+- "Interrupted" and "Stopped" now show on the answer that was cut off, and an answer before a restart stays in view.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
 - Groups on the phone set no limits of their own: all your Groups show, and you can add many bots at once.
+- "Worked for" in a thread now leaves out the time it waited for you, as on the computer.
+- A reply cut off by a restart or crash no longer counts the time until Mousse started again as work.
+- While a message waits for your computer, the message box no longer shows Stop or Queue a message.
+- A picture in a bot's chat that fails to load, for example after the computer restarts, is now tried again by itself.
 - "Worked for" in a thread now counts the time a reply took to write. Before, a long reply could say less than a second.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - On a new phone, join a Group on your own server with a link, right from the first screen and without signing in.

@@ -269,8 +269,10 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, holding, placeholder = `Message #${channel.name}` }: {
+export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, holding, longBody, placeholder = `Message #${channel.name}` }: {
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
+  /** Whether the Group takes messages over 16 KiB now (`Limits.longBody`). Asked at each send: a watch may say otherwise since. */
+  longBody?(): boolean
   /** Writing privately from this box, where the Group has it. */
   privacy?: Privacy
   /** Set by the chat: what the private screens over it ask of its box. */
@@ -870,7 +872,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const said = saidFor && saidFor.text === text.trim() && (!saidFor.about || saidFor.about === pending) ? saidFor.words : undefined
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
-  const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
   const [, repicked] = useState(0)
   const wordsOf = (id: string) => messages?.find(m => m.messageId === id)?.text.replace(/\s+/g, ' ').slice(0, 80)
@@ -878,6 +879,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
     quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now(), asWords: true }),
   })
+  // A message to the channel goes past 16 KiB only where the Group takes longer ones. A private one keeps the cap: its
+  // server can't see into it to spare an older reader.
+  const long = () => !secret.locked && longBody?.() === true
+  const tooLong = !messageText(text, long()) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   const drafted = useLockedDraft({
     directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot, empty: !text,
     body: draftBody({ text, mentions: namedBots(text, picks.get(slot) ?? []), lock: lockOf(slot) }),
@@ -927,10 +932,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       setSaidFor({ text: typed, words: 'Messages can’t be sent right now. What you wrote stays here.' })
       return false
     }
-    if (!messageText(typed)) return false
+    if (!messageText(typed, long())) return false
     // A picked bot that left the channel hears nothing: it is said, rather than sent as if it did.
     const here = new Set(channelBots(group, channel).map(bot => bot.botId))
     const gone = mentions.find(id => !here.has(id))
+    // Kept at 32 also where the Group takes more: more waits until mousse-spaces proves each bot named past 32 hears of
+    // it once, also after a retry (mousse-spaces#152, 9.3).
     if (gone || mentions.length > MAX_MENTIONS) {
       const name = group.bots.find(bot => bot.botId === gone)?.name
       setSaidFor({ text: typed, words: gone ? `${name ?? 'A bot you mention'} is no longer in #${channel.name}. Nothing was sent.` : `Mention up to ${MAX_MENTIONS} bots.` })

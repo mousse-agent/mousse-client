@@ -783,7 +783,8 @@ describe('timeline', () => {
     it('says which answer a restart cut off, when a later run went on', () => {
       const restart: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 8000, status: 'done', turnId: 'a', turnEnd: { cause: 'daemon_restart' } }
       render(<Timeline items={[...thread.slice(0, 3), restart, ...thread.slice(3)]} display={idle} active={false} />)
-      expect(lines()).toEqual([expect.stringMatching(/^Interrupted after 8s/), 'Continued for 4s'])
+      // The reply was saved without its end: nothing says how long that run worked.
+      expect(lines()).toEqual([expect.stringMatching(/^Interrupted: /), 'Continued for 4s'])
       expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
     })
 
@@ -792,6 +793,35 @@ describe('timeline', () => {
       expect(lines()).toHaveLength(1)
       expect(lines()[0]).toMatch(/^Working/)
       expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+    })
+
+    const cutOff = (turnId: string, second: number, cause: 'user' | 'daemon_restart' | 'crash'): ChatItem => ({ id: `end-${turnId}`, role: 'system', kind: 'message', text: '', createdAt: at + second * 1000, status: 'done', turnId, turnEnd: { cause } })
+
+    // Each item saved with its end, as a computer does for all but what it was at when it was cut off.
+    const saved = (chat: ChatItem[]) => chat.map((item) => (item.role === 'user' ? item : { ...item, endedAt: item.createdAt }))
+
+    const later = thread.slice(1).map((item) => ({ ...item, createdAt: item.createdAt + 600_000 }))
+
+    it.each<[string, ChatItem[], RegExp[]]>([
+      // Mousse was off from the last message on.
+      ['a restart, when a later run went on', [...thread.slice(0, 3), cutOff('a', 400, 'daemon_restart'), ...thread.slice(3)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      // The run worked until the Stop.
+      ['a Stop, when a later run went on', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3)], [/^Stopped after 40s/, /^Continued for 4s$/]],
+      ['a restart whose line was written after the next prompt', [...thread, { ...items[0], id: 'next', createdAt: at + 700_000 }, inRun('c', reply('r3', 705, 'Now this.')), cutOff('b', 900, 'daemon_restart')], [/^Worked for 5s$/, /^Interrupted after 4s/, /^Worked for 5s$/]],
+      ['a restart before the prompt had an answer', [inRun('z', items[0]), cutOff('z', 40, 'daemon_restart'), ...later], [/^Interrupted: /, /^Continued for 4s$/]],
+      ['a crash, which saves what was written without its run', [inRun('z', items[0]), reply('r0', 5, 'Half of it.'), cutOff('z', 40, 'crash'), ...later.slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      ['a Stop whose line was written after later runs', [...thread.slice(0, 3), inRun('q', bash('b0', 300)), ...thread.slice(3), cutOff('a', 40, 'user')], [/^Stopped after 40s/, /^Continued for 4s$/]],
+      ['a Stop of a run that wrote nothing', [...thread, cutOff('c', 640, 'user')], [/^Worked for 5s$/, /^Stopped after 4s/]],
+      ['two Stops', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3), cutOff('b', 640, 'user')], [/^Stopped after 40s/, /^Stopped after 40s/]],
+    ])('says which answer was cut off, and how long it worked: %s', (_name, chat, expected) => {
+      render(<Timeline items={saved(chat)} display={idle} active={false} />)
+      expect(lines()).toEqual(expected.map((line) => expect.stringMatching(line)))
+    })
+
+    it.each<[string, string]>([['an earlier', 'z'], ['a later', 'c']])('keeps a finished answer in view when %s run was cut off', (_which, run) => {
+      render(<Timeline items={[inRun('z', items[0]), inRun('a', reply('r1', 604, 'All done.')), inRun('a', bash('b1', 605)), cutOff(run, 640, 'daemon_restart')]} display={idle} active={false} />)
+      expect(screen.getByText('All done.')).toBeInTheDocument()
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
     })
   })
 
@@ -1070,7 +1100,8 @@ describe('timeline', () => {
     const { container } = render(<Timeline items={turn} display={idle} active={false} />)
     const [first, second] = screen.getAllByTestId('work-status')
     expect(first).toHaveTextContent('Stopped after 3s: You stopped this turn before it finished.')
-    expect(second).toHaveTextContent('Interrupted after 2s')
+    // Nothing says when a turn with only a restart's line stopped working.
+    expect(second).toHaveTextContent('Interrupted: Mousse restarted during this turn.')
     // The marker line itself shows nothing.
     expect(screen.queryByText('Turn stopped.')).not.toBeInTheDocument()
     // The text written before the command stays above it, and the cut-off command reads Interrupted.
@@ -1317,6 +1348,46 @@ describe('timeline', () => {
     expect(worked(reply)).toBe('Worked for 42s')
     expect(worked(reply, mine)).toBe('Worked for 42s')
     expect(worked(cutShort, stop)).toMatch(/^Stopped after 20s/)
+    // The line of a restart or a crash may be written only when Mousse starts again: the work ended before.
+    const done = toChatItem({ id: 'a', role: 'assistant', content: 'A long ans', timestamp: iso(0.4), completedAt: iso(12), incomplete: true })!
+    for (const cause of ['daemon_restart', 'crash'] as const)
+      expect(worked(done, { ...stop, createdAt: at + 7200_000, turnEnd: { cause } })).toMatch(/^Interrupted after 12s/)
+    // A crash leaves a reply without its end: nothing says how long the turn worked, so no time shows.
+    expect(worked(cutShort, { ...stop, createdAt: at + 7200_000, turnEnd: { cause: 'crash' } })).toMatch(/^Interrupted: /)
+    // A turn that goes on by itself afterwards counts what it worked before and after.
+    const on = toChatItem({ id: 'b', role: 'assistant', content: 'Went on', timestamp: iso(7201), completedAt: iso(7203) })!
+    expect(worked(done, { ...stop, createdAt: at + 7200_000, turnEnd: { cause: 'crash' } }, on)).toMatch(/^Interrupted after 15s/)
+  })
+
+  it('leaves the time a turn waited on the person out of its time, as the desktop does', () => {
+    const iso = (second: number) => new Date(at + second * 1000).toISOString()
+    const user: ChatItem = { ...items[0], createdAt: at }
+    const answer = (id: string, asked: number, answered: number) =>
+      toChatItem({ id, role: 'user', content: 'Q: Run it?\nA: Allow', timestamp: iso(answered), askedAt: iso(asked), questionAnswers: [{ prompt: 'Run it?', chosen: ['Allow'] }] })!
+    const secret = toChatItem({
+      id: 's', role: 'assistant', kind: 'mcp_tool_call', content: '', timestamp: iso(200), toolCall: { toolName: 'mcp__mousse__secret_request', status: 'complete' },
+      activity: { kind: 'generic', status: 'completed', title: 'secret_request', startedAt: iso(200), endedAt: iso(260) },
+    })!
+    const reply = toChatItem({ id: 'r', role: 'assistant', content: 'Done', timestamp: iso(269), completedAt: iso(270) })!
+    const worked = () => screen.getByTestId('work-status').textContent
+    // Two asked together count once: 10 to 130. The secret took 60 more, of 270 in all.
+    const { rerender } = render(<Timeline items={[user, answer('q1', 10, 100), answer('q2', 20, 130), secret, reply]} display={idle} active={false} />)
+    expect(worked()).toBe('Worked for 1m 30s')
+
+    // The live clock stands while the turn waits, and goes on from there.
+    vi.useFakeTimers({ now: at + 3600_000 })
+    try {
+      const asks = (askedAt?: number): ThreadDisplayState => ({ ...idle, phase: 'awaiting_input', questions: [{ requestId: 'q', questions: [], ...(askedAt ? { askedAt } : {}) }] })
+      rerender(<Timeline items={[user]} display={asks(at + 15_000)} active />)
+      expect(worked()).toBe('Working · 15s')
+      act(() => vi.advanceTimersByTime(5000))
+      expect(worked()).toBe('Working · 15s')
+      rerender(<Timeline items={[user, answer('q1', 15, 3605)]} display={{ ...idle, phase: 'thinking' }} active />)
+      act(() => vi.advanceTimersByTime(5000))
+      expect(worked()).toBe('Working · 20s')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('stops the compaction row when the computer goes offline, and says it was compacting then', () => {

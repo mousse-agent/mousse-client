@@ -101,11 +101,34 @@ struct Place {
     not_live: BTreeSet<String>,
     /// An older server does not say how far each channel was read.
     reads_unknown: bool,
+    /// What the server takes past the old wire caps, as its watch said last (mousse-spaces#152).
+    limits: Limits,
     seen: BTreeMap<String, u64>,
     read: BTreeMap<String, u64>,
     revision: Option<u64>,
     /// The server did not know the place, and the app was not told yet.
     reset: bool,
+}
+
+/// A watch's `limits`: `unbounded` (`unbounded-v1`: counts such as mentions) and `longBody` (`long-body-v1`:
+/// messages over 16 KiB). Only `true` counts: a missing word is an older server.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Limits {
+    unbounded: bool,
+    long_body: bool,
+}
+
+impl Limits {
+    fn of(said: &Value) -> Self {
+        Self {
+            unbounded: said["unbounded"] == json!(true),
+            long_body: said["longBody"] == json!(true),
+        }
+    }
+
+    fn told(self) -> Value {
+        json!({"unbounded": self.unbounded, "longBody": self.long_body})
+    }
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -158,6 +181,7 @@ impl Place {
     fn started(&mut self, input: &Value, ack: &Value) -> Vec<Value> {
         let ids = ack["notLive"]["channelIds"].as_array().into_iter().flatten();
         self.not_live = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
+        self.limits = Limits::of(&ack["limits"]);
         self.reads_unknown = false;
         let mut moved = Vec::new();
         for channel in ack["channels"].as_array().into_iter().flatten() {
@@ -319,6 +343,8 @@ pub(crate) async fn keep<W, S, R>(
     let mut ended: Option<String> = None;
     // The channels that are not live, as the app was told.
     let mut not_live: Option<BTreeSet<String>> = None;
+    // What the server takes past the old caps, as the app was told.
+    let mut limits: Option<Limits> = None;
     place.show(&signals.channels.borrow_and_update());
     'watch: loop {
         tokio::select! {
@@ -344,12 +370,17 @@ pub(crate) async fn keep<W, S, R>(
                 // Before the app hears of it, so what it then asks is allowed.
                 down.0.set(true);
                 if ended.take().is_some() {
-                    moved = vec![json!({"reason": "resumed"})];
+                    // The app forgot what the watch said when it ended.
+                    moved = vec![json!({"reason": "resumed", "limits": place.limits.told()})];
+                    limits = Some(place.limits);
                 }
-                // Also when a read elsewhere may have been missed: the app then reads the counts.
-                if place.reads_unknown || not_live.as_ref() != Some(&place.not_live) {
-                    moved.push(json!({"reason": "coverage", "notLive": place.not_live}));
+                // Also when a read elsewhere may have been missed: the app then reads the counts. And when the server
+                // was updated, or went back to an older one, while the watch started again without a word.
+                let other = limits != Some(place.limits);
+                if place.reads_unknown || not_live.as_ref() != Some(&place.not_live) || other {
+                    moved.push(json!({"reason": "coverage", "notLive": place.not_live, "limits": place.limits.told()}));
                     not_live = Some(place.not_live.clone());
+                    limits = Some(place.limits);
                 }
                 for mut change in moved {
                     change["ev"] = json!("groups.changed");
@@ -396,6 +427,15 @@ pub(crate) async fn keep<W, S, R>(
                     if event["ev"] == "pass.needed" {
                         if renewing.is_none() {
                             renewing.set(Some(renew()));
+                        }
+                        continue;
+                    }
+                    // The server changed what it takes during the watch: told at once, and only when it differs.
+                    if event["reason"] == "capabilities" {
+                        place.limits = Limits::of(&event["limits"]);
+                        if limits != Some(place.limits) {
+                            tell(json!({"ev": "groups.changed", "groupId": group, "reason": "capabilities", "limits": place.limits.told()}));
+                            limits = Some(place.limits);
                         }
                         continue;
                     }
