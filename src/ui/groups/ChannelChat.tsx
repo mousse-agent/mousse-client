@@ -1010,14 +1010,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   // Above the messages: where older ones load as the person scrolls up, and where they end. Its height stays while
   // older messages can be read, so the line coming or going moves nothing. Keyboards and screen readers load them with
   // a button that shows only when it has focus.
-  const lowest = shownMessages.current?.[0]?.sequence
-  const older = !!messages?.length && !refusedNow && olderLeft()
-  const removed = !older && !!lowest && /^\d+$/.test(lowest) && retention.current > 0n && BigInt(lowest) <= retention.current + 1n
-  const earlierLine = !messages?.length || refusedNow || (!older && !removed && earlier === 'idle') ? null : (
+  const oldestShown = shownMessages.current?.[0]?.sequence
+  const moreEarlier = !!messages?.length && !refusedNow && olderLeft()
+  const removed = !moreEarlier && !!oldestShown && /^\d+$/.test(oldestShown) && retention.current > 0n && BigInt(oldestShown) <= retention.current + 1n
+  const earlierLine = !messages?.length || refusedNow || (!moreEarlier && !removed && earlier === 'idle') ? null : (
     <div className="mg-earlier">
       <span role="status">{earlier === 'loading' ? 'Loading earlier messages…' : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
       {earlier === 'failed' && <> · <button type="button" onClick={() => { setEarlier('idle'); readEarlier() }}>Retry</button></>}
-      {earlier === 'idle' && older && <button type="button" className="mg-earlier__load" onClick={readEarlier}>Load earlier messages</button>}
+      {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={readEarlier}>Load earlier messages</button>}
     </div>
   )
   // A channel no longer readable stops what is read aloud of it.
