@@ -9,7 +9,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-fresh-live]
+    branches: [ci/groups-limits-live]
 
 permissions:
   contents: read
@@ -256,6 +256,8 @@ jobs:
   # x86_64 to run on the emulator. Nothing in the repository's build.gradle changes. Built while the debug APK is tested.
   release-apk:
     name: Release-like APK of the same head
+    # Off for mousse-client#517: the debug APK run is the regression check.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -345,6 +347,8 @@ jobs:
   phone-release:
     name: fresh-join on the release-like build
     needs: [phone, release-apk]
+    # Off for mousse-client#517: the debug APK run is the regression check.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     defaults:
