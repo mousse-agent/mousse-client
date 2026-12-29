@@ -29,6 +29,8 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import type { BotChatShown } from '../../connection/followedBot'
+import { copiedLinkText } from '../../connection/linkPreview'
+import { LinkPreviewsContext, useLinkCard } from '../links/LinkPreview'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
 import { botSecretPlace, withoutSecret, type SecretAnswerSender, type SecretChoice, type SecretRequestView } from '../../connection/secretRequests'
 import { botKeyChat, type KeySaveResult } from '../lib/keyHint'
@@ -381,9 +383,10 @@ export function botSpeechText(message: BotChatMessage): string {
   return drawn && message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom).trimEnd() : message.text
 }
 
-/** The words Copy, Share and Select take from a message: another bot's message itself, else the text with its cards' fallback. */
+/** The words Copy, Share and Select take from a message: yours as typed, another bot's message itself, else the text with its cards' fallback. */
 export function botMessageWords(message: BotChatMessage): string {
-  const from = message.author === 'bot' ? botMessageFrom(message) : undefined
+  if (message.author === 'owner') return copiedLinkText(message.text)
+  const from = botMessageFrom(message)
   return from ? from.message : message.text
 }
 
@@ -538,6 +541,7 @@ const Message = memo(function Message({
   // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
   const reply = useMemo(() => (message.author === 'owner' && message.text ? leadingReply(message.text) : undefined), [message.author, message.text])
   const ownText = reply ? reply.body : message.text
+  const link = useLinkCard(message.author === 'owner' ? ownText : '')
   const selectable = useMessageRow(row.id)
   const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
@@ -575,7 +579,7 @@ const Message = memo(function Message({
           {/* Shown only on focus (keyboard, screen reader) or a mouse's hover; a long press selects instead. */}
           {!pending && onReply && (
             <span className="bot-msg__tools">
-              {message.text && <CopyTextButton text={message.text} />}
+              {message.text && <CopyTextButton text={copiedLinkText(message.text)} />}
               <ReplyButton onReply={() => onReply(row)} />
               <SelectMessageButton id={row.id} className="bot-reply-button" />
             </span>
@@ -585,11 +589,14 @@ const Message = memo(function Message({
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} {...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {})} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <BotImageMessage.Provider value={message}>
-                  <FoldedText text={ownText} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
-                    <WithSentQuotes text={ownText} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
-                  </FoldedText>
-                </BotImageMessage.Provider>
+                {link.card}
+                {link.words && (
+                  <BotImageMessage.Provider value={message}>
+                    <FoldedText text={link.words} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
+                      <WithSentQuotes text={link.words} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
+                    </FoldedText>
+                  </BotImageMessage.Provider>
+                )}
                 {marks?.reaction && (
                   <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}
@@ -956,7 +963,7 @@ export interface BotChatProps {
   /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
   nodeId?: string
   /** The secrets the bot asks for (`secret_request`): the computer's session, which reads them, and what sends the answers. */
-  session?: Pick<ComputerSession, 'nodeId' | 'secretRequests'>
+  session?: Pick<ComputerSession, 'nodeId' | 'secretRequests' | 'linkPreviews'>
   secrets?: SecretAnswerSender
 }
 
@@ -1952,6 +1959,7 @@ export function BotChat({
 
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
+    <LinkPreviewsContext.Provider value={session?.linkPreviews}>
     <BotFilesComputer.Provider value={nodeId}>
     <MarkdownImageRenderer.Provider value={renderImage}>
       <ShowQuotedContext.Provider value={showQuote}>
@@ -2222,6 +2230,7 @@ export function BotChat({
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
     </BotFilesComputer.Provider>
+    </LinkPreviewsContext.Provider>
     </SpeechProvider>
   )
 }

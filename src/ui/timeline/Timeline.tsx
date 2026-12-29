@@ -56,6 +56,8 @@ import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder
 import { Markdown } from './Markdown'
 import { AgentMessageGroup, AgentMessageRow, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
 import { PersonMarkdown } from './PersonText'
+import { copiedLinkText } from '../../connection/linkPreview'
+import { useLinkCard } from '../links/LinkPreview'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
@@ -164,6 +166,7 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
   const reply = useMemo(() => leadingReply(item.text), [item.text])
   const text = reply ? reply.body : item.text
   const hasText = !!text.trim()
+  const link = useLinkCard(text)
   const attached = images.length > 0 || files.length > 0
   const row = useMessageRow(item.id)
   return (
@@ -176,10 +179,11 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
         <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
           {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
           {attached && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
-          {hasText && (
+          {link.card}
+          {hasText && link.words && (
             <div className="m-tl-user__text">
-              <FoldedText text={text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
-                <WithSentQuotes text={text} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
+              <FoldedText text={link.words} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
+                <WithSentQuotes text={link.words} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
               </FoldedText>
             </div>
           )}
@@ -302,7 +306,7 @@ function UserToolbar({ items }: { items: ChatItem[] }) {
   return (
     <div className="m-tl-toolbar m-tl-toolbar--user">
       {last.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(last.createdAt).toISOString()}>{formatTimestamp(last.createdAt)}{last.sending && <SendingClock />}</time>}
-      {words && <CopyButton text={items.length === 1 ? last.text : words} />}
+      {words && <CopyButton text={copiedLinkText(items.length === 1 ? last.text : words)} />}
       {words && (items.length === 1 ? <SelectMessageButton id={last.id} /> : <SelectMessagesButton ids={items.map((item) => item.id)} />)}
     </div>
   )
@@ -1266,7 +1270,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
   const picked = useMemo<SelectedMessage[]>(
-    () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
+    () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.role === 'user' ? copiedLinkText(item.text) : item.text })) : []),
     [items, selection, eligible],
   )
   // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
