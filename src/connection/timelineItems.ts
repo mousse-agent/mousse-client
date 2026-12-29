@@ -21,6 +21,7 @@ import type {
 } from './types'
 import type { DesktopMessage } from './threadProjection'
 import { handedFilesOf } from './handedFiles'
+import { isSecretRequestCall } from './secretRequests'
 import { shownPictureSizes } from './pictureSizes'
 import { replaceAttachedFilesMarkers, type AttachedFileEntry } from './attachedFilesMarker'
 
@@ -462,6 +463,16 @@ function handoffOf(handoff: Record<string, unknown>, text: string): NonNullable<
   return { status, ...(sameModel ? {} : { from: modelLabel(from) }), to: modelLabel(to), ...(transfer ? { transfer } : {}) }
 }
 
+/** From when to when a call that waits on the person ran; undefined for an ended one saved without its end. */
+function callTimes(activity: unknown, createdAt: number, running: boolean): ChatItem['waited'] {
+  const typed = isObject(activity) ? activity : {}
+  const started = Date.parse(str(typed.startedAt))
+  const from = Number.isFinite(started) ? started : createdAt
+  if (running) return { from }
+  const to = Date.parse(str(typed.endedAt))
+  return to > from ? { from, to } : undefined
+}
+
 /** One desktop message as a phone item, following the desktop adapter. Hidden or empty rows map to nothing. */
 export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   if (message.hidden) return undefined
@@ -509,7 +520,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
       const typedStatus = activityStatusOf(message)
       const failed = typedStatus ? typedStatus === 'failed' : /returned an error/i.test(tool.summary) || raw.status === 'error' || raw.status === 'failed'
       const running = typedStatus ? typedStatus === 'running' : raw.status === 'processing' || raw.status === 'running' || raw.status === 'pending' || streaming
-      return {
+      const item: ChatItem = {
         ...base,
         role: 'tool',
         kind: 'tool',
@@ -518,6 +529,8 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
         tool,
         status: failed ? 'error' : running ? 'streaming' : 'done',
       }
+      const waited = isSecretRequestCall(item) ? callTimes(message.activity, base.createdAt, running) : undefined
+      return waited ? { ...item, waited } : item
     }
   }
 
@@ -558,8 +571,10 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const answered = message.role === 'user' ? answeredQuestionsOf(message.questionAnswers) : []
   if (answered.length) {
     const sent = imagesOf(message.images)
+    const askedAt = Date.parse(str(message.askedAt))
     return {
       ...base,
+      ...(Number.isFinite(askedAt) ? { waited: { from: askedAt, to: base.createdAt } } : {}),
       role: 'tool',
       kind: 'tool',
       text: message.content,
@@ -710,7 +725,8 @@ export function pendingQuestionsOf(value: unknown, threadId: string): PendingQue
     if (entry.threadId !== undefined && entry.threadId !== threadId) continue
     const questions = entry.questions.map(questionOf).filter((question): question is PendingQuestion => !!question)
     const approval = approvalInfoOf(entry.approval)
-    if (questions.length) out.push({ requestId: str(entry.requestId), questions, ...(approval ? { approval } : {}), ...(entry.wait === false ? { wait: false as const } : {}) })
+    const askedAt = entry.wait === false ? NaN : Date.parse(str(entry.askedAt))
+    if (questions.length) out.push({ requestId: str(entry.requestId), questions, ...(approval ? { approval } : {}), ...(entry.wait === false ? { wait: false as const } : {}), ...(Number.isFinite(askedAt) ? { askedAt } : {}) })
   }
   return out
 }

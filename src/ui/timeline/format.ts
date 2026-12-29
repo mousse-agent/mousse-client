@@ -6,6 +6,7 @@ import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools
 import { isNoticeText } from './mousseContent'
 import { isUsageLimitError } from '../lib/usageLimit'
 import { galleryPictureSource } from './replyImageSources'
+import { activeMs, type WaitSpan } from './activeTime'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -1048,23 +1049,33 @@ export function turnSections(items: ChatItem[]): TurnSection[] {
 
 /**
  * How long these items were at work from `startedAt` on, leaving out the time between two runs, when the thread had
- * stopped and nothing had woken it yet. A compaction a person started comes after the turn, maybe hours later: it is no
- * part of its time.
+ * stopped and nothing had woken it yet, and the time it waited on the person (an approval, a question, a secret), as on
+ * the desktop. A compaction a person started comes after the turn, maybe hours later: it is no part of its time.
+ *
+ * Mousse may write its line about a restart or a crash only as it starts again: the work ended before it. Undefined when
+ * that work was saved without its end, as nothing says how long it took.
  */
 export function workedMs(items: ChatItem[], startedAt: number): number | undefined {
   if (startedAt <= 0) return undefined
   const runs = new Set<string>()
-  let idle = 0
+  const idle: WaitSpan[] = []
   let end = startedAt
+  let last: ChatItem | undefined
   for (const item of items) {
     if (item.compactionManual) continue
     if (item.turnId && !runs.has(item.turnId)) {
-      if (runs.size) idle += Math.max(0, item.createdAt - end)
+      if (runs.size) idle.push({ from: end, to: item.createdAt })
       runs.add(item.turnId)
     }
+    if (item.waited?.to !== undefined) idle.push(item.waited)
+    if (item.turnEnd?.cause === 'daemon_restart' || item.turnEnd?.cause === 'crash') {
+      if (last?.endedAt === undefined) return undefined
+      idle.push({ from: end, to: item.createdAt })
+    }
     end = Math.max(end, item.endedAt ?? item.createdAt)
+    last = item
   }
-  return end - startedAt - idle || undefined
+  return activeMs(startedAt, end, idle) || undefined
 }
 
 /** What `foldTurnWork` knows of one segment of a finished turn. */

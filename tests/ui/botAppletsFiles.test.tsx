@@ -4,8 +4,9 @@ import { appletSourceHash } from '../../src/connection/applets'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { isBotFileRef, parseAppletRef, parseBotMessage, SessionBots } from '../../src/connection/bots'
 import { DEMO_BOT_APPLET } from '../../src/ui/dev/fakeBots'
-import { BotImageMessage, BotMarkdownImage, formatFileSize, resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { BotImageMessage, BotLinkOpen, BotMarkdownImage, formatFileSize, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import type { ComputerBots } from '../../src/connection/bots'
+import { LinkDownError } from '../../src/connection/types'
 import { renderApp } from './helpers'
 
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
@@ -181,6 +182,65 @@ describe('bot applets and files in the chat', () => {
     expect(await within(container).findByRole('img', { name: "Fake (can't be shown)" })).toBeInTheDocument()
     expect(within(container).getByTitle("This image can't be shown here")).toHaveTextContent('Elsewhere')
     expect(file).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a picture its computer did not give again while it is on screen, a few times', async () => {
+    const { render } = await import('@testing-library/react')
+    resetBotFileImages()
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:shot'), revokeObjectURL: vi.fn() })
+    // The computer has just started: it gives `late.png` only at the second ask, `never.png` never.
+    const asked: Record<string, number> = {}
+    const file = vi.fn(async (_botId: string, path: string) => {
+      asked[path] = (asked[path] ?? 0) + 1
+      if (path === 'never.png' || asked[path]! < 2) throw new Error('This file is gone.')
+      return { mime: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) }
+    })
+    const bots = { file } as unknown as ComputerBots
+    const picture = (name: string) => <BotMarkdownImage src={`/home/me/.mousse/profiles/p1/bots/files/bot-1/${name}.png`} alt={name} bots={bots} botId="bot-1" />
+    vi.useFakeTimers()
+    try {
+      const { container, unmount } = render(<>{picture('late')}{picture('never')}</>)
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      expect(within(container).getByRole('img', { name: "late (can't be shown)" })).toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(within(container).getByRole('button', { name: 'Open image: late' })).toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(asked).toEqual({ 'late.png': 2, 'never.png': 3 })
+      expect(within(container).getByRole('img', { name: "never (can't be shown)" })).toBeInTheDocument()
+      unmount()
+      // Gone from the screen, it is not read again.
+      resetBotFileImages()
+      const again = render(picture('never'))
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      again.unmount()
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(asked['never.png']).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a picture that failed with the link down alone until the link opens', async () => {
+    const { render } = await import('@testing-library/react')
+    resetBotFileImages()
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:shot'), revokeObjectURL: vi.fn() })
+    const file = vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) })).mockRejectedValueOnce(new LinkDownError())
+    const bots = { file } as unknown as ComputerBots
+    const chat = (open: boolean) => <BotLinkOpen.Provider value={open}><BotMarkdownImage src="/home/me/.mousse/profiles/p1/bots/files/bot-1/a.png" alt="A" bots={bots} botId="bot-1" /></BotLinkOpen.Provider>
+    vi.useFakeTimers()
+    try {
+      const { container, rerender } = render(chat(false))
+      // Asking would make the phone try to connect each time.
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(file).toHaveBeenCalledTimes(1)
+      expect(within(container).getByRole('img', { name: "A (can't be shown)" })).toBeInTheDocument()
+      rerender(chat(true))
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      expect(within(container).getByRole('button', { name: 'Open image: A' })).toBeInTheDocument()
+      expect(file).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads a folder picture once per message, so a new reply shows the file as it is now', async () => {

@@ -9,6 +9,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { botFileRef, isBotsUnsupported, type BotAttachmentImage, type BotChatFile, type BotChatMessage, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
+import { isLinkDown } from '../../connection/types'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
 import { openLink } from '../timeline/actions'
@@ -16,6 +17,7 @@ import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBot
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 import { pictureFrame } from '../timeline/pictureFrame'
+import { PICTURE_RETRIES, RETRY_DELAYS_MS } from '../timeline/pictureStore'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
@@ -292,8 +294,11 @@ type PictureRead = (onProgress?: (received: number, size: number) => void) => Pr
 /** A full-size picture read for the viewer. */
 type FullRead = (onProgress: (received: number, size: number) => void) => Promise<Blob>
 
-/** `unsupported`: the computer has no method to read this kind of picture. */
-function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void): Promise<void> {
+/**
+ * `unsupported`: the computer has no method to read this kind of picture. `attempt`: how often it was read again after
+ * the computer did not give it.
+ */
+function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void, attempt = 0): Promise<void> {
   const known = loading.get(key)
   if (known) return known
   let notRead = true
@@ -326,14 +331,23 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
       // Read again when a thumbnail of it comes near the screen.
       if (error === CANCELLED) { loading.delete(key); return }
       if (isBotsUnsupported(error)) unsupported?.()
-      // Not read (a dropped link, the computer): read again when it next comes near. Read but not drawn: left so.
-      else if (notRead) loading.delete(key)
+      // Not read: read again soon while it is near the screen, a few times, as a thread's pictures are, then when it
+      // next comes near. With the link down only once it opens (`BotLinkOpen`): asking would try to connect each time.
+      // Read but not drawn: left so.
+      else if (notRead) {
+        loading.delete(key)
+        if (attempt < PICTURE_RETRIES && !isTooLarge(error) && !isLinkDown(error))
+          setTimeout(() => { if (mounted.has(key)) void loadFileImage(key, readPicture, unsupported, attempt + 1) }, RETRY_DELAYS_MS[attempt])
+      }
       remember(key, { failed: true })
     }
   })()
   loading.set(key, read)
   return read
 }
+
+/** Whether the link to the chat's computer is open: a picture that failed while it was down is read once it opens. */
+export const BotLinkOpen = createContext(true)
 
 /**
  * A thumbnail's picture. It is read, and kept from eviction, only while `visible` (near the screen),
@@ -362,6 +376,8 @@ function useFileImage(key: string, read: PictureRead, visible: boolean, unsuppor
     }
     // `read` and `unsupported` read what `key` names: a new key, not a new function, means another picture.
   }, [key, visible])
+  const open = useContext(BotLinkOpen)
+  useEffect(() => { if (open && visible) void loadFileImage(key, read, unsupported) }, [open])
   return image
 }
 
