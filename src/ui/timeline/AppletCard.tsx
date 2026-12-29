@@ -9,13 +9,14 @@
 // it is well out of view; what it saved comes back when it starts again. On a phone the frame runs on the app's own
 // thread, so an applet stuck in a loop freezes the whole app, and nothing here can stop it. So an applet that was
 // still starting when the app last closed (the person closed a frozen app) waits for a tap from then on.
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useBackLayer } from '../state/backLayers'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { APPLET_STATE_LIMIT } from '../../connection/applets'
 import type { ChatApplet } from '../../connection/types'
 import { APPLET_APPEARANCE, APPLET_EVENT, appletDocument } from '../applets/appletDocument'
 import { readAppletAppearance } from '../applets/appearance'
+import { OpeningContext, wordsBelow } from '../lib/readingPlace'
 import { scrollerOf } from '../lib/scrollerOf'
 import { useTimelineActions } from './context'
 import { X } from './icons'
@@ -180,12 +181,14 @@ interface FrameProps {
   source: NonNullable<ChatApplet['source']>
   /** Inline the frame takes the height the applet asks for; full screen it fills the view. */
   sized: boolean
+  /** The first height it asked for is drawn. */
+  onSized?(): void
   onError(message: string): void
   onText(text: string): void
 }
 
 /** One start of one applet revision (its key): its sandboxed frame and the events it posts. */
-function AppletFrame({ applet, source, sized, onError, onText }: FrameProps) {
+function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameProps) {
   const key = keyOf(applet)
   const frame = useRef<HTMLIFrameElement>(null)
   const loads = useRef(0)
@@ -194,8 +197,8 @@ function AppletFrame({ applet, source, sized, onError, onText }: FrameProps) {
   // Built once per start: a new document would restart the applet. `source` is a new object with the same text whenever
   // the thread reads its message again, which happens as the reply ends.
   const [html] = useState(() => appletDocument(source, savedStates.get(key), readAppletAppearance()))
-  const handlers = useRef({ onError, onText })
-  handlers.current = { onError, onText }
+  const handlers = useRef({ onSized, onError, onText })
+  handlers.current = { onSized, onError, onText }
 
   // Noted before the frame's document runs: if it freezes the app, the note is still there at the next start. The
   // app's own timer firing later shows it did not.
@@ -222,16 +225,22 @@ function AppletFrame({ applet, source, sized, onError, onText }: FrameProps) {
       if (!message) return
       switch (message.type) {
         case 'resize': {
-          // Full screen the page fills the view (its body is at least the frame's height), so what it reports there
-          // is the view's height, not its own: only the card in the chat keeps a height.
+          // Full screen the frame fills the view, and the page is as wide as the screen: the height it asks for there
+          // is not the card's.
           if (!sized) return
           const next = clampHeight(message.height)
           remember(heights, key, next)
           clearTimeout(resize)
+          const take = () => {
+            const putBack = frame.current ? wordsBelow(frame.current) : undefined
+            flushSync(() => setHeight(next))
+            putBack?.()
+          }
           if (first) {
             first = false
-            setHeight(next)
-          } else resize = setTimeout(() => setHeight(next), 80)
+            take()
+            handlers.current.onSized?.()
+          } else resize = setTimeout(take, 80)
           return
         }
         case 'state':
@@ -356,6 +365,17 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   const runnable = !!source || !!loadSource
   const wanted = on && !error && (near || open)
 
+  // In the first view of a conversation being opened: it starts at once, and the conversation shows with its height.
+  const waitFor = useContext(OpeningContext)
+  const heightKnown = useRef<() => void>()
+  useLayoutEffect(() => {
+    if (!on || !source || heights.has(key)) return
+    heightKnown.current = waitFor(section.current!)
+    if (heightKnown.current) setNear(true)
+    // Only as it is first drawn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Near the screen: a screen ahead of it to start, three screens away to stop, so a reader scrolling back and forth
   // a little does not restart it.
   useEffect(() => {
@@ -432,7 +452,7 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   const frame = (sized: boolean) =>
     source && wanted ? (
       // A new frame on every start and for another revision: its first page load is not the applet leaving its page.
-      <AppletFrame key={`${key}/${generation}`} applet={applet} source={source} sized={sized} onError={fail} onText={takeText} />
+      <AppletFrame key={`${key}/${generation}`} applet={applet} source={source} sized={sized} onSized={() => heightKnown.current?.()} onError={fail} onText={takeText} />
     ) : undefined
   const describe = applet.description ? `${applet.description}\nOpen full screen` : 'Open full screen'
 

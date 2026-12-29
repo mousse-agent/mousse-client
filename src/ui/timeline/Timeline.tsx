@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, use
 import type { ChatItem, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
-import { KeepReading } from '../lib/readingPlace'
+import { KeepReading, OpeningContext, useOpening } from '../lib/readingPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
@@ -1219,6 +1219,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   itemsRef.current = items
   const textOf = useCallback((id: string) => itemsRef.current.find((item) => item.id === id)?.text ?? '', [])
   const timelineRef = useRef<HTMLDivElement>(null)
+  const opening = useOpening(timelineRef)
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
   const picked = useMemo<SelectedMessage[]>(
@@ -1311,6 +1312,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     <TimelineActionsContext.Provider value={actions}>
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
+      <OpeningContext.Provider value={opening}>
       {loadingEarlier && <div className="m-loading"><LoadingSpinner label="Loading earlier messages" /></div>}
       <KeepReading front={front} on={away && !(from?.jump && from !== drawn.current.from)} content={timelineRef} letGo={holding} />
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
@@ -1366,6 +1368,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}
         canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
       />
+      </OpeningContext.Provider>
       </ImageGalleryContext.Provider>
       </MessageSelectionContext.Provider>
     </TimelineActionsContext.Provider>

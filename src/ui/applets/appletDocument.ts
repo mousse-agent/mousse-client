@@ -78,6 +78,6 @@ export function appletDocument(source: AppletSource, state?: unknown, appearance
   const ownMark=record=>record.type==='attributes'&&(record.attributeName==='data-mousse-icon-rendered'||record.attributeName==='class'&&String(record.oldValue??'').split(/\\s+/).filter(name=>name&&name!=='mousse-scrolling').join(' ')===[...record.target.classList].filter(name=>name!=='mousse-scrolling').join(' '));
   new MutationObserver(records=>{if(records.some(record=>!ownMark(record)))changed=true}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeOldValue:true,characterData:true});
   for(const type of ['load','transitionend','animationend'])document.addEventListener(type,()=>{changed=true},true);
-  new ResizeObserver(()=>{clearTimeout(sizeTimer);sizeTimer=setTimeout(reportSize,100)}).observe(document.documentElement)});
+  new ResizeObserver(()=>{clearTimeout(sizeTimer);if(sized)sizeTimer=setTimeout(reportSize,100);else reportSize()}).observe(document.documentElement)});
 })();</script></head><body>${source.html}<style id="mousse-applet-final-style">${APPLET_HOST_STYLES}</style><script nonce="${nonce}">${script}</script></body></html>`
 }

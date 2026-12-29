@@ -1,5 +1,5 @@
 // Where the reader is in a thread: the message at the top of the view, and where its row is on screen.
-import { Component, useLayoutEffect, useRef, type MutableRefObject, type RefObject } from 'react'
+import { Component, createContext, useCallback, useLayoutEffect, useRef, type MutableRefObject, type RefObject } from 'react'
 import { atEnd } from '../hooks/useFollowEnd'
 import { keepInPlace, markScroll, type ScrollMark } from './keepInPlace'
 import { scrollerOf } from './scrollerOf'
@@ -49,6 +49,60 @@ export class KeepReading extends Component<{ front: string; on: boolean; content
   }
   componentWillUnmount(): void { this.props.letGo.current?.() }
   render() { return null }
+}
+
+/**
+ * Before `box` changes height: what puts the words below it back where they were, once it has. Undefined when the reader
+ * has more of the view above it: those words stay by themselves, and the ones below move.
+ */
+export function wordsBelow(box: Element): (() => void) | undefined {
+  const scroller = scrollerOf(box as HTMLElement)
+  if (!scroller) return undefined
+  const view = scroller.getBoundingClientRect()
+  const { top, bottom } = box.getBoundingClientRect()
+  if (top - view.top >= view.bottom - bottom) return undefined
+  let last: Element | null = box
+  while (last && last !== scroller && !last.nextElementSibling) last = last.parentElement
+  const next = last === scroller ? undefined : last?.nextElementSibling
+  if (!next) return undefined
+  const at = next.getBoundingClientRect().top
+  return () => keepInPlace(scroller, next, at, null)()
+}
+
+/** How long a conversation being opened waits for the heights it does not know yet, at most. */
+export const OPENING_MS = 250
+
+/**
+ * Asks a conversation being opened to wait for the height of `box`, when it is in the first view, at the end. Returns
+ * what says the height is known; undefined when the conversation shows already, or `box` is further up.
+ */
+export type WaitFor = (box: Element) => (() => void) | undefined
+export const OpeningContext = createContext<WaitFor>(() => undefined)
+
+/** Opens `content` once the heights asked for are known, so its words do not move right after they show. */
+export function useOpening(content: RefObject<HTMLElement>): WaitFor {
+  const waits = useRef<Set<Element> | undefined>(new Set())
+  const show = useCallback(() => {
+    waits.current = undefined
+    content.current?.style.removeProperty('opacity')
+  }, [content])
+  // What is drawn in it asks first: its effects run before this one.
+  useLayoutEffect(() => {
+    if (!waits.current?.size) return show()
+    content.current?.style.setProperty('opacity', '0')
+    const timer = setTimeout(show, OPENING_MS)
+    return () => clearTimeout(timer)
+  }, [content, show])
+  return useCallback((box) => {
+    const scroller = scrollerOf(box as HTMLElement)
+    if (!waits.current || !scroller) return undefined
+    const end = scroller.getBoundingClientRect().top + scroller.scrollHeight - scroller.scrollTop
+    if (end - box.getBoundingClientRect().bottom > scroller.clientHeight) return undefined
+    waits.current.add(box)
+    return () => {
+      if (waits.current?.delete(box) && !waits.current.size) show()
+    }
+  }, [show])
 }
 
 /** Kept by the screen, so a view of the thread that takes another's place (the live one, the saved copy's) goes on there. */
