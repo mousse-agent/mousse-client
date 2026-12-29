@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
@@ -872,4 +872,61 @@ it('keeps a warning about the second message itself when the first one went', as
   expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
   expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(long)
+})
+
+describe('past the old caps, where the Group takes more', () => {
+  /** A Group with 40 bots in #Design, and whether it takes messages over 16 KiB as each send asks. */
+  function many(long: { now: boolean }) {
+    const group = atlas()
+    const ids = Array.from({ length: 40 }, (_, n) => `b${n + 1}`)
+    group.bots.push(...ids.map(botId => ({ botId, name: `Bot${botId.slice(1)}`, ownerMemberId: 'mina', online: true })))
+    const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementation(async (method: string, input: { clientMessageId: string }) =>
+      method === 'groups.send' ? receipt('m3', '3')(method, input) : page([]))
+    render(<ChannelChat group={group} channel={{ ...design(group), botIds: ids }} request={request as unknown as Request} writable longBody={() => long.now} />)
+    return request
+  }
+  async function pick(count: number) {
+    const box = await screen.findByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
+    for (let n = 1; n <= count; n++) {
+      const value = `${box.value}@Bot${n}`
+      fireEvent.change(box, { target: { value, selectionStart: value.length } })
+      fireEvent.click(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: new RegExp(`^Tag Bot${n},`) }))
+    }
+  }
+
+  it('sends a message of any length where the Group takes long ones, and says to shorten one where it does not', async () => {
+    const long = { now: true }
+    const request = many(long)
+    const box = await screen.findByRole('textbox', { name: 'Message' })
+    const text = 'x'.repeat(64 * 1024)
+    fireEvent.change(box, { target: { value: text } })
+    expect(screen.queryByText('Shorten your message to send it.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(sends(request).map(sent => sent.text.length)).toEqual([text.length]))
+
+    // The server went back to an older one before the next: nothing goes, nothing is cut, and it says so.
+    long.now = false
+    fireEvent.change(box, { target: { value: `${text}y` } })
+    expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(sends(request)).toHaveLength(1)
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toHaveLength(text.length + 1))
+  })
+
+  it('mentions up to 32 bots, also where the Group takes long messages, until more is proven', async () => {
+    const request = many({ now: true })
+    await pick(33)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Mention up to 32 bots.')).toBeInTheDocument()
+    expect(sends(request)).toEqual([])
+    expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toMatch(/@Bot33/)
+  })
+
+  it('keeps the old caps without the word', async () => {
+    const group = atlas()
+    const request = vi.fn().mockResolvedValue(page([]))
+    render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable />)
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'x'.repeat(16 * 1024 + 1) } })
+    expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
+  })
 })
