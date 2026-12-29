@@ -318,20 +318,6 @@ export function stepText(chip: BotChip): string {
   return chip.highlight ? `${text}${chip.thread ? ': ' : ' · '}${chip.highlight}` : text
 }
 
-export function workedMs(message: Pick<BotChatMessage, 'at'>, asked: Pick<BotChatMessage, 'at'> | undefined): number | undefined {
-  if (!asked) return undefined
-  const ms = Date.parse(message.at) - Date.parse(asked.at)
-  return Number.isFinite(ms) && ms >= 0 ? ms : undefined
-}
-
-export function formatWorkedFor(ms: number): string {
-  const seconds = Math.max(1, Math.round(ms / 1000))
-  if (seconds < 60) return `Worked for ${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const rem = seconds % 60
-  return rem ? `Worked for ${minutes}m ${rem}s` : `Worked for ${minutes}m`
-}
-
 export function runningFor(startedAt: string, now = Date.now()): string {
   const minutes = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 60_000))
   if (minutes < 60) return `${minutes}m`

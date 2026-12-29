@@ -46,7 +46,7 @@ internal fun groupsChannels(given: JSONArray?): List<String>? {
  */
 internal class MousseGroupsLive {
     val events = MousseGroupsEventSlot()
-    private val lane = Executors.newSingleThreadExecutor()
+    private val lane = Executors.newSingleThreadExecutor(MousseGroupsThreads)
 
     // Only read and written on [lane].
     private var backend: MousseGroupsBackend? = null
