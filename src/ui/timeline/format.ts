@@ -694,7 +694,7 @@ const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item
  * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
  * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
  * is no prompt: it joins the turn it arrived in, steered or not, and what the agent does about it follows it there.
- * The line that a run was cut off joins the turn that run is in: after a restart it can be written below newer turns.
+ * The line that a run was cut off goes to where that run ends: after a restart it can be written below newer turns.
  */
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
@@ -702,7 +702,7 @@ export function groupTurns(items: ChatItem[]): Turn[] {
   for (const item of items) {
     const cutOff = item.turnEnd && item.turnId ? turnOf.get(item.turnId) : undefined
     if (cutOff) {
-      cutOff.replies.push(item)
+      cutOff.replies.splice(cutOff.replies.map(({ turnId }) => turnId).lastIndexOf(item.turnId) + 1, 0, item)
       continue
     }
     // A message steered into a running reply joins that reply where it entered it, and so does a notice.

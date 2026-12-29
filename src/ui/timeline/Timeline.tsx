@@ -907,15 +907,16 @@ const TurnView = memo(function TurnView({
     // The run of the prompt and of each item: one sent without its run is of the one before it.
     let run: string | undefined
     const runs = [turn.user, ...flow].map((item) => (run = item?.turnId ?? run))
-    // What was cut off: the sections such a run is in, as a wake-up can go on after it, and the runs. A run that wrote
-    // nothing is in its prompt's section, or else counts as the last one.
+    // What was cut off: the sections such a run is in, as a wake-up can go on after it, and the runs. A run that no
+    // item names labels the last section: the items there are of it when they were sent without their run, and else it
+    // wrote nothing and the run they name had finished.
     const sectionIn = [0, ...parts.flatMap(({ items }, index) => items.map(() => index))]
     const cut = new Map<number, ChatItem>()
     const cutRuns = new Set(endedBadly ? [runs.at(-1)] : [])
     for (const end of ends) {
-      const last = runs.lastIndexOf(end.turnId)
+      const last = end.turnId ? runs.lastIndexOf(end.turnId) : runs.length - 1
       cut.set(sectionIn.at(last)!, end)
-      cutRuns.add(runs.at(last))
+      if (last !== -1 || !flow.at(-1)?.turnId) cutRuns.add(runs.at(last))
     }
     const cutItems = new Set(flow.filter((_, index) => cutRuns.has(runs[index + 1])).map((item) => item.id))
     return parts.map((part, index) => ({ ...part, end: cut.get(index), items: settleFinishedTurn(part.items, cutItems) }))
@@ -948,7 +949,7 @@ const TurnView = memo(function TurnView({
   const parts = useMemo(() => {
     // Everything of the turn by section, also what is drawn inside another row or not at all.
     const all = sections.map((): ChatItem[] => [])
-    const sectionOf = new Map(sections.flatMap(({ items, end }, index) => (end ? [...items, end] : items).map((item) => [item.id, index] as const)))
+    const sectionOf = new Map(sections.flatMap(({ items }, index) => items.map((item) => [item.id, index] as const)))
     let current = 0
     for (const item of turn.replies) all[(current = sectionOf.get(item.id) ?? current)]!.push(item)
     return sections.map(({ id, end }, index) => {

@@ -792,14 +792,16 @@ describe('timeline', () => {
       ['a restart whose line was written after the next prompt', [...thread, { ...items[0], id: 'next', createdAt: at + 700_000 }, inRun('c', reply('r3', 705, 'Now this.')), cutOff('b', 900, 'daemon_restart')], [/^Worked for 5s$/, /^Interrupted after 4s/, /^Worked for 5s$/]],
       ['a restart before the prompt had an answer', [inRun('z', items[0]), cutOff('z', 40, 'daemon_restart'), ...later], [/^Interrupted after 3s/, /^Continued for 4s$/]],
       ['a crash, which saves what was written without its run', [inRun('z', items[0]), reply('r0', 5, 'Half of it.'), cutOff('z', 40, 'crash'), ...later.slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      ['a Stop whose line was written after later runs', [...thread.slice(0, 3), inRun('q', bash('b0', 300)), ...thread.slice(3), cutOff('a', 40, 'user')], [/^Stopped after 40s/, /^Continued for 4s$/]],
+      ['a Stop of a run that wrote nothing', [...thread, cutOff('c', 640, 'user')], [/^Worked for 5s$/, /^Stopped after 4s/]],
       ['two Stops', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3), cutOff('b', 640, 'user')], [/^Stopped after 40s/, /^Stopped after 40s/]],
     ])('says which answer was cut off, and how long it worked: %s', (_name, chat, expected) => {
       render(<Timeline items={chat} display={idle} active={false} />)
       expect(lines()).toEqual(expected.map((line) => expect.stringMatching(line)))
     })
 
-    it('keeps a finished answer in view when an earlier run was cut off', () => {
-      render(<Timeline items={[inRun('z', items[0]), cutOff('z', 40, 'daemon_restart'), inRun('a', reply('r1', 604, 'All done.')), inRun('a', bash('b1', 605))]} display={idle} active={false} />)
+    it.each<[string, string]>([['an earlier', 'z'], ['a later', 'c']])('keeps a finished answer in view when %s run was cut off', (_which, run) => {
+      render(<Timeline items={[inRun('z', items[0]), inRun('a', reply('r1', 604, 'All done.')), inRun('a', bash('b1', 605)), cutOff(run, 640, 'daemon_restart')]} display={idle} active={false} />)
       expect(screen.getByText('All done.')).toBeInTheDocument()
       expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
     })
