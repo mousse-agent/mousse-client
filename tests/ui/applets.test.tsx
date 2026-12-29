@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { appletSourceHash } from '../../src/connection/applets'
 import { toChatItem } from '../../src/connection/timelineItems'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
@@ -221,13 +221,15 @@ describe('in-response applets', () => {
     expect(card.querySelector('iframe')!.style.height).toBe('260px')
   })
 
-  it('keeps the card its own height after a visit full screen, where the page fills the view', () => {
+  it('keeps the card its own height during and after a visit full screen, where the page fills the view', () => {
     render(<Timeline items={[reply('a8')]} display={idle} active={false} />)
     const card = screen.getByRole('region', { name: 'Applet: Budget' })
     post(card.querySelector('iframe')!, 'resize', 260)
     expect(card.querySelector('iframe')!.style.height).toBe('260px')
     fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
     const view = screen.getByRole('dialog', { name: 'Budget' })
+    // Its place in the thread stays as tall: a shorter one would move the thread to its end.
+    expect(within(card).getByText('Open full screen').style.height).toBe('260px')
     // Full screen the page reports the view's height.
     post(view.querySelector('iframe')!, 'resize', 800)
     fireEvent.click(screen.getByRole('button', { name: 'Close applet' }))

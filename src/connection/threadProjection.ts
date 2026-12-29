@@ -42,6 +42,8 @@ export interface DesktopMessage {
   role: 'user' | 'assistant' | 'system'
   content: string
   timestamp: string
+  /** When a reply stopped streaming; `timestamp` is when it started. */
+  completedAt?: unknown
   turnId?: unknown
   kind?: unknown
   hidden?: boolean

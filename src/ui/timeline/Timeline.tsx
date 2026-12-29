@@ -952,9 +952,10 @@ const TurnView = memo(function TurnView({
   unfoldedRef.current = unfoldedIds
   const promptId = turn.user?.id
   useEffect(() => { if (unfold && unfold.itemId !== promptId && !unfoldedRef.current.has(unfold.itemId)) setWorkOpen(true) }, [unfold, promptId])
-  // A compaction a person started comes after the turn, maybe hours later: it is no part of the turn's time.
-  const lastReplyAt = turn.replies.reduce((latest, item) => (item.compactionManual ? latest : Math.max(latest, item.createdAt)), 0)
-  const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
+  // The turn ends where its last reply does. A compaction a person started comes after the turn, maybe hours later: it is
+  // no part of the turn's time.
+  const endedAt = turn.replies.reduce((latest, item) => (item.compactionManual ? latest : Math.max(latest, item.endedAt ?? item.createdAt)), 0)
+  const durationMs = turn.user && endedAt > turn.user.createdAt && turn.user.createdAt > 0 ? endedAt - turn.user.createdAt : undefined
   const renderGroup = (grouped: ChatItem[]) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
     // A run of one finished call is its own row: it says more than "Read 1 file".

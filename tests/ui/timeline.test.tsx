@@ -1246,6 +1246,23 @@ describe('timeline', () => {
     }
   })
 
+  it('times a turn to where its last reply ended, as the desktop does', () => {
+    const iso = (second: number) => new Date(at + second * 1000).toISOString()
+    // A reply that is only text starts at once and is written for 42 seconds.
+    const reply = toChatItem({ id: 'a', role: 'assistant', content: 'A long answer', timestamp: iso(0.4), completedAt: iso(42) })!
+    const cutShort = toChatItem({ id: 'a', role: 'assistant', content: 'A long ans', timestamp: iso(0.4), incomplete: true })!
+    const stop: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 20_000, status: 'done', turnEnd: { cause: 'user' } }
+    const mine: ChatItem = { id: 'c', role: 'system', kind: 'compaction', text: 'Compacted', createdAt: at + 9000_000, endedAt: at + 9060_000, status: 'done', compactionManual: true }
+    const worked = (...replies: ChatItem[]) => {
+      cleanup()
+      render(<Timeline items={[items[0], ...replies]} display={idle} active={false} />)
+      return screen.getByTestId('work-status').textContent
+    }
+    expect(worked(reply)).toBe('Worked for 42s')
+    expect(worked(reply, mine)).toBe('Worked for 42s')
+    expect(worked(cutShort, stop)).toMatch(/^Stopped after 20s/)
+  })
+
   it('stops the compaction row when the computer goes offline, and says it was compacting then', () => {
     const compaction: ChatItem = { id: 'cc', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: at + 3000, status: 'streaming' }
     const draw = (computer: string | undefined, active: boolean) => (

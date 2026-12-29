@@ -250,6 +250,8 @@ export interface ChatItem {
   /** What voice chat says of a reply with chat-only text, which `text` shows with the rest (chatOnly.ts). */
   voiceText?: string
   createdAt: number
+  /** When a reply was written out; `createdAt` is when it started. */
+  endedAt?: number
   status?: 'streaming' | 'done' | 'error'
   toolName?: string
   /** Missing on items made by older code paths; read as `message`. */
