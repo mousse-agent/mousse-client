@@ -11,7 +11,10 @@ import { closeTopLayer } from '../../src/ui/state/backLayers'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
-vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
+vi.mock('../../src/ui/groups/native', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/ui/groups/native')>(),
+  nativeGroups: vi.fn(),
+}))
 vi.mock('@capacitor/browser', () => ({ Browser: { open: vi.fn(async () => {}), close: vi.fn(async () => {}) } }))
 
 beforeEach(() => {

@@ -51,4 +51,16 @@ class MousseGroupsCallsTest {
         assertTrue(waits.poll()!! < 150)
         assertTrue(waits.poll()!! >= 150)
     }
+
+    private fun deep(left: Int): Int = if (left == 0) 0 else 1 + deep(left - 1)
+
+    /** As deep as the Groups client goes when it joins a Group: more than a thread has by default. */
+    @Test
+    fun aCallMayGoDeep() {
+        for (operation in listOf("groups.join", "groups.history")) {
+            val reached = LinkedBlockingQueue<Any>()
+            calls.run(operation) { reached.add(try { deep(40_000) } catch (error: StackOverflowError) { "overflow" }) }
+            assertEquals(operation, 40_000 as Any, reached.poll(10, SECONDS))
+        }
+    }
 }

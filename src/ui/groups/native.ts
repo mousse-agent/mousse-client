@@ -238,13 +238,19 @@ export const watchPreparable = (watcher: () => void) => { preparableWatchers.add
 /** The phone's Groups as they are listened to now: each one is asked for its session again once a profile was opened. */
 const resets = new Set<() => void>()
 let opens: (() => Promise<unknown>) | undefined
+/** How often the engine said that the session changed. */
+let sessionChanges = 0
 /**
  * Opens this phone's own Groups profile, as the person asked. The session that comes of it is read at once, as after a
  * sign-in. Refused (`not_available`) where the build cannot, or where there is a session already.
  */
 export async function prepareGroups(): Promise<void> {
   if (!preparable || !opens) throw { code: 'not_available' }
+  const before = sessionChanges
   await opens()
+  // The engine says so itself when a profile was opened by this. Asked twice, the second would close what the first opened,
+  // and the session read since may have said already that there is still none.
+  if (sessionChanges !== before) return
   setPreparable(false)
   privateWatches.clear()
   for (const reset of [...resets]) reset()
@@ -377,6 +383,9 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       const stop = () => { resets.delete(reset); watches.stop(); for (const listener of listeners) void listener.remove() }
       try {
         listeners.push(await plugin.addListener('sessionChanged', () => {
+          sessionChanges++
+          // Until the session says so anew.
+          setPreparable(false)
           privateWatches.clear()
           reset()
         }))
