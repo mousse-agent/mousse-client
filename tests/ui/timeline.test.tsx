@@ -794,6 +794,35 @@ describe('timeline', () => {
       expect(lines()[0]).toMatch(/^Working/)
       expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
     })
+
+    const cutOff = (turnId: string, second: number, cause: 'user' | 'daemon_restart' | 'crash'): ChatItem => ({ id: `end-${turnId}`, role: 'system', kind: 'message', text: '', createdAt: at + second * 1000, status: 'done', turnId, turnEnd: { cause } })
+
+    // Each item saved with its end, as a computer does for all but what it was at when it was cut off.
+    const saved = (chat: ChatItem[]) => chat.map((item) => (item.role === 'user' ? item : { ...item, endedAt: item.createdAt }))
+
+    const later = thread.slice(1).map((item) => ({ ...item, createdAt: item.createdAt + 600_000 }))
+
+    it.each<[string, ChatItem[], RegExp[]]>([
+      // Mousse was off from the last message on.
+      ['a restart, when a later run went on', [...thread.slice(0, 3), cutOff('a', 400, 'daemon_restart'), ...thread.slice(3)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      // The run worked until the Stop.
+      ['a Stop, when a later run went on', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3)], [/^Stopped after 40s/, /^Continued for 4s$/]],
+      ['a restart whose line was written after the next prompt', [...thread, { ...items[0], id: 'next', createdAt: at + 700_000 }, inRun('c', reply('r3', 705, 'Now this.')), cutOff('b', 900, 'daemon_restart')], [/^Worked for 5s$/, /^Interrupted after 4s/, /^Worked for 5s$/]],
+      ['a restart before the prompt had an answer', [inRun('z', items[0]), cutOff('z', 40, 'daemon_restart'), ...later], [/^Interrupted: /, /^Continued for 4s$/]],
+      ['a crash, which saves what was written without its run', [inRun('z', items[0]), reply('r0', 5, 'Half of it.'), cutOff('z', 40, 'crash'), ...later.slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      ['a Stop whose line was written after later runs', [...thread.slice(0, 3), inRun('q', bash('b0', 300)), ...thread.slice(3), cutOff('a', 40, 'user')], [/^Stopped after 40s/, /^Continued for 4s$/]],
+      ['a Stop of a run that wrote nothing', [...thread, cutOff('c', 640, 'user')], [/^Worked for 5s$/, /^Stopped after 4s/]],
+      ['two Stops', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3), cutOff('b', 640, 'user')], [/^Stopped after 40s/, /^Stopped after 40s/]],
+    ])('says which answer was cut off, and how long it worked: %s', (_name, chat, expected) => {
+      render(<Timeline items={saved(chat)} display={idle} active={false} />)
+      expect(lines()).toEqual(expected.map((line) => expect.stringMatching(line)))
+    })
+
+    it.each<[string, string]>([['an earlier', 'z'], ['a later', 'c']])('keeps a finished answer in view when %s run was cut off', (_which, run) => {
+      render(<Timeline items={[inRun('z', items[0]), inRun('a', reply('r1', 604, 'All done.')), inRun('a', bash('b1', 605)), cutOff(run, 640, 'daemon_restart')]} display={idle} active={false} />)
+      expect(screen.getByText('All done.')).toBeInTheDocument()
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+    })
   })
 
   it('keeps a reply that shows a picture, an applet or a file in view when the agent works on after it', () => {
