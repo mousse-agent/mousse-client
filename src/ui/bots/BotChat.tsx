@@ -104,6 +104,7 @@ import { BotReminderReplies } from './BotReminderReplies'
 import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
+import { formatWorkedFor } from '../timeline/format'
 import { firstRow } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { useTopRoom } from '../hooks/useTopRoom'
@@ -113,12 +114,10 @@ import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   botExchanges,
   chatRows,
-  formatWorkedFor,
   liveResumeLine,
   namesLine,
   plainCards,
   withNotes,
-  workedMs,
   type BotChatRow,
   type BotExchange,
   type BotWindowLine,
@@ -408,7 +407,6 @@ interface MessageProps {
   allBots: readonly ListBot[]
   bots: ComputerBots
   message: BotChatMessage
-  asked?: BotChatMessage
   marks?: OwnerMarks
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
@@ -468,7 +466,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
-  a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
+  a.message === b.message && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
@@ -488,7 +486,6 @@ const Message = memo(function Message({
   allBots,
   bots,
   message: row,
-  asked,
   marks,
   quote,
   starts,
@@ -624,7 +621,6 @@ const Message = memo(function Message({
   const steps = commands.length
     ? [...message.chips, ...commands.map((card): BotChip => ({ icon: 'schedule', text: 'ran in the background', highlight: card.title, ...(card.command ? { title: card.command } : {}) }))]
     : message.chips
-  const ms = workedMs(message, asked)
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
   const speechText = message.systemLine ? '' : botSpeechText(row)
@@ -733,7 +729,7 @@ const Message = memo(function Message({
               aria-expanded={stepsOpen}
               onClick={() => setStepsOpen((open) => !open)}
             >
-              {ms === undefined ? 'Steps' : formatWorkedFor(ms)}
+              {message.workedMs === undefined ? 'Steps' : formatWorkedFor(message.workedMs)}
               <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
             </button>
           </div>
@@ -1421,7 +1417,6 @@ export function BotChat({
     () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],
   )
-  const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
   // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
   // sent, say), so the group's last row never hides how it stands.
   const onItsWayEnds = (index: number): boolean => {
@@ -2092,7 +2087,6 @@ export function BotChat({
                       allBots={allBots}
                       bots={bots}
                       message={message}
-                      asked={message.replyTo ? byId.get(message.replyTo.id) : undefined}
                       marks={marks.get(message.id)}
                       pending={sending}
                       localFiles={sending ? pendingFiles.get(message.id) : undefined}

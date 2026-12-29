@@ -527,6 +527,8 @@ export interface BotChatMessage {
   reaction?: string
   error?: BotError
   activationId?: string
+  /** How long the bot worked for this message, as its computer measured it, without its waits. Absent when not known. */
+  workedMs?: number
   /** A file's name and type; `image` when `attachment` can read it (a computer from before images sends the name only). */
   attachments?: BotChatFile[]
   /** The size of each picture its words show, by its place in the bot's files folder; absent for one not read yet. */
@@ -1679,6 +1681,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(str(value.reaction) ? { reaction: value.reaction as string } : {}),
     ...(error ? { error } : {}),
     ...(str(value.activationId) ? { activationId: value.activationId as string } : {}),
+    ...(typeof value.workedMs === 'number' && value.workedMs >= 0 ? { workedMs: value.workedMs } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(pictures.length ? { pictures: Object.fromEntries(pictures) } : {}),
     ...(applets.length ? { applets } : {}),
