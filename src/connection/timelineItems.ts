@@ -467,11 +467,13 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   if (message.hidden) return undefined
   const kind = str(message.kind)
   const createdAt = Date.parse(message.timestamp)
+  const endedAt = Date.parse(str(message.completedAt))
   // The provider a user message's turn ran on, so the turn's subagent rows keep its logo after the thread switches.
   const ranOn = message.role === 'user' && isObject(message.modelSelection) ? str(message.modelSelection.provider).trim() : ''
   const base = {
     id: message.id,
     createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+    ...(Number.isFinite(endedAt) ? { endedAt } : {}),
     ...(str(message.turnId) ? { turnId: str(message.turnId) } : {}),
     ...(message.incomplete === true ? { incomplete: true } : {}),
     ...(ranOn ? { modelProvider: ranOn } : {}),
