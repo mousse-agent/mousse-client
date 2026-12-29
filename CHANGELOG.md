@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
 - When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
 - A small applet in a thread or bot chat takes only the space it needs, with no empty space below it.
+- What you read stays in place when an applet near it loads, also as you open a thread that ends in one.
 - Add your own bot to a Group from your phone with Add your bot.
 - In a Group you can make roles and choose who can ask each bot, where the Group’s server supports it.
 - A change in a Group, like who can use a bot or an Allow, first asks for your fingerprint, face or screen lock.
