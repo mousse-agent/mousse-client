@@ -5,7 +5,7 @@ import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends, isLost, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
-import { GAP_MS, GAP_SHOW_MS, joinHistory, READ_MS, SHOWN_MESSAGES } from '../../src/ui/groups/history'
+import { GAP_MS, GAP_SHOW_MS, joinHistory, READ_MS } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
@@ -155,11 +155,10 @@ it('keeps a newer read shown and the channel open when an older read is refused 
   await waitFor(() => expect(cachedMessages(c.scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId)).toEqual(['id1', 'id2', 'id3']))
 })
 
-it('keeps the newest 240 messages on screen, as the desktop', async () => {
+it('keeps every message joined on screen, with no cap', async () => {
   const joined = joinHistory(range(1, 200), page(range(150, 300)))!.messages
-  expect(SHOWN_MESSAGES).toBe(240)
-  expect(joined).toHaveLength(240)
-  expect(joined[0]!.sequence).toBe('61')
+  expect(joined).toHaveLength(300)
+  expect(joined[0]!.sequence).toBe('1')
   expect(joined.at(-1)!.sequence).toBe('300')
   const c = computer()
   c.view()
@@ -167,7 +166,7 @@ it('keeps the newest 240 messages on screen, as the desktop', async () => {
   c.hear()
   await (await c.next('groups.open')).answer(page(range(150, 300)))
   await waitFor(() => expect(text(300)).toBeInTheDocument())
-  expect(shownSequences()).toEqual(range(61, 300).map(m => m.messageId))
+  expect(shownSequences()).toEqual(range(1, 300).map(m => m.messageId))
 })
 
 it('shows one message once when a page has it at another sequence than what is shown, and only the newest page', async () => {

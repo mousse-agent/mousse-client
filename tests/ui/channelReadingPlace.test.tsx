@@ -4,7 +4,7 @@ import { bindGroupsScope, cachedMessages, chatKey, groupsCache } from '../../src
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
-import { GAP_MS, GAP_SHOW_MS, SHOWN_MESSAGES } from '../../src/ui/groups/history'
+import { GAP_MS, GAP_SHOW_MS } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 /**
@@ -276,33 +276,34 @@ it('goes to the end for a message sent while scrolled up, with the newest messag
   expect(atEnd()).toBe(true)
 })
 
-it('keeps the oldest message while it is read, also when a full chat makes room for a new one', async () => {
+// Once the desktop's 240: a chat no longer drops its oldest message for a new one.
+const LONG = 240
+
+it('keeps the oldest message where it is while it is read, as a new one comes in a long chat', async () => {
   const c = chat()
-  await (await c.next('groups.open')).answer(page(range(1, SHOWN_MESSAGES)))
-  await waitFor(() => expect(shown()).toHaveLength(SHOWN_MESSAGES))
+  await (await c.next('groups.open')).answer(page(range(1, LONG)))
+  await waitFor(() => expect(shown()).toHaveLength(LONG))
   await scrollTo(10)
-  await c.read(range(200, SHOWN_MESSAGES + 1))
+  await c.read(range(200, LONG + 1))
   expect(place(1)).toBe(-10)
-  // Past it, the new one is there without a move.
+  expect(shown()).toEqual(ids(1, LONG + 1))
   await scrollTo(120)
-  expect(shown()).toEqual(ids(2, SHOWN_MESSAGES + 1))
   expect(place(3)).toBe(-20)
 })
 
-it('keeps a selected message that is out of sight, also when a full chat makes room for a new one', async () => {
+it('keeps a selected message that is out of sight as a new one comes in a long chat', async () => {
   const c = chat()
-  await (await c.next('groups.open')).answer(page(range(1, SHOWN_MESSAGES)))
-  await waitFor(() => expect(shown()).toHaveLength(SHOWN_MESSAGES))
+  await (await c.next('groups.open')).answer(page(range(1, LONG)))
+  await waitFor(() => expect(shown()).toHaveLength(LONG))
   await scrollTo(0)
   fireEvent.click(rows()[0]!.querySelector('button')!)
   await scrollTo(500)
-  await c.read(range(200, SHOWN_MESSAGES + 1))
+  await c.read(range(200, LONG + 1))
   expect(place(11)).toBe(0)
   expect(rows()[0]!.dataset.messageId).toBe('id1')
   expect(rows()[0]!.className).toMatch(/selected/)
-  // Let go of, nothing they see is missing from the newer list: it shows without a move.
   await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
-  expect(shown()).toEqual(ids(2, SHOWN_MESSAGES + 1))
+  expect(shown()).toEqual(ids(1, LONG + 1))
   expect(place(11)).toBe(0)
 })
 
