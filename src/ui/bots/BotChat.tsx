@@ -96,7 +96,7 @@ import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
 import { forgetSentBotFiles, keepSentBotFiles } from './saveBotFile'
-import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
+import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLinkOpen, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
 import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
@@ -1960,6 +1960,7 @@ export function BotChat({
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
     <LinkPreviewsContext.Provider value={session?.linkPreviews}>
+    <BotLinkOpen.Provider value={live}>
     <BotFilesComputer.Provider value={nodeId}>
     <MarkdownImageRenderer.Provider value={renderImage}>
       <ShowQuotedContext.Provider value={showQuote}>
@@ -2230,6 +2231,7 @@ export function BotChat({
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
     </BotFilesComputer.Provider>
+    </BotLinkOpen.Provider>
     </LinkPreviewsContext.Provider>
     </SpeechProvider>
   )
