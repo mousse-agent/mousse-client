@@ -73,6 +73,8 @@
      to the accent (see the light block), so its greys belong to the accent-tinted page instead of reading as grey. */
   --ui-ink: var(--text-primary);
   --ui-hover: color-mix(in srgb, var(--ui-ink) 6%, transparent);
+  /* The thread used last, in the thread list: neutral and about half the open thread's step. */
+  --ui-last-row: color-mix(in srgb, var(--ui-ink) 6%, transparent);
   --ui-pressed: color-mix(in srgb, var(--ui-ink) 10%, transparent);
   --ui-selected: var(--accent-tint);
   --ui-line: color-mix(in srgb, var(--ui-ink) 8%, transparent);
@@ -258,6 +260,8 @@ html[data-theme='light'] {
   /* The text colour leaning to the accent's deepest shade: fills, hovers and hairlines mixed from it take the page's
      own hue (lavender for purple, a cool grey for slate) instead of a flat grey. Text keeps --text-primary. */
   --ui-ink: color-mix(in srgb, var(--mousse-deep) 60%, var(--text-primary));
+  /* The open thread's white barely leaves this page, so the mark of the one used last is fainter here too. */
+  --ui-last-row: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
 
   /* The prompt bubble: a step under the page in the page's own hue, like Dark's lifted grey. */
   --an-user-message-bg: color-mix(in srgb, var(--ui-ink) 8%, var(--surface-base));

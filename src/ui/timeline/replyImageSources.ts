@@ -2,6 +2,7 @@
 // computer, the thread and reply they belong to, and the thread's gallery with those pictures once read.
 import { createContext, useContext, useMemo } from 'react'
 import type { AppletSubmission, ChatImage } from '../../connection/types'
+import type { PictureSizes } from '../../connection/pictureSizes'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from '../../connection/handedFiles'
 import type { GalleryImage } from './ImageLightbox'
@@ -103,6 +104,8 @@ export interface ThreadPictureSource {
 export const ThreadPicturesContext = createContext<ThreadPictureSource | undefined>(undefined)
 /** The reply a text belongs to: the computer hands over a picture by the reply that shows it. */
 export const ReplyImageMessage = createContext<string | undefined>(undefined)
+/** The sizes of that reply's pictures, by path, and whether it is still being written. */
+export const ReplyPictures = createContext<{ sizes?: PictureSizes; writing?: boolean }>({})
 
 export const replyKey = (source: ThreadPictureSource, messageId: string, path: string) => `${source.prefix}reply\n${messageId}\n${path}`
 /** The same for a message in the queue and once the thread has it: a steer's copy keeps the queued message's id. */

@@ -7,16 +7,17 @@
 /* The box of a picture in a reply, in a thread and in a bot's chat (pictureFrame.ts). It stands on a line of its own:
    the words before it end above, the words after it start under it. It keeps its place while the picture is read, once
    shown and when it can't be. A picture whose size is known (--w, --h) has a box in its own shape, as wide as the words,
-   never past its own size or the most a tall one takes; any other is fitted whole into a fixed box. */
+   never past its own size or the most a tall one takes; any other is fitted whole into a fixed box (--room high). */
 .m-md .m-md-picture {
   --most-tall: 420px;
+  --room: 200px;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 480px;
   min-width: 32px;
   max-width: 100%;
-  height: 200px;
+  height: var(--room);
   min-height: 32px;
   max-height: var(--most-tall);
   margin: 10px 0;
@@ -36,7 +37,7 @@
 @media (min-width: 500px) and (max-device-height: 499px) { .m-md .m-md-picture { --most-tall: 260px; } }
 /* A cell is as wide as what is in it, so a picture there has a width of its own. */
 .m-md .m-md-table .m-md-picture { max-width: 180px; margin: 5px 0; }
-.m-md .m-md-table .m-md-picture:not(.is-sized) { height: 120px; }
+.m-md .m-md-table .m-md-picture { --room: 120px; }
 /* An icon or a badge stays in its line of words. */
 .m-md .m-md-picture.is-in-line { display: inline-flex; min-width: 0; min-height: 0; margin: 0; border-radius: 0; vertical-align: middle; }
 /* A badge's usual room, until it is drawn. */
@@ -46,7 +47,10 @@
 .m-md-image:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .m-md .m-md-picture img { display: block; width: 100%; height: 100%; object-fit: scale-down; }
 .m-md .m-md-picture.is-sized img { object-fit: contain; }
-.m-md-picture:not(.is-sized, .is-in-line), .m-md-picture:is(.is-loading, .is-failed) { background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
+/* Drawn in the fixed box, it shows as any other: at its top left, in its own shape, with nothing drawn around it. */
+.m-md .m-md-picture.is-drawn { align-items: flex-start; justify-content: flex-start; }
+.m-md .m-md-picture.is-drawn :is(.m-md-image, img) { width: auto; height: auto; max-width: 100%; max-height: var(--room); border-radius: inherit; }
+.m-md-picture:not(.is-sized, .is-in-line, .is-drawn), .m-md-picture:is(.is-loading, .is-failed) { background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 .m-md-picture.is-loading { animation: m-md-picture-in 150ms ease-out 250ms both; }
 /* The break after a picture on its own line (Markdown.tsx) is that line's end, not an empty line. */
 :is(.m-md-picture, .bot-file-hold:has(> .m-md-picture)):not(.is-in-line, :has(> .is-in-line)) + .m-md-after-picture { display: none; }
