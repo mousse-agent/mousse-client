@@ -125,11 +125,14 @@ export function isMessage(value: unknown): value is Message {
     && typeof message.memberId === 'string' && typeof message.text === 'string'
 }
 
+/** `unbounded`: counts such as mentions (`unbounded-v1`). `longBody`: messages over 16 KiB (`long-body-v1`). */
+export type Limits = { unbounded: boolean; longBody: boolean }
 const maxMessageBytes = 16 * 1024
-// Mirrors the desktop and Spaces check: some non-space text, no lone surrogates, at most 16 KiB.
-export function messageText(value: string) {
+// Mirrors the desktop and Spaces check: some non-space text, no lone surrogates, and at most 16 KiB unless the Group
+// takes longer messages (`Limits.longBody`).
+export function messageText(value: string, longBody = false) {
   return /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
-    && new TextEncoder().encode(value).length <= maxMessageBytes
+    && (longBody || new TextEncoder().encode(value).length <= maxMessageBytes)
 }
 
 export type Method = keyof Methods
@@ -151,6 +154,12 @@ export type Session = Availability & {
    * offers them is another question, for `groups.features`.
    */
   listsPrivate?(groupId: string): boolean
+  /**
+   * What this Group takes past the old wire caps (mousse-spaces#152): each only with both words, that this build's client
+   * lifts its own (`groups.limits`) and that the Group's live watch, up now, said its server does
+   * (`limits`). Without either, the old caps hold. A hint for what to offer: the client decides at each send.
+   */
+  limits?(groupId: string): Limits
   watch?(groupId: string, channelIds: string[]): Promise<unknown>
   unwatch?(groupId: string): Promise<void>
 }
@@ -169,6 +178,8 @@ export type Changed = Group & {
   error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
   notLive?: string[]
+  /** With `coverage`, `resumed` and `capabilities`: what the Group's server takes past the old wire caps, as its watch said. */
+  limits?: Partial<Limits>
   /** With `revision`: the channels this device no longer has. */
   channelsRemoved?: string[]
   head?: string
