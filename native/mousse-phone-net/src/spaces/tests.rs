@@ -498,6 +498,102 @@ fn spaces_list_paging_handles_multiple_pages_cycles_and_errors() {
     assert!(aborted.is_none());
 }
 
+/// Plus's list as `pages` full pages of new Groups, each but the last naming the next. `same`: every page lists the
+/// same Groups. `empty`: pages list none.
+fn discovery_server(page: usize, pages: usize, same: bool, empty: bool) -> Vec<u8> {
+    use mousse_net_core::cbor::{encode, Value};
+    let id = |n: usize| -> Id {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        id
+    };
+    let first = if same {
+        0
+    } else {
+        page * DISCOVERY_PAGE_LIMIT as usize
+    };
+    let rows = if empty {
+        0
+    } else {
+        DISCOVERY_PAGE_LIMIT as usize
+    };
+    let mut fields = vec![(
+        1,
+        Value::Array(
+            (first..first + rows)
+                .map(|n| {
+                    Value::Map(vec![
+                        (1, Value::Bytes(id(n).to_vec())),
+                        (2, Value::Text("active".into())),
+                    ])
+                })
+                .collect(),
+        ),
+    )];
+    if page + 1 < pages {
+        // The cursor is new each page, whatever the rows.
+        fields.push((2, Value::Bytes(id(1 << 40 | page).to_vec())));
+    }
+    fields.push((3, Value::Uint(1)));
+    encode(&Value::Map(fields))
+}
+
+#[test]
+fn discovery_reads_every_page_past_the_old_cap_and_stops_a_server_that_goes_round() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let list = |pages: usize, same: bool, empty: bool| {
+        let calls = std::cell::Cell::new(0usize);
+        let (rows, complete) = rt
+            .block_on(fetch_discovered_spaces(
+                |_| {
+                    let n = calls.get();
+                    calls.set(n + 1);
+                    let reply = discovery_server(n, pages, same, empty);
+                    async move { Some((200, reply)) }
+                },
+                || true,
+            ))
+            .unwrap();
+        (rows, complete, calls.get())
+    };
+
+    // The phone stopped after 32 pages of 64 (2048 Groups) before, and called the list not whole.
+    let (rows, complete, calls) = list(100, false, false);
+    assert!(complete);
+    assert_eq!(calls, 100);
+    assert_eq!(rows.len(), 100 * DISCOVERY_PAGE_LIMIT as usize);
+    let unique: std::collections::HashSet<_> = rows.iter().map(|r| r.space_id).collect();
+    assert_eq!(unique.len(), rows.len());
+    let sync: serde_json::Value =
+        serde_json::from_str(&discovery_sync_payload(&rows, complete)).unwrap();
+    assert_eq!(sync["spaces"].as_array().unwrap().len(), 6400);
+
+    // New cursors that bring nothing new end the list at once, as not whole.
+    let (_, complete, calls) = list(usize::MAX, true, false);
+    assert!(!complete);
+    assert_eq!(calls, 2);
+    let (_, complete, calls) = list(usize::MAX, false, true);
+    assert!(!complete);
+    assert_eq!(calls, 1);
+
+    // A sign-in that changes midway ends the read, past where the cap was too.
+    let calls = std::cell::Cell::new(0usize);
+    let aborted = rt.block_on(fetch_discovered_spaces(
+        |_| {
+            let n = calls.get();
+            calls.set(n + 1);
+            let reply = discovery_server(n, usize::MAX, false, false);
+            async move { Some((200, reply)) }
+        },
+        || calls.get() < 40,
+    ));
+    assert!(aborted.is_none());
+    assert_eq!(calls.get(), 40);
+}
+
 #[test]
 fn discovery_requires_enrollment_flag_uint_one_on_first_page() {
     use mousse_net_core::cbor::{encode, Value};
