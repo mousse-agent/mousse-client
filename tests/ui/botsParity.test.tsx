@@ -1800,6 +1800,26 @@ describe('BotChat folds messages from the owner’s other bots, as on the comput
     expect(container.querySelector('article[data-message-id="o4"] .bot-reply-quote')).toBeNull()
   })
 
+  it('a reply after a line of the same turn does not quote the question again; asked elsewhere, only the first of them quotes it', async () => {
+    const asked = { id: 'o1', author: 'owner' as const, text: 'Write a guide' }
+    const line = stubMessage({ seq: 2, id: 'l2', text: 'I’ll write it now.', activationId: 'act_1', replyTo: asked, at: '2026-11-12T10:01:00.000Z' })
+    const reply = stubMessage({ seq: 3, id: 'r3', text: 'It takes a minute.', activationId: 'act_1', replyTo: asked, at: '2026-11-12T10:01:05.000Z' })
+    const quotes = (container: HTMLElement) => [...container.querySelectorAll('.bot-reply-quote')].map((quote) => quote.closest('article')!.getAttribute('data-message-id'))
+    const show = async (messages: BotChatMessage[]) => {
+      const { container, unmount } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+      await screen.findByText('It takes a minute.')
+      const found = quotes(container)
+      unmount()
+      return found
+    }
+    const question = owner(1, 'o1', 'Write a guide', { at: '2026-11-12T10:00:00.000Z' })
+    expect(await show([question, line, reply])).toEqual([])
+    // The owner wrote again before the line: it says what it answers, and the reply under it does not say it twice.
+    expect(await show([question, owner(1.5, 'o2', 'And a list', { at: '2026-11-12T10:00:30.000Z' }), line, reply])).toEqual(['l2'])
+    // The owner wrote between the two: the reply says it again.
+    expect(await show([question, line, owner(2.5, 'o2', 'And a list', { at: '2026-11-12T10:01:02.000Z' }), reply])).toEqual(['r3'])
+  })
+
   it('leaves a reader who opened a run at the end where they are when the chat updates', async () => {
     const view = { top: 0, open: false }
     const height = () => 3000 + (view.open ? 1000 : 0)

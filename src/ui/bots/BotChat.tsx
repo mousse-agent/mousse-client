@@ -112,6 +112,7 @@ import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
+  aboveTurn,
   botExchanges,
   chatRows,
   liveResumeLine,
@@ -2074,11 +2075,13 @@ export function BotChat({
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
                 const sending = index >= rows.length
-                const above = shown[index - 1]
-                // A reply shows what it answers unless that is the message drawn right above it (not one folded there).
-                const aboveRun = exchangeAt.get(index - 1)
+                // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
+                // turn's message above it shows it already.
+                const { at, quoted } = aboveTurn(shown, index, exchangeAt)
+                const above = shown[at]
+                const aboveRun = exchangeAt.get(at)
                 const aboveFolded = Boolean(aboveRun && aboveRun !== exchange && !runOpen(aboveRun))
-                const quote = Boolean(message.replyTo) && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+                const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
                     {lead}
