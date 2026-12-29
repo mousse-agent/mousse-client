@@ -20,8 +20,8 @@ import { scrollerOf } from '../lib/scrollerOf'
 import { useTimelineActions } from './context'
 import { X } from './icons'
 
-/** The card's frame height, as on the desktop: 320 at first, then what the applet asks within 180–540. */
-export const APPLET_HEIGHT = { initial: 320, min: 180, max: 540 } as const
+/** The card's frame height: 320 at first, then what the applet asks within 32 (the desktop's least) and 540. */
+export const APPLET_HEIGHT = { initial: 320, min: 32, max: 540 } as const
 /** Events a frame may post per second, and the longest event, as the desktop's bootstrap allows. */
 const EVENTS_PER_SECOND = 30
 const EVENT_MAX_CHARS = 65_536

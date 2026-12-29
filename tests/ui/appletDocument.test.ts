@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APPLET_EVENT, appletDocument } from '../../src/ui/applets/appletDocument'
+import { APPLET_HOST_STYLES } from '../../src/ui/applets/appletAppearanceStyles'
 import { APPLET_ICON_ALIASES, APPLET_ICON_GEOMETRY } from '../../src/ui/applets/appletIcons'
+
+let listening = new AbortController()
 
 /** Runs an applet's real document in a frame, collecting what it posts to the app. */
 async function run(source: { html?: string; js: string }) {
@@ -9,20 +12,24 @@ async function run(source: { html?: string; js: string }) {
     const raw = event.data?.[APPLET_EVENT]
     if (typeof raw === 'string') events.push(JSON.parse(raw))
   }
-  window.addEventListener('message', listen)
+  window.addEventListener('message', listen, { signal: listening.signal })
   const frame = document.body.appendChild(document.createElement('iframe'))
   const page = frame.contentWindow as Window & typeof globalThis
-  page.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  let resized = () => {}
+  page.ResizeObserver = class { constructor(callback: ResizeObserverCallback) { resized = () => callback([], this) } observe() {} unobserve() {} disconnect() {} }
   page.document.open()
   // Without its styles: jsdom cannot read them, and nothing here depends on them.
   page.document.write(appletDocument({ html: source.html ?? '', css: '', js: source.js }).replace(/<style[\s\S]*?<\/style>/g, ''))
   page.document.close()
   await vi.waitFor(() => expect(events.some((event) => event.type === 'ready')).toBe(true))
-  window.removeEventListener('message', listen)
-  return { page, errors: events.filter((event) => event.type === 'error').map((event) => event.payload) }
+  return { page, events, resized: () => resized(), errors: events.filter((event) => event.type === 'error').map((event) => event.payload) }
 }
 
-afterEach(() => document.body.replaceChildren())
+afterEach(() => {
+  listening.abort()
+  listening = new AbortController()
+  document.body.replaceChildren()
+})
 
 describe('applet document', () => {
   it('draws every icon name agents are told about', async () => {
@@ -56,5 +63,25 @@ describe('applet document', () => {
       js: "for(const message of ['ResizeObserver loop completed with undelivered notifications.','x is not defined'])dispatchEvent(new ErrorEvent('error',{message}))",
     })
     expect(errors).toEqual(['x is not defined'])
+  })
+
+  it('asks for the height of its content, and not again when only the frame changed', async () => {
+    const { page, events, resized } = await run({ html: '<p id="tip">Water the fern.</p>', js: '' })
+    let height = 42
+    page.document.documentElement.getBoundingClientRect = () => ({ height }) as DOMRect
+    const asked = async (content: number, frame: number) => {
+      height = content
+      page.innerHeight = frame
+      resized()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      return events.filter((event) => event.type === 'resize').map((event) => event.payload)
+    }
+    expect(await asked(42, 320)).toEqual([42])
+    // Sized to its frame, it would ask for less each time the frame gets smaller.
+    expect(await asked(32, 42)).toEqual([42])
+    page.document.getElementById('tip')!.textContent = 'Water the fern, then turn it to the light.'
+    expect(await asked(60, 42)).toEqual([42, 60])
+    // Nothing stretches the page to its frame.
+    expect(APPLET_HOST_STYLES).not.toMatch(/(?:html|body)\{[^}]*min-height/)
   })
 })

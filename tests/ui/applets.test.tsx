@@ -68,6 +68,9 @@ describe('in-response applets', () => {
     post(frame, 'conversation-input', { text: 'forged', press: 1 }, window)
     expect(onAddToDraft).not.toHaveBeenCalled()
 
+    post(frame, 'resize', 42)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(frame.style.height).toBe('42px')
     post(frame, 'resize', 10_000)
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
     expect(frame.style.height).toBe('540px')
