@@ -1,7 +1,7 @@
 // The phone's version of the desktop sidebar: the three lists of the Projects / Threads / Chats tabs
 // (the tab pill itself is in the home dock, HomeDock.tsx), drawn from a computer's live lists. Rows, status icons and colours follow
 // mousse/src/renderer/components/ThreadsSidebar.tsx and chats/ChatsSidebar.tsx.
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import { GroupsTree, matchingGroups, NoGroupsHere } from '../groups/GroupsTree'
 import type { Directory } from '../groups/useGroups'
@@ -79,6 +79,7 @@ import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
 import { useBackLayer } from '../state/backLayers'
 import { RowMotion, type ThreadPlaces } from './RowMotion'
+import { isLastThread, type UsedThread } from './lastThread'
 
 /** How often the threads archived long ago are read again while Archived or a search shows them. */
 export const ARCHIVED_REFRESH_MS = 60_000
@@ -185,26 +186,50 @@ function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongP
   }
 }
 
-function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, now, computer, selected, showHidden = false, onOpen, onOptions, onHoldSelect, onSwipe }: {
+/** What a thread's row does on a tap, a hold and a swipe: the list's handlers, read when it happens. */
+interface RowActions {
+  open(thread: ListThread): void
+  options(thread: ListThread): void
+  holdSelect(thread: ListThread): void
+  swipe(thread: ListThread): void
+}
+
+/**
+ * A row's props are what it shows, and its handlers are read from `actions` as it is touched, so opening a thread beside
+ * the list draws only the rows it changes again.
+ */
+interface ThreadRowProps {
   thread: ListThread
+  status?: ThreadStatus
+  active: boolean
+  /** The thread used last, beside the open one: its row has a faint fill. */
+  last: boolean
+  actions: { readonly current: RowActions }
+  /** The row has options (press and hold, or a card's selection bar). */
+  hasOptions: boolean
+}
+
+const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, last, now, computerName, computerOffline, selected, showHidden = false, actions, hasOptions, holdSelects, swipes }: ThreadRowProps & {
   projectName?: string
   /** The project's picture from its computer, when it has one. */
   projectIcon?: string
-  status?: ThreadStatus
-  active: boolean
   now: number
-  computer?: RowComputer
+  /** The computer it runs on, and whether that one can't be reached (`RowComputer`). */
+  computerName?: string
+  computerOffline?: boolean
   /** Set while the list is in selection mode: whether this row is picked. A tap then picks or drops it. */
   selected?: boolean
   /** Shows the hidden reason label (e.g. `Hidden for 3h`, `Hidden until reply`, `Hidden`) inside the Hidden section. */
   showHidden?: boolean
-  onOpen(): void
-  onOptions?(): void
-  /** Pressing and holding the row: starts selection with this row picked. Without it a hold opens the options. */
-  onHoldSelect?(): void
-  /** Swiping the row to the left (archive or unarchive). */
-  onSwipe?(): void
+  /** Pressing and holding the row starts selection with this row picked. Without it a hold opens the options. */
+  holdSelects: boolean
+  /** Swiping the row to the left archives or unarchives it. */
+  swipes: boolean
 }) {
+  const computer = computerName === undefined ? undefined : { name: computerName, offline: computerOffline }
+  const onOptions = hasOptions ? () => actions.current.options(thread) : undefined
+  const onHoldSelect = holdSelects ? () => actions.current.holdSelect(thread) : undefined
+  const onSwipe = swipes ? () => actions.current.swipe(thread) : undefined
   const selecting = selected !== undefined
   const swipe = useSwipe(selecting ? undefined : onSwipe)
   // Once a hold takes, the same finger moving on can no longer archive the row (or the one behind the options sheet).
@@ -226,12 +251,12 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
     <button
       type="button"
-      className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${showHidden ? ' is-hidden' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
+      className={`m-sb-card${active ? ' is-active' : ''}${last ? ' is-last' : ''}${thread.settled ? ' is-settled' : ''}${showHidden ? ' is-hidden' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
       style={swipe.offset > 0 ? { transform: `translateX(${-swipe.offset}px)` } : undefined}
       aria-current={active && !selecting ? 'true' : undefined}
       aria-pressed={selecting ? selected : undefined}
       aria-keyshortcuts={onOptions && !selecting ? 'Shift+F10' : undefined}
-      onClick={onOpen}
+      onClick={() => actions.current.open(thread)}
       {...bothGestures(hold, swipe.handlers)}
     >
       {selecting ? (
@@ -276,14 +301,15 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
     )}
     </div>
   )
-}
+})
 
-function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { thread: ListThread; status?: ThreadStatus; active: boolean; onOpen(): void; onOptions?(): void }) {
+const ThreadRow = memo(function ThreadRow({ thread, status: runStatus, active, last, actions, hasOptions }: ThreadRowProps) {
+  const onOptions = hasOptions ? () => actions.current.options(thread) : undefined
   const status = shownStatus(thread, runStatus)
   const hold = useLongPress(onOptions)
   return (
     <>
-    <button type="button" data-thread={thread.id} className={`m-sb-row${active ? ' is-active' : ''}`} aria-current={active ? 'true' : undefined} aria-keyshortcuts={onOptions ? 'Shift+F10' : undefined} onClick={onOpen} {...hold}>
+    <button type="button" data-thread={thread.id} className={`m-sb-row${active ? ' is-active' : ''}${last ? ' is-last' : ''}`} aria-current={active ? 'true' : undefined} aria-keyshortcuts={onOptions ? 'Shift+F10' : undefined} onClick={() => actions.current.open(thread)} {...hold}>
       {thread.pinned && <Pin size={12} strokeWidth={2} className="m-sb-row__pin" aria-label="Pinned" />}
       <span className="m-sb-row__title">{thread.title}</span>
       <span className="m-sb-row__trailing">
@@ -296,7 +322,7 @@ function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { t
     <OptionsButton thread={thread} onOptions={onOptions} />
     </>
   )
-}
+})
 
 function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count?: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
   return (
@@ -312,16 +338,17 @@ function Collapsible({ title, count, open, onToggle, icon, label, children }: { 
   )
 }
 
-function ProjectGroup({ project, threads, lists, selectedId, computer, expanded, onToggle, onOpen, onOptions, onNewThread }: {
+function ProjectGroup({ project, threads, lists, selectedId, lastThread, computer, expanded, onToggle, actions, hasOptions, onNewThread }: {
   project: ListProject
   threads: ListThread[]
   lists: ComputerLists
   selectedId?: string
+  lastThread?: UsedThread
   computer?: RowComputer
   expanded: boolean
   onToggle(): void
-  onOpen(thread: ListThread): void
-  onOptions?(thread: ListThread): void
+  actions: { readonly current: RowActions }
+  hasOptions: boolean
   onNewThread?(project: ListProject): void
 }) {
   const [all, setAll] = useState(false)
@@ -347,7 +374,7 @@ function ProjectGroup({ project, threads, lists, selectedId, computer, expanded,
         <div className="m-sb-children">
           {threads.length === 0 && <p className="m-sb-empty">No threads yet.</p>}
           {shown.map((thread) => (
-            <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} onOpen={() => onOpen(thread)} {...(onOptions ? { onOptions: () => onOptions(thread) } : {})} />
+            <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} last={isLastThread(lastThread, thread)} actions={actions} hasOptions={hasOptions} />
           ))}
           {threads.length > PROJECT_PREVIEW_LIMIT && (
             <button type="button" className="m-sb-more" onClick={() => setAll((value) => !value)}>{all ? 'Show less' : `Show ${threads.length - PROJECT_PREVIEW_LIMIT} more`}</button>
@@ -668,6 +695,8 @@ export interface SidebarProps {
   directory?: Directory
   tab: SidebarTab
   selectedId?: string
+  /** The thread used last beside the open one, whose row is marked a little (lastThread.ts). */
+  lastThread?: UsedThread
   onOpenThread(thread: ListThread): void
   onOpenChat(chat: ListChat): void
   onNewThread?(project: ListProject): void
@@ -721,7 +750,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, addGroup = 0, onSignIn, projectIcons, onSwapView, onArchived }: SidebarProps) {
+export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, addGroup = 0, onSignIn, projectIcons, onSwapView, onArchived }: SidebarProps) {
   const whereRuns = threadComputerOf ?? computerOf
   const lists = useMemo(() => withoutUnknownWork(given, (key) => whereRuns?.(key)?.offline === true), [given, whereRuns])
   const [query, setQuery] = useState('')
@@ -809,26 +838,35 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
         : []),
   ]
   const changes = (id: string): boolean => !whereRuns?.(id)?.reads
-  const card = (thread: ListThread, showHidden = false) => (
-    <ThreadCard
+  const rowActions = useRef<RowActions>(null as unknown as RowActions)
+  rowActions.current = {
+    open: (thread) => (!selection ? onOpenThread(thread) : changes(thread.id) && onToggleSelect?.(thread)),
+    options: (thread) => onThreadOptions?.(thread),
+    holdSelect: (thread) => onStartSelect?.(thread),
+    swipe: (thread) => onSwipeArchive?.(thread),
+  }
+  const card = (thread: ListThread, showHidden = false) => {
+    const computer = whereRuns?.(thread.id)
+    const writes = changes(thread.id)
+    return <ThreadCard
       key={thread.id}
       thread={thread}
       projectName={thread.projectId ? model.projectNames.get(thread.projectId) : undefined}
       projectIcon={thread.projectId ? projectIcons?.get(thread.projectId) : undefined}
       status={lists.status[thread.id]}
       active={thread.id === selectedId}
+      last={isLastThread(lastThread, thread)}
       now={now}
-      computer={whereRuns?.(thread.id)}
+      computerName={computer?.name}
+      computerOffline={computer?.offline}
       showHidden={showHidden}
       {...(selection ? { selected: selection.has(thread.id) } : {})}
-      onOpen={() => (!selection ? onOpenThread(thread) : changes(thread.id) && onToggleSelect?.(thread))}
-      {...(changes(thread.id) ? {
-        ...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {}),
-        ...(onStartSelect ? { onHoldSelect: () => onStartSelect(thread) } : {}),
-        ...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {}),
-      } : {})}
+      actions={rowActions}
+      hasOptions={writes && !!onThreadOptions}
+      holdSelects={writes && !!onStartSelect}
+      swipes={writes && !!onSwipeArchive}
     />
-  )
+  }
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
   const counts = triageCounts(model.threads, lists.status)
   const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter, !!thread.openSecretRequests))
@@ -920,11 +958,13 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
                   threads={threads}
                   lists={lists}
                   selectedId={selectedId}
+                  lastThread={lastThread}
                   computer={computerOf?.(project.id)}
                   expanded={searching || expanded.has(project.id)}
                   onToggle={() => toggle(project.id)}
-                  onOpen={onOpenThread}
-                  {...(changes(project.id) ? { ...(onThreadOptions ? { onOptions: onThreadOptions } : {}), onNewThread } : {})}
+                  actions={rowActions}
+                  hasOptions={changes(project.id) && !!onThreadOptions}
+                  {...(changes(project.id) ? { onNewThread } : {})}
                 />
               )
             })}
@@ -932,7 +972,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
               <Collapsible title="Recent chats" count={model.standalone.length} open={searching || standaloneOpen} onToggle={() => setStandaloneOpen((value) => !value)}>
                 <div className="m-sb-children m-sb-children--flat">
                   {model.standalone.map((thread) => (
-                    <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} onOpen={() => onOpenThread(thread)} {...(onThreadOptions && changes(thread.id) ? { onOptions: () => onThreadOptions(thread) } : {})} />
+                    <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} last={isLastThread(lastThread, thread)} actions={rowActions} hasOptions={!!onThreadOptions && changes(thread.id)} />
                   ))}
                 </div>
               </Collapsible>
