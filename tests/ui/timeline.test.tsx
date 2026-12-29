@@ -1014,7 +1014,8 @@ describe('timeline', () => {
     const { container } = render(<Timeline items={turn} display={idle} active={false} />)
     const [first, second] = screen.getAllByTestId('work-status')
     expect(first).toHaveTextContent('Stopped after 3s: You stopped this turn before it finished.')
-    expect(second).toHaveTextContent('Interrupted after 2s')
+    // Nothing says when a turn with only a restart's line stopped working.
+    expect(second).toHaveTextContent('Interrupted: Mousse restarted during this turn.')
     // The marker line itself shows nothing.
     expect(screen.queryByText('Turn stopped.')).not.toBeInTheDocument()
     // The text written before the command stays above it, and the cut-off command reads Interrupted.
@@ -1261,6 +1262,46 @@ describe('timeline', () => {
     expect(worked(reply)).toBe('Worked for 42s')
     expect(worked(reply, mine)).toBe('Worked for 42s')
     expect(worked(cutShort, stop)).toMatch(/^Stopped after 20s/)
+    // The line of a restart or a crash may be written only when Mousse starts again: the work ended before.
+    const done = toChatItem({ id: 'a', role: 'assistant', content: 'A long ans', timestamp: iso(0.4), completedAt: iso(12), incomplete: true })!
+    for (const cause of ['daemon_restart', 'crash'] as const)
+      expect(worked(done, { ...stop, createdAt: at + 7200_000, turnEnd: { cause } })).toMatch(/^Interrupted after 12s/)
+    // A crash leaves a reply without its end: nothing says how long the turn worked, so no time shows.
+    expect(worked(cutShort, { ...stop, createdAt: at + 7200_000, turnEnd: { cause: 'crash' } })).toMatch(/^Interrupted: /)
+    // A turn that goes on by itself afterwards counts what it worked before and after.
+    const on = toChatItem({ id: 'b', role: 'assistant', content: 'Went on', timestamp: iso(7201), completedAt: iso(7203) })!
+    expect(worked(done, { ...stop, createdAt: at + 7200_000, turnEnd: { cause: 'crash' } }, on)).toMatch(/^Interrupted after 15s/)
+  })
+
+  it('leaves the time a turn waited on the person out of its time, as the desktop does', () => {
+    const iso = (second: number) => new Date(at + second * 1000).toISOString()
+    const user: ChatItem = { ...items[0], createdAt: at }
+    const answer = (id: string, asked: number, answered: number) =>
+      toChatItem({ id, role: 'user', content: 'Q: Run it?\nA: Allow', timestamp: iso(answered), askedAt: iso(asked), questionAnswers: [{ prompt: 'Run it?', chosen: ['Allow'] }] })!
+    const secret = toChatItem({
+      id: 's', role: 'assistant', kind: 'mcp_tool_call', content: '', timestamp: iso(200), toolCall: { toolName: 'mcp__mousse__secret_request', status: 'complete' },
+      activity: { kind: 'generic', status: 'completed', title: 'secret_request', startedAt: iso(200), endedAt: iso(260) },
+    })!
+    const reply = toChatItem({ id: 'r', role: 'assistant', content: 'Done', timestamp: iso(269), completedAt: iso(270) })!
+    const worked = () => screen.getByTestId('work-status').textContent
+    // Two asked together count once: 10 to 130. The secret took 60 more, of 270 in all.
+    const { rerender } = render(<Timeline items={[user, answer('q1', 10, 100), answer('q2', 20, 130), secret, reply]} display={idle} active={false} />)
+    expect(worked()).toBe('Worked for 1m 30s')
+
+    // The live clock stands while the turn waits, and goes on from there.
+    vi.useFakeTimers({ now: at + 3600_000 })
+    try {
+      const asks = (askedAt?: number): ThreadDisplayState => ({ ...idle, phase: 'awaiting_input', questions: [{ requestId: 'q', questions: [], ...(askedAt ? { askedAt } : {}) }] })
+      rerender(<Timeline items={[user]} display={asks(at + 15_000)} active />)
+      expect(worked()).toBe('Working · 15s')
+      act(() => vi.advanceTimersByTime(5000))
+      expect(worked()).toBe('Working · 15s')
+      rerender(<Timeline items={[user, answer('q1', 15, 3605)]} display={{ ...idle, phase: 'thinking' }} active />)
+      act(() => vi.advanceTimersByTime(5000))
+      expect(worked()).toBe('Working · 20s')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('stops the compaction row when the computer goes offline, and says it was compacting then', () => {

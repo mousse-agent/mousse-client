@@ -252,6 +252,8 @@ export interface ChatItem {
   createdAt: number
   /** When a reply was written out; `createdAt` is when it started. */
   endedAt?: number
+  /** On an answer or a secret request: when the agent waited on the person for it. Without `to`, it still waits. */
+  waited?: { from: number; to?: number }
   status?: 'streaming' | 'done' | 'error'
   toolName?: string
   /** Missing on items made by older code paths; read as `message`. */
@@ -408,6 +410,8 @@ export interface PendingQuestions {
   approval?: PendingApprovalInfo
   /** `false`: asked without waiting, so the agent works on while it stands open. */
   wait?: false
+  /** When the agent asked and began to wait, where the computer says. */
+  askedAt?: number
 }
 
 /** One question the person answered, as the transcript keeps it: the labels chosen, and any text typed instead. */

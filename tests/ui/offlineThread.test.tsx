@@ -67,6 +67,36 @@ describe('a thread that works when its computer goes offline', () => {
     height.mockRestore()
   })
 
+  it('keeps the message box as it is while a message waits for the computer: nothing runs that Stop could end', async () => {
+    const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    const fake = connection as FakeMousseConnection
+    const box = await screen.findByLabelText('Message')
+    await wait(1000)
+    expect(box).toHaveAttribute('placeholder', 'Message')
+    act(() => fake.goOffline('node-studio'))
+    await wait(QUIET_RECONNECT_MS * 1.5)
+    const send = async (text: string) => {
+      fireEvent.change(box, { target: { value: text } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await wait(1000)
+      expect(box).toHaveValue('')
+    }
+    await send('Add a voice picker')
+    expect(screen.getByText('Add a voice picker')).toBeInTheDocument()
+    expect(box).toHaveAttribute('placeholder', 'Message')
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    // One written after it still goes after it.
+    await send('Then test it')
+    const first = screen.getByText('Add a voice picker')
+    expect(first.compareDocumentPosition(screen.getByText('Then test it')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Once the computer has it and works, the box says so.
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    expect(box).toHaveAttribute('placeholder', 'Queue a message')
+  })
+
   it('says the queue is held by a compaction only when a person started it, and not once offline', async () => {
     const threadId = 't-redesign'
     const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }] })

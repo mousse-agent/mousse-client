@@ -8,6 +8,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
 - Groups on the phone set no limits of their own: all your Groups show, and you can add many bots at once.
+- "Worked for" in a thread now leaves out the time it waited for you, as on the computer.
+- A reply cut off by a restart or crash no longer counts the time until Mousse started again as work.
+- While a message waits for your computer, the message box no longer shows Stop or Queue a message.
+- A picture in a bot's chat that fails to load, for example after the computer restarts, is now tried again by itself.
 - "Worked for" in a thread now counts the time a reply took to write. Before, a long reply could say less than a second.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - On a new phone, join a Group on your own server with a link, right from the first screen and without signing in.
