@@ -694,15 +694,23 @@ const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item
  * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
  * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
  * is no prompt: it joins the turn it arrived in, steered or not, and what the agent does about it follows it there.
+ * The line that a run was cut off joins the turn that run is in: after a restart it can be written below newer turns.
  */
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
+  const turnOf = new Map<string, Turn>()
   for (const item of items) {
+    const cutOff = item.turnEnd && item.turnId ? turnOf.get(item.turnId) : undefined
+    if (cutOff) {
+      cutOff.replies.push(item)
+      continue
+    }
     // A message steered into a running reply joins that reply where it entered it, and so does a notice.
     if (item.role === 'user' && (item.steered || isNotice(item)) && turns.length) turns[turns.length - 1].replies.push(item)
     else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
+    if (item.turnId && !turnOf.has(item.turnId)) turnOf.set(item.turnId, turns[turns.length - 1])
   }
   return turns
 }
@@ -945,10 +953,10 @@ const isReplyText = (item: ChatItem): boolean => item.role === 'assistant' && it
 
 /**
  * A finished turn as it reads once the work is done: its answer, the last reply with text, comes last, and work
- * after it moves above it. A turn cut off by a Stop or a restart (`cutOff`) has no answer: when work followed its
- * last text, that text was written before the work and the turn keeps the order it ran in.
+ * after it moves above it. A run cut off by a Stop or a restart (`cutOff`: the ids of its items) has no answer: when its
+ * work followed its last text, that text was written before the work and the turn keeps the order it ran in.
  */
-export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatItem[] {
+export function settleFinishedTurn(replies: ChatItem[], cutOff: ReadonlySet<string> = new Set()): ChatItem[] {
   // A steered message splits the turn: each part settles on its own answer, and the message stays where it entered.
   const steer = replies.findIndex(isSteered)
   if (steer !== -1) return [...settlePart(replies.slice(0, steer), cutOff), replies[steer], ...settleFinishedTurn(replies.slice(steer + 1), cutOff)]
@@ -978,7 +986,7 @@ export function isWorkNotice(item: ChatItem): boolean {
  */
 export const isWorkCompaction = (item: ChatItem): boolean => item.kind === 'compaction' && item.status !== 'streaming' && !item.compactionManual
 
-function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
+function settlePart(replies: ChatItem[], cutOff: ReadonlySet<string>): ChatItem[] {
   let answer = -1
   for (let index = replies.length - 1; index >= 0; index--) {
     if (isReplyText(replies[index])) {
@@ -989,9 +997,8 @@ function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   if (answer === -1) return replies
   const after = replies.slice(answer + 1)
   const lastCall = after.filter(isActivity).at(-1)
-  if (!lastCall) return replies
-  // Cut off in the run that wrote it. An answer that an earlier run ended on is still the answer.
-  if (cutOff && lastCall.turnId === replies[answer].turnId) return replies
+  // An answer that another run ended on is still the answer.
+  if (!lastCall || (cutOff.has(replies[answer].id) && cutOff.has(lastCall.id))) return replies
   // The compactions made before that work go with it, in the order they happened.
   const lastWork = after.map(isActivity).lastIndexOf(true)
   const isWork = (item: ChatItem, index: number) => isActivity(item) || (index < lastWork && isWorkCompaction(item))
@@ -1018,13 +1025,14 @@ export type TurnSection = { id: string; items: ChatItem[] }
  * and the new run says its own. The newest answers stay in view, and every one that shows more than words
  * (`showsMore`); an older one is in the section of the next answer in view, with the work that led to it. A run that
  * says nothing stays in the section before it. A steered message, and the run it starts, stay in the section they are
- * in, and items without their run start none.
+ * in, and items without their run (a crash, a restart) start none: they are of the one before them, the prompt's
+ * (`promptRun`) at first.
  */
-export function turnSections(items: ChatItem[]): TurnSection[] {
+export function turnSections(items: ChatItem[], promptRun?: string): TurnSection[] {
   const stretches: TurnSection[] = []
-  let run: string | undefined
+  let run = promptRun
   items.forEach((item, index) => {
-    const woken = !!item.turnId && !!run && item.turnId !== run && !isSteered(item) && !isSteered(items[index - 1])
+    const woken = index > 0 && !!item.turnId && !!run && item.turnId !== run && !isSteered(item) && !isSteered(items[index - 1])
     if (woken || !index) stretches.push({ id: index ? item.id : '', items: [] })
     stretches.at(-1)!.items.push(item)
     if (item.turnId && !isSteered(item)) run = item.turnId
@@ -1048,8 +1056,8 @@ export function turnSections(items: ChatItem[]): TurnSection[] {
 
 /**
  * How long these items were at work from `startedAt` on, leaving out the time between two runs, when the thread had
- * stopped and nothing had woken it yet. A compaction a person started comes after the turn, maybe hours later: it is no
- * part of its time.
+ * stopped and nothing had woken it yet. A compaction a person started comes after the turn, maybe hours later, and the
+ * line that a restart or a crash cut it off is written once Mousse runs again: neither is part of its time.
  */
 export function workedMs(items: ChatItem[], startedAt: number): number | undefined {
   if (startedAt <= 0) return undefined
@@ -1057,7 +1065,7 @@ export function workedMs(items: ChatItem[], startedAt: number): number | undefin
   let idle = 0
   let end = startedAt
   for (const item of items) {
-    if (item.compactionManual) continue
+    if (item.compactionManual || item.turnEnd?.cause === 'daemon_restart' || item.turnEnd?.cause === 'crash') continue
     if (item.turnId && !runs.has(item.turnId)) {
       if (runs.size) idle += Math.max(0, item.createdAt - end)
       runs.add(item.turnId)

@@ -780,18 +780,28 @@ describe('timeline', () => {
       expect(screen.getAllByText(/npm test/)).toHaveLength(2)
     })
 
-    it('says which answer a restart cut off, when a later run went on', () => {
-      const restart: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 8000, status: 'done', turnId: 'a', turnEnd: { cause: 'daemon_restart' } }
-      render(<Timeline items={[...thread.slice(0, 3), restart, ...thread.slice(3)]} display={idle} active={false} />)
-      expect(lines()).toEqual([expect.stringMatching(/^Interrupted after 8s/), 'Continued for 4s'])
-      expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+    const cutOff = (turnId: string, second: number, cause: 'user' | 'daemon_restart' | 'crash'): ChatItem => ({ id: `end-${turnId}`, role: 'system', kind: 'message', text: '', createdAt: at + second * 1000, status: 'done', turnId, turnEnd: { cause } })
+
+    const later = thread.slice(1).map((item) => ({ ...item, createdAt: item.createdAt + 600_000 }))
+
+    it.each<[string, ChatItem[], RegExp[]]>([
+      // Mousse was off from the last message on.
+      ['a restart, when a later run went on', [...thread.slice(0, 3), cutOff('a', 400, 'daemon_restart'), ...thread.slice(3)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      // The run worked until the Stop.
+      ['a Stop, when a later run went on', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3)], [/^Stopped after 40s/, /^Continued for 4s$/]],
+      ['a restart whose line was written after the next prompt', [...thread, { ...items[0], id: 'next', createdAt: at + 700_000 }, inRun('c', reply('r3', 705, 'Now this.')), cutOff('b', 900, 'daemon_restart')], [/^Worked for 5s$/, /^Interrupted after 4s/, /^Worked for 5s$/]],
+      ['a restart before the prompt had an answer', [inRun('z', items[0]), cutOff('z', 40, 'daemon_restart'), ...later], [/^Interrupted after 3s/, /^Continued for 4s$/]],
+      ['a crash, which saves what was written without its run', [inRun('z', items[0]), reply('r0', 5, 'Half of it.'), cutOff('z', 40, 'crash'), ...later.slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+      ['two Stops', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3), cutOff('b', 640, 'user')], [/^Stopped after 40s/, /^Stopped after 40s/]],
+    ])('says which answer was cut off, and how long it worked: %s', (_name, chat, expected) => {
+      render(<Timeline items={chat} display={idle} active={false} />)
+      expect(lines()).toEqual(expected.map((line) => expect.stringMatching(line)))
     })
 
-    it('is one turn again, all of it in view, while the agent works on', () => {
-      render(<Timeline items={[...thread, inRun('c', bash('b3', 900))]} display={{ ...idle, phase: 'tool_running' }} active />)
-      expect(lines()).toHaveLength(1)
-      expect(lines()[0]).toMatch(/^Working/)
-      expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+    it('keeps a finished answer in view when an earlier run was cut off', () => {
+      render(<Timeline items={[inRun('z', items[0]), cutOff('z', 40, 'daemon_restart'), inRun('a', reply('r1', 604, 'All done.')), inRun('a', bash('b1', 605))]} display={idle} active={false} />)
+      expect(screen.getByText('All done.')).toBeInTheDocument()
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
     })
   })
 
@@ -1070,7 +1080,8 @@ describe('timeline', () => {
     const { container } = render(<Timeline items={turn} display={idle} active={false} />)
     const [first, second] = screen.getAllByTestId('work-status')
     expect(first).toHaveTextContent('Stopped after 3s: You stopped this turn before it finished.')
-    expect(second).toHaveTextContent('Interrupted after 2s')
+    // Nothing says how long it worked: its line was written once Mousse ran again.
+    expect(second).toHaveTextContent(/^Interrupted: Mousse restarted/)
     // The marker line itself shows nothing.
     expect(screen.queryByText('Turn stopped.')).not.toBeInTheDocument()
     // The text written before the command stays above it, and the cut-off command reads Interrupted.

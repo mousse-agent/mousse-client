@@ -145,7 +145,7 @@ describe('timeline format', () => {
     const answer = item('ans', { kind: 'message', text: 'Done' })
     const after = call('z', 'Read')
     expect(settleFinishedTurn([answer, after]).map((entry) => entry.id)).toEqual(['z', 'ans'])
-    expect(settleFinishedTurn([answer, after], true).map((entry) => entry.id)).toEqual(['ans', 'z'])
+    expect(settleFinishedTurn([answer, after], new Set(['ans', 'z'])).map((entry) => entry.id)).toEqual(['ans', 'z'])
     // A compaction the agent made before that work goes with it; one after it, or a person's own, stays below the answer.
     const compaction = (id: string, more = {}) => item(id, { role: 'system', kind: 'compaction', ...more })
     expect(settleFinishedTurn([answer, compaction('c1'), compaction('mine', { compactionManual: true }), after, compaction('c2')]).map((entry) => entry.id)).toEqual(['c1', 'z', 'ans', 'mine', 'c2'])
@@ -188,7 +188,7 @@ describe('timeline format', () => {
     })
 
     it("keeps an earlier run's answer last when a later run was stopped before it said anything", () => {
-      expect(settleFinishedTurn([inRun('a', 'ans'), work('b', 'w')], true).map(({ id }) => id)).toEqual(['w', 'ans'])
+      expect(settleFinishedTurn([inRun('a', 'ans'), work('b', 'w')], new Set(['w'])).map(({ id }) => id)).toEqual(['w', 'ans'])
     })
   })
 

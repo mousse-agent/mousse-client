@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
 - Groups on the phone set no limits of their own: all your Groups show, and you can add many bots at once.
