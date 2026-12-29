@@ -1,23 +1,23 @@
-// Opening a long thread adds elements to it in many steps. A `:has()` rule whose subject is any element (`… > *`) makes
-// Chromium restyle the whole page at each one, wherever it is added, so the app's stylesheets may hold none. Locally it
-// runs when Playwright's Chromium is installed (`npx playwright install chromium`); CI installs it.
+// A chat adds elements in many steps as it opens and as a reply is written. In a bot's chat Chromium looks up from each
+// one to the page, which a `:has()` rule asks about (`body:has(.m-selection-bar) .bot-header`), and one other `:has()`
+// rule for any element (`… > *`) then restyles the whole page each time. So the app's stylesheets may hold none. Locally
+// it runs when Playwright's Chromium is installed (`npx playwright install chromium`); CI installs it.
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { chromium } from 'playwright'
 
-const TURN = `<div class="m-tl-turn"><div class="m-md"><p>Words <span class="m-md-picture is-sized"></span><br class="m-md-after-picture">and
+const MESSAGE = `<div class="bot-msg bot-msg--bot"><div class="m-md bot-msg__text"><p>Words <span class="m-md-picture is-sized"></span><br class="m-md-after-picture">and
   <span class="bot-file-hold"><span class="bot-image m-md-picture is-in-line"></span></span> more.</p><pre><code><span>one</span></code></pre></div></div>`
-const PAGE = `<div class="thread-page-layer"><header class="bot-header"></header><div class="m-thread-top"></div>${TURN.repeat(300)}
-  <div class="m-thread__composer"></div></div>`
+const PAGE = `<div class="m-screen bot-screen"><header class="bot-header"></header><div class="m-thread bot-chat"><div class="bot-transcript">${MESSAGE.repeat(300)}</div></div></div>`
 
-it.skipIf(!existsSync(chromium.executablePath()) && !process.env.CI)('restyles only a few elements when one is added to a long thread, with every stylesheet of the app', async () => {
+it.skipIf(!existsSync(chromium.executablePath()) && !process.env.CI)('restyles only a few elements when one is added to a long bot chat, with every stylesheet of the app', async () => {
   const browser = await chromium.launch()
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 800 } })
     await page.setContent(PAGE)
     await page.addStyleTag({ content: globSync('src/**/*.css').sort().map((file) => readFileSync(file, 'utf8')).join('\n') })
     const cdp = await page.context().newCDPSession(page)
-    /** Elements Chromium restyles after a word is added to a code block in the middle of the thread. */
+    /** Elements Chromium restyles after a word is added to a code block in the middle of the chat. */
     const restyled = async () => {
       await page.evaluate(() => document.body.offsetHeight)
       let count = 0
