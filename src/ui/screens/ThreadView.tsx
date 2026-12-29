@@ -164,11 +164,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // a failed last turn as the lists say it.
   const liveState = useMemo((): ThreadLiveState | undefined => {
     if (header?.status?.secret) return { kind: 'waiting', secret: true }
-    if (thread.active && !offline) return { kind: 'working' }
+    if (thread.replying && !offline) return { kind: 'working' }
     if (thread.display.questions.length > 0 || header?.status?.state === 'awaiting_input') return { kind: 'waiting' }
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
-  }, [thread.active, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
+  }, [thread.replying, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
   // While a compaction the person started runs it holds the queue; Send now on the first message skips it. One the agent
   // makes inside its turn holds nothing: the queue waits for the turn, as ever (the desktop's `compactionRunning`).
   const compacting = !offline && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming' && item.compactionManual)
@@ -199,8 +199,6 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const waitingKeys = useMemo(() => new Set(linkWaits ? textSends.filter((item) => item.state === 'waiting').map((item) => item.key) : []), [textSends, linkWaits])
   const outgoing = useOutgoingRows(sendScope, thread.items, waitingKeys)
   const { steerWait, steersTaken } = thread.display
-  // Out of reach, a message that waits on this phone started no reply there.
-  const working = connected ? thread.active : thread.replying
   const sendsGoing = useMemo(() => thread.sendsOnTheWay.filter((send) => !waitingKeys.has(send.key)), [thread.sendsOnTheWay, waitingKeys])
   const queueGoing = useMemo(() => (waitingKeys.size ? { ...queue, items: queue.items.filter((item) => !item.clientRequestId || !waitingKeys.has(item.clientRequestId)) } : queue), [queue, waitingKeys])
   const steersGoing = useMemo(() => queue.steersOnTheWay.filter((steer) => !waitingKeys.has(steer.key)), [queue.steersOnTheWay, waitingKeys])
@@ -510,7 +508,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           checkBack(event.currentTarget)
         }}
       >
-        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={(thread.active && !offline) || undefined}>
+        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={(thread.replying && !offline) || undefined}>
           {connected && thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
@@ -531,7 +529,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             <Timeline
               items={shownItems}
               display={thread.display}
-              active={working || startingFirst}
+              active={thread.replying || startingFirst}
               starting={startingFirst}
               {...(writes ? { onApprovePlan: approvePlan, onAddToDraft: addToDraft } : {})}
               onSendSteersNow={queue.sendSteersNow}
@@ -553,7 +551,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
           )}
-          {!accessLost && (working || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {!accessLost && (thread.replying || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}
@@ -572,7 +570,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         </div>
       </div>
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
-        {thread.items.length > 0 && <JumpToLatest live={thread.active && !offline} shown={away && !back} onClick={toEnd} />}
+        {thread.items.length > 0 && <JumpToLatest live={thread.replying && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         {writes && <SelectionActions source={scroller} />}

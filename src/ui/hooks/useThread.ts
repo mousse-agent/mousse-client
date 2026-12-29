@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AnswerSender, type AnswerStatus } from '../../connection/answerSender'
 import type { ChatItem, ComputerSession, QuestionAnswers, SendOptions, ThreadDisplayState } from '../../connection/types'
+import type { SendReceipt } from '../../connection/threadFiles'
 import { LinkDownError } from '../../connection/types'
 import { waitsInLine, type ComputerStore } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
@@ -21,9 +22,9 @@ export interface ThreadState {
    */
   errorNeedsAction: boolean
   clearError(): void
-  /** True while the computer is working on a turn in this thread. */
+  /** A reply runs, or a message just sent will start one: what is written next goes after it. */
   active: boolean
-  /** The computer itself says a reply runs: `active` also counts a message just sent, which may still wait on this phone. */
+  /** The computer took the message, or says itself that a reply runs: only then does the thread show that it works. */
   replying: boolean
   sending: boolean
   /**
@@ -77,8 +78,8 @@ function questionError(cause: unknown): string {
 
 /**
  * Subscribes to one thread. A turn counts as active when we have just sent a
- * message (optimistic), when any item is still streaming, or when the session
- * says so. The session is asked again shortly after items settle.
+ * message, when any item is still streaming, or when the session says so. The
+ * session is asked again shortly after items settle.
  */
 export function useThread(session: ComputerSession | undefined, threadId: string, answers?: AnswerSender, connected = true, store?: ComputerStore): ThreadState {
   const [items, setItems] = useState<ChatItem[]>([])
@@ -92,7 +93,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   /** Bumped by `retry` to open the thread again. */
   const [attempt, setAttempt] = useState(0)
   const [remoteActive, setRemoteActive] = useState(false)
-  const [pending, setPending] = useState(false)
+  /** The message just sent, by its key, until the computer answers it with anything; `taken` once the computer accepted it. */
+  const [pending, setPending] = useState<{ key: string; taken?: true }>()
   const [sending, setSending] = useState(false)
   /** Messages on their way, by the thread they were sent to: another thread's never show here. */
   const [onTheWay, setOnTheWay] = useState<ReadonlyArray<SendOnTheWay & { threadId: string }>>([])
@@ -160,7 +162,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       waiting.current = []
       setDisplay(NO_DISPLAY)
       setRemoteActive(false)
-      setPending(false)
+      setPending(undefined)
       baseline.current = null
       setOnTheWay([])
     }
@@ -176,7 +178,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       if (state.accessError) {
         store?.withdrawThread(threadId)
         setRemoteActive(false)
-        setPending(false)
+        setPending(undefined)
         setOnTheWay((current) => current.filter((entry) => entry.threadId !== threadId))
         baseline.current = null
       } else {
@@ -189,10 +191,10 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       waiting.current = state.questions
       // Until the computer has said what a thread with nothing to show holds, it is loading.
       setLoading(!next.length && !!state.live && !state.accessError && !state.problem)
-      // The optimistic flag ends once the computer answers with anything.
+      // The message just sent counts until the computer answers it with anything.
       if (baseline.current !== null && next.slice(baseline.current).some((item) => item.role !== 'user')) {
         baseline.current = null
-        setPending(false)
+        setPending(undefined)
       }
       if (!state.accessError) askActive(300)
       else clearTimeout(recheck.current)
@@ -217,8 +219,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   }, [items, onTheWay, sendsOnTheWay, threadId])
   const streaming = items.some((item) => item.status === 'streaming')
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
-  const replying = streaming || remoteActive || working
-  const active = pending || replying
+  const replying = !!pending?.taken || streaming || remoteActive || working
+  const active = !!pending || replying
 
   const send = useCallback(async (text: string, options?: SendOptions, handled?: (cause: unknown) => boolean) => {
     const trimmed = text.trim()
@@ -228,19 +230,23 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setSending(true)
     setError(undefined)
     setActionError(undefined)
-    setPending(true)
+    const key = options?.clientRequestId ?? newId('rpc')
+    setPending({ key })
     baseline.current = itemCount.current
     // Words alone show as the person's message at once; one with pictures or files shows as an outgoing message.
     const plain = !options?.images?.length && !options?.files?.length
     const line = store && waitsInLine(trimmed, options) ? store : undefined
-    const key = options?.clientRequestId ?? newId('rpc')
     const shown = plain ? { ...sendOnTheWay(key, trimmed, held.current.items), threadId } : undefined
     if (shown) setOnTheWay((current) => [...current, shown])
+    const accepted = (receipt: SendReceipt) => {
+      setPending((current) => (current?.key === key ? { key, taken: true } : current))
+      options?.accepted?.(receipt)
+    }
     try {
-      if (line) await line.sendToThread(threadId, trimmed, { ...options, clientRequestId: key }, 'send')
+      if (line) await line.sendToThread(threadId, trimmed, { ...options, accepted, clientRequestId: key }, 'send')
       else {
         if (!connected) throw new LinkDownError()
-        await session.send(threadId, trimmed, options)
+        await session.send(threadId, trimmed, { ...options, accepted })
       }
       // The computer took it: its copy takes the row's place as it arrives, or the row goes after a while regardless.
       if (shown) {
@@ -255,7 +261,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     } catch (cause) {
       // Not sent: the words go back to the composer.
       if (shown) dropOnTheWay(shown.key)
-      setPending(false)
+      setPending(undefined)
       baseline.current = null
       if (plain && line?.unsentStays(key, cause)) return true
       // A failure the caller shows itself (a file the computer refused, on its tile) is not the thread's error.
@@ -277,7 +283,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
-      setPending(false)
+      setPending(undefined)
       baseline.current = null
       setRemoteActive(false)
       askActive(300)

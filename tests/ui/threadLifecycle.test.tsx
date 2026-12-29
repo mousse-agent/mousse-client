@@ -298,25 +298,41 @@ describe('chat', () => {
       expect(document.querySelector('[data-reply-gap]')).not.toBeInTheDocument()
     })
 
-    it('shows a sent message at once, with the reply’s Thinking under it, while the computer takes it', async () => {
-      renderApp({ signedIn: true, routes: thread('t-voices'), sendMs: 400 })
-      await sendMessage('Add a voice picker')
-      // Before the computer has the message: it is the newest message, and the reply's live row is under it, in its turn,
-      // not under the reply before it.
-      const message = await screen.findByText('Add a voice picker')
-      const row = message.closest('[data-role="user"]')!
-      expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
-      const live = await screen.findByTestId('turn-live')
-      expect(live).toHaveTextContent('Thinking')
-      expect(row.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(live.closest('.m-tl-turn')).toBe(row.closest('.m-tl-turn'))
-      const turns = document.querySelectorAll('.m-tl-turn')
-      expect(turns[turns.length - 1]).toBe(row.closest('.m-tl-turn'))
-      // Once the computer has it, its copy stands in its place, once.
-      await waitFor(() => expect(document.querySelector('[data-item-id^="pending:send:"]')).toBeNull())
-      expect(screen.getAllByText('Add a voice picker')).toHaveLength(1)
-      const copy = screen.getByText('Add a voice picker').closest('[data-role="user"]')!
-      expect(copy.compareDocumentPosition(screen.getByTestId('turn-live')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    it('shows a sent message at once, and says the agent works, under it, only once the computer has taken it', async () => {
+      const real = FakeSession.prototype.send
+      let take: () => void = () => undefined
+      let run: () => void = () => undefined
+      const sent = vi.spyOn(FakeSession.prototype, 'send').mockImplementationOnce(function (this: FakeSession, threadId, text, options) {
+        take = () => options?.accepted?.({})
+        return new Promise<void>((resolve) => { run = () => resolve(real.call(this, threadId, text, options)) })
+      })
+      try {
+        const { container } = renderApp({ signedIn: true, routes: thread('t-voices') })
+        await sendMessage('Add a voice picker')
+        const row = (await screen.findByText('Add a voice picker')).closest('[data-role="user"]')!
+        expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
+        const working = () => [screen.queryByTestId('turn-live'), screen.queryByText(/^Working · /), container.querySelector('[aria-busy="true"]')].filter(Boolean)
+        // The computer may be out of reach without the phone knowing yet: nothing says that the agent works.
+        await act(() => new Promise((resolve) => setTimeout(resolve, 400)))
+        expect(working()).toEqual([])
+        // Taken: the live row shows at once under the message, in its turn, not under the reply before it.
+        act(() => take())
+        expect(working()).toHaveLength(3)
+        const live = screen.getByTestId('turn-live')
+        expect(live).toHaveTextContent('Thinking')
+        expect(row.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(live.closest('.m-tl-turn')).toBe(row.closest('.m-tl-turn'))
+        const turns = document.querySelectorAll('.m-tl-turn')
+        expect(turns[turns.length - 1]).toBe(row.closest('.m-tl-turn'))
+        // Its copy stands in its place, once.
+        await act(async () => run())
+        await waitFor(() => expect(document.querySelector('[data-item-id^="pending:send:"]')).toBeNull())
+        expect(screen.getAllByText('Add a voice picker')).toHaveLength(1)
+        const copy = screen.getByText('Add a voice picker').closest('[data-role="user"]')!
+        expect(copy.compareDocumentPosition(screen.getByTestId('turn-live')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      } finally {
+        sent.mockRestore()
+      }
     })
 
     it('shows a small clock by the time of a message on its way, with no words, gone once the computer has it', async () => {

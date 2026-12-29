@@ -115,7 +115,7 @@ export function useOutgoingRows(scope: string, items: readonly ChatItem[], waiti
     const messages = unshownOutgoing(all, items).filter((message) => !waiting.has(message.id))
     const byRow = new Map(messages.map((message) => [`${OUTGOING_ROW_PREFIX}${message.id}`, message]))
     const rows = messages.map((message): RowOnTheWay => ({
-      item: { id: `${OUTGOING_ROW_PREFIX}${message.id}`, role: 'user', kind: 'message', text: '', createdAt: message.createdAt, status: 'done' },
+      item: { id: `${OUTGOING_ROW_PREFIX}${message.id}`, role: 'user', kind: 'message', text: '', createdAt: message.createdAt, status: 'done', ...(message.state === 'sending' ? { sending: true } : {}) },
       ...(message.after !== undefined ? { after: message.after } : {}),
     }))
     return { rows, keys: new Set(all.map((message) => message.id)), context: { scope, byRow } }
