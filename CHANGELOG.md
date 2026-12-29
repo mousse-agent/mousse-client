@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The thread you used last now has a faint shade in the thread list, so you can find it again.
 - On a new phone, join a Group on your own server with a link, right from the first screen and without signing in.
 - Ask a bot privately in a Group with Ask privately, instead of in front of the whole channel.
 - When your bot needs your OK in a Group, you see its whole answer and choose Allow Once, Allow for Today or Reject.
