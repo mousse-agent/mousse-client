@@ -3,6 +3,7 @@ import { NAME_REFUSED, operationId, type Input, type Request } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
 import { forgetAdds } from './ownerAdds'
 import { codeOf, UNSEEN } from './problems'
+import { diag } from './diag'
 import type { Directory } from './useGroups'
 
 const METHODS = new Set<string>(GROUP_PERMISSION_METHODS)
@@ -25,7 +26,7 @@ export const settled = (directory: Directory & { permissionsPending?: ReadonlySe
  * it is read again, or while that has to wait (`ready` false) or the connection is away. Not once access may have been
  * taken away (`accessHeard`): then it is gone until it is read anew.
  */
-export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true }: { keep?: boolean; ready?: boolean } = {}) {
+export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true, label }: { keep?: boolean; ready?: boolean; label?: string } = {}) {
   const stamp = stampOf(directory) + ready
   const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${directory?.accessHeard ?? 0}:${about}`
   const [held, setHeld] = useState<Held<T>>({})
@@ -38,15 +39,18 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
   const again = useCallback(async () => {
     const { subject, stamp, read, ready } = latest.current
     const mine = newest.current = ++began.current
+    if (label) diag('read-begin', label, 'n', mine, 'hasSubject', subject !== undefined, 'ready', ready, 'stamp', stamp.replace(/[^0-9a-z,:]/gi, ''))
     if (subject === undefined || !ready) return
     const current = () => newest.current === mine && landed.current < mine && latest.current.subject === subject && latest.current.stamp === stamp
     try {
       const value = await read()
+      if (label) diag('read-ok', label, 'n', mine, 'current', current())
       if (!current()) return
       landed.current = mine
       setHeld({ subject, stamp, value })
     } catch (reason) {
       const failed = codeOf(reason)
+      if (label) diag('read-failed', label, 'n', mine, 'code', failed, 'current', current())
       // Nobody would have seen it. The return to the app reads it.
       if (failed === UNSEEN) return
       // Only while it cannot be asked. Refused, or an answer that is not one: nothing older counts as current.
@@ -88,7 +92,7 @@ export function useFeatures(directory: Directory, groupId: string, ready: boolea
     () => directory.session.request('groups.features', { groupId }).then(({ methods }) => new Set<string>(methods), reason => {
       if (codeOf(reason) === 'unsupported') return new Set<string>()
       throw reason
-    }), { keep: true, ready: ready && settled(directory, groupId) })
+    }), { keep: true, ready: ready && settled(directory, groupId), label: 'features' })
   return value ? { known: true, has: method => value.has(method) } : UNKNOWN
 }
 

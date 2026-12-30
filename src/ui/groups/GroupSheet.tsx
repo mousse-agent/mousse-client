@@ -7,6 +7,7 @@ import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
+import { diag } from './diag'
 import { joinNames } from './audience'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
@@ -71,6 +72,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const { request } = directory.session
   const hosted = directory.session.creation?.port.kind === 'hosted'
   const writable = directory.canWrite()
+  const onScreenCurrent = directory.current(), sessionWritable = directory.session.writable === true
+  useEffect(() => { diag('sheet', 'canWrite', writable, 'current', onScreenCurrent, 'sessionWritable', sessionWritable, 'hosted', hosted, 'status', directory.status, 'version', directory.version, 'sessionVersion', directory.sessionVersion) },
+    [writable, onScreenCurrent, sessionWritable, hosted, directory.status, directory.version, directory.sessionVersion])
   const [loaded, setData] = useState<Details>()
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { diag } from './diag'
 import { ChevronRight } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { AddYourBot, BotSheet } from './BotSheet'
@@ -13,7 +14,10 @@ import type { Directory } from './useGroups'
 export function RolesAndBots({ directory, group, first }: { directory: Directory; group: GroupInfo; first?: string }) {
   const { groupId } = group
   const features = useFeatures(directory, groupId, true)
-  const read = useRead(directory, features.has('groups.roles.list') ? groupId : undefined, () => directory.session.request('groups.roles.list', { groupId }), { keep: true, ready: settled(directory, groupId) })
+  const read = useRead(directory, features.has('groups.roles.list') ? groupId : undefined, () => directory.session.request('groups.roles.list', { groupId }), { keep: true, ready: settled(directory, groupId), label: 'roles' })
+  const offersRoles = features.has('groups.roles.list'), isSettled = settled(directory, groupId)
+  useEffect(() => { diag('roles-view', 'featuresKnown', features.known, 'offersRoles', offersRoles, 'settled', isSettled, 'loading', read.loading, 'failed', read.failed ?? '-', 'hasValue', !!read.value) },
+    [features.known, offersRoles, isSettled, read.loading, read.failed, !!read.value])
   const [botId, setBotId] = useState(first)
   const [adding, setAdding] = useState(() => !!askedComputer(signInOf(directory.session), { groupId, memberId: group.myMemberId }))
   const roles = read.value

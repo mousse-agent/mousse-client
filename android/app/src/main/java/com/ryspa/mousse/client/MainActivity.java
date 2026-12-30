@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import java.util.Locale;
@@ -12,6 +13,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.PluginHandle;
 import com.getcapacitor.WebViewListener;
 
@@ -40,6 +42,16 @@ public class MainActivity extends BridgeActivity {
         // A screen Android restores from saved state never takes a share an earlier screen took (MousseSharePlugin).
         MousseSharePlugin.screenCreated(savedInstanceState != null);
         super.onCreate(savedInstanceState);
+        // i502 diag branch only, never merged: the page's own [groups-diag] lines (codes and booleans only) reach logcat.
+        // Bridge logging stays off, so nothing a plugin call carries is written.
+        bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(bridge) {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                String text = message.message();
+                if (text != null && text.startsWith("[groups-diag]")) Log.i("GroupsDiag", text);
+                return super.onConsoleMessage(message);
+            }
+        });
         // When the WebView's renderer dies (a GPU driver fault, or Android reclaiming memory),
         // Android ends the whole app unless someone handles it. Start the screen again instead.
         bridge.addWebViewListener(new WebViewListener() {

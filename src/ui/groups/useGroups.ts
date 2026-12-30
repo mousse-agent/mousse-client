@@ -1,3 +1,4 @@
+import { codeIn, diag, gid } from './diag'
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import { mayTakeAccess, type Availability, type Changed, type GroupSummary, type GroupsSource, type Input, type Method, type Reply, type Session } from './contract'
@@ -375,6 +376,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     function onChanged(event?: Changed) {
       if (!live) return
+      diag('changed', event?.reason, 'what', event?.what, gid(event?.groupId), 'rev', event?.revision, 'knownRev', event?.groupId ? String(revisions.get(event.groupId) ?? '-') : '-',
+        'mayTakeAccess', !!event && mayTakeAccess(event), 'visible', document.visibilityState, 'started', started, 'generation', generation)
       if (event?.groupId && ['revision', 'reset', 'permissions', 'ended', 'resumed'].includes(event.reason ?? '')) {
         // A quiet reload leaves the conversation on screen. Invalidate its readers immediately, even if the
         // reload fails or the answer to an older list is already on the way.
@@ -382,6 +385,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const revision = event.revision && /^\d+$/.test(event.revision) ? BigInt(event.revision) : 0n
         if (revision > previous) revisions.set(event.groupId, revision)
         permissionsPending.set(event.groupId, started)
+        diag('pending-set', gid(event.groupId), 'at', started, 'by', event.reason)
         const pending = new Set(permissionsPending.keys())
         const asks = event.reason === 'permissions' && event.what === 'approvals'
         if (mayTakeAccess(event)) ++accessHeard
@@ -473,12 +477,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           const valid = () => ready && current() && (groupId === undefined || (!!group && !group.unreachable && !group.discovered
             && !refused.has(groupId) && !permissionsPending.has(groupId)))
           const writes = 'opId' in input || 'clientMessageId' in input
+          const watched = method === 'groups.roles.list' || method === 'groups.features'
+          if (watched) diag('perm', method, gid(groupId), 'valid', valid(), 'ready', ready, 'current', current(), 'inList', !!group,
+            'pending', groupId !== undefined && permissionsPending.has(groupId), 'refused', groupId !== undefined && refused.has(groupId), 'listRev', group?.revision)
           if (!valid()) return Promise.reject(stale)
           // As for a channel: to read them marks them as read, so not while nobody sees them.
           if (method === 'groups.private.open' && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
           if (writes && !sourceSession.manage) return Promise.reject({ code: 'offline' })
           if (channelId !== undefined && !group?.channels.some(c => c.channelId === channelId)) return Promise.reject({ code: 'access_denied' })
           return sourceSession.request(method, input).then(answer => {
+            if (watched) diag('perm-answer', method, gid(groupId), 'validAfter', valid(), 'current', current(), 'pending', groupId !== undefined && permissionsPending.has(groupId))
             if (writes) {
               if (!live || session?.sessionId !== sourceSession.sessionId) throw { code: 'closed' }
               return answer
@@ -487,6 +495,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             const ofChannel = method === 'groups.audience' && !('conversationId' in input) && !('proposed' in input)
             if (!valid() || (ofChannel && String((answer as { version?: number }).version) !== group?.revision)) throw stale
             return answer
+          }, reason => {
+            if (watched) diag('perm-refused', method, gid(groupId), 'code', codeIn(reason))
+            throw reason
           })
         }
         const scoped: Session = {
@@ -542,12 +553,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         for (const group of groups) if (!group.unreachable) refusedOnPage.delete(group.groupId)
         for (const [groupId, gone] of removed) if (gone.at < version) removed.delete(groupId)
         const present = new Set(groups.map(group => group.groupId))
-        for (const [id, at] of permissionsPending) if (at < version) permissionsPending.delete(id)
+        diag('list', 'version', version, 'silent', silent, 'generation', generation, 'groups', groups.length)
+        for (const group of groups) diag('list-group', gid(group.groupId), 'rev', group.revision, 'knownRev', String(revisions.get(group.groupId) ?? '-'), 'unreachable', !!group.unreachable, 'discovered', !!group.discovered)
+        for (const [id, at] of permissionsPending) if (at < version) { permissionsPending.delete(id); diag('pending-clear', gid(id), 'at', at, 'version', version) } else diag('pending-kept', gid(id), 'at', at, 'version', version)
         for (const id of revisions.keys()) if (!present.has(id) && !permissionsPending.has(id)) revisions.delete(id)
         for (const group of groups) {
           if (group.unreachable || group.discovered) continue
           const revision = BigInt(group.revision)
-          if (revision < (revisions.get(group.groupId) ?? 0n)) permissionsPending.set(group.groupId, version)
+          if (revision < (revisions.get(group.groupId) ?? 0n)) { permissionsPending.set(group.groupId, version); diag('pending-set', gid(group.groupId), 'at', version, 'by', 'list-behind', 'listRev', group.revision, 'knownRev', String(revisions.get(group.groupId))) }
           else revisions.set(group.groupId, revision)
         }
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
@@ -682,6 +695,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function availability({ sessionId, writable }: Availability) {
+      diag('availability', 'writable', writable, 'live', live, 'hasSession', !!session, 'sameSession', !!session && sessionId === session.sessionId, 'wasWritable', session?.writable)
       if (!live) return
       // Availability may arrive while a foreground identity check is in flight.
       // Re-read that identity without treating a reconnect as a sign-out.

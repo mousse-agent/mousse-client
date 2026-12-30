@@ -1,4 +1,5 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
+import { diag, gid } from './diag'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request } from './contract'
 import { confirming, needsConsent } from './consent'
@@ -88,6 +89,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
       throw reason
     }
     // What it offered before is no word of what it offers now.
+    diag('native-features', gid(groupId), 'at', at, 'atNow', standing.at(groupId), 'watched', standing.watched(groupId), 'offersRoles', asked.includes('groups.roles.list'), 'newest', latest.get(groupId) === turn)
     if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
     const works = privatelyOffered(asked, names, standing.watched(groupId))
     const methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
@@ -109,6 +111,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
       if (audienceV1 !== true || !text(groupId) || !text(channelId)) throw { code: 'not_available' }
       return channelAudience({ groupId, channelId }, await send('groups.audience', { groupId, channelId })) as Reply<M>
     }
+    if (method === 'groups.roles.list' && text(groupId)) diag('native-roles', gid(groupId), 'offered', !!offered(groupId)?.has(method), 'saidAt', said.get(groupId)?.at ?? '-', 'atNow', standing.at(groupId))
     const allowed = method.startsWith('groups.approvals.') ? [...said.keys()].some(id => offered(id)?.has(method)) : text(groupId) && offered(groupId)?.has(method)
     const conversation = method === 'groups.audience' && 'conversationId' in input && !('proposed' in input)
     const at = text(groupId) ? standing.at(groupId) : 0
@@ -226,6 +229,7 @@ function liveWatches() {
           const now = up.get(groupId)
           if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
           const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
+          diag('native-heard', reason, gid(groupId), 'began', began, 'hasPrivate', hasPrivate, 'asked', asked.has(groupId))
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
           // Each watch says it anew, and its server during it. A watch that ended said nothing of the next, and a word
           // with no values takes back what was lifted: a `true` from before never lets a send past an old cap.
@@ -374,6 +378,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       }
       const { profileId, sessionId, channelsV1, chatV1, manageV1, audienceV1, permissionMethods, watchV1, writable, prepareV1 } = said
       const usable = channelsV1 === true && !!profileId && !!sessionId
+      diag('native-session', 'usable', usable, 'writable', writable, 'watchV1', watchV1, 'methods', Array.isArray(permissionMethods) ? permissionMethods.length : -1, 'private', PRIVATE_NATIVE.every(m => Array.isArray(permissionMethods) && permissionMethods.includes(m)))
       setPreparable(prepareV1 === true && !usable)
       if (!usable) return
       function send<T>(method: string, input: object) {
