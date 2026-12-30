@@ -120,6 +120,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Steer on, a message with pictures goes into the running reply too, instead of waiting for the next one.
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - Pin, archive or rename a thread while its computer is offline. The computer gets it when it is back.
+- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text to send only the link.
 - Opening or closing the keyboard no longer flashes a white or black block at the bottom of the screen.
 - Voice chat reads the last line an agent writes before it goes on working. Before, it waited for the agent's next words.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
