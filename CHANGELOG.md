@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Group and channel names can be as long as you like on servers that take long names.
+- Group, channel and role names can be as long as you like on servers that take long names.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
