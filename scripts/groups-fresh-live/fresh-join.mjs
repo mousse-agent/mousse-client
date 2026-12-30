@@ -31,8 +31,8 @@ const PROMPT = 'Confirm this change in your Group'
 const BASE = 'Harbour Bakery'
 const GROUP = 'Harbour Bakery and the Riverside Sourdough Collective of the Old Town Market, where the morning bakers, the night proofers and the weekend stall keepers plan every single loaf together each week GROUP-NAME-ENDS-HERE'
 const CHANNEL = 'weekend market stall rota for the spring season with deliveries to the riverside cafes, the school kitchen, the harbour office and the Sunday farmers market loading bay behind the old fish hall CHANNEL-NAME-ENDS-HERE'
-// Roles keep the old 64 characters with long names too (spaces-core `rights::role_name`): a role of exactly 64.
-const ROLE = 'Morning bakers and proofers of the riverside oven ROLE-ENDS-HERE'
+// mousse-spaces#252: a long-names connection writes role names of any length. Its marker lies past the old 64.
+const ROLE = 'Morning bakers and proofers of the riverside oven team, with the weekend helpers and Sunday cover ROLE-NAME-ENDS-HERE'
 const WELCOME = 'Welcome to Harbour Bakery'
 const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
@@ -400,8 +400,8 @@ async function longNames() {
 }
 
 /**
- * Not mousse-client#536's: roles load the same with or without long names, and the role is exactly 64 characters, the
- * old limit. Records what the plugin answers and what the screen shows; only a role that loads but shows cut fails.
+ * The long role in Group info, whole. What the plugin answers (groups.features, groups.roles.list), whether the session
+ * is writable and one Try again go into roles-diagnostic.txt either way: at mousse-spaces 1df9283b the roles did not load.
  */
 async function rolesDiagnostic() {
   const said = {}
@@ -452,12 +452,8 @@ async function rolesDiagnostic() {
   const loaded = has(shown, `@${ROLE}`)
   // Its start on screen without its whole name: loaded, but cut in the tree. That is #536's to answer for.
   if (!loaded && has(shown, `@${ROLE.slice(0, 24)}`)) throw new Failed(`the role shows cut: ${shown.find((node) => node.name.includes(`@${ROLE.slice(0, 24)}`))?.name.length} characters`)
-  if (loaded) {
-    // The role loaded: #536's display check applies, the whole 64 characters.
-    record(`Group info shows the role "@…" whole, ${ROLE.length} characters`, SHOWN.app, true)
-  } else {
-    record('adjacent: roles not loaded (not mousse-client#536; see roles-diagnostic.txt)', SHOWN.app, true, said)
-  }
+  record(`Group info shows the role "@…" whole, ${ROLE.length} characters`, SHOWN.app, loaded, loaded ? { firstLook: said.firstLook, afterTryAgain: said.afterTryAgain } : said)
+  if (!loaded) throw new Failed('the roles did not load (see roles-diagnostic.txt)')
 }
 
 async function until0(probe, ms = 5000) {
