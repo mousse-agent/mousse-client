@@ -641,11 +641,25 @@ function answerRow(screen) {
 /** Save pressed, and the sheet took it: no Save left and no refusal. */
 async function saved(picture, about) {
   await phone.tap('Save')
-  await phone.look('the sheet has saved', 60_000, async () => {
+  // A save of one's own bot asks the OS for the screen-lock PIN first ("Confirm this change in your Group"), as a
+  // person is asked: answered with it. Only the sheet itself, back with no Save and no prompt, counts as saved.
+  let pinAsked = false
+  await phone.look('the sheet has saved', 90_000, async () => {
+    if (await phone.says(PROMPT)) {
+      if (!pinAsked) await phone.picture(`${picture}-pin`, 'The OS asks for the screen-lock PIN before the save')
+      pinAsked = true
+      await phone.shell(`input text ${PIN}`)
+      await phone.shell('input keyevent 66')
+      await phone.look('the OS prompt has gone', 30_000, async () => !(await phone.says(PROMPT)))
+      return undefined
+    }
     if (await phone.says('Nothing was saved')) throw new Failed('the sheet says nothing was saved')
-    return !(await phone.find('Save'))
-  })
+    const names = (await phone.screen()).map((node) => node.name)
+    const sheet = names.includes('For the Group to read') || names.some((name) => name.startsWith('Your own bot'))
+    return sheet && !(await phone.find('Save')) ? true : undefined
+  }, 1000)
   await phone.picture(picture, about)
+  return { pinAsked }
 }
 
 /** mousse-client#523: from the newest message, swipes down (scrolls up) until "Message 1" is on screen. */
