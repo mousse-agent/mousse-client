@@ -179,10 +179,11 @@ export function SelectionActions({ source, speech: given, rules }: {
       })
     : target
     ? () => {
-        // Read now, from the words picked: the handles may have moved since the bar was placed.
-        const picked = window.getSelection()
-        const place = spot.sourceId && picked?.rangeCount ? quotePlaceOf(picked.getRangeAt(0), spot.text) : undefined
-        const detail: ComposerQuoteDetail = { target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}), ...(place ? { place } : {}) } }
+        // The words, their message and their place are read together now: the handles may have moved since the bar was placed.
+        const picked = readSpot(source.current)
+        const { text, sourceId } = picked ?? spot
+        const place = picked?.sourceId ? quotePlaceOf(window.getSelection()!.getRangeAt(0), text) : undefined
+        const detail: ComposerQuoteDetail = { target, quote: { text, ...(sourceId ? { sourceId } : {}), ...(place ? { place } : {}) } }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
         window.getSelection()?.removeAllRanges()
         setSpot(null)

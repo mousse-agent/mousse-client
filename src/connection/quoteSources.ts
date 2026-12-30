@@ -13,6 +13,8 @@ export interface QuotePlace {
   /** The words shown just before and after, cut to `QUOTE_CONTEXT_CHARS`; empty where the text starts or ends. */
   before?: string
   after?: string
+  /** The quote was selected on past this text: only its first words are here. */
+  goesOn?: true
 }
 
 /** The place of the quote at `quote` (from 0) of a message's quotes, as `bots.chat.send` takes it. */
@@ -29,10 +31,10 @@ export interface SentReplySource {
 
 /** A source of a bot message's quote, as its computer sends it. */
 export function sentQuoteSource(value: unknown): SentQuoteSource | undefined {
-  const { quote, messageId, part, start, end, before, after } = (value ?? {}) as Partial<Record<keyof SentQuoteSource, unknown>>
+  const { quote, messageId, part, start, end, before, after, goesOn } = (value ?? {}) as Partial<Record<keyof SentQuoteSource, unknown>>
   const counts = (entry: unknown): entry is number => typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0
   if (typeof messageId !== 'string' || !messageId || !counts(quote) || !counts(part) || !counts(start) || !counts(end) || end <= start) return undefined
-  return { quote, messageId, part, start, end, ...(typeof before === 'string' ? { before } : {}), ...(typeof after === 'string' ? { after } : {}) }
+  return { quote, messageId, part, start, end, ...(typeof before === 'string' ? { before } : {}), ...(typeof after === 'string' ? { after } : {}), ...(goesOn === true ? { goesOn } : {}) }
 }
 
 const QUOTE_CONTEXT_CHARS = 80
@@ -67,7 +69,7 @@ function quoteSourceLine(source: SentQuoteSource | SentReplySource, words: strin
     `message ${source.messageId}`,
     `offsets ${source.start}–${source.end} in its text as shown${source.part ? ` (part ${source.part})` : ''}`,
     before === undefined ? '' : before ? `right after ${JSON.stringify(before)}` : 'at its start',
-    after === undefined ? '' : after ? `right before ${JSON.stringify(after)}` : 'at its end',
+    source.goesOn ? 'to its end, where the quote goes on into what comes after it' : after === undefined ? '' : after ? `right before ${JSON.stringify(after)}` : 'at its end',
   ].filter(Boolean).join(', ')}`
 }
 

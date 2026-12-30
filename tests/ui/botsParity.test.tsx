@@ -669,6 +669,9 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     const first = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: '> retry the build\n\nthis?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm7', ...place }] })
     const second = stubMessage({ seq: 2, id: 'o2', author: 'owner', text: '> retry the build\n\nor this?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm9', ...place }] })
     expect(botRetryOf([first, second, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }, { quote: 1, messageId: 'm9', ...place }])
+    // The length limit falls inside the second message's quote: its words are no longer the ones at its place.
+    const long = { ...second, text: `${'x'.repeat(32 * 1024 - first.text.length - '\n\n\n\n> retry'.length)}\n\n> retry the build` }
+    expect(botRetryOf([first, long, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }])
 
     expect(parseBotCommand('/status')).toEqual({ kind: 'status' })
     expect(parseBotCommand('/clear')).toEqual({ kind: 'desktop_only', name: 'clear' })

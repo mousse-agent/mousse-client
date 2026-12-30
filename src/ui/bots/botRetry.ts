@@ -5,7 +5,7 @@ import { splitSentQuotes } from '../lib/composerQuotes'
 
 const MAX_REMOTE_BOT_TEXT = 32 * 1024
 
-const quotesIn = (text: string) => splitSentQuotes(text).filter((segment) => segment.kind === 'quote').length
+const quotesIn = (text: string) => splitSentQuotes(text).flatMap((segment) => (segment.kind === 'quote' ? [segment.text] : []))
 
 /** What Retry on a failed chat turn sends again: the owner's words and optional reply target. */
 export interface BotRetry {
@@ -28,12 +28,15 @@ export function botRetryOf(messages: readonly BotChatMessage[], failed: BotChatM
   const text = asked.map((message) => message.text.trim()).filter(Boolean).join('\n\n').slice(0, MAX_REMOTE_BOT_TEXT)
   if (!text) return null
   const replyTo = asked[0]!.replyTo?.id
-  // Each message's quotes are counted on from those of the messages before it.
+  // Each message's quotes are counted on from those of the messages before it. One the length limit cut has other words
+  // than its place.
+  const sent = quotesIn(text)
   let counted = 0
   const quotes = asked.flatMap((message) => {
     const from = counted
-    counted += quotesIn(message.text)
-    return (message.quotes ?? []).map((source) => ({ ...source, quote: source.quote + from }))
-  }).filter((source) => source.quote < quotesIn(text)).slice(0, MAX_QUOTE_SOURCES)
+    const said = quotesIn(message.text)
+    counted += said.length
+    return (message.quotes ?? []).flatMap((source) => (sent[source.quote + from] === said[source.quote] ? [{ ...source, quote: source.quote + from }] : []))
+  }).slice(0, MAX_QUOTE_SOURCES)
   return { text, ...(replyTo ? { replyTo } : {}), ...(quotes.length ? { quotes } : {}) }
 }

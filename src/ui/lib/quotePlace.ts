@@ -61,5 +61,5 @@ export function quotePlaceOf(range: Range, quote: string): QuotePlace | undefine
   // A quote selected on into the next message opens with this one's last words.
   const whole = solid(shown)
   if (start < 0 || (whole !== solid(quote) && (rest.trim() || !solid(quote).startsWith(whole)))) return undefined
-  return { part: Number(words.dataset.words ?? '0'), start, end, before: contextBefore(wordsOf(before)), after: contextAfter(rest) }
+  return { part: Number(words.dataset.words ?? '0'), start, end, before: contextBefore(wordsOf(before)), after: contextAfter(rest), ...(whole === solid(quote) ? {} : { goesOn: true }) }
 }

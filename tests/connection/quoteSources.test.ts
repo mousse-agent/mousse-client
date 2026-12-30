@@ -21,6 +21,9 @@ describe('the note that tells the agent where a message’s quotes are from', ()
       '[/Mousse references]',
     ].join('\n'))
     expect(quoteSourcesNote(['typed by hand'], [])).toBe('')
+    // Selected on into the next message.
+    expect(quoteSourcesNote(['the disk. Then retry'], [{ quote: 0, messageId: 'm7', part: 0, start: 6, end: 21, before: 'First ', after: '', goesOn: true }])).toContain(
+      'message m7, offsets 6–21 in its text as shown, right after "First ", to its end, where the quote goes on into what comes after it\n')
   })
 
   it('never shows: a sent message has its words alone, a queued one its words and files', () => {
