@@ -2,6 +2,7 @@ import { useCallback } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import type { ListThread } from '../../connection/types'
 import { useConnectionContext } from '../hooks/connection'
+import { copyReferences } from '../lib/threadReference'
 import { splitKey } from './model'
 import type { RowComputer } from './Sidebar'
 import { ThreadOptionsSheet, type ThreadOptionsResult, type ThreadOptionsSheetProps } from './ThreadOptionsSheet'
@@ -55,6 +56,7 @@ export function ThreadOptionsHost({ threadKey, views, computerOf, showComputer, 
       onClose={onClose}
       {...(onSelect && thread && threadKey ? { onSelect: () => onSelect({ ...thread, id: threadKey }) } : {})}
       onArchive={() => { if (thread && threadKey) onArchive({ ...thread, id: threadKey }) }}
+      onCopyReference={() => { if (key) void copyReferences([{ nodeId: key.nodeId, threadId: key.id }]) }}
     />
   )
 }
