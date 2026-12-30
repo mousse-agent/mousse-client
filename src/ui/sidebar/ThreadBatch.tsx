@@ -1,9 +1,9 @@
 // The Threads tab's selection mode and swipe to archive: pin or unpin, mark read and archive or unarchive several
-// threads at once, each on the computer that runs it, or copy their references. Archiving a working thread stops it, so it happens only after the
-// person confirms it: for threads the list shows working, and for any thread the computer refuses because something is
-// left in it (`thread_busy`). The same question offers to hide them instead, which stops nothing. Only a confirmed
-// thread is sent with `force`. Pins and archives of a computer out of reach
-// wait on the phone (`threadChanges.ts`).
+// threads at once, each on the computer that runs it, or copy their references. Archiving a working thread stops it, so
+// it happens only after the person confirms it: for threads the list shows working, and for any thread the computer
+// refuses because something is left in it (`thread_busy`). The same question offers to hide them instead, which stops
+// nothing. Only a confirmed thread is sent with `force`. Pins and archives of a computer out of reach wait on the phone
+// (`threadChanges.ts`).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { appComputerPins } from '../../connection/computerProofPort'
 import type { ComputerView } from '../../connection/computerStore'
