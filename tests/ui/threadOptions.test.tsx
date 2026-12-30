@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ComputerLists } from '../../src/connection/types'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
@@ -129,7 +129,7 @@ describe('pressing and holding a thread', () => {
     fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Options for Landing page copy' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
-    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Mute', 'Hide', 'Archive', 'Regenerate title', 'SelectPick more threads to change together', 'Rename', 'Delete after'])
+    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Mute', 'Hide', 'Archive', 'Regenerate title', 'SelectPick more threads to change together', 'Rename', 'Copy reference', 'Delete after'])
     expect(bar()).toBeNull()
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(sheet()).toBeNull())
@@ -248,7 +248,7 @@ describe('each option', () => {
     fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
     await options(card('Swap lucide for Hugeicons'))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getAllByRole('menuitem').map((item) => item.querySelector('.m-option__title')?.textContent)).toEqual(['Unarchive', 'Regenerate title', 'Select', 'Rename', 'Delete…'])
+    expect(within(dialog).getAllByRole('menuitem').map((item) => item.querySelector('.m-option__title')?.textContent)).toEqual(['Unarchive', 'Regenerate title', 'Select', 'Rename', 'Copy reference', 'Delete…'])
     expect(option(/Delete…/)).toBeDisabled()
     expect(option(/Delete…/)).toHaveTextContent('Delete it in Mousse on Studio Mac')
     fireEvent.click(option('Unarchive'))
@@ -333,7 +333,32 @@ describe('each option', () => {
     await screen.findByText('Landing page copy')
     await options(card('Landing page copy'))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'SelectPick more threads to change together', 'Rename'])
+    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'SelectPick more threads to change together', 'Rename', 'Copy reference'])
+  })
+
+  it('copies the thread’s reference from the list and from Projects, asking the computer nothing', async () => {
+    const writeText = vi.fn(async (_text: string) => undefined)
+    const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    onTestFinished(() => {
+      if (before) Object.defineProperty(navigator, 'clipboard', before)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    })
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await options(card('Landing page copy'))
+    fireEvent.click(option('Copy reference'))
+    await waitFor(() => expect(sheet()).toBeNull())
+    expect(writeText.mock.calls).toEqual([['mousse://thread/t-landing']])
+    expect(await screen.findByText('Reference copied')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+    fireEvent.click(screen.getByRole('button', { name: /^website/ }))
+    await hold(screen.getByText('Landing page copy').closest('button')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy reference' }))
+    expect(writeText.mock.calls).toEqual([['mousse://thread/t-landing'], ['mousse://thread/t-landing']])
+    expect(session.threadMenu.calls).toEqual([])
   })
 
   it('mutes and unmutes on the computer, showing the muted icon on the row', async () => {
@@ -433,7 +458,7 @@ describe('threads of several computers', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('On Travel laptop')).toBeInTheDocument()
     expect(within(dialog).getByText('Travel laptop is offline. Pin, archive and rename go through when it is back.')).toBeInTheDocument()
-    expect(within(dialog).getAllByRole('menuitem').map((item) => (item as HTMLButtonElement).disabled)).toEqual([false, false, false, false])
+    expect(within(dialog).getAllByRole('menuitem').map((item) => (item as HTMLButtonElement).disabled)).toEqual([false, false, false, false, false])
     expect(within(card('Hotel wifi notes')).queryByLabelText('Not on its computer yet')).toBeNull()
 
     fireEvent.click(option('Pin'))

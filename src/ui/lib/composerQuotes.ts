@@ -93,6 +93,11 @@ export function expandQuotes(quotes: readonly ComposerQuote[], typed: string): s
   return parts.join('\n\n')
 }
 
+/** A draft its screen keeps as one text: its quotes, then the words just as they are typed. `quotesOfMessage` takes it apart. */
+export function draftWithQuotes(quotes: readonly ComposerQuote[], typed: string): string {
+  return quotes.length ? `${expandQuotes(quotes, '')}\n\n${typed.trimStart()}` : typed
+}
+
 export type SentSegment = { kind: 'text'; text: string } | { kind: 'quote'; text: string }
 
 interface QuoteSpan { index: number; end: number; text: string }

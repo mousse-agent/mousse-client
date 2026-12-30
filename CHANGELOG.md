@@ -8,12 +8,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Bots now ask you one simple thing at a time. What they need from you waits above the message box with a button to answer, instead of filling the chat with reports.
 - A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
+- Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
+- Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
 - In a Group whose server allows it, mention as many bots as you like in one message.
+- A video, picture or file you send while a reply runs shows at once, with how far it has come, also when you come back.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
-- Hold a thread in the list and tap the new copy button to copy its reference. Paste it in a chat to point an agent at it.
+- Copy a thread's reference from the thread list, Projects or the open thread. Paste it in a chat to point an agent at it.
+- A thread reference in the message box now shows the thread's name instead of a long link.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, and an answer before a restart stays in view.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
