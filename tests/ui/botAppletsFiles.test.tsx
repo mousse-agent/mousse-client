@@ -123,7 +123,17 @@ describe('bot applets and files in the chat', () => {
     const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
     const transcript = applet.closest<HTMLElement>('.bot-transcript')!
     expect(transcript.style.opacity).toBe('0')
-    await waitFor(() => expect(transcript.style.opacity).toBe(''))
+    const frame = await waitFor(() => {
+      const found = applet.querySelector<HTMLIFrameElement>('iframe.m-applet__frame')
+      expect(found).not.toBeNull()
+      return found!
+    }, { interval: 5 })
+    // The applet's frame listens once its effects ran.
+    await act(async () => undefined)
+    // Still waiting: the height shows it, not the limit of the wait.
+    expect(transcript.style.opacity).toBe('0')
+    act(() => { window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'resize', payload: 42 }) }, source: frame.contentWindow })) })
+    expect(transcript.style.opacity).toBe('')
     scrolls.remove()
   })
 

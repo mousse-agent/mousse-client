@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createRef, useContext, useLayoutEffect, useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { appletSourceHash } from '../../src/connection/applets'
 import { toChatItem } from '../../src/connection/timelineItems'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
-import { OPENING_MS } from '../../src/ui/lib/readingPlace'
+import { OPENING_MS, OpeningContext, useOpening } from '../../src/ui/lib/readingPlace'
 import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 
@@ -275,8 +276,8 @@ describe('in-response applets', () => {
 
 describe('the place of the words around an applet whose height was not known', () => {
   /** A thread of one reply with an applet, in a view 800 px high whose applet starts `above` px under its top. */
-  function thread(id: string, above: number) {
-    const { container } = render(<div style={{ overflowY: 'auto' }}><Timeline items={[reply(id)]} display={idle} active={false} /></div>)
+  function thread(id: string, above: number, app = { render, Timeline }) {
+    const { container } = app.render(<div style={{ overflowY: 'auto' }}><app.Timeline items={[reply(id)]} display={idle} active={false} /></div>)
     const scroller = container.firstElementChild as HTMLElement
     const frame = container.querySelector('iframe')!
     let scrolled = 0
@@ -356,6 +357,38 @@ describe('the place of the words around an applet whose height was not known', (
     expect(silent.timeline.style.opacity).toBe('0')
     act(() => { vi.advanceTimersByTime(OPENING_MS) })
     expect(silent.timeline.style.opacity).toBe('')
+  })
+
+  it('shows the conversation when its rows go while it waits', () => {
+    const content = createRef<HTMLDivElement>()
+    const Row = () => {
+      const row = useRef<HTMLDivElement>(null)
+      const waitFor = useContext(OpeningContext)
+      useLayoutEffect(() => { waitFor(row.current!) }, [waitFor])
+      return <div ref={row} />
+    }
+    const Rows = () => <OpeningContext.Provider value={useOpening(content)}><Row /></OpeningContext.Provider>
+    const draw = (rows: boolean) => <div style={{ overflowY: 'auto' }}><div ref={content}>{rows ? <Rows /> : 'No messages'}</div></div>
+    const { rerender } = render(draw(false))
+    rerender(draw(true))
+    expect(content.current!.style.opacity).toBe('0')
+    rerender(draw(false))
+    expect(content.current!.style.opacity).toBe('')
+  })
+
+  it('keeps the words below in place when it asks for another height after the app starts again', async () => {
+    post(thread('again', 100).frame, 'resize', 300)
+    cleanup()
+    vi.resetModules()
+    const { Timeline } = await import('../../src/ui/timeline/Timeline')
+    const { render, cleanup: close } = await import('@testing-library/react')
+    const { frame, words } = thread('again', -100, { render, Timeline })
+    expect(frame.style.height).toBe('300px')
+    const was = words.getBoundingClientRect().top
+    post(frame, 'resize', 42)
+    expect(frame.style.height).toBe('42px')
+    expect(words.getBoundingClientRect().top).toBe(was)
+    close()
   })
 
   it('knows the height again after the app starts again', async () => {

@@ -848,10 +848,16 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // Without a running turn the guidance is an ordinary message, as on the desktop.
         if (!active || !onSteer) return (await onSend(command.args, extras())) === true
         return onSteer(command.args)
-      case 'compact':
+      case 'compact': {
         if (!onCompact) return false
-        if (!(await onCompact(command.args)) && !latestText.current) setText(`/compact ${command.args}`.trim())
+        const since = handoverNow()
+        if (await onCompact(command.args) || handoverNow() !== since) return true
+        const words = `/compact ${command.args}`.trim()
+        // The box went meanwhile: they are its draft. Otherwise they come back unless new ones were written.
+        if (!here.current && draftKey) returnToComposer(draftKey, words, false, draftOrigin)
+        else if (!latestText.current) setText(words)
         return true
+      }
       default:
         return false
     }

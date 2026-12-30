@@ -45,6 +45,8 @@ const SAVED_STATES_MAX = 32
 /** The height each applet last asked for, kept across app starts: a chat opened on it again shows with it at once. */
 const HEIGHTS_KEY = 'mousse.applets.heights'
 const heights = new Map<string, number>(readHeights())
+/** Heights from an earlier app start: the applet can ask for another one now, as what it had saved is gone. */
+const earlier = new Set(heights.keys())
 
 function readHeights(): Array<[string, number]> {
   try {
@@ -244,7 +246,7 @@ function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameP
 
   useEffect(() => {
     // The first height it asks for applies at once; later ones settle first, so a burst moves the frame once.
-    let first = !heights.has(key)
+    let first = !heights.has(key) || earlier.has(key)
     let count = 0
     let handed = { press: 0, at: 0 }
     const reset = setInterval(() => (count = 0), 1_000)
@@ -264,6 +266,7 @@ function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameP
           clearTimeout(resize)
           if (first) {
             first = false
+            earlier.delete(key)
             // It just loaded: what the reader has on screen stays. Later it grows down from where it is, as the person
             // using it expects: what they tapped in it must not move.
             const putBack = frame.current ? wordsBelow(frame.current) : undefined
