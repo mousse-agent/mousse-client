@@ -17,6 +17,7 @@ import {
   searchLabels,
   searchResults,
   segmentReplies,
+  runningFrom,
   settleFinishedTurn,
   turnSections,
   workedMs,
@@ -185,6 +186,15 @@ describe('timeline format', () => {
       expect(workedMs([at('a', 1000, 5000), at('b', 60_000, 63_000), at('c', 900_000, 990_000, { compactionManual: true })], 500)).toBe(4500 + 3000)
       expect(workedMs([], 500)).toBeUndefined()
       expect(workedMs([at('a', 1000, 5000)], 0)).toBeUndefined()
+    })
+
+    it('finds where the run at work starts, also after a restart that no message names', () => {
+      const at = (item: ChatItem, createdAt: number): ChatItem => ({ ...item, createdAt })
+      const before = [at(inRun('a', 'one'), 10), at({ ...inRun('a', 'cut'), turnId: undefined }, 20)]
+      expect(runningFrom([...before, at(inRun('b', 'woken'), 30), at({ ...inRun('b', 'now'), turnId: undefined }, 31)], 'a', 'b', 30)).toBe(2)
+      expect(runningFrom([...before, at({ ...inRun('b', 'now'), turnId: undefined }, 31)], 'a', 'b', 30)).toBe(2)
+      expect(runningFrom(before, 'a', 'b', 30)).toBe(2)
+      expect(runningFrom(before, 'a', 'a', 5)).toBe(0)
     })
 
     it("keeps an earlier run's answer last when a later run was stopped before it said anything", () => {

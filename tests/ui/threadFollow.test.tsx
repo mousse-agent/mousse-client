@@ -287,7 +287,8 @@ describe('a saved copy shown while the computer connects', () => {
 })
 
 describe('older messages put in front of the reader', () => {
-  const item = (n: number): ChatItem => ({ id: `m${n}`, role: 'assistant', text: `Reply ${n}`, createdAt: n, kind: 'message', status: 'done' })
+  // Each shows a picture: one that does not would be behind the line of its turn, whose prompt is further up.
+  const item = (n: number): ChatItem => ({ id: `m${n}`, role: 'assistant', text: `Reply ${n}\n\n![Screen](https://example.com/${n}.png)`, createdAt: n, kind: 'message', status: 'done' })
   let root: Root | undefined
   let host: HTMLElement | undefined
   const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }

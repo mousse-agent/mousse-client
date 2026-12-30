@@ -271,26 +271,49 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect(shows('a60')).toBe(true)
   })
 
-  it('leaves open only the run the reader is in when a woken turn ends, not what the turn said before it', async () => {
+  /** A run of twelve messages in the turn of question 60: the prompt's, or one that a result woke. While it is at work only its first message names it. */
+  const run = (name: string, from: number, live = false): ChatItem[] => [
+    name === 'a' ? { ...turn(60)[0]!, turnId: name } : { id: `n${name}`, role: 'user', kind: 'message', text: '<mousse_notice kind="subagent_result">done</mousse_notice>', createdAt: from, status: 'done', turnId: name, notice: { subagent: [{ delegationId: name, childThreadId: name, title: 'Review', runStatus: 'completed', fullyShown: true }] } },
+    ...Array.from({ length: 12 }, (_, n): ChatItem => ({ id: `${name}${n}`, role: 'assistant', kind: 'message', text: `${name}${n}`, createdAt: from + 1 + n, status: 'done', ...(live ? {} : { turnId: name }) })),
+  ]
+  const at = (runId: string, turnStartedAt: number) => ({ phase: 'thinking' as const, runId, turnStartedAt })
+
+  it('leaves open the run the reader is in as it ends, and neither what the turn said before it nor what it says next', async () => {
     const { rowTop, browser, scrollTo, scroller, show } = await open()
-    const said = (run: string, id: string, createdAt: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text: id, createdAt, status: 'done', turnId: run })
-    const first: ChatItem[] = [{ ...turn(60)[0]!, turnId: 'a' }, ...Array.from({ length: 12 }, (_, n) => said('a', `w${n}`, 700 + n))]
-    const woke: ChatItem = { id: 'n', role: 'user', kind: 'message', text: '<mousse_notice kind="subagent_result">done</mousse_notice>', createdAt: 800, status: 'done', turnId: 'b', notice: { subagent: [{ delegationId: 'd', childThreadId: 'c', title: 'Review', runStatus: 'completed', fullyShown: true }] } }
-    const second = Array.from({ length: 12 }, (_, n) => said('b', `v${n}`, 801 + n))
-    await show([...held, ...first])
-    expect(shows('w5')).toBe(false)
-    await show([...held, ...first, woke, ...second.map(({ turnId: _, ...item }) => item)], { phase: 'thinking' })
-    expect(shows('w5')).toBe(false)
+    await show([...held, ...run('a', 700)])
+    expect(shows('a5')).toBe(false)
+    await show([...held, ...run('a', 700), ...run('b', 800, true)], at('b', 800))
+    expect(shows('a5')).toBe(false)
     await scrollTo(scroller().scrollHeight - VIEW - 400)
-    const reading = rowTop('v6')
+    const reading = rowTop('b6')
     browser.holds = false
-    await show([...held, ...first, woke, ...second])
-    expect(rowTop('v6')).toBe(reading)
-    expect(shows('v0')).toBe(true)
-    expect(shows('w5')).toBe(false)
+    await show([...held, ...run('a', 700), ...run('b', 800)])
+    expect(rowTop('b6')).toBe(reading)
+    expect([shows('a5'), shows('b0')]).toEqual([false, true])
+    // It is woken again, and once more, below what the reader reads.
+    for (const [index, name] of ['c', 'd', 'e', 'f', 'g', 'h'].entries()) {
+      const before = ['c', 'd', 'e', 'f', 'g', 'h'].slice(0, index).flatMap((earlier, n) => run(earlier, 900 + n * 100))
+      const from = 900 + index * 100
+      await show([...held, ...run('a', 700), ...run('b', 800), ...before, ...run(name, from, true)], at(name, from))
+      expect(shows(`${name}0`)).toBe(true)
+      await show([...held, ...run('a', 700), ...run('b', 800), ...before, ...run(name, from)])
+      expect(rowTop('b6')).toBe(reading)
+      expect([shows('a5'), shows('b0'), shows(`${name}0`), shows(`${name}11`)]).toEqual([false, true, false, true])
+    }
     await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
-    expect(shows('v0')).toBe(false)
-    expect(shows('v11')).toBe(true)
+    expect([shows('b0'), shows('b11'), shows('h11')]).toEqual([false, false, true])
+  })
+
+  it('reads on for a reader at the top while what comes is all behind the line of a finished turn', async () => {
+    const { scrollTo, show, deliver } = await open()
+    const note: ChatItem = { id: 'local-earlier', role: 'system', text: 'Earlier messages', createdAt: 1, status: 'done' }
+    const earlier = { earlier: { count: 100, loadable: true } }
+    const long = run('a', 700).slice(1)
+    await show([note, ...long, ...Array.from({ length: 10 }, (_, n) => turn(80 + n)).flat()], earlier)
+    await scrollTo(0)
+    expect(host!.querySelector('.m-loading')).not.toBeNull()
+    await act(async () => deliver())
+    expect(shows('a5')).toBe(false)
   })
 
   it('folds the work of a turn that ends while the view follows the end, or while the reader is in another turn', async () => {

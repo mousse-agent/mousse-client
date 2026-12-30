@@ -802,6 +802,21 @@ describe('timeline', () => {
       expect(screen.getAllByText(/npm test/)).toHaveLength(1)
     })
 
+    it('folds a turn whose prompt is further up than the messages the phone has, and keeps what is open when it comes', () => {
+      const note: ChatItem = { id: 'local-earlier', role: 'system', text: '12 earlier messages', createdAt: at, status: 'done' }
+      const { rerender } = render(<Timeline items={[note, ...thread.slice(1)]} display={idle} active={false} />)
+      // Nothing says yet when the first one started.
+      expect(lines()).toEqual(['Worked', 'Continued for 4s'])
+      expect(screen.getByText('12 earlier messages')).toBeInTheDocument()
+      expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /^Worked/ }))
+      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+      rerender(<Timeline items={thread} display={idle} active={false} />)
+      expect(screen.getByRole('button', { name: /Worked for 5s/ })).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByRole('button', { name: /Continued for/ })).toHaveAttribute('aria-expanded', 'false')
+    })
+
     it('opens nothing of the run before when the next one has started but wrote nothing yet', () => {
       render(<Timeline items={thread} display={{ ...working, runId: 'c' }} active />)
       expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s', expect.stringMatching(/^Working/)])

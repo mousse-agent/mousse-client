@@ -682,6 +682,9 @@ export function genericTitle(tool: ChatToolCall, state: ToolState): { title: str
 
 // ---- Turns (message-list.tsx, utils/assistant-blocks.ts) ----
 
+/** The note above the first item the phone has, of how many are further up on the computer. */
+export const EARLIER_NOTE_ID = 'local-earlier'
+
 export interface Turn {
   key: string
   user?: ChatItem
@@ -1023,8 +1026,8 @@ const ANSWERS_IN_VIEW = 4
 /** A part of a finished turn with a line of its own; `id` names it for as long as its answer is in view (the first: ''). */
 export type TurnSection = { id: string; items: ChatItem[] }
 
-/** Where a turn's items start, and each run a wake-up made it go on with; and the run of the last item. */
-function wakeUps(items: ChatItem[], promptRun?: string): { starts: number[]; run?: string } {
+/** Where a turn's items start, and each run a wake-up made it go on with. */
+function wakeUps(items: ChatItem[], promptRun?: string): number[] {
   const starts: number[] = []
   let run = promptRun
   items.forEach((item, index) => {
@@ -1032,17 +1035,23 @@ function wakeUps(items: ChatItem[], promptRun?: string): { starts: number[]; run
     if (woken || !index) starts.push(index)
     if (item.turnId && !isSteered(item)) run = item.turnId
   })
-  return { starts, run }
+  return starts
 }
 
 /**
  * Where the run at work (`running`) starts in its turn: what is before it is finished. The message that starts a run
- * names it at once, its other items once it ended. After the last item when nothing of that run is there yet.
+ * names it at once, its other items once it ended. After a restart no message may start it: it is what came since
+ * `startedAt` then. After the last item when nothing of it is there yet.
  */
-export function runningFrom(items: ChatItem[], promptRun?: string, running?: string): number {
-  const { starts, run } = wakeUps(items, promptRun)
-  return running && run && run !== running && items.at(-1)?.turnId === run ? items.length : starts.at(-1) ?? 0
+export function runningFrom(items: ChatItem[], promptRun?: string, running?: string, startedAt?: number): number {
+  const named = !running || promptRun === running || items.some((item) => item.turnId === running)
+  if (named || startedAt === undefined) return wakeUps(items, promptRun).at(-1) ?? 0
+  const first = items.findIndex((item) => !item.turnId && item.createdAt >= startedAt)
+  return first === -1 ? items.length : first
 }
+
+/** A turn whose prompt is further up than the items the phone has: the note of how many are there is its first item. */
+export const isPartial = (turn: Turn): boolean => !turn.user && turn.replies[0]?.id === EARLIER_NOTE_ID
 
 /**
  * The sections of a finished turn, one per answer that stays in view (assistant-blocks.ts `turnSections`). When the
@@ -1051,16 +1060,24 @@ export function runningFrom(items: ChatItem[], promptRun?: string, running?: str
  * (`showsMore`); an older one is in the section of the next answer in view, with the work that led to it. A run that
  * says nothing stays in the section before it. A steered message, and the run it starts, stay in the section they are
  * in, and items without their run (a crash, a restart) start none: they are of the one before them, the prompt's
- * (`promptRun`) at first.
+ * (`promptRun`) at first. What the reader has open stays a section, from its first item to its last (`open`: the first
+ * by the last), and takes in none of what is before it.
  */
-export function turnSections(items: ChatItem[], promptRun?: string): TurnSection[] {
-  const { starts } = wakeUps(items, promptRun)
+export function turnSections(items: ChatItem[], promptRun?: string, open: ReadonlyMap<string, string> = new Map()): TurnSection[] {
+  const starts = wakeUps(items, promptRun)
   const stretches: TurnSection[] = starts.map((start, at) => ({ id: start ? items[start]!.id : '', items: items.slice(start, starts[at + 1]) }))
   const newest = new Set(stretches.filter((stretch) => stretch.items.some(isReplyText)).slice(-ANSWERS_IN_VIEW))
   const sections: TurnSection[] = []
+  const openFrom = new Set(open.values())
   let held: ChatItem[] = []
+  let heldId = ''
   for (const stretch of stretches) {
-    const inView = newest.has(stretch) || stretch.items.some(showsMore)
+    if (held.length && stretch.items.some((item) => openFrom.has(item.id))) {
+      sections.push({ id: heldId, items: held })
+      held = []
+    }
+    heldId = stretch.id
+    const inView = newest.has(stretch) || stretch.items.some((item) => showsMore(item) || open.has(item.id))
     if (!inView && !held.length && sections.length && !stretch.items.some(isReplyText)) {
       sections.at(-1)!.items.push(...stretch.items)
       continue
