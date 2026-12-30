@@ -12,11 +12,21 @@ afterEach(() => {
   forgetUnconfirmedSends()
 })
 
-function setup({ methods }: { methods?: GroupPermissionMethod[] } = {}) {
+function setup({ methods, bots = 0 }: { methods?: GroupPermissionMethod[]; bots?: number } = {}) {
   const sample = atlasPrivate(atlasChat({ readers: 'told' }))
+  // More bots in #design, Sam's, named Bot1 and on.
+  const extra = Array.from({ length: bots }, (_, n) => ({ botId: `b${n + 1}`, name: `Bot${n + 1}`, ownerMemberId: 'sam', online: true }))
   if (methods) {
     const all = sample.request
     sample.session.request = ((method, input) => (method === 'groups.features' ? Promise.resolve({ methods }) : all(method, input))) as typeof all
+  }
+  if (bots) {
+    sample.group.bots.push(...extra)
+    const served = sample.session.request
+    sample.session.request = (async (method, input) => {
+      const answer = await served(method, input)
+      return method === 'groups.channels.info' ? { ...answer as object, botIds: [...(answer as { botIds: string[] }).botIds, ...extra.map(bot => bot.botId)] } : answer
+    }) as typeof served
   }
   const { group, session } = sample
   const directory = (more: object = {}): Directory => ({
@@ -145,6 +155,49 @@ describe('the lock', () => {
     await screen.findByText('This may not have been sent.')
     act(() => forgetUnconfirmedSends())
     expect(screen.queryByText('Not for the next person')).toBeNull()
+  })
+})
+
+describe('mentions in a private message', () => {
+  // Without kept drafts: their timed saves can hand words back to the box while it is being written, which is not
+  // what these tests are about.
+  const methods: GroupPermissionMethod[] = ['groups.audience', 'groups.private.preview', 'groups.private.start', 'groups.private.list', 'groups.private.open',
+    'groups.private.history', 'groups.private.send', 'groups.private.people']
+  async function pick(count: number) {
+    for (let n = 1; n <= count; n++) {
+      const value = `${(box() as HTMLTextAreaElement).value}@Bot${n}`
+      fireEvent.change(box(), { target: { value, selectionStart: value.length } })
+      fireEvent.click(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: new RegExp(`^Tag Bot${n},`) }))
+    }
+    // Each pick asks again who can read it, and nothing goes until that is known: wait for the readers with the last.
+    expect(await screen.findByText(new RegExp(`^Only you, .*\\bBot${count}\\b`))).toBeVisible()
+  }
+
+  // The bundled client holds a sealed message to its own count: the phone adds none of its own.
+  it('does not stop 33 mentions itself: they go to the private send', async () => {
+    const { sent } = setup({ methods, bots: 33 })
+    await lockFor(/^Scout/)
+    await pick(33)
+    send()
+    await page()
+    expect(sent('groups.private.start')).toHaveLength(1)
+    expect(sent('groups.private.start')[0]!.mentions).toHaveLength(33)
+    expect(screen.queryByText('Mention up to 32 bots.')).toBeNull()
+    expect(sent('groups.send')).toEqual([])
+  })
+
+  it('keeps what was written when the client refuses it', async () => {
+    const { state, sent } = setup({ methods, bots: 33 })
+    await lockFor(/^Scout/)
+    await pick(33)
+    state.fail = 'invalid_request'
+    send()
+    expect(await screen.findByText('This was not sent.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep as draft' }))
+    await waitFor(() => expect((box() as HTMLTextAreaElement).value).toMatch(/@Bot33/))
+    expect(lock().getAttribute('aria-pressed')).toBe('true')
+    expect(sent('groups.private.start')).toHaveLength(1)
+    expect(sent('groups.send')).toEqual([])
   })
 })
 
