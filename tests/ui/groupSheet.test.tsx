@@ -120,12 +120,12 @@ it('counts on Group info only the channels still in the list as not live', async
   expect(await screen.findByText('New messages in 1 of the channels do not show by themselves. This Group’s server needs an update.')).toBeVisible()
 })
 
-it('lays out Group info like the desktop panel: tile, totals, actions, then counted sections', async () => {
+it('lays out Group info like the desktop panel: its picture, totals, actions, then counted sections', async () => {
   const group = atlas()
   open(group, undefined, false, true)
   const manage = await screen.findByRole('button', { name: 'Manage Group' })
   const hero = manage.closest('.mg-hero')!
-  expect(hero.querySelector('.mg-symbol')).toHaveTextContent('#')
+  expect(hero.querySelector('.m-chat-avatar')).toHaveTextContent('A')
   expect(hero.querySelector('.mg-actions')).toContainElement(manage)
   expect(screen.getByRole('heading', { name: `People · ${group.members.length}` })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: `Bots · ${group.bots.length}` })).toBeInTheDocument()
