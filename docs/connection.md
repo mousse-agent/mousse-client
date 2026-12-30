@@ -131,6 +131,11 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   the same calls again until they get through and sends what is missing, so nothing said is lost. The screen shows
   nothing about it. After Stop it gives up once the link was away for 20 seconds (`PATIENCE_MS`): the words heard stay
   in the message, the error shows, and Retry sends the kept recording again and puts the whole text in their place.
+- **What voice chat sends.** The microphone stays open for the whole voice chat, also while a reply is awaited or spoken.
+  The phone finds the speech in it (`src/ui/speech/speechModel.ts`, `turnDetector.ts`, the desktop's own detector and
+  pauses), and only speech goes to the computer, from 300 ms before its first sound to the pause that ends it. It goes as
+  plain 16 kHz sound (`audio/pcm;rate=16000`, 32 KB for each second of speech), which the computer writes down while it
+  comes, on iOS as on Android.
 - **Voice chat and read aloud.** On Android they go on off screen and with the phone locked
   (`src/ui/speech/backgroundVoice.ts`, `MousseVoiceService`): a foreground service with a notification that controls
   them, during which the engine keeps its connections as on screen (a paused read for 10 minutes, as it cannot go on
@@ -138,6 +143,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   nothing keeps them going (iOS, the web build), leaving the app pauses read aloud and ends voice chat. Voice chat ends
   by itself after 10 minutes with nothing said and no reply on its way (`QUIET_END_MS`), so a forgotten one lets the
   microphone and the connection go.
+  A bot's reply is spoken as the bot writes it: `FollowedBot` keeps the lines its turn wrote (`bots.reply`), and
+  `botVoiceMessages` makes each one and the message it is posted as the same reply, so nothing is said twice.
   A spoken reply that stops before its end is told to the computer just before the person's next words
   (`threads.noteHeard`, `bots.chat.heard`). The words wait for that at most 1.5 seconds (`NOTE_HEARD_WAIT_MS`), and go
   at once when the link drops, voice chat ends or the app leaves the screen. The note itself never shows an error.

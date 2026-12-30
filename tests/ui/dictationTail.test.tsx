@@ -49,7 +49,6 @@ beforeEach(() => {
   vi.spyOn(audioLevels, 'meterStream').mockReturnValue({
     levels: () => [level, level, level, level],
     loudness: () => level,
-    ready: async () => true,
     stop: meterStop,
   })
 })

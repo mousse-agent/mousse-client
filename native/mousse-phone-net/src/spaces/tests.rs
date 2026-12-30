@@ -1664,6 +1664,6 @@ fn the_app_is_told_of_lifted_caps_only_when_the_embedded_client_says_so() {
         built_names(&permission, &["groups.unbounded", "groups.long-body"]),
         ["groups.features", "groups.audience"]
     );
-    // The client pinned now lifts none: neither does the app.
-    assert!(!permission_methods().iter().any(|name| name == LIMITS));
+    // The client pinned now lifts its caps toward a server that echoes them: the app is told, once.
+    assert_eq!(permission_methods().iter().filter(|name| *name == LIMITS).count(), 1);
 }

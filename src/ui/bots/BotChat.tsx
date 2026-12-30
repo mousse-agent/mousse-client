@@ -73,7 +73,6 @@ import { useSecretRequests } from '../hooks/useSecretRequests'
 import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
-import type { VoiceMessage } from '../speech/voiceMode'
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { leadingReply, quoteSource } from '../lib/composerQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
@@ -114,6 +113,7 @@ import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
+  aboveTurn,
   botExchanges,
   chatRows,
   liveResumeLine,
@@ -127,6 +127,7 @@ import {
 } from './botChatShape'
 import { botUsageLimitText, collapseBotLimits, isBotUsageLimit } from '../lib/usageLimit'
 import { parseBotCommand, statusText } from './botCommands'
+import { botVoiceMessages } from './botVoiceMessages'
 import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
 import type { SecformField } from './secform'
@@ -1936,13 +1937,9 @@ export function BotChat({
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
-  // Voice chat reads the bot's text replies to its message aloud without their chat-only text, not its notices, reports
-  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud. A posted reply is whole:
-  // the bot never writes on in it. What it is still writing could be replaced, and is never here.
-  const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
-    if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
-    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text, final: true }] : []
-  }), [messages, pending])
+  // What voice chat sends is marked spoken, so the bot answers in a way that reads well aloud.
+  const { lines } = followedChat
+  const voiceMessages = useMemo(() => botVoiceMessages(messages, pending, lines), [messages, pending, lines])
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
   const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
@@ -2082,11 +2079,13 @@ export function BotChat({
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
                 const sending = index >= rows.length
-                const above = shown[index - 1]
-                // A reply shows what it answers unless that is the message drawn right above it (not one folded there).
-                const aboveRun = exchangeAt.get(index - 1)
+                // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
+                // turn's message above it shows it already.
+                const { at, quoted } = aboveTurn(shown, index, exchangeAt)
+                const above = shown[at]
+                const aboveRun = exchangeAt.get(at)
                 const aboveFolded = Boolean(aboveRun && aboveRun !== exchange && !runOpen(aboveRun))
-                const quote = Boolean(message.replyTo) && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+                const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
                     {lead}
