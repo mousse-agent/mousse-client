@@ -18,6 +18,7 @@ import { APPLET_APPEARANCE, APPLET_EVENT, appletDocument } from '../applets/appl
 import { readAppletAppearance } from '../applets/appearance'
 import { OpeningContext, staysAt, wordsBelow } from '../lib/readingPlace'
 import { scrollerOf } from '../lib/scrollerOf'
+import { PULLED_EVENT } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 import { useTimelineActions } from './context'
 import { X } from './icons'
@@ -142,7 +143,7 @@ const UNREADABLE = 'This applet could not be read on the phone. Open the thread 
 const keyOf = (applet: ChatApplet) => `${applet.appletId}/${applet.revisionId}`
 
 export type AppletEvent =
-  | { type: 'ready' }
+  | { type: 'ready' | 'pulled' }
   | { type: 'resize'; height: number }
   | { type: 'state'; state: unknown }
   | { type: 'error'; message: string }
@@ -163,6 +164,7 @@ export function readAppletEvent(data: unknown): AppletEvent | undefined {
   const { type, payload } = parsed as { type?: unknown; payload?: unknown }
   switch (type) {
     case 'ready':
+    case 'pulled':
       return { type }
     case 'resize':
       return typeof payload === 'number' && Number.isFinite(payload) ? { type, height: payload } : undefined
@@ -290,6 +292,9 @@ function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameP
           }
           return
         }
+        case 'pulled':
+          if (sized) frame.current.dispatchEvent(new CustomEvent(PULLED_EVENT, { bubbles: true }))
+          return
         case 'state':
           remember(savedStates, key, message.state)
           return
