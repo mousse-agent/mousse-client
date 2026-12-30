@@ -5,7 +5,7 @@ import type { LiveBatch } from '../net/live'
 import type { LiveState } from '../net/liveReader'
 import { GapReader } from './gapReader'
 import { joinPage, savedChat, upsertMessages, type BotChatCacheScope } from './botChatCache'
-import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotTalkUsage, type ListBot } from './bots'
+import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotChatPage, type BotTalkUsage, type ListBot } from './bots'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
 /** A message the bot's chat turn writes: voice chat says it before it is posted, if it ever is (`botVoiceMessages`). */
@@ -24,6 +24,8 @@ export interface BotLine {
 export interface BotChatShown {
   /** Undefined while the phone has nothing of it, and once it may not read it (any more). */
   messages?: BotChatMessage[]
+  /** What the bot asked and its owner has not answered, however old, also what is not in the chat yet (`waiting`). */
+  open?: readonly BotChatMessage[]
   /** Older messages are on the computer. */
   hasMore: boolean
   /** Messages in the middle are still being read: the newest page starts after all the phone held. */
@@ -49,8 +51,12 @@ const TOO_OLD = 'Update Mousse on this computer to see new messages here.'
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** Whether a message asks its owner something they have not answered. */
+const asksYou = (message: BotChatMessage): boolean => message.waiting === true || message.question?.status === 'open'
+
 export class FollowedBot implements LiveModel {
   private messages?: BotChatMessage[]
+  private open: readonly BotChatMessage[] = []
   private hasMore = false
   /** The bot's row as sent, with the status its activity last said. */
   private row: Record<string, unknown> = {}
@@ -218,7 +224,12 @@ export class FollowedBot implements LiveModel {
   private replace(full: unknown): void {
     const page = isObject(full) ? this.read(full.page) : undefined
     if (!isObject(full) || !page) throw new Error('The computer sent an unreadable chat.')
+    this.replaceMessages(page)
     this.row = { ...(isObject(full.bot) ? full.bot : {}), status: page.live?.status }
+    this.open = (page.open ?? page.messages).filter(asksYou)
+  }
+
+  private replaceMessages(page: BotChatPage): void {
     const { messages } = page
     const held = this.messages?.filter(({ id }) => !this.unseen.has(id))
     this.unseen.clear()
@@ -273,8 +284,12 @@ export class FollowedBot implements LiveModel {
     this.apart = undefined
   }
 
-  /** Adds a message, or its newer copy. Whether it was held already. */
+  /** Adds a message, or its newer copy. Whether it was held already, or is not in the chat yet (`waiting`). */
   private take(message: BotChatMessage): boolean {
+    if (asksYou(message) || this.open.some(({ id }) => id === message.id)) {
+      this.open = [...this.open.filter(({ id }) => id !== message.id), ...(asksYou(message) ? [message] : [])]
+    }
+    if (message.waiting) return true
     const { apart } = this
     const at = apart?.messages.findIndex(({ id }) => id === message.id) ?? -1
     if (at >= 0) {
@@ -289,6 +304,7 @@ export class FollowedBot implements LiveModel {
   private empty(): void {
     this.generation += 1
     this.lines = []
+    this.open = []
     this.messages = undefined
     this.hasMore = false
     this.apart = undefined
@@ -303,7 +319,7 @@ export class FollowedBot implements LiveModel {
       if (!message) return
       this.take(message)
       this.unseen.delete(message.id)
-      this.landed(message)
+      if (!message.waiting) this.landed(message)
     } else if (type === 'bots.reply') {
       this.write(data)
     } else if (type === 'bots.changed' && isObject(data.bot)) {
@@ -359,7 +375,7 @@ export class FollowedBot implements LiveModel {
     const bot = state === 'live' ? parseBot(this.row) : undefined
     const failed = !messages && (state === 'refused' || state === 'offline' || this.error !== undefined)
     const problem = !messages ? undefined : state === 'refused' ? TOO_OLD : viewFailed(this.error) ? 'The computer could not read this chat.' : undefined
-    return { ...(messages ? { messages } : {}), hasMore, ...(apart ? { missing: true as const } : {}), state, ...(bot ? { bot } : {}), ...(this.lines.length ? { lines: this.lines } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
+    return { ...(messages ? { messages } : {}), ...(this.open.length ? { open: this.open } : {}), hasMore, ...(apart ? { missing: true as const } : {}), state, ...(bot ? { bot } : {}), ...(this.lines.length ? { lines: this.lines } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
   }
 
   private emit(): void {
