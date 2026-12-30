@@ -358,7 +358,7 @@ async function freshJoin(attempt) {
     const jo = (info.members ?? []).find((one) => one.name === NAME || one.displayName === NAME)
     if (!jo) throw new Failed(`no member ${NAME}: ${JSON.stringify((info.members ?? []).map((one) => one.name ?? one.displayName))}`)
     const held = await until0(async () => {
-      const page = await owner.request('groups.open', { groupId: group.clientId, channelId: group.general })
+      const page = await owner.request('groups.open', { groupId: group.clientId, channelId: group.general, includeMeta: true })
       const mine = (page.messages ?? []).filter((one) => one.text?.startsWith(HELLO))
       return mine.length ? mine : 0
     }, 30_000)
