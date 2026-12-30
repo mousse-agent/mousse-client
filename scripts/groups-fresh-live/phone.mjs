@@ -332,9 +332,9 @@ export class Devtools {
     })
   }
 
-  /** The value of `expression` in the page, awaited. */
-  async evaluate(expression) {
-    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+  /** The value of `expression` in the page, awaited, at most `ms`. */
+  async evaluate(expression, ms = 30_000) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, ms)
     if (exceptionDetails) throw new Error(`in the page: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
     return result.value
   }

@@ -47,12 +47,17 @@ const facts = { build: RELEASE ? 'release-like (preview type: not debuggable, R8
     ? 'The Join link is typed by key input a few characters at a time.'
     : "The Join link is put in as a paste would, through the WebView's debug socket (DevTools Input.insertText), which only a debug build has."),
   "The PIN is the emulator's real OS screen lock, typed by adb, with no secure hardware behind it.",
-], steps: [], losses: [] }
+], steps: [], losses: [], pluginCalls: [] }
+/** The plugin's session for the step that runs now, and that step's name, for the plugin calls' timings. */
+let stepSession, currentStep = ''
 const record = (what, shownBy, ok, detail) => {
   facts.steps.push({ what, shownBy, ok, ...(detail === undefined ? {} : { detail }) })
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what} [${shownBy}]${detail === undefined ? '' : ' ' + JSON.stringify(detail).slice(0, 400)}`)
 }
 async function step(what, shownBy, act) {
+  // The plugin's session is asked once in each step, not on every call.
+  stepSession = undefined
+  currentStep = what
   try {
     const detail = await act()
     record(what, shownBy, true, detail)
@@ -322,6 +327,16 @@ async function freshJoin(attempt) {
   await step('the phone is in: #general opens with the owner\'s message', SHOWN.app, async () => {
     await openChannel()
     await phone.picture('06-in-the-group', 'The phone in #general, with the owner\'s message')
+    // A defect recorded apart: "Can't check who can read this right now." in #general. Timed, never judged here.
+    const CANT = 'check who can read this right now'
+    const began = Date.now()
+    const shownAtOpen = await phone.says(CANT)
+    let goneAfterMs = shownAtOpen ? null : 0
+    while (shownAtOpen && Date.now() - began < 20_000) {
+      await sleep(1000)
+      if (!(await phone.says(CANT))) { goneAfterMs = Date.now() - began; break }
+    }
+    return { cantCheckWhoCanRead: { shownAtOpen, goneAfterMs } }
   })
   await step('the phone sends a message', SHOWN.app, async () => {
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
@@ -352,21 +367,40 @@ async function freshJoin(attempt) {
  */
 async function pluginAsk(method, input) {
   const page = await phone.page()
+  const call = { step: currentStep.slice(0, 80), op: method }
   try {
+    // 75 s for the page: longer than the client's own 30 s, so its `timeout` or `cancelled` shows rather than ours.
     const answer = await page.evaluate(`(async () => {
       const plugin = window.Capacitor?.Plugins?.MousseGroups
       if (!plugin) return { code: 'no MousseGroups plugin on the page' }
-      const session = await plugin.session().catch((error) => ({ code: String(error?.code ?? error?.message ?? error) }))
-      if (!session?.sessionId) return { code: 'no session: ' + JSON.stringify(session).slice(0, 200) }
-      try {
-        return { answer: await plugin.request({ sessionId: session.sessionId, method: ${JSON.stringify(method)}, input: ${JSON.stringify(input)} }) }
-      } catch (error) {
-        return { code: String(error?.code ?? error?.message ?? error).slice(0, 300) }
+      let sessionId = ${JSON.stringify(stepSession ?? null)}, sessionMs = null
+      if (!sessionId) {
+        const began = performance.now()
+        const session = await plugin.session().catch((error) => ({ code: String(error?.code ?? error?.message ?? error) }))
+        sessionMs = Math.round(performance.now() - began)
+        if (!session?.sessionId) return { code: 'no session: ' + String(session?.code ?? 'none').slice(0, 100), sessionMs }
+        sessionId = session.sessionId
       }
-    })()`)
+      const began = performance.now()
+      try {
+        const answer = await plugin.request({ sessionId, method: ${JSON.stringify(method)}, input: ${JSON.stringify(input)} })
+        return { answer, sessionId, sessionMs, ms: Math.round(performance.now() - began) }
+      } catch (error) {
+        return { code: String(error?.code ?? error?.message ?? error).slice(0, 120), sessionId, sessionMs, ms: Math.round(performance.now() - began) }
+      }
+    })()`, 75_000)
+    // Timings and codes only: never what was asked or answered.
+    Object.assign(call, { sessionMs: answer?.sessionMs ?? null, ms: answer?.ms ?? null, code: answer?.code ?? 'ok' })
+    if (answer?.sessionId) stepSession = answer.sessionId
     if (answer?.code) throw Object.assign(new Failed(`${method}: ${answer.code}`), { code: answer.code })
     return answer?.answer
-  } finally { page.close() }
+  } catch (error) {
+    if (!call.code) Object.assign(call, { ms: null, code: String(error.message ?? error).slice(0, 120) })
+    throw error
+  } finally {
+    facts.pluginCalls.push(call)
+    page.close()
+  }
 }
 
 /** The value of the bot sheet's about field, read from the page: what the person sees there. */
@@ -719,6 +753,9 @@ try {
 } catch (error) {
   failed = error
 } finally {
+  // A plugin call over 20 s, or the client's own timeout or cancel, is a slow queue: the run does not pass on it.
+  const slow = facts.pluginCalls.filter((one) => (one.ms ?? 0) > 20_000 || (one.sessionMs ?? 0) > 20_000 || /timeout|cancelled|no answer within/.test(one.code))
+  if (facts.pluginCalls.length) record('[phone] no plugin call took over 20 s, and none came back timeout or cancelled', PHONE, slow.length === 0, slow.length ? slow : { calls: facts.pluginCalls.length, slowestMs: Math.max(...facts.pluginCalls.map((one) => one.ms ?? 0)) })
   facts.crashes = await phone.crashes().catch(() => [])
   facts.othersWaitedFor = phone.waited ?? []
   await stopOwner().catch(() => {})
@@ -737,7 +774,9 @@ try {
     '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),
     ...(facts.othersWaitedFor.length ? ['', `Waited out (Wait) on the emulator: ${[...new Set(facts.othersWaitedFor)].join(', ')}.`] : []),
     ...(facts.losses.length ? ['', `Emulator lost ${facts.losses.length} time(s): ${facts.losses.map((one) => `attempt ${one.attempt}`).join(', ')}.`] : []),
-    ...(facts.crashes.length ? ['', '**The app crashed:**', '```', ...facts.crashes.slice(0, 20), '```'] : [])]
+    ...(facts.crashes.length ? ['', '**The app crashed:**', '```', ...facts.crashes.slice(0, 20), '```'] : []),
+    ...(facts.pluginCalls.length ? ['', '### Plugin calls (timings and codes only)', '', '| Step | Operation | session() ms | Request ms | Outcome |', '| --- | --- | --- | --- | --- |',
+      ...facts.pluginCalls.map((one) => `| ${one.step.replace(/^\[(phone|server)\] /, '')} | ${one.op} | ${one.sessionMs ?? '(kept)'} | ${one.ms ?? '?'} | ${one.code} |`)] : [])]
   writeFileSync(join(out, 'fresh-join.md'), lines.join('\n') + '\n')
 }
 if (failed || facts.crashes.length || facts.steps.some((one) => !one.ok)) process.exit(1)
