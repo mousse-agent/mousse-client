@@ -3,7 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { FakeVoiceMic } from './fakeMicrophone'
 import { frameLevel } from '../../src/ui/speech/audioLevels'
-import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, speakableOpening, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import { SpeechError, type SentWords, type SpeechClip } from '../../src/connection/speech'
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
 import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
@@ -72,6 +72,32 @@ describe('speakable text', () => {
   })
 })
 
+describe('a reply\'s opening', () => {
+  // [text so far, what can be read before the first sentence ends (or null), whether it ends at a break]
+  const rows: Array<[string, string | null, boolean?]> = [
+    // As on the desktop (streamingSpeaker's earlyOpening).
+    ['First of all, the cache was stale ', 'First of all,', true],
+    ['Sure so the main reason it failed ', null],
+    ['One two three four five six and seven eight nine ten eleven twelve thirteen fourteen ', 'One two three four five six', false],
+    ['One two three four five six seven eight nine ten eleven twelve thirteen fourteen ', 'One two three four five six seven eight nine ten eleven twelve thirteen fourteen', false],
+    // Only whole words: the last one may still grow.
+    ['First of all,', null],
+    ['Hi, there', null],
+    ['Good morning — the build ', null],
+    ['Good morning everyone — the build ', 'Good morning everyone —', true],
+    ['Here is the plan: first ', 'Here is the plan:', true],
+    // Never inside code, a link or bold text still open; a later break counts once it is closed.
+    ['Run `a, b, c` now, then ', 'Run `a, b, c` now,', true],
+    ['See [the docs, here and', null],
+    ['**One two three, four', null],
+    ['```\nconst a, b, c = 1\n', null],
+  ]
+  it.each(rows)('%j reads %j', (text, read, pause) => {
+    const found = speakableOpening(text)
+    expect(found && { read: text.slice(0, found.end), pause: found.pause }).toEqual(read === null ? null : { read, pause })
+  })
+})
+
 describe('a line nobody adds to', () => {
   it.each([
     ['I will look at the log first.', true],
@@ -117,7 +143,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -139,7 +165,9 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   }
   if (options.models !== false) {
     speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }
-    speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
+    speech.selections.readAloud = options.localVoice
+      ? { source: 'local', modelId: 'kokoro', label: 'Kokoro' }
+      : { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
   }
   const mic = new FakeVoiceMic()
   const players: FakePlayer[] = []
@@ -520,6 +548,150 @@ describe('voice chat', () => {
       ctx.change({ working: true, messages: ctx.conversation.messages.map((message) => (message.id === 'old' ? { ...message, final: true as const } : message)) })
       await pause(30)
       expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+  })
+
+  describe('with a voice of the computer\'s own, the opening of a reply', () => {
+    /** Voice chat with a local voice, and a turn said; each read waits until the test lets it give its clip. */
+    const start = async (options: Parameters<typeof setup>[0] = {}) => {
+      const ctx = setup({ localVoice: true, settleMs: 60_000, lineWholeMs: 60_000, ...options })
+      const reads: Array<{ text: string; signal?: AbortSignal; finish(): void; fail(cause: Error): void }> = []
+      ctx.speech.speak = vi.fn((text: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }) => new Promise<void>((resolve, reject) => {
+        reads.push({
+          text,
+          signal: options.signal,
+          finish: () => { options.onClip({ index: 0, bytes: new Uint8Array(text.length), mimeType: 'audio/wav', rate: 1 }); resolve() },
+          fail: reject,
+        })
+      }))
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      return { ...ctx, reads, texts: () => reads.map((read) => read.text) }
+    }
+    afterEach(() => resetVoicePrefs())
+
+    it('is read before its first sentence ends, and the rest of it once it does, with no word left out or said twice', async () => {
+      const ctx = await start()
+      const reply = 'First of all, the cache was stale. Then I cleared it and ran the tests again.'
+      // The reply comes word by word, as it streams.
+      const words = reply.split(' ')
+      let firstAsked = -1
+      let finished = 0
+      for (let count = 1; count <= words.length; count++) {
+        ctx.reply('r1', `${words.slice(0, count).join(' ')}${count < words.length ? ' ' : ''}`, count < words.length)
+        if (firstAsked < 0 && ctx.reads.length) firstAsked = count
+        // Each read gives its clip once, as soon as it is asked for.
+        while (finished < ctx.reads.length) ctx.reads[finished++]!.finish()
+        await pause(0)
+      }
+      await vi.waitFor(() => expect(ctx.texts()).toHaveLength(3))
+      while (finished < ctx.reads.length) ctx.reads[finished++]!.finish()
+      // Asked for once "all," is whole (a space follows it): not after the seventh word, where the sentence ends.
+      expect(firstAsked).toBe(3)
+      await vi.waitFor(() => expect(ctx.texts()).toHaveLength(3))
+      expect(ctx.texts()).toEqual(['First of all,', 'the cache was stale.', 'Then I cleared it and ran the tests again.'])
+      expect(ctx.texts().join(' ')).toBe(reply)
+      // A comma\'s short pause after the opening, as after any clause, then a sentence\'s.
+      expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.clause, PAUSE_MS.sentence])
+      expect(ctx.players).toHaveLength(1)
+      ctx.voice.exit()
+    })
+
+    it('runs on without a pause when it is cut before an "and", and is read once per reply', async () => {
+      const ctx = await start()
+      const opening = 'I looked at the logs on the build machine from this morning'
+      ctx.reply('r1', `${opening} and found nothing `, true)
+      expect(ctx.texts()).toEqual([opening])
+      // More words of the same sentence read nothing more until it ends.
+      ctx.reply('r1', `${opening} and found nothing unusual in them at all `, true)
+      ctx.reads[0]!.finish()
+      await pause(10)
+      expect(ctx.texts()).toEqual([opening])
+      ctx.reply('r1', `${opening} and found nothing unusual in them at all. Next`, true)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual([opening, 'and found nothing unusual in them at all.']))
+      ctx.reads[1]!.finish()
+      // A reply that follows a tool call starts sooner too, once the one before it is voiced.
+      ctx.reply('r2', 'Now the tests, which take ', true)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual([opening, 'and found nothing unusual in them at all.', 'Next']))
+      ctx.reads[2]!.finish()
+      await vi.waitFor(() => expect(ctx.texts().slice(3)).toEqual(['Now the tests,']))
+      ctx.reads[3]!.finish()
+      // No pause where the run was cut; the earlier reply ends a paragraph before the next one.
+      await vi.waitFor(() => expect(ctx.players[0]!.gaps).toEqual([0, 0, PAUSE_MS.sentence, PAUSE_MS.paragraph]))
+      ctx.voice.exit()
+    })
+
+    it('is told as one sentence with the rest of it in what was heard when the voice stops', async () => {
+      const ctx = await start()
+      const notes: HeardPart[][] = []
+      ctx.change({ noteHeard: async (parts) => { notes.push([...parts]) } })
+      ctx.reply('r1', 'First of all, the cache ', true)
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', 'First of all, the cache was stale. Then', true)
+      await vi.waitFor(() => expect(ctx.texts()).toHaveLength(2))
+      ctx.reads[1]!.finish()
+      // All of the opening came out of the speaker, and half of the rest of its sentence.
+      ctx.players[0]!.heard = [1, 0.5]
+      ctx.voice.interrupt()
+      expect(notes).toEqual([[{ cut: 'First of all, the cache was stale.', more: true }]])
+      ctx.voice.exit()
+    })
+
+    it('is not read early with a provider\'s voice, which waits for whole sentences', async () => {
+      const ctx = setup({ settleMs: 60_000, lineWholeMs: 60_000 })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'First of all, the cache was ', true)
+      await pause(20)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.reply('r1', 'First of all, the cache was stale. Then', true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual(['First of all, the cache was stale.']))
+      ctx.voice.exit()
+    })
+
+    it('says nothing more of a reply rewritten after its opening was asked for', async () => {
+      const ctx = await start()
+      ctx.reply('r1', 'First of all, the cache ', true)
+      expect(ctx.texts()).toEqual(['First of all,'])
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', 'Actually, never mind. Done.', false)
+      await pause(20)
+      expect(ctx.texts()).toEqual(['First of all,'])
+      ctx.voice.exit()
+    })
+
+    it('stops on tap while it is still being voiced, and nothing late of it plays in the next turn', async () => {
+      const ctx = await start()
+      ctx.reply('r1', 'First of all, the cache ', true)
+      expect(ctx.texts()).toEqual(['First of all,'])
+      ctx.voice.interrupt()
+      expect(ctx.reads[0]!.signal?.aborted).toBe(true)
+      // Its clip comes after all, and the reply goes on: neither is heard.
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', 'First of all, the cache was stale. Then', true)
+      await pause(20)
+      expect(ctx.texts()).toEqual(['First of all,'])
+      expect(ctx.players[0]?.clips ?? []).toEqual([])
+
+      await speakTurn(ctx)
+      ctx.reply('r2', 'Yes of course, here it is ', true)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'Yes of course,']))
+      ctx.reads[1]!.finish()
+      await vi.waitFor(() => expect(ctx.players.at(-1)!.clips).toHaveLength(1))
+      expect(ctx.players.at(-1)!.clips[0]!.bytes.length).toBe('Yes of course,'.length)
+      ctx.voice.exit()
+    })
+
+    it('fails as any read does when its voice fails, and the next turn starts early again', async () => {
+      const ctx = await start()
+      ctx.reply('r1', 'First of all, the cache ', true)
+      ctx.reads[0]!.fail(new Error('The model crashed.'))
+      await vi.waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.voice.get().notice).toContain('Read aloud failed')
+      await speakTurn(ctx)
+      ctx.reply('r2', 'All right then, so the ', true)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'All right then,']))
       ctx.voice.exit()
     })
   })
