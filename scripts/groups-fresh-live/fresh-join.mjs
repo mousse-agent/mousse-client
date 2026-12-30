@@ -406,19 +406,21 @@ async function until0(probe, ms = 5000) {
 
 let failed
 try {
-  await step('the server gets a certificate for the runner\'s private address and its keys', 'server command line', async () => {
+  await step(`the server gets a certificate for the runner\'s private address and its keys, and a Group renamed to ${GROUP.length} characters`, 'server command line', async () => {
     await server.prepare(privateAddress())
     await server.keygen('mina.key')
-    Object.assign(group, await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key' }))
+    Object.assign(group, await server.makeGroup({ name: BASE, owner: 'Mina', ownerKey: 'mina.key' }))
+    // The native client has no groups.rename: the owner's key renames it here, at revision 1, with the server stopped.
+    // A local write is not held to the old writer limit (only a connection without long-names-v1 is).
+    const renamed = await server.cli(server.data, 'mina.key', group.group, 'apply', await server.cli('op'), '1', 'rename', GROUP)
+    if (!/^[0-9a-f]{32} \d+$/.test(renamed)) throw new Failed('the server command line did not rename the Group')
     return { address: server.address, fingerprint: server.fingerprint }
   })
   await step('the server starts on that address', SHOWN.server, () => server.start())
-  await step(`the owner\'s native client opts in to long names, renames the Group to ${GROUP.length} characters, and writes a welcome in #general`, SHOWN.client, async () => {
+  await step(`the owner\'s native client opts in to long names, reads the Group's ${GROUP.length}-character name whole, and writes a welcome in #general`, SHOWN.client, async () => {
     server.provision(ownerFolder, { groups: [group.group], keys: { [group.group]: 'mina.key' } })
-    const before = await openOwner()
+    const info = await openOwner()
     if (!group.general) throw new Failed('no #general in the Group')
-    await owner.request('groups.rename', { groupId: group.clientId, opId: opId(), expectedRevision: before.revision, name: GROUP })
-    const info = await owner.request('groups.info', { groupId: group.clientId })
     if (info.name !== GROUP) throw new Failed(`read back ${info.name?.length} characters`)
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
     return { characters: GROUP.length }
