@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { joinLinkFacts } from './locator.mjs'
 import { gone, Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
-import { addOwnBot, longAbout, readOwn, saveLong, whole } from './own-bot.mjs'
+import { ABOUT_SAVED, addOwnBot, intact, readOwn, SKILLS } from './own-bot.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
 if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
@@ -32,7 +32,7 @@ const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
 // mousse-client#523: the owner writes this many messages before the phone joins, oldest first, well past the 240 a
 // Group chat used to show; the phone then scrolls up to the first.
-// mousse-client#539 needs no older pages: only the welcome is written.
+// The own-bot check needs no older pages: only the welcome is written.
 const MANY = 0
 const BOT = 'Pantry Helper'
 const numbered = (n) => `Message ${n}`
@@ -390,61 +390,36 @@ async function openBotSheet() {
   }, 1500)
 }
 
-/**
- * What the Group's watch on the phone says in `uncapped` now: the app's own watch is begun anew through the plugin (as
- * the app does when it opens the Group), and the first `coverage` of that watch is read from the plugin's events.
- */
-async function watchSays({ groupId, channelId }) {
-  const page = await phone.page()
-  try {
-    const said = await page.evaluate(`(async () => {
-      const plugin = window.Capacitor?.Plugins?.MousseGroups
-      if (!plugin) return { code: 'no MousseGroups plugin on the page' }
-      const session = await plugin.session().catch(() => undefined)
-      if (!session?.sessionId) return { code: 'no session' }
-      const heard = []
-      const listener = await plugin.addListener('groups.changed', (event) => heard.push(event))
-      try {
-        await plugin.unwatch({ sessionId: session.sessionId, groupId: ${JSON.stringify(groupId)} }).catch(() => {})
-        await plugin.watch({ sessionId: session.sessionId, groupId: ${JSON.stringify(groupId)}, channelIds: [${JSON.stringify(channelId)}] })
-        const end = Date.now() + 30000
-        while (Date.now() < end) {
-          const first = heard.find((one) => one.groupId === ${JSON.stringify(groupId)} && (one.reason === 'coverage' || one.reason === 'resumed'))
-          if (first) return { reason: first.reason, uncapped: first.uncapped ?? null, limits: first.limits ?? null }
-          await new Promise((done) => setTimeout(done, 250))
-        }
-        return { code: 'no coverage within 30 s', heard: heard.map((one) => one.reason) }
-      } finally { listener.remove() }
-    })()`)
-    if (said?.code) throw new Failed(`the watch said nothing: ${said.code}${said.heard ? ' ' + JSON.stringify(said.heard) : ''}`)
-    return said
-  } finally { page.close() }
+/** The sheet of the bot, open now: the app started anew and the sheet reached from the Group's info. */
+async function reopenSheet() {
+  await phone.close()
+  await phone.start()
+  await openBotSheet()
 }
 
-/** The sheet of the bot, open now, or why it is not: undefined when it opened, else the failure. */
-async function trySheet() {
+/** The bot sheet's switches and rows, read from the page: each skill's name and whether it is on, and the notices. */
+async function sheetOnPage() {
+  const page = await phone.page()
   try {
-    await phone.close()
-    await phone.start()
-    await openBotSheet()
-    return undefined
-  } catch (error) {
-    if (gone(error)) throw error
-    return error
-  }
+    return await page.evaluate(`(() => {
+      const switches = [...document.querySelectorAll('[role=switch]')].map((one) => [one.getAttribute('aria-label'), one.getAttribute('aria-checked') === 'true'])
+      const status = [...document.querySelectorAll('[role=status]')].map((one) => one.textContent.trim())
+      const notice = [...document.querySelectorAll('[role=status]')].find((one) => one.textContent.includes('Names show when'))
+      notice?.scrollIntoView({ block: 'center' })
+      return { switches, status }
+    })()`)
+  } finally { page.close() }
 }
 
 /** A step of the phone's own coverage (its embedded client and its screens), kept apart in the report. */
 const PHONE = 'Android app (its native plugin, over the debug socket)'
 const phoneStep = (what, shownBy, act) => step(`[phone] ${what}`, shownBy, act)
-/** Noted as failed without ending the run: what follows still runs, and the run still fails at its end. */
-const phoneMiss = (what, shownBy, problem) => record(`[phone] ${what}`, shownBy, false, problem)
+const NOTICE = 'Names show when the computer your bot is on can be reached.'
 
 /**
- * mousse-client#539, phone coverage. The phone's person owns a personal bot, every device of theirs (the phone alone)
- * declared both abilities at open, and its watch says so. Then two saves: (a) a 3,000-character about with all 300 skills
- * on, through the sheet if it loads and else through the plugin; (b) the sheet opened anew, only one right changed and
- * saved. (c) Read back through the plugin, and in the sheet opened again: nothing of the long text or the skills was cut.
+ * mousse-client#541, phone coverage. With no computer in the run, the phone's own personal-bot sheet opens from its
+ * client's ID-only answer, shows each item by its ID with the notice, saves a description, and then, opened anew,
+ * saves a change of only one right. Read back through the plugin and in the sheet opened again: nothing else changed.
  */
 async function ownBot() {
   const where = await phoneStep('the phone\'s own client names the Group and its #general', PHONE, async () => {
@@ -456,75 +431,56 @@ async function ownBot() {
     if (!general) throw new Failed('no #general on the phone')
     return { groupId: listed.groupId, channelId: general }
   })
-  await phoneStep('the abilities are declared: the Group\'s watch on the phone says uncapped.botText and uncapped.approvals are true', PHONE, async () => {
-    const said = await watchSays(where)
-    if (said.uncapped?.botText !== true || said.uncapped?.approvals !== true) throw new Failed(`the watch said ${JSON.stringify(said)}`)
-    return said
-  })
-  // Its 300 skills are on from the start: the sheet changes none of them, and must send every one of them back.
-  const bot = await phoneStep(`the phone adds a personal bot of its own, "${BOT}", with 300 skills on`, PHONE, () => addOwnBot(pluginAsk, { ...where, name: BOT, skillsOn: true }))
-  const shown = await phoneStep('the phone\'s own client reads it as its own: short about, 300 skills on, answer at Only me', PHONE, async () => {
+  const bot = await phoneStep(`1. the phone adds a personal bot of its own, "${BOT}", with five skills (three on)`, PHONE, () => addOwnBot(pluginAsk, { ...where, name: BOT }))
+  await phoneStep('the phone\'s own client answers for it by ID alone: no names on its skills or abilities', PHONE, async () => {
     const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
-    if (read.skills.length !== 300 || read.skills.some((one) => !one.on)) throw new Failed(`${read.skills.length} skills, ${read.skills.filter((one) => one.on).length} on`)
-    return { version: read.version, about: read.about.length, abilities: read.abilities.map((one) => ({ abilityId: one.abilityId, to: one.to })), skillFields: Object.keys(read.skills[0] ?? {}), abilityFields: Object.keys(read.abilities[0] ?? {}) }
+    if (read.skills.some((one) => 'name' in one) || read.abilities.some((one) => 'name' in one)) throw new Failed(`the client named them: ${JSON.stringify({ skills: read.skills, abilities: read.abilities }).slice(0, 300)}`)
+    return { version: read.version, skills: read.skills, abilities: read.abilities.map(({ abilityId, to }) => ({ abilityId, to })) }
   })
-  const about = longAbout()
-  const sent = ` The phone's own client answered groups.rights.read with skill fields ${JSON.stringify(shown.skillFields)} and ability fields ${JSON.stringify(shown.abilityFields)}.`
-
-  // (a) The long text, through the sheet if it loads.
-  const missed = await trySheet()
-  if (missed) {
-    await phone.picture('12-bot-sheet-not-loaded', `What shows instead of the sheet of ${BOT}`).catch(() => {})
-    phoneMiss(`the Group's info sheet opens the sheet of ${BOT}, "Your own bot"`, SHOWN.app, String(missed.message ?? missed) + sent)
-    await phoneStep('(a) without the sheet: the phone\'s own client saves the 3,000-character about with all 300 skills on', PHONE, () => saveLong(pluginAsk, { groupId: where.groupId, botId: bot.botId }))
-  } else {
-    await phoneStep(`the Group's info sheet opens the sheet of ${BOT}, "Your own bot"`, SHOWN.app, () => phone.picture('12-bot-sheet', `The sheet of ${BOT} as read: its short about and its skills`))
-    await phoneStep('(a) 3,000 characters go in the about field, no "too long" shows, and Save can be pressed', SHOWN.app, async () => {
-      await pasteInto('For the Group to read', about)
-      await sleep(800)
-      if (await phone.says('This text is too long')) throw new Failed('the sheet says the text is too long')
-      await phone.look('Save can be pressed', 20_000, () => phone.find('Save'))
-      await phone.picture('13-long-about', 'A 3,000-character about, with no "too long", and Save enabled')
-    })
-    await phoneStep('(a) Save, and the sheet takes it (no Save left, no refusal)', SHOWN.app, () => saved('14-saved-about', 'The sheet after the long about was saved'))
-  }
-  await phoneStep('(a) the phone\'s own client reads the about letter for letter and all 300 skills on', PHONE, async () => whole(await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId }), about))
-
-  // (b) Already-saved long text: the sheet opened anew, only one right changed.
-  let changed = false
-  const again = await trySheet()
-  if (again) {
-    phoneMiss('(b) the sheet opened anew to change only one right', SHOWN.app, String(again.message ?? again) + sent)
-  } else {
-    await phoneStep('(b) the sheet opened anew shows the 3,000 characters whole', SHOWN.app, async () => {
-      const value = await aboutOnScreen()
-      if (value !== about) throw new Failed(`the field holds ${value?.length ?? 'nothing'} characters${value?.length === about.length ? ' of other text' : ''}`)
-      return { about: value.length }
-    })
-    await phoneStep('(b) only one right changes: "Only me" to Everyone, then Done', SHOWN.app, async () => {
-      await phone.tap(/^Only me$/)
-      await phone.tap(/^Everyone$/)
-      await phone.tap('Done')
-      await phone.picture('15-right-changed', 'Only the right changed: Everyone')
-    })
-    await phoneStep('(b) Save, and the sheet takes it (no Save left, no refusal)', SHOWN.app, () => saved('16-saved-right', 'The sheet after only the right was saved'))
-    changed = true
-  }
-
-  // (c) Nothing was cut.
-  await phoneStep(`(c) the phone's own client reads the about letter for letter, all 300 skills on${changed ? ', and the right at Everyone' : ''}`, PHONE, async () => {
+  await phoneStep(`2. with no computer in the run, the sheet of ${BOT} OPENS from the Group's info ("Your own bot", no "Could not load what this bot can do")`, SHOWN.app, async () => {
+    await reopenSheet()
+    await phone.picture('01-sheet-open', `The phone's own sheet of ${BOT}, open with no computer reachable`)
+  })
+  await phoneStep(`2. it shows each skill and ability by its ID, the skills on and off as chosen, and says "${NOTICE}"`, SHOWN.app, async () => {
+    const page = await sheetOnPage()
+    const skills = page.switches.filter(([label]) => /^skill-\d$/.test(label ?? ''))
+    const want = JSON.stringify(SKILLS.map(({ id, on }) => [id, on]))
+    if (JSON.stringify(skills) !== want) throw new Failed(`the sheet's skill switches are ${JSON.stringify(skills)}, not ${want}`)
+    if (!page.status.includes(NOTICE)) throw new Failed(`the sheet says ${JSON.stringify(page.status)}`)
+    if (!(await phone.says('answer'))) throw new Failed('no ability shown as "answer"')
+    await sleep(500)
+    await phone.picture('02-names-notice', `The notice "${NOTICE}" under the items shown by ID`)
+    return { skills, status: page.status }
+  })
+  await phoneStep(`3. a description goes in, Save, and the sheet takes it`, SHOWN.app, async () => {
+    await pasteInto('For the Group to read', ABOUT_SAVED)
+    await phone.look('Save can be pressed', 20_000, () => phone.find('Save'))
+    await saved('03-saved-description', 'The sheet after the description was saved')
+  })
+  await phoneStep('3. closed and opened again, the sheet shows the description; only one right changes ("Only me" to Everyone), Save, and it takes it', SHOWN.app, async () => {
+    await reopenSheet()
+    const value = await aboutOnScreen()
+    if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
+    await phone.tap(/^Only me$/)
+    await phone.tap(/^Everyone/)
+    await phone.tap('Done')
+    await phone.picture('04-right-changed', 'Only the right changed: Everyone in the Group')
+    await saved('05-saved-right', 'The sheet after only the right was saved')
+  })
+  await phoneStep('4. the phone\'s own client reads the description and the skill choices intact, and the right at Everyone', PHONE, async () => {
     const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
     const answer = read.abilities.find((one) => one.abilityId === 'answer')
-    if (changed && !answer?.to?.some((one) => one.kind === 'everyone')) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}`)
-    return { version: read.version, ...whole(read, about), answerTo: answer?.to }
+    if (!answer?.to?.some((one) => one.kind === 'everyone')) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}`)
+    return { version: read.version, ...intact(read, ABOUT_SAVED), answerTo: answer.to }
   })
-  const last = await trySheet()
-  if (last) phoneMiss('(c) the sheet opened again shows the 3,000 characters whole', SHOWN.app, String(last.message ?? last) + sent)
-  else await phoneStep('(c) the sheet opened again shows the 3,000 characters whole', SHOWN.app, async () => {
+  await phoneStep('4. opened again, the sheet shows the description and the skills as chosen', SHOWN.app, async () => {
+    await reopenSheet()
     const value = await aboutOnScreen()
-    if (value !== about) throw new Failed(`the field holds ${value?.length ?? 'nothing'} characters${value?.length === about.length ? ' of other text' : ''}`)
-    await phone.picture('17-read-back', 'The sheet opened again: the 3,000-character about, whole')
-    return { about: value.length }
+    if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
+    const skills = (await sheetOnPage()).switches.filter(([label]) => /^skill-\d$/.test(label ?? ''))
+    if (JSON.stringify(skills) !== JSON.stringify(SKILLS.map(({ id, on }) => [id, on]))) throw new Failed(`skills ${JSON.stringify(skills)}`)
+    await phone.picture('06-read-back', 'The sheet opened again: the description and the skills as chosen')
+    return { about: value, skills }
   })
 }
 
@@ -657,7 +613,7 @@ try {
   writeFileSync(join(out, 'fresh-join.json'), JSON.stringify({ ...facts, pictures: phone.pictures }, null, 2))
   const lines = [`## fresh-join on the emulator (${facts.build})`, '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => !one.what.startsWith('[phone] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
-    '', '### mousse-client#539: PHONE coverage', '', 'The app\'s own embedded client and its screens: the abilities it declared at open, its watch\'s `uncapped`, the add, saves and read-back from the phone, and the bot sheet. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here.', '',
+    '', '### PHONE coverage (mousse-client#541)', '', 'The app\'s own embedded client and its screens: the add, the ID-only answer, the bot sheet opening with no computer, its saves and the read-back from the phone. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here. Not covered: names merged from a real computer (no desktop in this run).', '',
     '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => one.what.startsWith('[phone] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what.slice(8)}${one.ok ? '' : ': ' + String(one.detail).slice(0, 600)} | ${one.shownBy} |`),
     '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),

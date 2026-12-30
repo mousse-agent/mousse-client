@@ -1,14 +1,11 @@
-// A personal bot of the asking member, past the old caps (mousse-client#539, mousse-spaces#155), through any `ask(op,
-// input)`: the server job's native client over its pipe, or the phone's own client through the app's plugin. Made-up
-// data only: a bot named "Pantry Helper" with numbered skills and text of one repeated letter.
+// A personal bot of the asking member, through any `ask(op, input)`: the server job's native client over its pipe, or
+// the phone's own client through the app's plugin. Made-up data only: a bot named "Pantry Helper", five numbered skills
+// (the first three on), and a short description, all within the old caps (main's client has no `bot-text-uncapped`).
 import { randomBytes } from 'node:crypto'
 import { Failed } from './spaces.mjs'
 
-export const ABILITIES = ['approvals-uncapped', 'bot-text-uncapped']
-export const ABOUT_LONG = 3000
-export const SKILLS = 300
-export const longAbout = (letter = 'p') => letter.repeat(ABOUT_LONG)
-export const skillIds = () => Array.from({ length: SKILLS }, (_, n) => `skill-${n + 1}`)
+export const SKILLS = [1, 2, 3, 4, 5].map((n) => ({ id: `skill-${n}`, text: `Skill ${n}`, on: n <= 3 }))
+export const ABOUT_SAVED = 'Keeps the pantry list, orders flour on Mondays and says when the yeast runs low.'
 
 const hex = (bytes) => randomBytes(bytes).toString('hex')
 
@@ -22,17 +19,17 @@ async function call(ask, op, input) {
 }
 
 /**
- * Adds a personal bot of the asking member to `channelId`: its 300 skills chosen (on, or off for a save to turn on), a
- * short about, and no grants (so `answer` starts at Only me). Gives its botId and the snapshot it was added from.
+ * Adds a personal bot of the asking member to `channelId`: SKILLS chosen (three on), a short about, and no grants (so
+ * `answer` starts at Only me). Gives its botId.
  */
-export async function addOwnBot(ask, { groupId, channelId, name = 'Pantry Helper', skillsOn = false }) {
+export async function addOwnBot(ask, { groupId, channelId, name = 'Pantry Helper' }) {
   const snapshot = await call(ask, 'groups.personal.list', { groupId })
   if (typeof snapshot?.snapshotId !== 'string' || typeof snapshot.owner !== 'string') throw new Failed(`groups.personal.list answered ${JSON.stringify(snapshot).slice(0, 300)}`)
   const add = {
     groupId, channelId, mousseBotId: `pantry-${hex(8)}`, opId: hex(16), snapshotId: snapshot.snapshotId, rolesVersion: snapshot.rolesVersion,
     // The desktop's consent digest; nothing here checks it but its form.
     digest: hex(32),
-    admission: { owner: snapshot.owner, name, about: 'Keeps the pantry list.', skills: skillIds().map((id, n) => ({ id, text: `Skill ${n + 1}`, on: skillsOn })), grants: [] },
+    admission: { owner: snapshot.owner, name, about: 'Keeps the pantry list.', skills: SKILLS, grants: [] },
   }
   let answer
   try {
@@ -44,33 +41,32 @@ export async function addOwnBot(ask, { groupId, channelId, name = 'Pantry Helper
     if (answer?.state !== 'committed') throw new Failed(`groups.personal.add had no answer, and its status is ${JSON.stringify(answer)}`)
   }
   if (!/^[0-9a-f]{32}$/.test(answer?.botId ?? '')) throw new Failed(`groups.personal.add answered ${JSON.stringify(answer).slice(0, 300)}`)
-  return { botId: answer.botId, owner: snapshot.owner, groupOwner: snapshot.groupOwner }
+  return { botId: answer.botId }
 }
 
 /** The sheet of `botId` as the client reads it, checked to be this member's own personal bot. */
 export async function readOwn(ask, { groupId, botId }) {
   const read = await call(ask, 'groups.rights.read', { groupId, botId })
-  if (read?.personal !== true || read.canEdit !== true || !Array.isArray(read.skills) || !Array.isArray(read.abilities)) throw new Failed(`groups.rights.read answered ${JSON.stringify({ ...read, about: read?.about?.length, skills: read?.skills?.length }).slice(0, 300)}`)
+  if (read?.personal !== true || read.canEdit !== true || !Array.isArray(read.skills) || !Array.isArray(read.abilities)) throw new Failed(`groups.rights.read answered ${JSON.stringify(read).slice(0, 300)}`)
   return read
 }
 
-/** What was saved is there whole: the about letter for letter, and all 300 skills on. */
-export function whole(read, about) {
-  const on = read.skills.filter((one) => one.on).map((one) => one.id)
+/** The about as given, and each skill on or off as SKILLS chose it. */
+export function intact(read, about) {
   const problems = []
-  if (read.about !== about) problems.push(`about is ${read.about?.length} characters${read.about?.length === about.length ? ', with other text' : ''}, not ${about.length}`)
-  if (on.length !== SKILLS || skillIds().some((id) => !on.includes(id))) problems.push(`${on.length} of ${read.skills.length} skills are on, not all ${SKILLS}`)
+  if (read.about !== about) problems.push(`about is ${JSON.stringify(read.about)}, not ${JSON.stringify(about)}`)
+  const chosen = (list) => JSON.stringify(list.map(({ id, on }) => [id, on]))
+  if (chosen(read.skills) !== chosen(SKILLS)) problems.push(`skills are ${chosen(read.skills)}, not ${chosen(SKILLS)}`)
   if (problems.length) throw new Failed(problems.join('; '))
-  return { about: read.about.length, skillsOn: on.length }
+  return { about: read.about, skillsOn: read.skills.filter((one) => one.on).map((one) => one.id) }
 }
 
-/** Saves a 3,000-character about with all 300 skills on, its abilities as read, and reads it back. */
-export async function saveLong(ask, { groupId, botId }) {
+/** Saves `about` with the skills and abilities as read, and reads it back. */
+export async function saveAbout(ask, { groupId, botId, about = ABOUT_SAVED }) {
   const before = await readOwn(ask, { groupId, botId })
-  const about = longAbout()
   await call(ask, 'groups.rights.save', {
     groupId, botId, opId: hex(16), expectedVersion: before.version, rolesVersion: before.rolesVersion,
-    about, skills: skillIds(), abilities: before.abilities.map(({ abilityId, version, to }) => ({ abilityId, version, to })),
+    about, skills: before.skills.filter((one) => one.on).map((one) => one.id), abilities: before.abilities.map(({ abilityId, version, to }) => ({ abilityId, version, to })),
   })
-  return { version: before.version, ...whole(await readOwn(ask, { groupId, botId }), about) }
+  return { version: before.version, ...intact(await readOwn(ask, { groupId, botId }), about) }
 }
