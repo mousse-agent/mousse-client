@@ -6,6 +6,14 @@ import { Failed } from './spaces.mjs'
 
 export const SKILLS = [1, 2, 3, 4, 5].map((n) => ({ id: `skill-${n}`, text: `Skill ${n}`, on: n <= 3 }))
 export const ABOUT_SAVED = 'Keeps the pantry list, orders flour on Mondays and says when the yeast runs low.'
+/** A description of exactly 3,000 characters, past the old cap of 2,000: made-up pantry notes, ending in a full stop. */
+export const ABOUT_LONG = (() => {
+  let text = ''
+  for (let n = 1; text.length < 3000; n++) text += `Pantry note ${n}: rye on Tuesday, oats on Friday. `
+  return text.slice(0, 2998).trimEnd().padEnd(2999, 'x') + '.'
+})()
+/** Every ability an owner's device announces here, as a desktop whose readers take more does. */
+export const ABILITIES = ['approvals-uncapped', 'bot-text-uncapped', 'receipts-uncapped']
 
 const hex = (bytes) => randomBytes(bytes).toString('hex')
 

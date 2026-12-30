@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { joinLinkFacts } from './locator.mjs'
 import { gone, Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
-import { ABOUT_SAVED, addOwnBot, intact, readOwn, setRight, SKILLS } from './own-bot.mjs'
+import { ABILITIES, ABOUT_LONG, addOwnBot, intact, readOwn, setRight, SKILLS } from './own-bot.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
 if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
@@ -459,8 +459,8 @@ async function sheetOnPage() {
 
 /** The second device of Jo: a native client on the runner, with its own key, never the phone's. */
 const deviceFolder = join(out, 'jo-device')
-/** What Jo's other device says at hello: nothing more on main's client. */
-const DEVICE_HELLO = {}
+/** What Jo's other device says at hello: all three abilities, so every device of Jo announced them. */
+const DEVICE_HELLO = { abilities: ABILITIES }
 let device
 /** A step of the runner's native clients, kept apart from the phone's in the report. */
 const serverStep = (what, shownBy, act) => step(`[server] ${what}`, shownBy, act)
@@ -494,7 +494,7 @@ async function ownBot() {
   })
   const asked = await serverStep('1. a fresh native client on the runner, with a key of its own, asks to be a device of Jo', SHOWN.client, async () => {
     server.provision(deviceFolder, { groups: [] })
-    device = new NativeClient({ binary: resolve(clientBinary), folder: deviceFolder })
+    device = new NativeClient({ binary: resolve(clientBinary), folder: deviceFolder, ...DEVICE_HELLO })
     await device.ready
     const operationId = opId()
     const answer = await device.request('groups.devices', { action: 'add', operationId, group: me.group, memberId: me.memberId })
@@ -535,6 +535,17 @@ async function ownBot() {
     if (read.skills.some((one) => 'name' in one) || read.abilities.some((one) => 'name' in one)) throw new Failed(`the client named them: ${JSON.stringify({ skills: read.skills, abilities: read.abilities }).slice(0, 300)}`)
     return { version: read.version, skills: read.skills, abilities: read.abilities.map(({ abilityId, to }) => ({ abilityId, to })) }
   })
+  // mousse-spaces#277: one connection to the server for the phone's one Groups session, counted on the server's side.
+  await serverStep('one Groups session holds one connection to the server: sampled for 10 s, with the runner\'s clients stopped', SHOWN.server, async () => {
+    await stopOwner()
+    if (device) { await device.stop(); device = undefined }
+    await sleep(2000)
+    const counts = []
+    for (let i = 0; i < 20; i++) { counts.push(await connections()); await sleep(500) }
+    const most = Math.max(...counts)
+    if (most !== 1) throw new Failed(`${most} connections at most, not 1: ${JSON.stringify(counts)}`)
+    return { most, counts }
+  })
   await phoneStep(`2. with no computer in the run, the sheet of ${BOT} OPENS from the Group's info ("Your own bot", no "Could not load what this bot can do")`, SHOWN.app, async () => {
     await reopenSheet()
     await phone.picture('01-sheet-open', `The phone's own sheet of ${BOT}, open with no computer reachable`)
@@ -552,8 +563,12 @@ async function ownBot() {
   })
   // 3. A change from Jo's other device while the phone's sheet is open, with an edit begun there: the phone shows the
   // new right, and its save after that keeps it (no stale save that puts the old right back).
-  await phoneStep('3. a description is typed in the open sheet (not saved yet)', SHOWN.app, async () => {
-    await pasteInto('For the Group to read', ABOUT_SAVED)
+  await phoneStep('3. a 3,000-character description is typed in the open sheet (not saved yet), and no "too long" shows', SHOWN.app, async () => {
+    await pasteInto('For the Group to read', ABOUT_LONG)
+    await sleep(800)
+    if (await phone.says('This text is too long')) throw new Failed('the sheet says the text is too long')
+    await phone.picture('03-long-description', 'A 3,000-character description, with no "too long"')
+    return { characters: ABOUT_LONG.length }
   })
   const mina = await serverStep('3. meanwhile Jo\'s other device changes the answer right to Mina, the about and skills as they were', SHOWN.client, async () => {
     device = new NativeClient({ binary: resolve(clientBinary), folder: deviceFolder, ...DEVICE_HELLO })
@@ -577,7 +592,7 @@ async function ownBot() {
     if (how === 'overtaken') {
       await phone.tap('See the new version')
       await phone.look('the new version shows Mina', 20_000, async () => (await phone.screen()).some((node) => node.name === 'Mina'))
-      await pasteInto('For the Group to read', ABOUT_SAVED)
+      await pasteInto('For the Group to read', ABOUT_LONG)
     }
     return { how }
   })
@@ -590,12 +605,12 @@ async function ownBot() {
     const answer = read.abilities.find((one) => one.abilityId === 'answer')
     const kept = JSON.stringify(answer?.to) === JSON.stringify([{ kind: 'person', memberId: mina.memberId }])
     if (!kept) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}, not Mina alone: the phone's save undid the other device's change`)
-    return { version: read.version, ...intact(read, ABOUT_SAVED), answerTo: answer.to, sheet: seen.how }
+    return { version: read.version, ...intact(read, ABOUT_LONG), answerTo: answer.to, sheet: seen.how }
   })
   await phoneStep('3. closed and opened again, the sheet shows the description; only one right changes (Mina to Everyone), Save, and it takes it', SHOWN.app, async () => {
     await reopenSheet()
     const value = await aboutOnScreen()
-    if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
+    if (value !== ABOUT_LONG) throw new Failed(`the field holds ${value?.length ?? 'nothing'} characters${value?.length === ABOUT_LONG.length ? ' of other text' : ''}`)
     // The answer row under "Who can use it?", now holding Mina: never a "Mina" elsewhere on screen.
     const row = answerRow(await phone.screen())
     if (!row?.name.includes('Mina')) throw new Failed(`the answer row reads ${JSON.stringify(row?.name)}`)
@@ -609,12 +624,12 @@ async function ownBot() {
     const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
     const answer = read.abilities.find((one) => one.abilityId === 'answer')
     if (!answer?.to?.some((one) => one.kind === 'everyone')) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}`)
-    return { version: read.version, ...intact(read, ABOUT_SAVED), answerTo: answer.to }
+    return { version: read.version, ...intact(read, ABOUT_LONG), answerTo: answer.to }
   })
   await phoneStep('4. opened again, the sheet shows the description and the skills as chosen', SHOWN.app, async () => {
     await reopenSheet()
     const value = await aboutOnScreen()
-    if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
+    if (value !== ABOUT_LONG) throw new Failed(`the field holds ${value?.length ?? 'nothing'} characters${value?.length === ABOUT_LONG.length ? ' of other text' : ''}`)
     const skills = (await sheetOnPage()).switches.filter(([label]) => /^skill-\d$/.test(label ?? ''))
     if (JSON.stringify(skills) !== JSON.stringify(SKILLS.map(({ id, on }) => [id, on]))) throw new Failed(`skills ${JSON.stringify(skills)}`)
     await phone.picture('06-read-back', 'The sheet opened again: the description and the skills as chosen')
@@ -785,7 +800,7 @@ try {
   writeFileSync(join(out, 'fresh-join.json'), JSON.stringify({ ...facts, pictures: phone.pictures }, null, 2))
   const lines = [`## fresh-join on the emulator (${facts.build})`, '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => !/^\[(phone|server)\] /.test(one.what)).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + (typeof one.detail === 'string' ? one.detail : JSON.stringify(one.detail)).slice(0, 300)} | ${one.shownBy} |`),
-    '', '### PHONE coverage (mousse-client#541)', '', 'The app\'s own embedded client and its screens: listing and approving its second device, the ID-only answer, the bot sheet opening with no computer, its saves and the read-back from the phone. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here. Not covered: names merged from a real computer (no desktop in this run).', '',
+    '', '### PHONE coverage (mousse-client#539)', '', 'The app\'s own embedded client and its screens: listing and approving its second device, the ID-only answer, the bot sheet opening with no computer, its saves and the read-back from the phone. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here. Not covered: names merged from a real computer (no desktop in this run).', '',
     '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => one.what.startsWith('[phone] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what.slice(8)}${one.ok ? '' : ': ' + (typeof one.detail === 'string' ? one.detail : JSON.stringify(one.detail)).slice(0, 600)} | ${one.shownBy} |`),
     '', '### SERVER coverage in this run', '', 'The runner\'s native client linked as a second device of Jo (its own key, made on the runner) and adding the bot as Jo\'s computer would. Not the phone.', '',
