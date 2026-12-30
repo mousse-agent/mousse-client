@@ -735,12 +735,12 @@ describe('composer controls', () => {
     session.close()
   })
 
-  it('starts a compaction without waiting for its end, and says why the computer refused one', async () => {
+  it('compacts until the computer says it ended, and says why the computer refused one', async () => {
     const { session, remote } = setup()
     const started = session.compact('t1', 'the test names')
     await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: true })
-    await expect(started).resolves.toBeUndefined()
     const call = await remote.answer('threads.compact', { outcome: 'native' })
+    await expect(started).resolves.toBeUndefined()
     expect(call.params).toEqual({ threadId: 't1', focus: 'the test names' })
     const refused = session.compact('t1')
     const said = expect(refused).rejects.toThrow('Wait for the turn to finish before compacting.')
@@ -749,6 +749,13 @@ describe('composer controls', () => {
     expect(again.params).toEqual({ threadId: 't1' })
     await remote.send({ t: 'rpc.result', id: again.id, error: { code: 'thread_busy', message: 'Wait for the turn to finish before compacting.' } })
     await said
+    // One that comes late is said too: the computer had no room for the request at first.
+    const late = expect(session.compact('t1')).rejects.toThrow('Wait for the turn to finish before compacting.')
+    await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: true })
+    const slow = await remote.next()
+    await new Promise((resolve) => setTimeout(resolve, 1_700))
+    await remote.send({ t: 'rpc.result', id: slow.id, error: { code: 'thread_busy', message: 'Wait for the turn to finish before compacting.' } })
+    await late
     const unable = expect(session.compact('t1')).rejects.toThrow('This thread’s agent can’t compact its context.')
     await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: false })
     await unable

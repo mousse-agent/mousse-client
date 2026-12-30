@@ -97,7 +97,11 @@ export function useOpening(content: RefObject<HTMLElement>): WaitFor {
     if (!waits.current?.size) return show()
     content.current?.style.setProperty('opacity', '0')
     const timer = setTimeout(show, OPENING_MS)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      // The rows can go while the content stays: a chat cleared as it opens.
+      content.current?.style.removeProperty('opacity')
+    }
   }, [content, show])
   return useCallback((box) => {
     const scroller = scrollerOf(box as HTMLElement)

@@ -6,7 +6,7 @@ import type { VoiceAsk } from '../../connection/voiceAsk'
 import { LinkDownError } from '../../connection/types'
 import { waitsInLine, type ComputerStore, type ThreadSendWay } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
-import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
+import { fileRefusalOf, isUncertainSend, sendFailure, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
 import { sendOutgoing, setThreadRows, settleOutgoing, threadRows } from '../lib/outgoingMessages'
 import { pictureTiles } from '../lib/startThread'
@@ -155,7 +155,14 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     }
   }
 
+  // What the thread shows now, for a `/compact` that fails after a while; none once this box is gone.
+  const shownItems = useRef<ThreadState['items']>()
+  useEffect(() => {
+    shownItems.current = thread.items
+    return () => { shownItems.current = undefined }
+  }, [thread.items])
   const compact = async (focus: string): Promise<boolean> => {
+    const before = new Set(thread.items.map((item) => item.id))
     setError(undefined)
     onSend?.()
     try {
@@ -163,6 +170,9 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       await session.compact?.(threadId, focus)
       return true
     } catch (cause) {
+      // It ran: its row says how it ended. With the box gone nobody saw a row, so only a refusal is sure.
+      const items = shownItems.current
+      if (items ? items.some((item) => item.compactionManual && !before.has(item.id)) : isUncertainSend(sendFailure(cause))) return true
       setError(plainErrorMessage(cause))
       return false
     }
