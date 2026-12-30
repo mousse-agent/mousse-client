@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ChatItem, QueuedMessage, ThreadDisplayState } from '../../src/connection/types'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { NetError } from '../../src/net/errors'
 import { Timeline } from '../../src/ui/timeline/Timeline'
@@ -9,7 +9,7 @@ import { sentFileFailureLine } from '../../src/ui/timeline/SentFiles'
 import { bindSentAttachments, keepSentAttachments, resetSentAttachments, sentAttachment } from '../../src/ui/lib/sentAttachments'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { QueuedMessages } from '../../src/ui/components/QueuedMessages'
-import type { ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+import type { QueueRow, ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
 const FOLDER = '/tmp/mousse-attachments/t1'
@@ -250,40 +250,77 @@ describe('a sent message with files', () => {
 })
 
 describe('queued messages with files', () => {
-  it('show their words without the files line, their pictures, and how many files they carry', () => {
-    const item: QueuedMessage = {
+  const noop = () => undefined
+  const queueOf = (item: QueueRow): ThreadQueue => ({
+    items: [item],
+    busyIds: new Set(),
+    clearError: noop,
+    hold: null,
+    refresh: noop,
+    enqueue: async () => true, has: () => false,
+    steer: noop,
+    steersOnTheWay: [],
+    beginSteer: () => false,
+    endSteer: noop, sendSteersNow: async () => false,
+    remove: noop,
+    move: noop,
+    startEdit: noop,
+    updateEdit: noop,
+    closeEdit: noop,
+    saveEdit: noop,
+  })
+  const renderQueued = (item: QueueRow, value = source()) => {
+    const at = (row: QueueRow) => <ThreadPicturesContext.Provider value={value}><QueuedMessages queue={queueOf(row)} /></ThreadPicturesContext.Provider>
+    const view = render(at(item))
+    return { bubble: view.container.querySelector<HTMLElement>('.m-queued__bubble')!, show: (row: QueueRow) => view.rerender(at(row)) }
+  }
+
+  it('show the tiles they will have in the thread, their words without the files line', () => {
+    const { bubble } = renderQueued({
       id: 'q1',
-      content: `Check these too\n\n[Attached files: a.mp4 (${FOLDER}/1-a.mp4), b.pdf (${FOLDER}/2-b.pdf)]`,
+      // A computer may name the picture among the files too: it shows once.
+      content: `Check these too\n\n[Attached files: b.pdf (${FOLDER}/2-b.pdf), a.mp4 (${FOLDER}/1-a.mp4), shot.png (${FOLDER}/3-shot.png)]`,
       images: [{ name: 'shot.png', mimeType: 'image/png' }],
       enqueuedAt: 1,
       intent: 'normal',
       state: 'pending',
-    }
-    const noop = () => undefined
-    const queue: ThreadQueue = {
-      items: [item],
-      busyIds: new Set(),
-      clearError: noop,
-      hold: null,
-      refresh: noop,
-      enqueue: async () => true, has: () => false,
-      steer: noop,
-      steersOnTheWay: [],
-      beginSteer: () => false,
-      endSteer: noop, sendSteersNow: async () => false,
-      remove: noop,
-      move: noop,
-      startEdit: noop,
-      updateEdit: noop,
-      closeEdit: noop,
-      saveEdit: noop,
-    }
-    const { container } = render(<QueuedMessages queue={queue} />)
-    const bubble = container.querySelector('.m-queued__bubble')!
+    })
     expect(bubble).toHaveTextContent('Check these too')
     expect(bubble.textContent).not.toContain('Attached files')
-    expect(within(bubble as HTMLElement).getByRole('region', { name: 'Attachment' })).toBeInTheDocument()
-    expect(within(bubble as HTMLElement).getByRole('img', { name: /^shot\.png/ })).toBeInTheDocument()
-    expect(within(bubble as HTMLElement).getByLabelText('2 files')).toHaveTextContent('2')
+    const tiles = within(bubble).getByRole('region', { name: 'Attachments' })
+    expect([...tiles.querySelectorAll('.m-tile')].map((tile) => tile.className)).toEqual(['m-tile m-tile--picture', 'm-tile m-tile--video', 'm-tile m-tile--file'])
+    expect(within(tiles).getByRole('img', { name: /^shot\.png/ })).toBeInTheDocument()
+    expect(within(tiles).getByRole('button', { name: 'Open a.mp4, video' })).toBeInTheDocument()
+    expect(within(tiles).getByRole('button', { name: 'Open b.pdf' })).toBeInTheDocument()
+  })
+
+  it('open a file on a tap while they wait', async () => {
+    const attachedFile = vi.fn(source().attachedFile!)
+    const { bubble } = renderQueued({ id: 'q1', content: `Read this\n\n[Attached files: b.pdf (${FOLDER}/2-b.pdf)]`, enqueuedAt: 1, intent: 'normal', state: 'pending' }, source({ attachedFile }))
+    fireEvent.click(within(bubble).getByRole('button', { name: 'Open b.pdf' }))
+    await waitFor(() => expect(attachedFile).toHaveBeenCalledWith(`${FOLDER}/2-b.pdf`, expect.any(Function), expect.any(AbortSignal)))
+  })
+
+  it('sent from this phone, show what it showed on the way until each file is found by its path', () => {
+    const value = source()
+    const poster = `data:image/png;base64,${PNG}`
+    const item: QueueRow = {
+      id: 'q1',
+      content: `Both\n\n[Attached files: b.pdf (${FOLDER}/2-b.pdf), a.mp4 (${FOLDER}/1-a.mp4)]`,
+      enqueuedAt: 1,
+      intent: 'normal',
+      state: 'pending',
+      sent: [{ kind: 'video', name: 'a.mp4', src: poster, durationMs: 4_000 }, { kind: 'file', name: 'b.pdf', size: 1_250_000 }],
+    }
+    const { bubble, show } = renderQueued(item, value)
+    const video = () => within(bubble).getByRole('button', { name: 'Open a.mp4, video, 0:04' })
+    expect(video().querySelector('img')).toHaveAttribute('src', poster)
+    expect(within(bubble).getByRole('button', { name: 'Open b.pdf, 1.2 MB' })).toBeInTheDocument()
+    // The computer's answer names where each went: from then on the tiles need nothing of the send.
+    act(() => keepSentAttachments(value.sentScope!, { content: item.content }, [{ size: 1_250_000 }, { size: 9_800_000, durationMs: 4_000, poster }]))
+    const { sent: _sent, ...listed } = item
+    show(listed)
+    expect(video().querySelector('img')).toHaveAttribute('src', poster)
+    expect(within(bubble).getByRole('button', { name: 'Open b.pdf, 1.2 MB' })).toBeInTheDocument()
   })
 })
