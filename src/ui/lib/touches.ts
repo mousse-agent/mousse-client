@@ -17,6 +17,9 @@ export function ownsSidewaysDrag(target: EventTarget | null, root: Element): boo
   return false
 }
 
+/** The event an applet's frame sends up while a finger on it pulls the conversation down: the finger's own never leave the frame. */
+export const PULLED_EVENT = 'mousse-pulled'
+
 const LATER = ['touchmove', 'touchend', 'touchcancel'] as const
 
 /**

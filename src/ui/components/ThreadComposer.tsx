@@ -163,6 +163,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   }, [thread.items])
   const compact = async (focus: string): Promise<boolean> => {
     const before = new Set(thread.items.map((item) => item.id))
+    const last = thread.items.at(-1)?.id
     setError(undefined)
     onSend?.()
     try {
@@ -171,8 +172,9 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       return true
     } catch (cause) {
       // It ran: its row says how it ended. With the box gone nobody saw a row, so only a refusal is sure.
+      // Older messages read meanwhile come before the last one there was: a compaction among them is not this one.
       const items = shownItems.current
-      if (items ? items.some((item) => item.compactionManual && !before.has(item.id)) : isUncertainSend(sendFailure(cause))) return true
+      if (items ? items.slice(items.findIndex((item) => item.id === last) + 1).some((item) => item.compactionManual && !before.has(item.id)) : isUncertainSend(sendFailure(cause))) return true
       setError(plainErrorMessage(cause))
       return false
     }

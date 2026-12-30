@@ -11,7 +11,7 @@
 // then, and Go to latest shows.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { replyTop } from '../lib/replyTop'
-import { keepTouch } from '../lib/touches'
+import { keepTouch, PULLED_EVENT } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 
 /** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
@@ -147,6 +147,8 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   const passed = useRef<string | null>()
   // Something at the end was unfolded while the view followed it, and the reader has not chosen a place since.
   const unfolded = useRef(false)
+  /** Where the end was when the view last landed on it. */
+  const landed = useRef(0)
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
     unfolded.current = false
@@ -168,6 +170,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
       }
     }
     element.scrollTop = element.scrollHeight
+    landed.current = element.scrollTop
   }, [scroller, setFollowing])
   const toEnd = useCallback(() => {
     setFollowing(true)
@@ -190,7 +193,10 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     const onScroll = () => {
       const down = element.scrollTop > last
       last = element.scrollTop
-      if (!following.current && down && atEnd(element) && !watch.pulling() && !held?.current) setFollowing(true)
+      if (!following.current && down && atEnd(element) && !watch.pulling() && !held?.current) {
+        setFollowing(true)
+        landed.current = element.scrollTop
+      }
     }
     element.addEventListener('scroll', onScroll, { passive: true })
     // A long message opened with Show more grows from where the reader is: they read on from there, not from the end.
@@ -201,6 +207,10 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
       unfolded.current = true
     }
     element.addEventListener(FOLD_OPEN_EVENT, onFoldOpen)
+    // A finger on an applet moves the view too, when the applet doesn't take the drag itself: only a view it moved away
+    // from the end counts, not an end that grew meanwhile.
+    const onPulled = () => { if (following.current && !atEnd(element) && element.scrollTop < landed.current) setFollowing(false) }
+    element.addEventListener(PULLED_EVENT, onPulled)
     // The view shrinks (the composer grows, the keyboard opens) or the conversation grows after it is drawn (a turn
     // drawn at its real height, a picture, a card opening): a view that follows the end stays on it.
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((changes) => {
@@ -214,6 +224,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
       watch.stop()
       element.removeEventListener('scroll', onScroll)
       element.removeEventListener(FOLD_OPEN_EVENT, onFoldOpen)
+      element.removeEventListener(PULLED_EVENT, onPulled)
       observer?.disconnect()
     }
   }, [scroller, content, land, setFollowing, held])

@@ -46,6 +46,27 @@ describe('applet document', () => {
     expect(drawn).toEqual([...names, 'chevron-right', 'trash-2', 'x'])
   })
 
+  it('tells the app while a finger pulls the page down, not for a tap, a drag up or one sideways', async () => {
+    const { page, events } = await run({ js: '' })
+    const drag = (...points: Array<[number, number]>) => {
+      const fire = (type: string, touches: unknown[]) => page.dispatchEvent(Object.assign(new page.Event(type), { touches }))
+      points.forEach(([screenX, screenY], index) => fire(index ? 'touchmove' : 'touchstart', [{ screenX, screenY }]))
+      fire('touchend', [])
+    }
+    const told = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return events.splice(0).filter((event) => event.type === 'pulled').length
+    }
+    await told()
+    drag([100, 300], [100, 304])
+    drag([100, 300], [100, 200])
+    drag([100, 300], [180, 320])
+    expect(await told()).toBe(0)
+    // Once as it starts and once as it ends, however many moves there are at once.
+    drag([100, 300], [101, 320], [102, 340], [103, 360])
+    expect(await told()).toBe(2)
+  })
+
   it('draws a dotted circle for a name it does not know, and the applet keeps running', async () => {
     const { page, errors } = await run({
       html: '<span id="tag" data-mousse-icon="no-such-icon"></span><p id="after"></p>',
