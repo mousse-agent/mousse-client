@@ -5,7 +5,6 @@
 // nothing. Only a confirmed thread is sent with `force`. Pins and archives of a computer out of reach wait on the phone
 // (`threadChanges.ts`).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { appComputerPins } from '../../connection/computerProofPort'
 import type { ComputerView } from '../../connection/computerStore'
 import { OLDER_ARCHIVE, ThreadBusyError, type ArchiveBlocker, type ThreadActionSupport } from '../../connection/threadActions'
 import { isThreadUserHidden } from '../../connection/lists'
@@ -16,11 +15,11 @@ import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
+import { copyReferences } from '../lib/threadReference'
 import { useBackLayer } from '../state/backLayers'
-import { copyText } from '../timeline/actions'
 import { useToastFloor } from '../toast/ToastHost'
-import { dismissToast, showToast } from '../toast/toastStore'
-import { archivePlan, batchTargets, outcomeText, pinPlan, referenceText, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
+import { dismissToast } from '../toast/toastStore'
+import { archivePlan, batchTargets, outcomeText, pinPlan, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
 import { withoutUnknownWork } from './model'
 import type { RowComputer } from './Sidebar'
 import { HideChoices, hideTail, type ThreadOptionsResult } from './ThreadOptionsSheet'
@@ -291,15 +290,6 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targets, marksSeen, run, report, stop, computer, menuOf])
 
-  const copyReferences = useCallback(async () => {
-    const pins = appComputerPins()
-    const text = referenceText(targets, (nodeId) => pins.computerOf(nodeId))
-    stop()
-    showToast(await copyText(text)
-      ? { key: 'copy', message: targets.length > 1 ? 'References copied' : 'Reference copied' }
-      : { key: 'copy', tone: 'error', message: 'Could not copy' })
-  }, [targets, stop])
-
   /** Hides threads that stay as they are otherwise (`hide` null shows them again); each shows at once and comes back if refused. */
   const hide = useCallback(async (list: BatchTarget[], how: ThreadHide | null) => {
     const outcome = await run(list, async (target) => {
@@ -372,7 +362,7 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
         )}
         {/* Asks the computers nothing, so it is there for every picked thread: offline, working and archived ones too. */}
         {targets.length > 0 && (
-          <BarButton name={targets.length > 1 ? 'Copy references' : 'Copy reference'} label={targets.length > 1 ? `Copy references to ${threadCount(targets.length)}` : 'Copy reference to 1 thread'} action={`copy:${keysOf(targets)}`} onClick={() => void copyReferences()}>
+          <BarButton name={targets.length > 1 ? 'Copy references' : 'Copy reference'} label={targets.length > 1 ? `Copy references to ${threadCount(targets.length)}` : 'Copy reference to 1 thread'} action={`copy:${keysOf(targets)}`} onClick={() => { stop(); void copyReferences(targets) }}>
             <Copy size={18} />
           </BarButton>
         )}

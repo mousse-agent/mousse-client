@@ -9,7 +9,7 @@ import { useRouter } from '../state/router'
 import { threadComputers } from '../lib/newThread'
 import { appComputerPins } from '../../connection/computerProofPort'
 import { parseMousseLink, type MousseLink } from '../lib/mousseLinks'
-import { launchReady, linkTarget, threadOnComputer, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
+import { launchReady, linkedThreadTitle, linkTarget, threadOnComputer, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
 import { Sheet } from '../components/Sheet'
 import { Button } from '../components/primitives'
 import { Bot, Lock, MessageSquare, Monitor } from '../components/icons'
@@ -20,6 +20,8 @@ import { BOT_COLOUR_HEX, type BotColour } from '../bots/look'
 export interface LinksValue {
   target(link: MousseLink, label: string | undefined, from: string | undefined): LinkTarget
   open(link: MousseLink, label: string | undefined, from: string | undefined): void
+  /** The title of the thread a link names, when this phone knows it. */
+  threadTitle(link: MousseLink, from: string | undefined): string | undefined
   /** Opens a thread on the computer it names (a subagent's thread there), or says why it can't open here. */
   openOn(computer: { node: string; name: string; computer?: string }, threadId: string, href: string): void
 }
@@ -66,6 +68,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
   const [copied, setCopied] = useState(false)
 
   const target = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => linkTarget(link, label, from, sources), [sources])
+  const threadTitle = useCallback((link: MousseLink, from: string | undefined) => linkedThreadTitle(link, from, sources), [sources])
   const go = useCallback((to: LinkTarget['open'], href: string) => {
     if ('route' in to) {
       setNotice(undefined)
@@ -106,7 +109,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer)
   }, [launched, ready, open])
 
-  const value = useMemo(() => ({ target, open, openOn }), [target, open, openOn])
+  const value = useMemo(() => ({ target, open, threadTitle, openOn }), [target, open, threadTitle, openOn])
   const close = useCallback(() => setNotice(undefined), [])
   return (
     <LinksContext.Provider value={value}>

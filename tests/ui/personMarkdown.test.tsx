@@ -24,6 +24,7 @@ function renderPerson(item: ChatItem) {
   const links: LinksValue = {
     target: (link, label) => ({ label: label ?? link.id, tone: 'neutral', icon: link.kind === 'bot' ? 'bot' : 'thread', open: { notice: { title: '', text: '' } } }),
     open: (link) => { opened.push(link.href) },
+    threadTitle: () => undefined,
     openOn: (_computer, _threadId, href) => { opened.push(href) },
   }
   const utils = render(<LinksContext.Provider value={links}><Timeline items={[item]} display={idle} active={false} /></LinksContext.Provider>)

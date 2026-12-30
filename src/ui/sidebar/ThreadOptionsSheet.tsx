@@ -6,7 +6,7 @@ import type { ThreadChange } from '../../connection/threadChanges'
 import type { ListThread, ThreadHide } from '../../connection/types'
 import { isThreadUserHidden } from '../../connection/lists'
 import { THREAD_NAME_MAX, type ThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
-import { Archive, ArchiveRestore, Bell, BellOff, Check, ChevronLeft, ChevronRight, Clock, Eye, EyeOff, InfinityIcon, Pencil, Pin, PinOff, RefreshCw, Reply, Trash2 } from '../components/icons'
+import { Archive, ArchiveRestore, Bell, BellOff, Check, ChevronLeft, ChevronRight, Clock, Copy, Eye, EyeOff, InfinityIcon, Pencil, Pin, PinOff, RefreshCw, Reply, Trash2 } from '../components/icons'
 import { Button, Field, Notice, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { hiddenLabel } from './model'
@@ -69,6 +69,8 @@ export interface ThreadOptionsSheetProps {
   onChange<K extends 'pinned' | 'title'>(threadId: string, field: K, value: NonNullable<ThreadChange[K]>): Promise<void>
   /** Archives or unarchives the thread, asking first where that would stop it. */
   onArchive(): void
+  /** Copies the thread's reference; it asks the computer nothing. */
+  onCopyReference(): void
 }
 
 type View = 'menu' | 'rename' | 'expiry' | 'hide'
@@ -126,7 +128,7 @@ export function hideTail(hide: ThreadHide): string {
 
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
-export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onChange, onArchive }: ThreadOptionsSheetProps) {
+export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onChange, onArchive, onCopyReference }: ThreadOptionsSheetProps) {
   const [view, setView] = useState<View>('menu')
   const [support, setSupport] = useState<ThreadActionSupport>()
   const [busy, setBusy] = useState<string>()
@@ -297,6 +299,7 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
         )}
         {onSelect && <OptionRow icon={<Check size={16} />} title="Select" detail="Pick more threads to change together" disabled={!!busy} onClick={onSelect} />}
         <OptionRow icon={<Pencil size={16} />} title="Rename" disabled={!!busy} onClick={() => { setName(thread.title); setError(undefined); setView('rename') }} />
+        <OptionRow icon={<Copy size={16} />} title="Copy reference" disabled={!!busy} onClick={() => { onClose(); onCopyReference() }} />
         {support?.expiry && !thread.settled && (
           <OptionRow
             icon={<Clock size={16} />}

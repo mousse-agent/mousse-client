@@ -11,7 +11,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
-- Hold a thread in the list and tap the new copy button to copy its reference. Paste it in a chat to point an agent at it.
+- Copy a thread's reference from the thread list, Projects or the open thread. Paste it in a chat to point an agent at it.
+- A thread reference in the message box now shows the thread's name instead of a long link.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, and an answer before a restart stays in view.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
