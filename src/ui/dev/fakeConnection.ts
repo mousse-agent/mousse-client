@@ -7,6 +7,7 @@ import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoOn, replyDemoThreadItems } from './replyDemo'
 import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
+import { FakeLinkPreviews } from './fakeLinkPreviews'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
@@ -360,6 +361,8 @@ export class FakeSession implements ComputerSession {
   readonly bots: FakeBots
   /** The computer's limits (`usage.limits`), in the Usage limits demo. */
   readonly usageLimits?: FakeUsageLimits
+  /** What links in messages show: made-up posts. */
+  readonly linkPreviews: FakeLinkPreviews
   /** The thread menu: rename, pin, archive, regenerate title, delete after. */
   readonly threadMenu: FakeThreadMenu
   /** The threads' terminals; the redesign thread has one with a little history. */
@@ -409,6 +412,7 @@ export class FakeSession implements ComputerSession {
     this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
+    this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId), (threadId) => this.background.blockers(threadId))
     this.files = new FakeFiles(opts.latencyMs)

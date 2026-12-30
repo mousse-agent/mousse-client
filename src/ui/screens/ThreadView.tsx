@@ -1,3 +1,4 @@
+import { LinkPreviewsContext } from '../links/LinkPreview'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react'
 import { mayWrite, refusalText } from '../../net/accessByPerson'
 import type { ChatItem, ComputerSession } from '../../connection/types'
@@ -461,6 +462,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <SpeechProvider speech={accessLost ? undefined : speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
     <SubagentProvidersContext.Provider value={subagentProviders}>
+    <LinkPreviewsContext.Provider value={session?.linkPreviews}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
       {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
@@ -547,6 +549,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
       </div>}
     </div>
     </OfflineComputerContext.Provider>
+    </LinkPreviewsContext.Provider>
     </SubagentProvidersContext.Provider>
     </ShowQuotedContext.Provider>
     </SpeechProvider>

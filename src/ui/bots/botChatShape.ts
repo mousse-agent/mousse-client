@@ -184,6 +184,22 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
+/**
+ * What stands above the reply at `index` besides its turn's own messages (what the bot said before a step): the index of
+ * that row, and whether one of those messages already quotes what the reply answers. `folds`: rows in another bot's run.
+ */
+export function aboveTurn(rows: readonly BotChatRow[], index: number, folds: ReadonlyMap<number, unknown>): { at: number; quoted: boolean } {
+  const row = rows[index]
+  const reply = row?.kind === 'message' && row.message.author === 'bot' && row.message.activationId ? row.message : undefined
+  let at = index - 1
+  for (; reply && !folds.has(at); at -= 1) {
+    const own = rows[at]
+    if (own?.kind !== 'message' || own.message.author !== 'bot' || own.message.activationId !== reply.activationId) break
+    if (reply.replyTo && own.message.replyTo?.id === reply.replyTo.id) return { at, quoted: true }
+  }
+  return { at, quoted: false }
+}
+
 /** "Juno", "Juno and Dotty", "Juno, Dotty and Max". */
 export const namesLine = (names: readonly string[]): string => (names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and '))
 

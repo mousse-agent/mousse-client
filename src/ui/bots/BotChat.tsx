@@ -29,6 +29,8 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import type { BotChatShown } from '../../connection/followedBot'
+import { copiedLinkText } from '../../connection/linkPreview'
+import { LinkPreviewsContext, useLinkCard } from '../links/LinkPreview'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
 import { botSecretPlace, withoutSecret, type SecretAnswerSender, type SecretChoice, type SecretRequestView } from '../../connection/secretRequests'
 import { botKeyChat, type KeySaveResult } from '../lib/keyHint'
@@ -71,7 +73,6 @@ import { useSecretRequests } from '../hooks/useSecretRequests'
 import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
-import type { VoiceMessage } from '../speech/voiceMode'
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { leadingReply, quoteSource } from '../lib/composerQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
@@ -112,6 +113,7 @@ import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
+  aboveTurn,
   botExchanges,
   chatRows,
   liveResumeLine,
@@ -125,6 +127,7 @@ import {
 } from './botChatShape'
 import { botUsageLimitText, collapseBotLimits, isBotUsageLimit } from '../lib/usageLimit'
 import { parseBotCommand, statusText } from './botCommands'
+import { botVoiceMessages } from './botVoiceMessages'
 import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
 import type { SecformField } from './secform'
@@ -381,9 +384,10 @@ export function botSpeechText(message: BotChatMessage): string {
   return drawn && message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom).trimEnd() : message.text
 }
 
-/** The words Copy, Share and Select take from a message: another bot's message itself, else the text with its cards' fallback. */
+/** The words Copy, Share and Select take from a message: yours as typed, another bot's message itself, else the text with its cards' fallback. */
 export function botMessageWords(message: BotChatMessage): string {
-  const from = message.author === 'bot' ? botMessageFrom(message) : undefined
+  if (message.author === 'owner') return copiedLinkText(message.text)
+  const from = botMessageFrom(message)
   return from ? from.message : message.text
 }
 
@@ -538,6 +542,7 @@ const Message = memo(function Message({
   // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
   const reply = useMemo(() => (message.author === 'owner' && message.text ? leadingReply(message.text) : undefined), [message.author, message.text])
   const ownText = reply ? reply.body : message.text
+  const link = useLinkCard(message.author === 'owner' ? ownText : '')
   const selectable = useMessageRow(row.id)
   const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
@@ -575,7 +580,7 @@ const Message = memo(function Message({
           {/* Shown only on focus (keyboard, screen reader) or a mouse's hover; a long press selects instead. */}
           {!pending && onReply && (
             <span className="bot-msg__tools">
-              {message.text && <CopyTextButton text={message.text} />}
+              {message.text && <CopyTextButton text={copiedLinkText(message.text)} />}
               <ReplyButton onReply={() => onReply(row)} />
               <SelectMessageButton id={row.id} className="bot-reply-button" />
             </span>
@@ -585,11 +590,14 @@ const Message = memo(function Message({
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} {...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {})} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <BotImageMessage.Provider value={message}>
-                  <FoldedText text={ownText} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
-                    <WithSentQuotes text={ownText} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
-                  </FoldedText>
-                </BotImageMessage.Provider>
+                {link.card}
+                {link.words && (
+                  <BotImageMessage.Provider value={message}>
+                    <FoldedText text={link.words} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
+                      <WithSentQuotes text={link.words} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
+                    </FoldedText>
+                  </BotImageMessage.Provider>
+                )}
                 {marks?.reaction && (
                   <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}
@@ -956,7 +964,7 @@ export interface BotChatProps {
   /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
   nodeId?: string
   /** The secrets the bot asks for (`secret_request`): the computer's session, which reads them, and what sends the answers. */
-  session?: Pick<ComputerSession, 'nodeId' | 'secretRequests'>
+  session?: Pick<ComputerSession, 'nodeId' | 'secretRequests' | 'linkPreviews'>
   secrets?: SecretAnswerSender
 }
 
@@ -1929,13 +1937,9 @@ export function BotChat({
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
-  // Voice chat reads the bot's text replies to its message aloud without their chat-only text, not its notices, reports
-  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud. A posted reply is whole:
-  // the bot never writes on in it. What it is still writing could be replaced, and is never here.
-  const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
-    if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
-    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text, final: true }] : []
-  }), [messages, pending])
+  // What voice chat sends is marked spoken, so the bot answers in a way that reads well aloud.
+  const { lines } = followedChat
+  const voiceMessages = useMemo(() => botVoiceMessages(messages, pending, lines), [messages, pending, lines])
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
   const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
@@ -1952,6 +1956,7 @@ export function BotChat({
 
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
+    <LinkPreviewsContext.Provider value={session?.linkPreviews}>
     <BotLinkOpen.Provider value={live}>
     <BotFilesComputer.Provider value={nodeId}>
     <MarkdownImageRenderer.Provider value={renderImage}>
@@ -2074,11 +2079,13 @@ export function BotChat({
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
                 const sending = index >= rows.length
-                const above = shown[index - 1]
-                // A reply shows what it answers unless that is the message drawn right above it (not one folded there).
-                const aboveRun = exchangeAt.get(index - 1)
+                // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
+                // turn's message above it shows it already.
+                const { at, quoted } = aboveTurn(shown, index, exchangeAt)
+                const above = shown[at]
+                const aboveRun = exchangeAt.get(at)
                 const aboveFolded = Boolean(aboveRun && aboveRun !== exchange && !runOpen(aboveRun))
-                const quote = Boolean(message.replyTo) && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+                const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
                     {lead}
@@ -2224,6 +2231,7 @@ export function BotChat({
     </MarkdownImageRenderer.Provider>
     </BotFilesComputer.Provider>
     </BotLinkOpen.Provider>
+    </LinkPreviewsContext.Provider>
     </SpeechProvider>
   )
 }
