@@ -1,21 +1,20 @@
 // Voice chat on the phone, as on the desktop (renderer/voice/VoiceSession): a spoken conversation
-// with a thread or a bot. The phone listens; a pause sends what it heard as a message; the reply is
-// read aloud with the computer's voice sentence by sentence as it is written; then it listens
-// again. Tapping while a reply speaks cuts the voice short (the reply itself goes on). Speaking over
-// it pauses the voice until the words decide (bargeIn): it plays on after noise or one stray word.
+// with a thread or a bot. The microphone stays open all the time. A pause sends what was said as a message; the reply is
+// read aloud with the computer's voice sentence by sentence as it is written. What the person says while their words are
+// written down or a reply is awaited belongs to the same turn: it joins what is not sent yet, or follows it, and a reply
+// never starts over their voice. Tapping while a reply speaks cuts the voice short (the reply itself goes on). Speaking
+// over it pauses the voice until the words decide (bargeIn): it plays on after noise or one stray word.
 import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { OUTBOX_GIVE_UP_MS } from '../../connection/outbox'
-import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
+import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
-import { bargeInOutcome, withoutEcho } from './bargeIn'
+import { bargeInOutcome, isListeningSound, withoutEcho } from './bargeIn'
 import { bytesPerCharacter, countHeard, heardNote, heardWhole, spokenSentences, type ClipPlayed, type SpokenPiece, type SpokenSentence } from './heardReply'
-import { Endpointer, VOICE_TICK_MS, type EndpointerOptions } from './voiceActivity'
-import { VoiceCues, type CueTiming } from './voiceCues'
-import type { VoiceMic } from './voiceMic'
+import type { Utterance, VoiceMic, VoiceMicEvents } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
 import { steadyInterval } from '../lib/steadyTimer'
 import { setVoiceValues, voiceValues } from '../lib/voicePrefs'
@@ -92,28 +91,15 @@ export interface VoicePlayer {
   pause(): void
   resume(): void
   stop(): void
-  /** Lowers the sound to nothing over `ms`; false where it cannot, and nothing changes. */
-  fadeOut?(ms: number): boolean
   /** How much of each clip has played, in the order they were pushed; readable after `stop` too. */
   played?(): readonly ClipPlayed[]
 }
 
 export interface VoiceModeDeps {
   speech: ComputerSpeech
-  /** Opens the microphone; `onError` hears of a recorder that fails later, `onWords` gets the words of the turn so far. */
-  openMic(onError: (error: unknown) => void, onWords: (words: SentWords) => void): Promise<VoiceMic>
-  /** `volume`: of the full volume, for a softer sound (phones that let the page set it). */
-  /** Called as voice chat starts, in the person's tap where there is one: lets the fillers' sound play (iOS). */
-  unlockAudio?(): void
-  /** `cue`: for a filler while a reply is awaited, not for the reply. */
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number; cue?: boolean }): VoicePlayer
+  openMic(events: VoiceMicEvents): Promise<VoiceMic>
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
   now?(): number
-  /** How often the microphone is checked. */
-  tickMs?: number
-  /** When a spoken turn starts and ends. */
-  endpointer?: Partial<EndpointerOptions>
-  /** How loud and long the person must speak over a reply to cut it short. */
-  bargeIn?: Partial<EndpointerOptions>
   /** How long the conversation must stay idle before a reply counts as finished. */
   settleMs?: number
   /** Words not taken by the computer this long still wait on the phone: listen again meanwhile. */
@@ -124,10 +110,6 @@ export interface VoiceModeDeps {
   emptyGraceMs?: number
   /** A reply's last sentence is read once nobody added to it for this long. */
   lineWholeMs?: number
-  /** When spoken updates play while a reply is awaited; false for none. */
-  cues?: CueTiming | false
-  /** While a reply speaks, the microphone starts a fresh take this often. */
-  heldTakeMs?: number
   /** Voice chat ends by itself after this long with nothing going on. */
   quietEndMs?: number
 }
@@ -166,14 +148,8 @@ export const END_OF_TURN_MS = 800
  */
 export const QUIET_END_MS = 10 * 60_000
 
-/** Speech over a reply must be louder and last longer than a turn's start, so the phone's own voice rarely trips it. */
-const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs: 250, noSpeechMs: Number.POSITIVE_INFINITY, maxUtteranceMs: Number.POSITIVE_INFINITY }
-
-/**
- * While a reply speaks, the microphone records in takes this long, so speech over it keeps its first word
- * while little of the reply's own voice comes before it.
- */
-const HELD_TAKE_MS = 1500
+/** How often voice chat looks whether something it waits for took too long. */
+const TICK_MS = 100
 
 const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, shortNotice: null, error: null, chooser: null, preparing: null }
 
@@ -282,6 +258,19 @@ export function wholeLine(text: string): boolean {
   return blocks.every((block) => block.closed) && !insideFence(text, blocks, text.length)
 }
 
+/** Something the person said, until it is sent. */
+interface Said {
+  utterance: Utterance
+  /** What the reply it was said over had said, so its own voice in the recording is not taken for the person's; null for none. */
+  over: string | null
+  /** The person saw that they were heard. */
+  shown: boolean
+  /** Whose words these are (`VoiceConversation.mark`). */
+  mark: number | undefined
+  /** The words, once they are all written down. */
+  text: string | null
+}
+
 /** The reply of one spoken turn, read aloud as it grows. */
 interface ReplyTurn {
   /** The computer's models were warmed once this turn's voice ended: once is enough. */
@@ -320,28 +309,34 @@ interface ReplyTurn {
   gapMs: number
   inFlight: boolean
   player: VoicePlayer | null
+  /** Its voice has been heard. */
+  sounding: boolean
+  /** It waits, silent, until what the person says is decided. */
+  held: boolean
   controller: AbortController
 }
 
 function replyTurn(said: string, now: number): ReplyTurn {
   return {
     seen: new Set(), said, sent: false, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
-    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, controller: new AbortController(),
+    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, sounding: false, held: false, controller: new AbortController(),
   }
 }
 
 export class VoiceModeController {
   private state: VoiceState
   private readonly listeners = new Set<() => void>()
-  private readonly endpointer: Endpointer
-  private readonly bargeIn: Endpointer
   private readonly now: () => number
   private mic: VoiceMic | null = null
-  /** Stops reading the microphone. */
   private ticker: (() => void) | null = null
   private noticeTimer: ReturnType<typeof setTimeout> | null = null
   private conversation: VoiceConversation | null = null
-  private transcription: AbortController | null = null
+  /** What the person says now. */
+  private speaking: Said | null = null
+  /** What they said and is not sent yet, in order. */
+  private unsent: Said[] = []
+  /** Stops the waiting sound, while there is one. */
+  private quietWait: (() => void) | null = null
   /** The first use's model download on the computer, while voice chat starts. */
   private preparation: AbortController | null = null
   private turn: ReplyTurn | null = null
@@ -349,24 +344,13 @@ export class VoiceModeController {
   private session = 0
   /** The agent's computer refused this phone getting the agent ready (`forbidden`): not asked again until voice chat opens again. */
   private prepareRefused = false
-  /** The reply paused by speech over it, until the words decide. */
-  private held: ReplyTurn | null = null
-  /** The turn being heard began over a reply: its words decide whether the reply plays on. */
-  private verifying = false
-  /** When the take recorded over the reply began. */
-  private takeAt = 0
   /** When something last went on: a reply was made or spoken, or the person tapped a control. */
   private activeAt = 0
-  /** When the person last stopped speaking (or tapped Send now): cues count their first pause from here. */
-  private inputEndedAt = 0
-  private readonly cues: VoiceCues | null
-  /** The voice the computer reads with, once voice chat started. */
-  private voice: readonly string[] = []
   /** The agent closes voice chat (`takeAsk`): nothing more is heard, and it ends once the reply is spoken. */
   private endAfterReply = false
   /** Replies whose voice stopped, until the agent's computer is told what was not heard of them. */
   private stopped: ReplyTurn[] = []
-  /** The reply the words being transcribed cut off: it plays on if they are refused. */
+  /** The reply the words not sent yet cut off: it plays on if they are refused. */
   private spokenOver: ReplyTurn | null = null
   /** The computer was told that nothing more of the reply being written is read aloud. */
   private toldRest = false
@@ -382,20 +366,8 @@ export class VoiceModeController {
   private stopWaitingForWords: (() => void) | null = null
 
   constructor(private readonly deps: VoiceModeDeps) {
-    this.endpointer = new Endpointer({ silenceEndMs: END_OF_TURN_MS, ...deps.endpointer })
-    this.bargeIn = new Endpointer({ ...BARGE_IN, ...deps.bargeIn })
     this.now = deps.now ?? (() => Date.now())
     this.state = OFF
-    this.cues = deps.cues === false
-      ? null
-      : new VoiceCues({
-        speak: this.speak,
-        createPlayer: deps.createPlayer,
-        // A reply that waits for the person (an approval, a question, a missing voice) is not a wait to fill.
-        genuine: () => !this.conversation?.waiting && !this.state.chooser,
-        timing: deps.cues,
-        now: this.now,
-      })
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -404,9 +376,6 @@ export class VoiceModeController {
   }
 
   get = (): VoiceState => this.state
-
-  /** Every word of voice chat is asked for at the person's own speed, or the computer's when they have none. */
-  private readonly speak = (text: string, options: SpeakOptions): Promise<void> => this.deps.speech.speak(text, { ...options, speed: voiceValues().speed })
 
   /** The microphone's band levels, for the wave. */
   get levels() {
@@ -417,7 +386,34 @@ export class VoiceModeController {
     // The quiet starts once a reply is over, however long it took.
     if (this.replying) this.activeAt = this.now()
     this.state = { ...this.state, ...change }
+    // Nothing is heard while a model is chosen, nor once the agent closes voice chat.
+    const deaf = this.state.muted || this.endAfterReply || this.state.chooser !== null
+    if (deaf) this.speaking = null
+    this.mic?.setMuted(deaf)
+    this.fillWait()
     for (const listener of this.listeners) listener()
+  }
+
+  /** Shows what goes on: the person speaks, their words are written down, a reply is awaited or speaks. */
+  private show(change: Partial<VoiceState> = {}): void {
+    if (!this.mic) return
+    const { speaking, unsent, turn } = this
+    const phase = speaking ? 'listening' : unsent.some(({ shown }) => shown) ? 'transcribing' : !turn ? 'listening' : turn.sounding ? 'speaking' : 'thinking'
+    const words = [...unsent, ...(speaking ? [speaking] : [])].map(({ text, utterance }) => text ?? utterance.words)
+    this.set({ phase, heard: speaking !== null, partial: words.filter(Boolean).join(' '), ...change })
+  }
+
+  /** Makes the quiet waiting sound from when the person has said something until the reply is heard, they speak again, or it is their turn. */
+  private fillWait(): void {
+    const { phase, chooser } = this.state
+    const ready = this.turn !== null && this.turn.clips > 0 && !this.turn.held
+    const waits = (phase === 'transcribing' || phase === 'thinking') && !ready && !chooser && !this.conversation?.waiting &&
+      !this.endAfterReply && (voiceValues().processingCues ?? true)
+    if (waits) this.quietWait ??= this.mic?.waitingSound() ?? null
+    else {
+      this.quietWait?.()
+      this.quietWait = null
+    }
   }
 
   /** A reply is being made or spoken, and does not wait for the person. */
@@ -440,6 +436,7 @@ export class VoiceModeController {
     // A reply that stops to wait for the person was going on until now, and one they answered goes on from now.
     if (this.conversation && !!this.conversation.waiting !== !!conversation.waiting) this.activeAt = this.now()
     this.conversation = conversation
+    this.fillWait()
     this.followReply()
   }
 
@@ -451,12 +448,9 @@ export class VoiceModeController {
   start = async (): Promise<void> => {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
-    this.deps.unlockAudio?.()
     this.set({ ...OFF, phase: 'starting' })
     // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
     this.prepareRefused = false
-    // The voice, speed or model may have changed on the computer since: every voice chat voices its cues afresh.
-    this.cues?.forget()
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
@@ -476,21 +470,22 @@ export class VoiceModeController {
         if (!picked) return this.set({ chooser: 'dictation' })
       }
       if (!readAloud.selection) return this.set({ chooser: 'readAloud' })
-      const { source, providerId, modelId } = readAloud.selection
-      this.voice = [source, providerId ?? '', modelId, readAloud.voice ?? '']
-      this.followValues()
     } catch (cause) {
       if (id === this.session) this.fail(errorMessage(cause))
       return
     }
     try {
-      const mic = await this.deps.openMic(
-        (error) => { if (id === this.session) this.fail(microphoneError(error)) },
-        ({ settled, open }) => {
-          const { phase, heard } = this.state
-          if (id === this.session && ((phase === 'listening' && heard) || phase === 'transcribing')) this.set({ partial: settled + open })
+      const mic = await this.deps.openMic({
+        endOfTurnMs: () => voiceValues().endOfTurnMs ?? END_OF_TURN_MS,
+        replyPlays: () => !!this.turn?.sounding && !this.turn.held,
+        onStart: (utterance) => {
+          this.speaking = this.hear(utterance, true)
+          this.show()
         },
-      )
+        onEnd: (utterance) => void this.heard(utterance),
+        onWords: () => this.show(),
+        onError: (error) => { if (id === this.session) this.fail(microphoneError(error)) },
+      })
       if (id !== this.session) {
         mic.close()
         return
@@ -501,7 +496,7 @@ export class VoiceModeController {
       return
     }
     this.activeAt = this.now()
-    this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
+    this.ticker = steadyInterval(() => this.tick(), TICK_MS)
     this.listen()
   }
 
@@ -529,7 +524,7 @@ export class VoiceModeController {
     })
   }
 
-  /** Warms the models once `turn`'s voice ended, however often the end is noticed (a cue can hold it open). */
+  /** Warms the models once `turn`'s voice ended, however often the end is noticed. */
   private warmAfter(turn: ReplyTurn): void {
     if (turn.warmed) return
     turn.warmed = true
@@ -559,22 +554,6 @@ export class VoiceModeController {
     )
   }
 
-  /** Takes over how the person asked voice chat to speak and listen, also in the turn going on. */
-  private followValues(): void {
-    const { speed, endOfTurnMs, processingCues = true } = voiceValues()
-    this.endpointer.silenceEndMs = endOfTurnMs ?? this.deps.endpointer?.silenceEndMs ?? END_OF_TURN_MS
-    this.cues?.setVoice(JSON.stringify([...this.voice, speed ?? '']))
-    if (!processingCues) {
-      this.cues?.stop()
-      this.cues?.stopPreparing()
-    } else if (this.state.phase === 'thinking' && this.turn && !this.turn.waiting) this.awaitReply(this.turn)
-  }
-
-  /** Spoken updates fill the wait for `turn`'s reply. A reply already being voiced (it came before the send was confirmed) needs none. */
-  private awaitReply(turn: ReplyTurn): void {
-    if (!turn.player && !this.endAfterReply && (voiceValues().processingCues ?? true)) this.cues?.wait(this.inputEndedAt)
-  }
-
   /**
    * Does what the agent's voice tool asks of this voice chat, kept on this phone, and answers with how it is set now.
    * Without voice chat, or when it cannot be kept, nothing is answered and the agent hears that.
@@ -584,7 +563,7 @@ export class VoiceModeController {
     if (!this.mic || !conversation?.voiceAnswer) return
     if (set) {
       setVoiceValues(set)
-      this.followValues()
+      this.fillWait()
     }
     if (end) this.requestEnd()
     const { speed, processingCues = true, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
@@ -593,13 +572,10 @@ export class VoiceModeController {
 
   /** Voice chat ends once the reply is spoken. What the person is saying now still goes, and is answered first. */
   private requestEnd(): void {
+    this.mic?.cut()
     this.endAfterReply = true
-    this.cues?.stop()
-    this.cues?.stopPreparing()
-    if (this.state.phase === 'listening') {
-      if (this.state.heard) void this.endTurn()
-      else this.exit()
-    } else if (this.state.phase === 'speaking') this.mic?.discard()
+    this.show()
+    if (!this.turn && !this.unsent.length) this.exit()
   }
 
   /** The chooser for a missing model was closed with nothing chosen. */
@@ -621,8 +597,6 @@ export class VoiceModeController {
       void this.start()
       return
     }
-    // Cues voiced by the voice used until now would not match the one chosen.
-    if (kind === 'readAloud') this.cues?.forget()
     if (kind === 'readAloud' && this.turn) {
       this.pump()
       return
@@ -635,202 +609,112 @@ export class VoiceModeController {
     this.set({ phase: 'error', error: message, heard: false, partial: '' })
   }
 
-  /** Listens for the next spoken turn. */
+  /** No reply is awaited or spoken any more: it is the person's turn. */
   private listen(): void {
-    const mic = this.mic
-    if (!mic) return
-    if (this.endAfterReply) return this.exit()
-    this.held = null
-    this.spokenOver = null
-    this.verifying = false
-    this.cues?.stop()
-    // Nothing is being voiced while voice chat listens: the computer voices the cues the next wait may need.
-    if (voiceValues().processingCues ?? true) this.cues?.prepare()
     this.releaseWords()
     this.stopReplyVoice()
     this.tellUnheard()
-    this.transcription?.abort()
-    this.transcription = null
-    this.endpointer.reset()
-    this.set({ phase: 'listening', heard: false, partial: '' })
-    if (this.state.muted) return
+    if (this.saying) return this.show()
+    this.spokenOver = null
+    if (this.endAfterReply) this.exit()
+    else this.show()
+  }
+
+  /** The person speaks, or what they said is not decided yet: no reply is heard meanwhile. */
+  private get saying(): boolean {
+    return this.speaking !== null || this.unsent.length > 0
+  }
+
+  /** Something the person says. A reply that speaks pauses, and one still to come waits, until the words decide. */
+  private hear(utterance: Utterance, shown: boolean): Said {
+    const { turn } = this
+    const over = turn?.sounding && (utterance.overReply || turn.held) ? [...turn.taken.values()].join(' ') : null
+    this.hold()
+    return { utterance, over, shown, mark: this.conversation?.mark?.(), text: null }
+  }
+
+  private hold(): void {
+    const { turn } = this
+    if (!turn || turn.held) return
+    turn.held = true
+    turn.player?.pause()
+  }
+
+  /** The person said it: once the computer has written it down, the words decide. */
+  private async heard(utterance: Utterance): Promise<void> {
+    // One too short to have shown is only a word if the computer finds one in it.
+    const said = this.speaking ?? this.hear(utterance, false)
+    const { session } = this
+    this.speaking = null
+    this.unsent.push(said)
+    this.show()
+    let text = ''
     try {
-      // A take recorded over the reply holds its sound: the turn starts a fresh one.
-      mic.discard()
-      mic.record()
+      text = (await utterance.text()).trim()
+      if (session !== this.session) return
+      if (text) this.activeAt = this.now()
+      // Over a reply, or next to other words, it was only a sound.
+      else if (said.shown && !this.turn && this.unsent.length === 1) this.showNotice(NO_SPEECH_MESSAGE)
     } catch (cause) {
-      this.fail(microphoneError(cause))
+      if (session !== this.session) return
+      if (cause instanceof SpeechError && cause.code === 'no_model') this.set({ chooser: 'dictation' })
+      // A recording the computer will not take any more says why in its own words (whose device this is changed); nothing
+      // of it is sent.
+      else this.showNotice(finalRecordingError(cause) ? errorMessage(cause) : `Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
     }
+    said.text = text
+    this.decide()
   }
 
   /**
-   * The reply's voice is heard: the microphone records in short takes kept on the phone, so speech
-   * over the reply keeps its first word.
+   * Once the person says nothing more and all of it is written down: it is sent as one message, or the reply it was said
+   * over goes on.
    */
-  private armBargeIn(): void {
-    const mic = this.mic
-    this.bargeIn.reset()
-    if (!mic || this.state.muted || this.endAfterReply) return
-    try {
-      mic.discard()
-      mic.record()
-      this.takeAt = this.now()
-    } catch (cause) {
-      this.fail(microphoneError(cause))
-    }
+  private decide(): void {
+    if (this.speaking || this.mic?.maybeSpeech || this.unsent.some(({ text }) => text === null)) return this.show()
+    const { turn } = this
+    const said = this.unsent.splice(0)
+    const text = said.map(({ text, over }) => (over === null ? text! : withoutEcho(text!, over))).filter(Boolean).join(' ')
+    const outcome = said.every(({ over }) => over !== null) ? bargeInOutcome(text)
+      : (turn ? isListeningSound(text) : !text) ? 'resume' : 'send'
+    if (outcome === 'send') {
+      // The words go as those of whoever held the phone when the first of them were said.
+      this.spokenOver ??= turn
+      this.releaseWords()
+      this.stopReplyVoice()
+      void this.send(text, said[0].mark)
+    } else if (outcome === 'resume' && turn) {
+      turn.held = false
+      this.show()
+      turn.player?.resume()
+    } else this.listen()
   }
 
-  /** Speech started over the reply at `speechAt`: the reply pauses and the take recorded over it is sent. */
-  private holdReply(speechAt: number): void {
-    const turn = this.turn
-    const mic = this.mic
-    if (!turn || !mic) return
-    turn.player?.pause()
-    this.held = turn
-    this.verifying = true
-    this.endpointer.startSpeech(speechAt)
-    this.set({ phase: 'listening', heard: true, partial: '' })
-    try {
-      mic.record()
-      mic.commit()
-    } catch (cause) {
-      this.fail(microphoneError(cause))
-    }
-  }
-
-  /** The speech over the paused reply was not an interruption: it plays on from where it paused. */
-  private resumeHeld(): boolean {
-    const turn = this.held
-    this.held = null
-    this.verifying = false
-    if (!turn || this.turn !== turn) return false
-    this.set({ phase: 'speaking', heard: false, partial: '' })
-    this.armBargeIn()
-    turn.player?.resume()
-    return true
-  }
-
-  /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
+  /** The reply's voice ended by itself: all of it is read, or it failed. */
   private replyVoiceEnded(turn: ReplyTurn): void {
     if (this.turn !== turn) return
     this.warmAfter(turn)
-    if (this.held !== turn) return this.listenAfterCue(turn)
-    this.held = null
-    this.stopReplyVoice()
-  }
-
-  /**
-   * `turn` is over with nothing more to say: listen once a cue that has begun has ended, so it is not cut mid-word and its
-   * sound is not heard as the person's. Nobody asked to stop, so nothing is cut short.
-   */
-  private listenAfterCue(turn: ReplyTurn): void {
-    const { cues } = this
-    if (!cues) return this.listen()
-    cues.replyComing()
-    cues.whenQuiet(() => { if (this.turn === turn) this.listen() })
+    this.listen()
   }
 
   /** Nothing went on for a long time: voice chat lets the microphone go and says why. */
   private endedByQuiet(now: number): boolean {
-    if (this.replying || now - this.activeAt < (this.deps.quietEndMs ?? QUIET_END_MS)) return false
-    // Someone may be talking right now: the words decide first. Noise without words does not hold it open.
-    if (this.transcription || (this.state.phase === 'listening' && this.state.heard)) return false
+    // Someone may be talking right now: the words decide first.
+    if (this.replying || this.saying || now - this.activeAt < (this.deps.quietEndMs ?? QUIET_END_MS)) return false
     this.teardown()
     this.set({ ...OFF, phase: 'ended' })
     return true
   }
 
   private tick(): void {
-    const mic = this.mic
-    if (!mic) return
     const now = this.now()
     if (this.telling && now >= this.telling.until) this.stopWaiting(this.telling)
-    if (this.endedByQuiet(now) || this.state.muted || this.endAfterReply) return
-    const level = mic.loudness()
-    if (this.state.phase === 'listening') {
-      const event = this.endpointer.push(level, now)
-      if (event === 'speech-start') {
-        // The computer hears these words next: no cue is voiced alongside them.
-        this.cues?.stopPreparing()
-        mic.commit()
-        this.set({ heard: true })
-      }
-      else if (event === 'speech-end') void this.endTurn()
-      else if (event === 'no-speech') {
-        // Nobody spoke: start a fresh recording so the upload stays small.
-        mic.discard()
-        this.listen()
-      }
-    } else if (this.state.phase === 'speaking') {
-      if (this.bargeIn.push(level, now) === 'speech-start') this.holdReply(now - (this.deps.bargeIn?.speechStartMs ?? BARGE_IN.speechStartMs ?? 0))
-      else if (!this.bargeIn.pending && now - this.takeAt >= (this.deps.heldTakeMs ?? HELD_TAKE_MS)) this.armBargeIn()
-    }
+    this.endedByQuiet(now)
   }
 
-  /** The person finished speaking: transcribe and send what they said. */
-  private async endTurn(): Promise<void> {
-    const mic = this.mic
-    if (!mic || this.state.phase !== 'listening') return
-    const id = this.session
-    const verifying = this.verifying
-    // What the reply was saying, so its own voice at the start of the recording is not taken for the person's.
-    const replyText = verifying && this.held ? [...this.held.taken.values()].join(' ') : ''
-    this.inputEndedAt = this.now()
-    const controller = new AbortController()
-    this.transcription = controller
-    const mine = () => id === this.session && this.transcription === controller && !controller.signal.aborted
-    this.set({ phase: 'transcribing' })
-    try {
-      const utterance = await mic.finish()
-      if (!mine()) return utterance?.cancel()
-      controller.signal.addEventListener('abort', () => utterance?.cancel(), { once: true })
-      let text = utterance ? (await utterance.finish()).trim() : ''
-      if (!mine()) return
-      this.transcription = null
-      if (verifying) {
-        this.verifying = false
-        text = withoutEcho(text, replyText)
-        const outcome = bargeInOutcome(text)
-        if (outcome === 'resume') {
-          if (!this.resumeHeld()) this.listen()
-          return
-        }
-        // Real speech, or a stop phrase: the reply's voice stops for good.
-        this.spokenOver = outcome === 'send' && this.held === this.turn ? this.held : null
-        this.held = null
-        this.stopReplyVoice()
-        if (outcome === 'stop') return this.listen()
-      }
-      if (!text) {
-        this.showNotice(NO_SPEECH_MESSAGE)
-        this.listen()
-        return
-      }
-      // The quiet starts again here, also when the reply still waits for the person.
-      this.activeAt = this.now()
-      await this.send(text, id)
-    } catch (cause) {
-      if (!mine()) return
-      this.transcription = null
-      // A recording the computer will not take any more says why in its own words (whose device this is changed); voice
-      // chat listens for the next turn, and nothing of it is sent.
-      const said = finalRecordingError(cause) ? errorMessage(cause) : `Dictation failed: ${errorMessage(cause)}`
-      if (verifying && this.resumeHeld()) {
-        this.showNotice(said, 'Dictation failed')
-        return
-      }
-      if (cause instanceof SpeechError && cause.code === 'no_model') {
-        this.set({ chooser: 'dictation', partial: '' })
-        return
-      }
-      this.showNotice(said, 'Dictation failed')
-      this.listen()
-    }
-  }
-
-  private async send(text: string, id: number): Promise<void> {
+  private async send(text: string, mark: number | undefined): Promise<void> {
     if (!this.conversation) return
-    const mark = this.conversation.mark?.()
+    const { session } = this
     const spokenOver = this.spokenOver
     this.spokenOver = null
     this.tellUnheard(true)
@@ -838,13 +722,13 @@ export class VoiceModeController {
     const turn = replyTurn(text, this.now())
     this.turn = turn
     turn.waiting = this.telling !== null
-    this.set({ phase: 'thinking', said: text, partial: '' })
+    this.show({ said: text })
     turn.timeout = setTimeout(() => {
       turn.timeout = null
       // The words stay in the chat and go by themselves: voice chat only stops waiting for them.
       if (this.turn !== turn || turn.sent || turn.taken.size) return
       this.showNotice(WAITING_MESSAGE)
-      this.listenAfterCue(turn)
+      this.listen()
     }, this.deps.sendWaitMs ?? SEND_WAIT_MS)
     // Runs up to the conversation's own send at once, so words let go as voice chat ends still go to this conversation.
     const go = async (): Promise<boolean> => {
@@ -866,7 +750,7 @@ export class VoiceModeController {
     } catch {
       sent = false
     }
-    if (id !== this.session || this.turn !== turn) return
+    if (session !== this.session || this.turn !== turn) return
     if (!sent) {
       this.showNotice('The message could not be sent.')
       if (!spokenOver || !this.playOn(spokenOver)) this.listen()
@@ -875,7 +759,6 @@ export class VoiceModeController {
     turn.sent = true
     if (turn.timeout) clearTimeout(turn.timeout)
     this.watchAdmission(turn)
-    this.awaitReply(turn)
     this.followReply()
   }
 
@@ -899,10 +782,10 @@ export class VoiceModeController {
     const turn: ReplyTurn = {
       ...replyTurn(older.said, older.sentAt),
       seen: older.seen, sent: older.sent, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
-      sentences: older.sentences, resumed: true, queue, pieces: [...queue],
+      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying,
     }
     this.turn = turn
-    this.set({ phase: 'thinking', said: older.said, partial: '' })
+    this.show({ said: older.said })
     this.followReply()
     this.pump()
     return true
@@ -964,7 +847,7 @@ export class VoiceModeController {
         return
       }
       this.showNotice('No reply came back.')
-      this.listenAfterCue(turn)
+      this.listen()
     }, this.deps.replyTimeoutMs ?? 20_000)
   }
 
@@ -1075,24 +958,23 @@ export class VoiceModeController {
         // A bot chat shows words that still wait as sent: no reply came to them yet.
         if (!turn.resumed) this.showNotice(turn.sent ? 'The reply had nothing to read aloud.' : WAITING_MESSAGE)
         this.warmAfter(turn)
-        this.listenAfterCue(turn)
+        this.listen()
       }
       return
     }
     const player = turn.player ?? this.replyPlayer(turn)
     turn.inFlight = true
-    // The reply is ready: no new cue starts.
-    this.cues?.replyComing()
     const { signal } = turn.controller
-    this.speak(piece.text, {
+    this.deps.speech.speak(piece.text, {
+      speed: voiceValues().speed,
       onClip: (clip) => {
         if (this.turn !== turn) return
-        this.cues?.noteRate(clip.rate)
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
+        // The person may be about to speak: it is not started over their first word.
+        if (!turn.sounding && this.mic?.maybeSpeech) this.hold()
         player.push(clip, turn.gapMs)
         turn.gapMs = 0
-        // The reply's sound is ready: a cue still playing gives way to it.
-        if (this.cues?.audible) this.cues.yieldToReply()
+        this.fillWait()
       },
       signal,
     }).then(
@@ -1110,6 +992,7 @@ export class VoiceModeController {
         if (cause instanceof SpeechError && cause.code === 'no_model') {
           turn.queue.unshift(piece)
           this.set({ chooser: 'readAloud' })
+          this.decide()
           return
         }
         this.showNotice(`Read aloud failed: ${errorMessage(cause)}`, 'Read aloud failed')
@@ -1118,14 +1001,12 @@ export class VoiceModeController {
     )
   }
 
-  /** The player for `turn`'s voice. A cue that has begun ends first: the reply is never spoken over it, nor cuts it mid-word. */
   private replyPlayer(turn: ReplyTurn): VoicePlayer {
     const player = turn.player = this.deps.createPlayer({
       playing: () => {
-        if (this.turn !== turn || this.held === turn || this.state.phase === 'speaking') return
-        this.cues?.stop()
-        this.set({ phase: 'speaking' })
-        this.armBargeIn()
+        if (this.turn !== turn || turn.held || turn.sounding) return
+        turn.sounding = true
+        this.show()
       },
       done: () => this.replyVoiceEnded(turn),
       failed: (error) => {
@@ -1134,11 +1015,7 @@ export class VoiceModeController {
         this.replyVoiceEnded(turn)
       },
     })
-    const cues = this.cues
-    if (cues?.audible) {
-      player.pause()
-      cues.whenQuiet(() => { if (this.turn === turn && this.held !== turn) player.resume() })
-    }
+    if (turn.held) player.pause()
     return player
   }
 
@@ -1160,21 +1037,17 @@ export class VoiceModeController {
 
   /** Sends what was heard now, without waiting for the pause. */
   sendNow = (): void => {
-    if (this.state.phase === 'listening' && this.state.heard) {
-      // Send now is the person's choice: a paused reply stops, and every word goes.
-      if (this.held) {
-        this.spokenOver = this.held === this.turn ? this.held : null
-        this.held = null
-        this.stopReplyVoice()
-      }
-      this.verifying = false
-      void this.endTurn()
-    } else if (this.state.phase === 'speaking') this.interrupt()
+    if (!this.speaking) return
+    // Send now is the person's choice: a paused reply stops, and every word goes.
+    this.spokenOver ??= this.turn
+    this.stopReplyVoice()
+    for (const said of [...this.unsent, this.speaking]) said.over = null
+    this.mic?.cut()
   }
 
   /** Cuts the reply's voice short and listens; the reply goes on in the conversation. */
   interrupt = (): void => {
-    if (this.state.phase === 'speaking' || this.state.phase === 'thinking' || this.state.phase === 'transcribing') this.listen()
+    if (this.turn) this.listen()
   }
 
   /** Stops the reply being made, then listens. */
@@ -1205,21 +1078,9 @@ export class VoiceModeController {
 
   toggleMute = (): void => {
     this.activeAt = this.now()
-    const muted = !this.state.muted
-    this.mic?.setMuted(muted)
-    this.set({ muted })
-    if (this.state.phase === 'speaking') {
-      if (muted) this.mic?.discard()
-      else this.armBargeIn()
-      return
-    }
-    if (this.state.phase !== 'listening') return
-    // As on the desktop, muting throws away the turn being spoken; a reply it paused plays on.
-    if (muted) {
-      this.mic?.discard()
-      if (this.resumeHeld()) return
-      this.set({ heard: false })
-    } else this.listen()
+    // Muting throws away what is being said; a reply it paused plays on.
+    this.set({ muted: !this.state.muted })
+    this.decide()
   }
 
   private teardown(): void {
@@ -1227,12 +1088,10 @@ export class VoiceModeController {
     // Leaving while the computer downloads its first model cancels the download there.
     this.preparation?.abort()
     this.preparation = null
-    this.held = null
+    this.speaking = null
+    for (const { utterance } of this.unsent.splice(0)) utterance.cancel()
     this.spokenOver = null
-    this.verifying = false
     this.endAfterReply = false
-    this.cues?.stop()
-    this.cues?.stopPreparing()
     // Words still waiting for their note go before anything here ends.
     this.releaseWords()
     this.stopReplyVoice()
@@ -1240,8 +1099,8 @@ export class VoiceModeController {
     this.untold = []
     this.toldRest = false
     this.telling = null
-    this.transcription?.abort()
-    this.transcription = null
+    this.quietWait?.()
+    this.quietWait = null
     this.ticker?.()
     this.ticker = null
     this.mic?.close()

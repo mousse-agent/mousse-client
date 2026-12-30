@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react'
-import { Capacitor } from '@capacitor/core'
 import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { voiceValues } from '../lib/voicePrefs'
@@ -91,33 +90,15 @@ interface LoadedClip {
   url: string
 }
 
-/** An audio element for `clip`, loading its audio at once. `volume`: of the full volume; some phones (iOS) ignore it. */
-function load(clip: SpeechClip, volume = 1): LoadedClip {
+/** An audio element for `clip`, loading its audio at once. */
+function load(clip: SpeechClip): LoadedClip {
   const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
   const audio = new Audio()
   audio.preload = 'auto'
   audio.src = url
   audio.preservesPitch = true
   audio.playbackRate = clip.rate
-  if (volume < 1) audio.volume = volume
   return { clip, audio, url }
-}
-
-/**
- * Whether the page can set how loud a sound plays. iOS keeps every sound at the volume of the phone's buttons. A volume
- * set there even reads back as set until WebKit quietly puts it back a moment later, so asking the element cannot tell:
- * the platform does.
- */
-function canSetVolume(): boolean {
-  return !volumeLocked()
-}
-
-/** iOS (the app, or Safari on an iPhone or iPad), where an <audio> element plays at the volume of the phone's buttons. */
-export function volumeLocked(): boolean {
-  if (Capacitor.getPlatform() === 'ios') return true
-  const { userAgent, maxTouchPoints } = navigator
-  // Safari on an iPhone or iPad, which calls itself a Mac.
-  return /iP(hone|ad|od)/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1)
 }
 
 /** Notes how far a clip has played, from the sound itself. */
@@ -164,10 +145,8 @@ export class ClipPlayer implements Playback {
   private paused = false
   /** Paused by the phone, which may let it go on by itself. */
   private heldByPhone = false
-  /** Lowers the volume while the sound fades out. */
-  private fade: ReturnType<typeof setInterval> | null = null
 
-  constructor(private readonly events: PlayerEvents, private readonly volume = 1) {}
+  constructor(private readonly events: PlayerEvents) {}
 
   push(clip: SpeechClip, gapMs = 0): void {
     if (this.stopped) return
@@ -177,34 +156,6 @@ export class ClipPlayer implements Playback {
     if (!this.current && !this.gap && !this.paused) this.next()
     // Held, it loads meanwhile, so it starts at once on resume.
     else this.prepare()
-  }
-
-  /**
-   * Lowers the sound to nothing over `ms`, with nothing after it; the caller stops it then. False where the page cannot
-   * set the volume (iOS), and nothing changes.
-   */
-  fadeOut(ms: number): boolean {
-    if (this.stopped || !canSetVolume()) return false
-    this.queue.length = 0
-    // The clip loading next never plays: its audio goes now.
-    if (this.prepared) unload(this.prepared)
-    this.prepared = null
-    const audio = this.current?.audio
-    if (!audio || this.fade) return true
-    const from = audio.volume
-    const started = Date.now()
-    this.fade = setInterval(() => {
-      const left = Math.max(0, 1 - (Date.now() - started) / ms)
-      // Quieter faster at first, so it sounds like a fade and not a cut.
-      audio.volume = from * left * left
-      if (!left) this.clearFade()
-    }, 16)
-    return true
-  }
-
-  private clearFade(): void {
-    if (this.fade) clearInterval(this.fade)
-    this.fade = null
   }
 
   /** No more clips will come; ends once the last one has played. */
@@ -237,7 +188,6 @@ export class ClipPlayer implements Playback {
   stop(): void {
     this.stopped = true
     this.queue.length = 0
-    this.clearFade()
     this.clearGap()
     this.release()
     if (this.prepared) unload(this.prepared)
@@ -289,7 +239,7 @@ export class ClipPlayer implements Playback {
     const head = this.queue[0]
     if (!head || this.stopped || this.prepared?.clip === head.clip) return
     if (this.prepared) unload(this.prepared)
-    this.prepared = load(head.clip, this.volume)
+    this.prepared = load(head.clip)
   }
 
   private next(): void {
@@ -315,7 +265,7 @@ export class ClipPlayer implements Playback {
     this.queue.shift()
     this.started++
     for (const wake of this.waiters) wake()
-    const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip, this.volume)
+    const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip)
     this.prepared = null
     const { audio } = loaded
     const { sound } = head
