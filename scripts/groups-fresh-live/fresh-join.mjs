@@ -322,7 +322,9 @@ async function freshJoin(attempt) {
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
     await phone.shell(`input tap ${box.x} ${box.y}`)
     await sleep(600)
-    await phone.shell(`input text '${HELLO.replace(/ /g, '%s')}%s'`)
+    await phone.shell(`input text '${HELLO.replace(/ /g, '%s')}'`)
+    // A space of its own before the first `@` (KEYCODE_SPACE), so the `@` opens a mention.
+    await phone.shell('input keyevent 62')
     await sleep(600)
     for (let n = 1; n <= BOTS; n++) {
       await phone.shell(`input text '@${botName(n)}'`)
