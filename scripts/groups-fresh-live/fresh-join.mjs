@@ -384,7 +384,13 @@ async function openBotSheet() {
     const names = screen.map((node) => node.name)
     if (names.includes('For the Group to read') || names.some((name) => name.startsWith('Your own bot'))) return true
     if (names.some((name) => name.includes('Could not load what this bot can do'))) throw new Failed('the bot sheet says "Could not load what this bot can do."')
-    const next = [BOT, `Group info for ${GROUP}`, `Expand ${GROUP}`, 'Open Groups'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
+    // Once the roles race (i502) is fixed, this would be a regression: the sheet holds back a personal bot's save.
+    if (names.some((name) => name.includes('Could not load the roles'))) throw new Failed('Group info says "Could not load the roles."')
+    // The bot's own row under "What bots can do": a button whose name starts with its name, never the plain label of the
+    // Bots list below it.
+    const heading = screen.findIndex((node) => node.name === 'What bots can do')
+    const row = heading < 0 ? undefined : screen.slice(heading).find((node) => node.enabled && node.kind === 'Button' && node.name.startsWith(BOT))
+    const next = row ?? [`Group info for ${GROUP}`, `Expand ${GROUP}`, 'Open Groups'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
     if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
     else await phone.shell('input keyevent 4')
   }, 1500)
