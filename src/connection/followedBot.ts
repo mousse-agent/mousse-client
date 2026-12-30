@@ -147,9 +147,15 @@ export class FollowedBot implements LiveModel {
     return () => this.listeners.delete(listener)
   }
 
-  /** Messages a call answered with (one sent, answered or reacted to), before the view brings them. */
+  /**
+   * Messages a call answered with (one sent, answered or reacted to), before the view brings them. A question that is
+   * not open here was answered before the call's answer came, or the view brings it: that is newer.
+   */
   put(messages: readonly BotChatMessage[]): void {
-    for (const message of messages) if (!this.take(message)) this.unseen.add(message.id)
+    for (const message of messages) {
+      if (asksYou(message) && !this.open.some(({ id }) => id === message.id)) continue
+      if (!this.take(message)) this.unseen.add(message.id)
+    }
     // Until the view is back, what is held may have been deleted: the view brings these messages too.
     if (this.live === 'live') this.saveSoon()
     this.emit()
@@ -226,7 +232,8 @@ export class FollowedBot implements LiveModel {
     if (!isObject(full) || !page) throw new Error('The computer sent an unreadable chat.')
     this.replaceMessages(page)
     this.row = { ...(isObject(full.bot) ? full.bot : {}), status: page.live?.status }
-    this.open = (page.open ?? page.messages).filter(asksYou)
+    // The page's messages and its `open` may each lack what the other has.
+    this.open = [...new Map([...page.messages, ...(page.open ?? [])].filter(asksYou).map((message) => [message.id, message])).values()]
   }
 
   private replaceMessages(page: BotChatPage): void {
@@ -297,6 +304,9 @@ export class FollowedBot implements LiveModel {
       return true
     }
     const held = this.messages ?? []
+    // One older than what is held comes with its own page: in front here, the next page would start at it and skip the
+    // messages between.
+    if (this.hasMore && held.length && message.seq < held[0]!.seq) return true
     this.messages = upsertMessages(held, [message])
     return this.messages.length === held.length
   }

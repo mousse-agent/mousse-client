@@ -117,6 +117,33 @@ describe('the followed chat', () => {
     expect(now()).toEqual({ messages: ['w9'], open: ['w2'] })
     model.apply(page([asked, said(9)]) as never)
     expect(now().open).toEqual(['w2'])
+    // A page that had no room for all of `open` still shows this one.
+    model.apply(page([asked, said(9)], [waits(3, 'New?', 'Yes')]) as never)
+    expect(now().open?.sort()).toEqual(['w2', 'w3'])
+  })
+
+  it('does not ask again what was answered before the call that brought it up said so', () => {
+    const { model, now } = follow()
+    model.apply(page([said(1)], [waits(2, 'Right?', 'Yes')]) as never)
+    const { waiting: _waiting, ...rest } = waits(2, 'Right?', 'Yes')
+    const up = { ...rest, seq: 7 }
+    model.put([up])
+    expect(now()).toEqual({ messages: ['w1', 'w2'], open: ['w2'] })
+    model.apply(change({ ...up, question: { ...up.question!, status: 'answered' } }) as never)
+    model.put([up])
+    expect(now()).toEqual({ messages: ['w1', 'w2'], open: undefined })
+  })
+
+  it('does not jump back to an old one that was let go: its place comes with the older messages', async () => {
+    const old = { ...waits(3, 'Right?', 'Yes'), waiting: undefined }
+    const { model, now } = follow()
+    model.apply(page([said(9), said(10)], [waits(3, 'Right?', 'Yes')]) as never)
+    model.apply(change({ ...old, question: { ...old.question!, status: 'withdrawn' } }) as never)
+    expect(now()).toEqual({ messages: ['w9', 'w10'], open: undefined })
+    const before: number[] = []
+    await model.loadOlder(async (seq) => { before.push(seq); return { messages: [said(1), said(2), old, said(4)] } })
+    expect(before).toEqual([9])
+    expect(now().messages).toEqual(['w1', 'w2', 'w3', 'w4', 'w9', 'w10'])
   })
 })
 
