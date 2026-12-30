@@ -324,6 +324,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 - Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Your own bot's sheet in a Group now opens, and quickly. Names show when the computer your bot is on can be reached.
 - `/compact` in a thread summarizes its context now, as on the computer. Before, it was sent as a message.
 - A button in an applet at the end of a chat stays under your finger when the applet grows.
 - A bot chat that opens on an applet no longer jumps right after it shows.
