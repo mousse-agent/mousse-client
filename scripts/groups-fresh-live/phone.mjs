@@ -113,6 +113,12 @@ export class Phone {
       // Wait three times; a dialog still there then (a launcher frozen at boot) is closed, and Android starts it anew.
       const press = nodes.find((node) => node.name === (i < 3 ? 'Wait' : 'Close app') && node.enabled)
       if (press) await this.shell(`input tap ${press.x} ${press.y}`)
+      // Still there after three closes (the launcher froze again at once): only the Pixel Launcher is stopped, and the
+      // app brought to the front again by its package. Nothing else is ever stopped.
+      if (i >= 6 && /^Pixel Launcher /.test(dialog.name)) {
+        await this.shell('am force-stop com.google.android.apps.nexuslauncher').catch(() => {})
+        await this.shell(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1 > /dev/null`).catch(() => {})
+      }
       await sleep(2000)
     }
   }
