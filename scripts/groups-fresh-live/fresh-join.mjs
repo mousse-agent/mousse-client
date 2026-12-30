@@ -34,7 +34,8 @@ const CHANNEL = 'weekend market stall rota for the spring season with deliveries
 // mousse-spaces#252: a long-names connection writes role names of any length. Its marker lies past the old 64.
 const ROLE = 'Morning bakers and proofers of the riverside oven team, with the weekend helpers and Sunday cover ROLE-NAME-ENDS-HERE'
 const WELCOME = 'Welcome to Harbour Bakery'
-const HELLO = 'Hello from a fresh phone'
+// One per attempt: after a lost emulator the server keeps the first attempt's message, from a Jo of its own.
+let HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
@@ -204,6 +205,7 @@ async function openChannel() {
 
 // ——— The scenario, from a clean install to a restart ———
 async function freshJoin(attempt) {
+  HELLO = attempt === 1 ? 'Hello from a fresh phone' : `Hello from a fresh phone, attempt ${attempt}`
   const locator = await step(`the native client issues a new one-use invitation (attempt ${attempt})`, SHOWN.client, async () => {
     await openOwner()
     const answer = await owner.request('groups.invite', { groupId: group.clientId, opId: opId(), action: 'invite.issue', purpose: 'member', expires: Date.now() + 60 * 60_000 })
@@ -337,13 +339,16 @@ async function freshJoin(attempt) {
   })
   await step('the owner\'s native client reads it once, from Jo', SHOWN.client, async () => {
     const info = await owner.request('groups.info', { groupId: group.clientId })
-    const jo = (info.members ?? []).find((one) => one.name === NAME || one.displayName === NAME)
+    // After a lost emulator there is a Jo of each attempt: this one is the Jo who sent this attempt's message.
+    const jos = (info.members ?? []).filter((one) => one.name === NAME || one.displayName === NAME)
+    let jo = jos[0]
     if (!jo) throw new Failed(`no member ${NAME}: ${JSON.stringify((info.members ?? []).map((one) => one.name ?? one.displayName))}`)
     const held = await until0(async () => {
       const page = await owner.request('groups.open', { groupId: group.clientId, channelId: group.general })
       const mine = (page.messages ?? []).filter((one) => one.text === HELLO)
       return mine.length ? mine : 0
     }, 30_000)
+    jo = jos.find((one) => Array.isArray(held) && one.memberId === held[0]?.memberId) ?? jo
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
     group.jo = jo.memberId
   })
