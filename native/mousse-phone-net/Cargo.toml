@@ -49,11 +49,15 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # c95069f is the desktop's branch desktop-f954ffb-relay-fix: 465bb91 with the
 # account's Groups stream (#225) and #222, so long threads held open no longer
 # take the places of streams not open yet. The rest of it is the desktop's helper.
+# e7b8505e is that line's desktop-c95069f-base: c95069f with #228, the Groups work
+# (#231-#234, #238) and #242, the line's port of #240 (no 64-member cap in
+# verify_list) and #241 (account/devices and account/member at Plus API 1.2,
+# with one fallback to 1.1). The desktop pins the same commit.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "c95069fec92f962a5b525dcd243e615b3a1e9da0" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "c95069fec92f962a5b525dcd243e615b3a1e9da0" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b8505e949d409b4df2b07e5d2b2e71319c54d4" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b8505e949d409b4df2b07e5d2b2e71319c54d4" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "c95069fec92f962a5b525dcd243e615b3a1e9da0", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b8505e949d409b4df2b07e5d2b2e71319c54d4", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -80,10 +84,10 @@ spaces-store = { path = "../spaces-sources/mousse-spaces/crates/spaces-store" }
 rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "c95069fec92f962a5b525dcd243e615b3a1e9da0", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b8505e949d409b4df2b07e5d2b2e71319c54d4", features = ["standin", "account-access"] }
 
 # The relay test stand-in: real relays for the relay dial tests.
-mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "c95069fec92f962a5b525dcd243e615b3a1e9da0" }
+mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b8505e949d409b4df2b07e5d2b2e71319c54d4" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
