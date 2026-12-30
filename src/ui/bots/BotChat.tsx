@@ -124,6 +124,8 @@ import {
   namesLine,
   plainCards,
   withNotes,
+  nextAloud,
+  type AskedAloud,
   type BotChatRow,
   type BotExchange,
   type BotWindowLine,
@@ -2002,14 +2004,18 @@ export function BotChat({
   // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
   const prepare = useCallback((current: () => boolean) => (live ? bots.prepare?.(bot.id, current) : undefined) ?? Promise.resolve(), [bot.id, bots, live])
   const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
-  // What it asks of its own accord as they talk is said, as anything else it says: nobody reads a list in a voice chat.
-  // What waited before the voice chat started stays on the list.
-  const waitedBefore = useRef<ReadonlySet<string>>()
+  // What it asks of its own accord as they talk is said, as anything else it says.
+  const askedAloud = useRef<AskedAloud>()
   useEffect(() => {
-    const before = waitedBefore.current
-    waitedBefore.current = voice.open ? new Set(unanswered.map((message) => message.id)) : undefined
-    const asks = voice.open && before ? unanswered.find((message) => message.waiting && !before.has(message.id)) : undefined
-    if (asks) bots.bringUp?.(bot.id, asks.id).then((message) => { if (message) put([message]) }, () => undefined)
+    if (!voice.open) {
+      askedAloud.current = undefined
+      return
+    }
+    askedAloud.current ??= { before: new Set(unanswered.map((message) => message.id)) }
+    const next = nextAloud(askedAloud.current, unanswered)
+    if (!next) return
+    askedAloud.current.said = next
+    bots.bringUp?.(bot.id, next).then((message) => { if (message) put([message]) }, () => undefined)
   }, [voice.open, unanswered, bots, bot.id, put])
   useVoiceLinkBack(voice, live)
 

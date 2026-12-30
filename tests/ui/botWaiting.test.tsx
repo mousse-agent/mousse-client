@@ -9,7 +9,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ComputerSession } from '../../src/connection/types'
 import { parseBotMessage, type BotChatMessage } from '../../src/connection/bots'
 import { FollowedBot } from '../../src/connection/followedBot'
-import { botExchanges, quietLine, waitingItems, type BotChatRow } from '../../src/ui/bots/botChatShape'
+import { botExchanges, nextAloud, quietLine, waitingItems, type BotChatRow } from '../../src/ui/bots/botChatShape'
 import type { FakeBots } from '../../src/ui/dev/fakeBots'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -86,6 +86,16 @@ describe('the list above the message box', () => {
     const { question: _question, ...rest } = waits(1, 'Pick?', 'A')
     expect(waitingItems([{ ...rest, text: 'Two **questions** from Build.\n\n1. …' }])).toEqual([{ id: 'w1', words: 'Two questions from Build.', listed: true }])
   })
+})
+
+it('a voice chat says what is asked during it one at a time, the next once the last is answered', () => {
+  const [old, first, second] = [waits(1, 'Old?', 'Yes'), waits(2, 'First?', 'Yes'), waits(3, 'Second?', 'Yes')] as const
+  const before = new Set([old.id])
+  expect(nextAloud({ before }, [old])).toBeUndefined()
+  expect(nextAloud({ before }, [old, first, second])).toBe('w2')
+  const { waiting: _waiting, ...said } = first
+  expect(nextAloud({ before, said: 'w2' }, [old, second, { ...said, seq: 9 }])).toBeUndefined()
+  expect(nextAloud({ before, said: 'w2' }, [old, second])).toBe('w3')
 })
 
 describe('the followed chat', () => {
