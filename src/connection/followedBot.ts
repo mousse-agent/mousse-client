@@ -75,6 +75,8 @@ export class FollowedBot implements LiveModel {
   private generation = 0
   /** Messages a call answered with that the view did not bring yet: they say nothing of the ones before them. */
   private readonly unseen = new Set<string>()
+  /** Messages older than those held that came: each goes in with its page, which may have been read before it changed. */
+  private readonly early = new Map<string, BotChatMessage>()
   /**
    * What the phone held when the newest page shared nothing with it: it shows in front of `messages` until the pages
    * between are read and the two meet. The computer may have deleted it meanwhile (a clear), so it is not saved.
@@ -182,6 +184,7 @@ export class FollowedBot implements LiveModel {
       // What the view brought while the page was read is newer than the page.
       this.messages = upsertMessages(messages, this.messages!)
       this.hasMore = messages.length > 0
+      this.joinEarly()
       this.saveSoon()
       this.emit()
       return messages.length > 0 && messages[0]!.seq < oldest
@@ -240,6 +243,7 @@ export class FollowedBot implements LiveModel {
     const { messages } = page
     const held = this.messages?.filter(({ id }) => !this.unseen.has(id))
     this.unseen.clear()
+    this.early.clear()
     if (messages.length && held?.length) {
       const joined = joinPage(held, messages)
       if (joined) this.messages = joined
@@ -280,9 +284,18 @@ export class FollowedBot implements LiveModel {
       // What the view brought while the page was read is newer than the page.
       this.messages = upsertMessages(messages, this.messages)
       this.meet(messages)
+      this.joinEarly()
     }
     this.saveSoon()
     this.emit()
+  }
+
+  /** Puts the messages that came before their page where it has now brought the chat to. */
+  private joinEarly(): void {
+    const from = this.hasMore ? this.messages![0]!.seq : -Infinity
+    const reached = [...this.early.values()].filter(({ seq }) => seq >= from)
+    for (const { id } of reached) this.early.delete(id)
+    this.messages = upsertMessages(this.messages!, reached)
   }
 
   /** Lets go of what is before the missing messages. */
@@ -304,9 +317,11 @@ export class FollowedBot implements LiveModel {
       return true
     }
     const held = this.messages ?? []
-    // One older than what is held comes with its own page: in front here, the next page would start at it and skip the
-    // messages between.
-    if (this.hasMore && held.length && message.seq < held[0]!.seq) return true
+    // In front here, the next page would start at it and skip the messages between.
+    if (this.hasMore && held.length && message.seq < held[0]!.seq) {
+      this.early.set(message.id, message)
+      return true
+    }
     this.messages = upsertMessages(held, [message])
     return this.messages.length === held.length
   }
@@ -319,6 +334,7 @@ export class FollowedBot implements LiveModel {
     this.hasMore = false
     this.apart = undefined
     this.unseen.clear()
+    this.early.clear()
   }
 
   private change(type: string, data: Record<string, unknown>): void {
