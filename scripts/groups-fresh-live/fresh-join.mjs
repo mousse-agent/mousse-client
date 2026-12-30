@@ -352,8 +352,9 @@ async function freshJoin(attempt) {
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
     group.jo = jo.memberId
   })
-  await longMessage()
+  // #536's own checks first; the 64 KiB message last: the emulator was lost three times in a row as it began.
   await longNames()
+  await longMessage()
 }
 
 /**
@@ -370,6 +371,9 @@ const LONG_BODY = (() => {
 async function longMessage() {
   const said = { characters: LONG_BODY.length, bytes: Buffer.byteLength(LONG_BODY) }
   await step(`the phone pastes a ${Math.round(said.bytes / 1024)} KiB message into #general, and "Shorten your message" does not show`, SHOWN.app, async () => {
+    // From Group info, back to #general.
+    if (await phone.find('Close')) { await phone.tap('Close'); await sleep(1000) }
+    await openChannel()
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
     await phone.shell(`input tap ${box.x} ${box.y}`)
     await sleep(600)
