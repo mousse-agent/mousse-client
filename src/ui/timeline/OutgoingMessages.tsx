@@ -5,7 +5,7 @@
 // into the composer over what the person is writing.
 import { AttachmentTile } from '../components/AttachmentTile'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
-import { UploadMark, type UploadPhase } from '../components/UploadMark'
+import { UploadMark, useUploadPhase, type UploadPhase } from '../components/UploadMark'
 import { SendingClock } from '../components/SendingClock'
 import { createContext, useContext, useMemo } from 'react'
 import { isLinkDown, isUnreachable, type ChatItem } from '../../connection/types'
@@ -21,18 +21,26 @@ import './sentFiles.css'
 
 const plainTail = (text: string) => text
 
-function phaseOf(message: OutgoingMessage): UploadPhase {
+const WAITING: UploadPhase = { kind: 'waiting' }
+
+function phaseOf(message: OutgoingMessage, uploading: UploadPhase): UploadPhase {
   if (message.state === 'failed') return { kind: 'failed', ...(message.retry ? { onRetry: message.retry } : {}) }
   if (message.state === 'sent') return { kind: 'done' }
-  return { kind: 'sending', ...(message.percent !== undefined ? { percent: message.percent } : {}) }
+  return message.percent !== undefined ? { kind: 'sending', percent: message.percent } : uploading
 }
 
 const personTail = (text: string) => <PersonMarkdown text={text} />
 
-export function Outgoing({ scope, message, waiting, onDelete }: { scope: string; message: OutgoingMessage; waiting?: boolean; onDelete?(): void }) {
+/**
+ * The person's message on its way. `waiting`: it waits for the link, and says so. `inLine`: it goes behind others, so its
+ * tiles show a clock until its own files start going up.
+ */
+export function Outgoing({ scope, message, waiting, inLine, onDelete }: { scope?: string; message: OutgoingMessage; waiting?: boolean; inLine?: boolean; onDelete?(): void }) {
   const text = wordsBesideImages(message.text, message.tiles).trim()
   const link = useLinkCard(text)
-  const phase = phaseOf(message)
+  // A message with no record of its own (one in the outbox or the queue) finds how far its files are by its key.
+  const uploading = useUploadPhase(message.state === 'sending' && message.percent === undefined ? message.id : undefined, inLine ? WAITING : undefined)
+  const phase = waiting ? WAITING : phaseOf(message, uploading)
   const failed = message.state === 'failed'
   const attached = message.tiles.length > 0
   return (
@@ -64,7 +72,7 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
           <>
             <span>Not sent{message.error ? `: ${message.error.replace(/\.$/, '')}` : ''}.</span>
             {message.retry && <button type="button" onClick={message.retry}>Retry</button>}
-            <button type="button" onClick={onDelete ?? message.drop ?? (() => removeOutgoing(scope, message.id))}>Delete</button>
+            <button type="button" onClick={onDelete ?? message.drop ?? (() => { if (scope) removeOutgoing(scope, message.id) })}>Delete</button>
           </>
         ) : waiting ? (
           <>

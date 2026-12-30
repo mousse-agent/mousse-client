@@ -243,7 +243,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         await inLine(text, { ...sendOptions, clientRequestId: key }, steerRun ? { steer: steerRun } : 'queue')
         const current = queueView.current
         if (current.scope === scope && current.session !== session) current.queue.refresh()
-      }, { handled, key, images: sent.images })
+      }, { handled, key, images: sent.images, tiles })
       return result(queued)
     }
     if (!attached) {

@@ -22,6 +22,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &lostBotAnswers  (the computer keeps each message to a bot, but the answer to its send never comes back)
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
+ *   &prepareMs=3000  (the phone reads them that long before they go up, as it does a large video)
  *   &startMs=8000  (a new thread's first turn takes that long to set up on the computer, as making a worktree does)
  *   &steerReadMs=8000  (a steered message waits that long before the running reply reads it, as while a command runs)
  *   &steerWaitsFor=npm+test  (with it, a waiting steer says it waits for that command, and Send now ends the wait)
