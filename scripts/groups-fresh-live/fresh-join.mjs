@@ -347,7 +347,70 @@ async function freshJoin(attempt) {
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
     group.jo = jo.memberId
   })
+  await longMessage()
   await longNames()
+}
+
+/**
+ * mousse-client#536 turns on long message bodies through its mousse-spaces pin (Stage L; the chat box lifts its 16 KiB
+ * limit when the watch says `limits.longBody`, #525). A made-up message of 64 KiB, pasted as the link is.
+ */
+const LONG_BODY = (() => {
+  const head = 'LONG-BODY-STARTS The weekend bake list, line by line: '
+  const tail = ' LONG-BODY-ENDS-HERE'
+  let middle = ''
+  for (let n = 1; head.length + middle.length + tail.length < 65_536; n++) middle += `Loaf ${n}: rye, spelt or white, proofed overnight. `
+  return (head + middle).slice(0, 65_536 - tail.length) + tail
+})()
+async function longMessage() {
+  const said = { characters: LONG_BODY.length, bytes: Buffer.byteLength(LONG_BODY) }
+  await step(`the phone pastes a ${Math.round(said.bytes / 1024)} KiB message into #general, and "Shorten your message" does not show`, SHOWN.app, async () => {
+    const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
+    await phone.shell(`input tap ${box.x} ${box.y}`)
+    await sleep(600)
+    const page = await phone.page()
+    try {
+      await page.send('Input.insertText', { text: LONG_BODY })
+      const value = await page.evaluate('document.activeElement?.value?.length ?? null')
+      if (value !== LONG_BODY.length) throw new Failed(`the box holds ${value} characters, not ${LONG_BODY.length}`)
+    } finally { page.close() }
+    await sleep(1500)
+    const nodes = await phone.picture('07-long-message-draft', 'A 64 KiB made-up message in the box, before Send')
+    if (has(nodes, 'Shorten your message')) throw new Failed('"Shorten your message" shows')
+    return said
+  })
+  await step('the phone sends it, and the owner\'s native client reads it back whole (or the client refuses it with limit and the draft stays)', SHOWN.client, async () => {
+    await phone.tap('Send')
+    const first = LONG_BODY.slice(0, 32), last = LONG_BODY.slice(-32)
+    const read = async (meta) => {
+      const page = await owner.request('groups.open', { groupId: group.clientId, channelId: group.general, ...(meta ? { includeMeta: true } : {}) })
+      return (page.messages ?? []).filter((one) => typeof one.text === 'string' && one.text.startsWith(first))
+    }
+    const held = await until0(async () => { const found = await read(false); return found.length ? found : 0 }, 60_000)
+    if (Array.isArray(held) && held.length) {
+      let text = held[0].text
+      if (text.length !== LONG_BODY.length) {
+        const meta = await read(true).catch(() => [])
+        if (meta[0]?.text) text = meta[0].text
+      }
+      const got = { length: text.length, first: text.slice(0, 32), last: text.slice(-32), copies: held.length, memberIsJo: held[0].memberId === group.jo }
+      if (text !== LONG_BODY || held.length !== 1 || !got.memberIsJo) throw new Failed(`read back ${JSON.stringify(got)}`)
+      await phone.picture('08-long-message-sent', 'The 64 KiB message sent in #general')
+      return got
+    }
+    // Not on the server: only a local refusal with the draft kept is a finding; anything else fails.
+    const nodes = await phone.picture('08-long-message-not-sent', 'The 64 KiB message not sent: what the chat shows')
+    const page = await phone.page()
+    let kept
+    try { kept = await page.evaluate('[...document.querySelectorAll("textarea")].map((one) => one.value.length)') } finally { page.close() }
+    const notices = nodes.filter((node) => /limit|long|room|shorten|send/i.test(node.name) && node.name.length < 300).map((node) => node.name)
+    if (!Array.isArray(kept) || !kept.includes(LONG_BODY.length)) throw new Failed(`not sent, and the draft is gone: ${JSON.stringify({ kept, notices })}`)
+    record('finding: the 64 KiB message was not sent (a local refusal, likely limit); the draft stays in the box', SHOWN.app, true, { kept, notices })
+    // Empty the box for what follows.
+    const again = await phone.page()
+    try { await again.evaluate('(() => { const box = [...document.querySelectorAll("textarea")].find((one) => one.value.length > 60000); if (box) { box.focus(); box.select(); } return true })()'); await again.send('Input.insertText', { text: '' }) } finally { again.close() }
+    return { sent: false }
+  })
 }
 
 /** mousse-client#536: the phone shows the full long names, as its accessibility tree says, not names cut to 120 (64). */
