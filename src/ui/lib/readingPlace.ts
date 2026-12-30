@@ -65,8 +65,14 @@ export function wordsBelow(box: Element): (() => void) | undefined {
   while (last && last !== scroller && !last.nextElementSibling) last = last.parentElement
   const next = last === scroller ? undefined : last?.nextElementSibling
   if (!next) return undefined
-  const at = next.getBoundingClientRect().top
-  return () => keepInPlace(scroller, next, at, null)()
+  return staysAt(next)
+}
+
+/** Before a change around or in `box`: what puts it back where it was on screen, once the change is drawn. */
+export function staysAt(box: Element): () => void {
+  const scroller = scrollerOf(box as HTMLElement)
+  const at = box.getBoundingClientRect().top
+  return () => { if (scroller) keepInPlace(scroller, box, at, null)() }
 }
 
 /** How long a conversation being opened waits for the heights it does not know yet, at most. */

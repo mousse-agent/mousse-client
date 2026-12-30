@@ -155,6 +155,19 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     }
   }
 
+  const compact = async (focus: string): Promise<boolean> => {
+    setError(undefined)
+    onSend?.()
+    try {
+      if (!connected) throw new LinkDownError()
+      await session.compact?.(threadId, focus)
+      return true
+    } catch (cause) {
+      setError(plainErrorMessage(cause))
+      return false
+    }
+  }
+
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
   // A message with attachments on its way goes once the thread shows the computer's copy.
@@ -383,6 +396,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         onSteer={steerNow}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
+        onCompact={session.compact && compact}
         onDraftLength={draftLength}
         keyHint={keyHint}
         oneRow

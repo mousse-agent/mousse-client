@@ -466,6 +466,8 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-applet__button--primary { background: var(--accent); color: var(--accent-ink); }
 .m-applet__frame { display: block; width: 100%; border: 0; background: transparent; }
 .m-applet__idle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 96px; padding: 16px; border-radius: 10px; background: var(--surface-soft, var(--surface-strong)); color: var(--text-secondary); font-size: 13px; text-align: center; }
+/* As high as the applet will be, however small. */
+.m-applet__idle--waiting { min-height: 0; padding: 0; }
 .m-applet__error { margin: 0; padding: 4px 0; color: var(--danger); font-size: 13px; }
 .m-applet__link { display: inline-block; min-height: 32px; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; }
 .m-applet__error { overflow-wrap: anywhere; }
