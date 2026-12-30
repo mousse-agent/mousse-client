@@ -31,7 +31,7 @@ export function ReplyBranch({ conversation: { count, unread, repliers = [] }, gr
   return (
     <button type="button" className="mg-branch" onClick={open}
       aria-label={`${count.toLocaleString()} private ${count === 1 ? 'reply' : 'replies'}${unread ? `, ${unread} unread` : ''}. Open`}>
-      <svg className="mg-branch__line" width="16" height="18" viewBox="0 0 16 18" fill="none" aria-hidden="true"><path d="M2 0v5a8 8 0 0 0 8 8h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+      <svg className="mg-branch__line" width="16" height="24" viewBox="0 0 16 24" fill="none" aria-hidden="true"><path d="M2 0v14a8 8 0 0 0 8 8h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
       {repliers.length > 0 && (
         <span className="mg-branch__faces" aria-hidden="true">
           {shown.map(one => <Face key={one.botId ? `bot:${one.botId}` : `member:${one.memberId}`} replier={one} group={group} />)}

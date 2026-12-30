@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
+- Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
 - In a Group whose server allows it, mention as many bots as you like in one message.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.

@@ -4,7 +4,7 @@ import { Composer, handedOverSince, type DictationMark, type SendExtras, type Se
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request, type Send } from './contract'
-import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
+import { GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
 import { replyQuote } from './replyQuote'
 import { namedBots, type BotToken } from '../lib/composerText'
@@ -14,7 +14,7 @@ import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './Priva
 import { draftBody, draftPicks, forgetDraftSync, useLockedDraft } from './privateDraftSync'
 import { lockOf, setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
-import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { HeldMessageActions, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -874,12 +874,15 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const said = saidFor && saidFor.text === text.trim() && (!saidFor.about || saidFor.about === pending) ? saidFor.words : undefined
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
-  const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
+  const [prefill, setPrefill] = useState<{ text: string; key: number }>()
   const [, repicked] = useState(0)
-  const wordsOf = (id: string) => messages?.find(m => m.messageId === id)?.text.replace(/\s+/g, ' ').slice(0, 80)
+  const wordsOf = (id: string) => {
+    const message = messages?.find(m => m.messageId === id)
+    return message && messageWords(message).replace(/\s+/g, ' ').slice(0, 80)
+  }
   const secret = usePrivateBox(privacy, {
     group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
-    quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now(), asWords: true }),
+    quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now() }),
   })
   // A message to the channel goes past 16 KiB only where the Group takes longer ones. A private one keeps the cap: its
   // server can't see into it to spare an older reader.
@@ -907,7 +910,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // Never into a box that is locked for somebody.
       if (secret.locked && text.trim()) return false
       setLock(slot)
-      setPrefill({ text: words + (draftOf(slot) ?? ''), key: Date.now(), asWords: true })
+      setPrefill({ text: words + (draftOf(slot) ?? ''), key: Date.now() })
       return true
     },
   } : undefined
@@ -959,16 +962,16 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   const eligible = useMemo(() => new Set((messages ?? []).filter(m => !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [messages, questions])
   const selection = useMessageSelection(slot, eligible)
   const replyable = canPost && !refusedNow
-  // As the desktop's Reply: the message, quoted with who wrote it, goes into the box before what is written there. It is
-  // words of the draft, so it is kept, checked and sent with them.
+  // As the desktop's Reply: the message, quoted with who wrote it, shows over the box (the Composer's quotes). It is the
+  // start of the draft, so it is kept, checked and sent with what is written there.
   // `words`: part of the message, picked with Select text; else all of it.
   // The message just replied to stays in sight while the keyboard comes up and the box grows with its quote.
   const repliedTo = useRef<{ id: string; until: number }>()
-  const replyWith = useCallback((message: Message, words = message.text) => {
+  const replyWith = useCallback((message: Message, words = messageWords(message)) => {
     repliedTo.current = { id: message.messageId, until: Date.now() + 2000 }
     const current = draftOf(slot) ?? ''
     const next = replyQuote(senderName(message, group), words) + current
-    setPrefill(before => ({ text: next, key: (before?.key ?? 0) + 1, asWords: true }))
+    setPrefill(before => ({ text: next, key: (before?.key ?? 0) + 1 }))
   }, [group, slot])
   const replyTo = useCallback((id: string) => {
     const message = messages?.find(m => m.messageId === id)
@@ -1087,7 +1090,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
           />
         </div>
       )}
-      <MessageSelectionBar selection={selection} picked={picked} readAloud={readAloud}
+      <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud}
         {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})}
         {...(replyable && secret.offered ? { onAskPrivately: (message: SelectedMessage) => secret.ask(message.id) } : {})} />
     </MessageSelectionContext.Provider>

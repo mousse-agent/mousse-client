@@ -1,15 +1,21 @@
-import { createContext, Fragment, useContext, type CSSProperties, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
+import { ReplyChip, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { DayLine } from '../bots/DayLine'
-import { BOT_COLOUR_HEX, type KnownBotLook } from '../bots/look'
+import { BOT_COLOUR_HEX } from '../bots/look'
 import { botGroupTime, placeMessages } from '../bots/messageGroups'
-import { chatColor } from '../sidebar/model'
+import { leadingReply } from '../lib/composerQuotes'
+import { lightUp } from '../lib/lightUp'
+import { looseWords, ownWords, type QuoteRef } from '../lib/quoteMatch'
+import { prefersReducedMotion } from '../lib/transitions'
+import { showToast } from '../toast/toastStore'
 import type { GroupInfo, Message } from './contract'
 import { parseWireBotLook } from './groupLooks'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
+import { Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
 
@@ -19,7 +25,7 @@ type TimedMessage = Message & { at?: string }
 /** What goes under a message, such as how many replies it has. Nothing does unless a screen around the chat says so. */
 export const UnderMessage = createContext<((message: Message) => ReactNode) | undefined>(undefined)
 
-/** What branches off a message, right under its bubble and over its time: the private conversations about it. */
+/** What branches off a message, right under its words: the private conversations about it. */
 export const Branches = createContext<((message: Message) => ReactNode) | undefined>(undefined)
 
 /**
@@ -33,12 +39,28 @@ export type Outgoing = { id: string; messageId?: string; text: string; mentions?
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
 const mentionsOf = (message: Message) =>
   Array.isArray(message.mentions) ? message.mentions.filter((id): id is string => typeof id === 'string') : []
-/** Who wrote a message, as its bubble names them: a bot by its name, a person by theirs, or that they are gone. */
+/** Who wrote a message: a bot by its name, a person by theirs, or that they are gone. */
 export function senderName(message: Message, people: Pick<People, 'members' | 'bots'>): string {
   const botId = botOf(message)
   return botId
     ? (people.bots.find(b => b.botId === botId)?.name ?? 'Former bot')
     : (people.members.find(m => m.memberId === message.memberId)?.name ?? 'Former member')
+}
+/** What a message says itself: a person's words without what they replied to, and all of a bot's, its question too. */
+export function messageWords(message: Message): string {
+  return (!botOf(message) && ownWords(message.text).trim()) || message.text
+}
+/** The message a quote came from: the nearest of `earlier`, by the sender it names, else by its words alone. */
+function quotedMessage(quote: string, earlier: readonly Message[], people: People): Message | undefined {
+  const words = quote.trim().replace(/…$/, '')
+  const newestFirst = [...earlier].reverse()
+  const says = (message: Message, part: string) => !!looseWords(part) && looseWords(messageWords(message)).includes(looseWords(part))
+  return newestFirst.find(message => {
+    const by = senderName(message, people) + ': '
+    return words.startsWith(by) && says(message, words.slice(by.length))
+  }) ?? newestFirst.find(message => says(message, words))
+    // Someone may have another name by now.
+    ?? newestFirst.find(message => words.includes(': ') && says(message, words.slice(words.indexOf(': ') + 2)))
 }
 /** Whether a message is one's own: written by this member, not by a bot of theirs. */
 export const isOwn = (message: Message, myMemberId: string) => !botOf(message) && message.memberId === myMemberId
@@ -76,12 +98,6 @@ export function isTransferControl(text: string): boolean {
     : keysAre(body, ['transferId', 'revision', 'expires', 'acceptance']) && typeof body.acceptance === 'string' && /^(?:[0-9a-f]{2})+$/.test(body.acceptance)
 }
 
-/** A person's initial on their colour, the size of a bot's face beside a message. */
-function PersonAvatar({ name }: { name: string }) {
-  const hue = { '--chat-hue': `var(--hue-${chatColor(name) + 1})` } as CSSProperties
-  return <span className="mg-avatar" style={hue} aria-hidden="true">{[...name][0]?.toUpperCase() ?? '?'}</span>
-}
-
 /** The bots (and people) a message names, under its words: a bot of the Group with its face on its colour. */
 function MentionChips({ ids, people }: { ids: readonly string[]; people: People }) {
   if (!ids.length) return null
@@ -113,7 +129,7 @@ function MarkLine({ message, people }: { message: Message; people: People }) {
   return <p className="mg-mark" data-not-words>Sent with {name} OK</p>
 }
 
-/** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
+/** Under a message that could not be delivered. Until then only its clock says it is on its way. */
 function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; writable: boolean; onRetry(): void; onRemove(): void }) {
   return (
     <p className="mg-not-sent" role="alert">
@@ -124,81 +140,78 @@ function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; 
   )
 }
 
-/** The time under a group of messages, as in a bot's chat. */
-function GroupTime({ at }: { at: string }) {
-  return <div className="bot-group-time"><time dateTime={at}>{botGroupTime(at)}</time></div>
-}
+type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-/** `at`: the time shown under it. `under`: what goes below that. */
-type RowProps = { message: Message; people: People; starts: boolean; ends: boolean; at?: string; under?: ReactNode; branches?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
-
-function MessageRow({ message, people, starts, ends, at, under, branches, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
-  const botId = botOf(message)
-  const mentions = mentionsOf(message)
+function MessageRow({ message, people, starts, under, branches, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
   // chat. Messages still on their way are not selectable.
   const row = useMessageRow(message.messageId)
-  const rowClass = row.className ? ' ' + row.className : ''
-  if (isOwn(message, people.myMemberId)) {
-    return (
-      <li ref={row.ref} style={row.style} className={'mg-msg is-own' + (starts ? ' is-group-start' : '') + (at || under || branches ? ' has-foot' : '') + rowClass} data-message-id={message.messageId}>
-        <SwipeReplyMark />
-        {/* For a keyboard or screen reader, which have no long press. */}
-        <SelectMessageButton id={message.messageId} className="m-sr-only" />
-        <div className="mg-msg__bubble">
-          {/* Only its place on the right says it is one's own: a screen reader hears it. */}
-          <span className="m-sr-only" data-not-words>You: </span>
-          <div className="mg-msg__text" dir="auto">{message.text}</div>
-          <MentionChips ids={mentions} people={people} />
-          {outgoing?.state === 'sending' && <SendingClock />}
-        </div>
-        {branches && <div className="mg-msg__branches">{branches}</div>}
-        {at && <GroupTime at={at} />}
-        {under && <div className="mg-msg__under">{under}</div>}
-        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
-      </li>
-    )
-  }
-  const bot = botId ? people.bots.find(b => b.botId === botId) : undefined
-  const sender = senderName(message, people)
+  const botId = botOf(message)
+  const own = isOwn(message, people.myMemberId)
+  const name = senderName(message, people)
+  const sender = own ? 'You' : name
+  const look = botId ? parseWireBotLook(people.bots.find(b => b.botId === botId)?.look) : undefined
   const asked = botId ? readGroupQuestion(message.text) : undefined
-  const look: KnownBotLook | undefined = botId ? parseWireBotLook(bot?.look) : undefined
-  const style = look ? ({ '--from-colour': BOT_COLOUR_HEX[look.colour], ...row.style } as CSSProperties) : row.style
+  // What a person replied to is one line over their words; a tap goes there.
+  const reply = botId ? undefined : leadingReply(message.text)
+  const words = asked ? asked.lead : reply ? reply.body : message.text
+  const at = sentAt(message)
+  const sending = outgoing?.state === 'sending' && <SendingClock />
   return (
-    <li ref={row.ref} className={'mg-msg' + (look ? ' is-from-bot' : '') + (starts ? ' is-group-start' : '') + (at || under || branches ? ' has-foot' : '') + rowClass} data-message-id={message.messageId} style={style}>
+    <li ref={row.ref} style={row.style} className={'mg-msg' + (own ? ' is-own' : '') + (starts ? ' is-group-start' : '') + (row.className ? ' ' + row.className : '')} data-message-id={message.messageId}>
       <SwipeReplyMark />
+      {/* For a keyboard or screen reader, which have no long press. */}
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
-      {/* The sender's face or initial at the foot of their run of messages, as on the desktop. */}
-      {ends
-        ? look ? <LazyBotFace look={look} state="idle" size={28} view="head" still className="mg-msg__face" /> : <PersonAvatar name={sender} />
-        : <span className="mg-msg__gutter" aria-hidden="true" />}
-      <div className="mg-msg__bubble">
-        {starts ? <strong className={'mg-msg__name' + (look ? '' : ' is-person')} data-not-words>{sender}</strong> : <span className="m-sr-only" data-not-words>{sender}: </span>}
+      <div className="mg-msg__side">
+        {!starts ? sending : look ? <LazyBotFace look={look} state="idle" size={32} view="head" still /> : <Portrait name={name} />}
+      </div>
+      <div className="mg-msg__body">
+        {starts ? (
+          <div className="mg-msg__by" data-not-words>
+            <strong className="mg-msg__name">{sender}</strong>
+            {botId && <span className="mg-msg__bot">Bot</span>}
+            {at && <time dateTime={at}>{botGroupTime(at)}</time>}
+            {sending}
+          </div>
+        ) : <span className="m-sr-only" data-not-words>{sender}: </span>}
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
-        {asked ? asked.lead && <div className="mg-msg__text" dir="auto">{asked.lead}</div> : <div className="mg-msg__text" dir="auto">{message.text}</div>}
-        {asked && (
-          <GroupQuestionCard
-            question={asked.question}
-            botName={sender}
-            settlement={questions.settled.get(message.messageId)}
-          />
-        )}
-        <MentionChips ids={mentions} people={people} />
+        {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
+        {words && <div className="mg-msg__text" dir="auto">{botId ? words : <WithSentQuotes text={words} messageId={message.messageId} render={part => part} />}</div>}
+        {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
+        <MentionChips ids={mentionsOf(message)} people={people} />
         <MarkLine message={message} people={people} />
+        {branches}
+        {under}
+        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
       </div>
-      {branches && <div className="mg-msg__branches">{branches}</div>}
-      {at && <GroupTime at={at} />}
-      {under && <div className="mg-msg__under">{under}</div>}
     </li>
   )
 }
 
+/** How a message that just came slides in. */
+const ARRIVE = [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }]
+const ARRIVE_MS = 200
+
+/** Slides in what comes after the newest message shown before. Nothing when the chat opens, or older ones load above. */
+function useArrivals(keys: string[]) {
+  const list = useRef<HTMLOListElement>(null)
+  const newest = useRef<string>()
+  useLayoutEffect(() => {
+    const since = newest.current === undefined ? -1 : keys.indexOf(newest.current)
+    newest.current = keys[keys.length - 1]
+    if (since < 0 || since === keys.length - 1 || prefersReducedMotion()) return
+    const rows = list.current!.querySelectorAll('[data-message-id]')
+    for (let index = since + 1; index < rows.length; index++) rows[index]!.animate?.(ARRIVE, { duration: ARRIVE_MS, easing: 'ease-out' })
+  }, [keys.join()])
+  return list
+}
+
 /**
- * A channel's messages as the desktop's Group chat shows them: the person's own on the right in their colour, everyone
- * else's on the left with the sender's face (a bot) or initial (a person) at the foot of each run and their name at its
- * top, and the bots a message names under its words. Messages that have a time are grouped by it, with day lines and the
- * time under each group, as in a bot's chat; the others by who wrote them.
+ * A channel's messages as the desktop's Group chat shows them: rows across the whole screen, one's own too. The first of
+ * a run has the sender's face (a bot) or initial (a person), their name and its time; the others only their words. The
+ * bots a message names are under its words. Messages that have a time are grouped by it, with day lines, as in a bot's
+ * chat; the others by who wrote them.
  */
 export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
   messages: readonly TimedMessage[]
@@ -226,24 +239,32 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   ]
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender.
   const places = placeMessages(shown.map(({ message }) => ({ author: senderKey(message), at: sentAt(message) })))
+  const keys = shown.map(({ message, outgoing: own }) => {
+    const written = own?.id ?? writtenAs?.get(message.messageId)
+    return written ? 'local:' + written : message.messageId
+  })
+  const list = useArrivals(keys)
+  const showQuoted = (quote: QuoteRef) => {
+    const at = messages.findIndex(message => message.messageId === quote.from)
+    const id = quotedMessage(quote.text, at < 0 ? messages : messages.slice(0, at), people)?.messageId
+    const row = id && [...list.current!.querySelectorAll<HTMLElement>('[data-message-id]')].find(one => one.dataset.messageId === id)
+    if (!row) return void showToast({ key: 'quote-seek', message: 'Original not found' })
+    row.scrollIntoView?.({ block: 'center' })
+    lightUp(row)
+  }
   return (
-    <ol className="mg-messages" aria-label="Messages">
+    <ShowQuotedContext.Provider value={showQuoted}>
+    <ol ref={list} className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
       {shown.map(({ message, outgoing: own }, index) => {
-        const { day, starts, ends } = places[index]!
-        const at = sentAt(message)
-        // Under the last of its group whose time is known: one just sent, below it, has none.
-        const last = ends || !sentAt(shown[index + 1]!.message)
-        const written = own?.id ?? writtenAs?.get(message.messageId)
+        const { day, starts } = places[index]!
         return (
-          <Fragment key={written ? 'local:' + written : message.messageId}>
+          <Fragment key={keys[index]}>
             {day && <li className="mg-day"><DayLine day={day} /></li>}
             <MessageRow
               message={message}
               people={people}
               starts={starts}
-              ends={ends}
-              at={last ? at : undefined}
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : branches?.(message)}
               outgoing={own}
@@ -256,5 +277,6 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
         )
       })}
     </ol>
+    </ShowQuotedContext.Provider>
   )
 }
