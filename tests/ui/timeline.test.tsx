@@ -788,11 +788,24 @@ describe('timeline', () => {
       expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
     })
 
-    it('is one turn again, all of it in view, while the agent works on', () => {
-      render(<Timeline items={[...thread, inRun('c', bash('b3', 900))]} display={{ ...idle, phase: 'tool_running' }} active />)
-      expect(lines()).toHaveLength(1)
-      expect(lines()[0]).toMatch(/^Working/)
-      expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+    // As a computer sends it: the message that starts a run names it at once, the rest of the run once it ended.
+    const wokenAgain = [...thread, inRun('c', { ...result, id: 'n2', createdAt: at + 899_000 }), reply('r3', 900, 'Looking at the last one.'), bash('b3', 901)]
+    const working = { ...idle, phase: 'tool_running' as const, turnStartedAt: Date.now() - 5000 }
+
+    it('leaves what the finished runs said as it was while the agent works on, and opens only the run at work', () => {
+      render(<Timeline items={wokenAgain} display={working} active />)
+      expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s', expect.stringMatching(/^Working/)])
+      for (const text of ['Here is the plan.', 'The review is in.', 'Looking at the last one.']) expect(screen.getByText(text)).toBeInTheDocument()
+      // The commands of the finished runs stay behind their lines.
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+    })
+
+    it('opens nothing of the run before when the next one has started but wrote nothing yet', () => {
+      render(<Timeline items={thread} display={{ ...working, runId: 'c' }} active />)
+      expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s', expect.stringMatching(/^Working/)])
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
     })
 
     const cutOff = (turnId: string, second: number, cause: 'user' | 'daemon_restart' | 'crash'): ChatItem => ({ id: `end-${turnId}`, role: 'system', kind: 'message', text: '', createdAt: at + second * 1000, status: 'done', turnId, turnEnd: { cause } })

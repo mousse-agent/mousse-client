@@ -35,6 +35,7 @@ import {
   liveThoughtText,
   plainResultText,
   recoveredFailures,
+  runningFrom,
   segmentReplies,
   settleFinishedTurn,
   shortPath,
@@ -875,6 +876,7 @@ const TurnView = memo(function TurnView({
   start,
   readIn,
   folds,
+  running,
 }: {
   turn: Turn
   live: boolean
@@ -895,28 +897,39 @@ const TurnView = memo(function TurnView({
   readIn: (turn: HTMLElement | null) => boolean
   /** Changes when the view is sent to the latest: a turn left open for its reader folds then. */
   folds: number
+  /** The run at work in this turn. */
+  running?: string
 }) {
   // Mousse's line that a Stop or a restart cut a run off shows nothing itself: the Worked line reads it.
   const ends = useMemo(() => turn.replies.filter((item) => item.turnEnd), [turn.replies])
   const replies = useMemo(() => turn.replies.filter((item) => !item.turnEnd).map(withTool), [turn.replies])
   const { flow, nested } = useMemo(() => nestUnderTasks(replies), [replies])
   const cutOff = endedBadly || ends.length > 0
-  // A turn that ends while its reader is in it does not fold its work away under them: it stays open, each row where it
-  // is, until the view is sent to the latest (`folds`) or the line is tapped.
+  // A run that ends while its reader is in the turn does not fold its work away under them: it stays open, each row where
+  // it is, until the view is sent to the latest (`folds`) or the line is tapped. `from`: its first item, '' for the turn's.
   const element = useRef<HTMLDivElement>(null)
   const [wasLive, setWasLive] = useState(live)
-  const [leftOpen, setLeftOpen] = useState<number>()
+  const [leftOpen, setLeftOpen] = useState<{ folds: number; from: string }>()
+  const liveFrom = useRef<string>()
   if (wasLive !== live) {
     setWasLive(live)
-    if (wasLive && readIn(element.current)) setLeftOpen(folds)
+    if (wasLive && liveFrom.current !== undefined && readIn(element.current)) setLeftOpen({ folds, from: liveFrom.current })
   }
-  if (leftOpen !== undefined && leftOpen !== folds) setLeftOpen(undefined)
-  const allOpen = leftOpen !== undefined
-  // A finished turn has a line per answer in view. Each ends on its answer: the work that led to it comes above it. A
-  // cut-off one keeps its order.
+  if (leftOpen && leftOpen.folds !== folds) setLeftOpen(undefined)
+  // Where what is drawn open starts: the run at work, or the one left open. What the turn said before it is finished.
+  const openAt = useMemo(() => {
+    const left = leftOpen ? (leftOpen.from ? flow.findIndex((item) => item.id === leftOpen.from) : 0) : -1
+    return left !== -1 ? left : live ? runningFrom(flow, turn.user?.turnId, running) : flow.length
+  }, [flow, live, leftOpen, running, turn.user])
+  const openFrom = openAt ? flow[openAt]?.id : ''
+  useLayoutEffect(() => { liveFrom.current = openFrom })
+  /** Whether the last section is the one drawn open. */
+  const lastOpen = live || openAt < flow.length
+  // A turn has a line per finished answer in view. Each ends on its answer: the work that led to it comes above it. A
+  // cut-off one keeps its order. What is drawn open is the last section, under a line of its own.
   const sections = useMemo<Array<TurnSection & { end?: ChatItem }>>(() => {
-    if (live) return [{ id: '', items: flow }]
-    const parts = allOpen ? [{ id: '', items: flow }] : turnSections(flow, turn.user?.turnId)
+    const parts = openAt || !lastOpen ? turnSections(flow.slice(0, openAt), turn.user?.turnId) : []
+    if (lastOpen) parts.push({ id: openFrom ?? 'live', items: flow.slice(openAt) })
     // The run of the prompt and of each item: one sent without its run is of the one before it.
     let run: string | undefined
     const runs = [turn.user, ...flow].map((item) => (run = item?.turnId ?? run))
@@ -932,9 +945,9 @@ const TurnView = memo(function TurnView({
       if (last !== -1 || !flow.at(-1)?.turnId) cutRuns.add(runs.at(last))
     }
     const cutItems = new Set(flow.filter((_, index) => cutRuns.has(runs[index + 1])).map((item) => item.id))
-    return parts.map((part, index) => ({ ...part, end: cut.get(index), items: settleFinishedTurn(part.items, cutItems) }))
-  }, [flow, live, allOpen, endedBadly, ends, turn.user])
-  const drawnSections = useMemo(() => sections.map((section) => segmentReplies(section.items, live)), [sections, live])
+    return parts.map((part, index) => (live && index === parts.length - 1 ? part : { ...part, end: cut.get(index), items: settleFinishedTurn(part.items, cutItems) }))
+  }, [flow, live, lastOpen, openAt, openFrom, endedBadly, ends, turn.user])
+  const drawnSections = useMemo(() => sections.map((section, index) => segmentReplies(section.items, live && index === sections.length - 1)), [sections, live])
   const segments = useMemo(() => drawnSections.flat(), [drawnSections])
   // The turn's current run of work is the live row's while the turn runs: it has no group line of its own yet. While
   // the turn waits on the person (an approval, a question) there is no live row, so the work stays a group to read.
@@ -967,7 +980,7 @@ const TurnView = memo(function TurnView({
     for (const item of turn.replies) all[(current = sectionOf.get(item.id) ?? current)]!.push(item)
     return sections.map(({ id, end }, index) => {
       const segments = drawnSections[index]!
-      const folded = live || !turn.user ? segments.map(() => false) : foldTurnWork(segments.map((segment) => foldRowOf(segment, recovered)))
+      const folded = (live && index === sections.length - 1) || !turn.user ? segments.map(() => false) : foldTurnWork(segments.map((segment) => foldRowOf(segment, recovered)))
       let replies = 0
       const subagents = new Set<string>()
       // The messages drawn whether the line is open or not.
@@ -984,15 +997,16 @@ const TurnView = memo(function TurnView({
     })
   }, [sections, drawnSections, live, recovered, turn.user, turn.replies])
   const [openSections, setOpenSections] = useState<ReadonlySet<string>>(() => new Set())
-  const isOpen = (id: string) => allOpen || openSections.has(id)
+  const leftId = leftOpen && lastOpen ? sections.at(-1)!.id : undefined
+  const isOpen = (id: string) => id === leftId || openSections.has(id)
   const toggleSection = (id: string) => {
-    if (allOpen) setLeftOpen(undefined)
+    if (id === leftId) setLeftOpen(undefined)
     else setOpenSections((open) => (open.has(id) ? new Set([...open].filter((other) => other !== id)) : new Set(open).add(id)))
   }
   // A jump to a message behind a line opens it. One that is drawn already leaves the lines as they are, so what the
   // reader is sent to does not move down while it is lit.
   const hiddenIn = useRef<(itemId: string) => string | undefined>()
-  hiddenIn.current = (itemId) => (allOpen ? undefined : parts.find((part) => part.items.has(itemId) && !part.inView.has(itemId))?.id)
+  hiddenIn.current = (itemId) => parts.find((part) => part.items.has(itemId) && !part.inView.has(itemId) && !isOpen(part.id))?.id
   useEffect(() => {
     const id = unfold && hiddenIn.current?.(unfold.itemId)
     if (id !== undefined) setOpenSections((open) => new Set(open).add(id))
@@ -1002,7 +1016,7 @@ const TurnView = memo(function TurnView({
     ...turn.replies.flatMap((item) => item.waited ?? []),
     ...(asking ?? []).flatMap((request) => (request.askedAt === undefined ? [] : [{ from: request.askedAt }])),
   ], [turn.replies, asking])
-  const renderGroup = (grouped: ChatItem[]) => {
+  const renderGroup = (grouped: ChatItem[], live: boolean) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
     // A run of one finished call is its own row: it says more than "Read 1 file".
     const single = grouped.length === 1 && !isRunningCall(grouped[0]) ? grouped[0] : undefined
@@ -1039,22 +1053,25 @@ const TurnView = memo(function TurnView({
       foldedSubagents: subagents,
     }
   }
+  const statusOf = (index: number) => (
+    <WorkStatus
+      key={`${parts[index]!.id}-line`}
+      live={live && index === parts.length - 1}
+      atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
+      startedAt={startedAt ?? (index ? sections[index]!.items[0]?.createdAt : turn.user?.createdAt)}
+      waits={waits}
+      continued={index > 0}
+      {...lineOf(index)}
+    />
+  )
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
       <div ref={element} className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} unfold={unfold} />}
-        {turn.user && (
-          <WorkStatus
-            live={live}
-            atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
-            startedAt={startedAt ?? turn.user.createdAt}
-            waits={waits}
-            {...lineOf(0)}
-          />
-        )}
+        {turn.user && statusOf(0)}
         <div className="m-tl-answer">
           {(() => {
-            const drawSegment = (segment: Segment) => {
+            const drawSegment = (segment: Segment, live: boolean) => {
               if (segment === segments[liveRun?.index ?? -1]) return null
               if (segment.kind === 'cards')
                 return (
@@ -1067,27 +1084,9 @@ const TurnView = memo(function TurnView({
                 <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
               ) : (
                 <div key={`${segment.items[0].id}-group`} data-testid="chat-item" data-role="tool">
-                  {renderGroup(segment.items)}
+                  {renderGroup(segment.items, live)}
                 </div>
               )
-            }
-            if (live) {
-              const rows = segments.map(drawSegment)
-              // What the agent does now, above the steers it has not taken yet.
-              rows.splice(waitingSteersFrom(segments), 0, (
-                <TurnProgressRow
-                  key="live"
-                  replies={flow}
-                  phase={phase}
-                  waiting={waiting}
-                  {...(start ? { start } : {})}
-                  run={liveRun?.items}
-                  nested={nested}
-                  open={!!liveRunKey && openRuns.has(liveRunKey)}
-                  onOpenChange={(open) => setRunOpen(liveRunKey, open)}
-                />
-              ))
-              return rows
             }
             return parts.flatMap(({ id, segments, folded }, index) => {
               const rows: ReactNode[] = []
@@ -1095,24 +1094,42 @@ const TurnView = memo(function TurnView({
                 // Twice the gap above what a wake-up started: it is an answer of its own. What woke the thread stands
                 // over the line, when it is in view.
                 rows.push(<div key={`${id}-gap`} aria-hidden />)
-                while (folded[0] === false && segments[0]!.kind === 'item' && segments[0]!.item.role === 'user') {
-                  rows.push(drawSegment(segments[0]!))
+                while (folded[0] === false && segments[0]!.kind === 'item' && segments[0]!.item.role === 'user' && !isWorkNotice(segments[0]!.item)) {
+                  rows.push(drawSegment(segments[0]!, false))
                   segments = segments.slice(1)
                   folded = folded.slice(1)
                 }
-                rows.push(<WorkStatus key={`${id}-line`} live={false} atWork={false} continued {...lineOf(index)} />)
+                rows.push(statusOf(index))
+              }
+              if (live && index === parts.length - 1) {
+                rows.push(...segments.map((segment) => drawSegment(segment, true)))
+                // What the agent does now, above the steers it has not taken yet.
+                rows.splice(rows.length - segments.length + waitingSteersFrom(segments), 0, (
+                  <TurnProgressRow
+                    key="live"
+                    replies={sections[index]!.items}
+                    phase={phase}
+                    waiting={waiting}
+                    {...(start ? { start } : {})}
+                    run={liveRun?.items}
+                    nested={nested}
+                    open={!!liveRunKey && openRuns.has(liveRunKey)}
+                    onOpenChange={(open) => setRunOpen(liveRunKey, open)}
+                  />
+                ))
+                return rows
               }
               // The work behind a line folds as one piece when it is one run of segments, as it usually is.
               const first = folded.indexOf(true)
               const last = folded.lastIndexOf(true)
               // Left open for its reader, its rows stay the elements they were: drawn anew, what is read could move.
-              if (allOpen || first < 0 || !folded.slice(first, last + 1).every(Boolean))
-                return [...rows, ...segments.map((segment, at) => (folded[at] && !isOpen(id) ? null : drawSegment(segment)))]
+              if (id === leftId || first < 0 || !folded.slice(first, last + 1).every(Boolean))
+                return [...rows, ...segments.map((segment, at) => (folded[at] && !isOpen(id) ? null : drawSegment(segment, false)))]
               return [
                 ...rows,
-                ...segments.slice(0, first).map(drawSegment),
-                <Collapse key={`${id}-worked-fold`} open={isOpen(id)}>{segments.slice(first, last + 1).map(drawSegment)}</Collapse>,
-                ...segments.slice(last + 1).map(drawSegment),
+                ...segments.slice(0, first).map((segment) => drawSegment(segment, false)),
+                <Collapse key={`${id}-worked-fold`} open={isOpen(id)}>{segments.slice(first, last + 1).map((segment) => drawSegment(segment, false))}</Collapse>,
+                ...segments.slice(last + 1).map((segment) => drawSegment(segment, false)),
               ]
             })
           })()}
@@ -1410,6 +1427,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 unfold={unfolded.get(turn.key)}
                 readIn={readIn}
                 folds={folds}
+                running={last && turnRuns ? display.runId : undefined}
               />
             </TurnProvider>
           )

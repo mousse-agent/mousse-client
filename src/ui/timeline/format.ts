@@ -1023,6 +1023,27 @@ const ANSWERS_IN_VIEW = 4
 /** A part of a finished turn with a line of its own; `id` names it for as long as its answer is in view (the first: ''). */
 export type TurnSection = { id: string; items: ChatItem[] }
 
+/** Where a turn's items start, and each run a wake-up made it go on with; and the run of the last item. */
+function wakeUps(items: ChatItem[], promptRun?: string): { starts: number[]; run?: string } {
+  const starts: number[] = []
+  let run = promptRun
+  items.forEach((item, index) => {
+    const woken = index > 0 && !!item.turnId && !!run && item.turnId !== run && !isSteered(item) && !isSteered(items[index - 1])
+    if (woken || !index) starts.push(index)
+    if (item.turnId && !isSteered(item)) run = item.turnId
+  })
+  return { starts, run }
+}
+
+/**
+ * Where the run at work (`running`) starts in its turn: what is before it is finished. The message that starts a run
+ * names it at once, its other items once it ended. After the last item when nothing of that run is there yet.
+ */
+export function runningFrom(items: ChatItem[], promptRun?: string, running?: string): number {
+  const { starts, run } = wakeUps(items, promptRun)
+  return running && run && run !== running && items.at(-1)?.turnId === run ? items.length : starts.at(-1) ?? 0
+}
+
 /**
  * The sections of a finished turn, one per answer that stays in view (assistant-blocks.ts `turnSections`). When the
  * thread is woken (a background task or a subagent finished, a reminder, a restart), what it said before was an answer,
@@ -1033,14 +1054,8 @@ export type TurnSection = { id: string; items: ChatItem[] }
  * (`promptRun`) at first.
  */
 export function turnSections(items: ChatItem[], promptRun?: string): TurnSection[] {
-  const stretches: TurnSection[] = []
-  let run = promptRun
-  items.forEach((item, index) => {
-    const woken = index > 0 && !!item.turnId && !!run && item.turnId !== run && !isSteered(item) && !isSteered(items[index - 1])
-    if (woken || !index) stretches.push({ id: index ? item.id : '', items: [] })
-    stretches.at(-1)!.items.push(item)
-    if (item.turnId && !isSteered(item)) run = item.turnId
-  })
+  const { starts } = wakeUps(items, promptRun)
+  const stretches: TurnSection[] = starts.map((start, at) => ({ id: start ? items[start]!.id : '', items: items.slice(start, starts[at + 1]) }))
   const newest = new Set(stretches.filter((stretch) => stretch.items.some(isReplyText)).slice(-ANSWERS_IN_VIEW))
   const sections: TurnSection[] = []
   let held: ChatItem[] = []

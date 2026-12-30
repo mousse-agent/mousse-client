@@ -271,6 +271,28 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect(shows('a60')).toBe(true)
   })
 
+  it('leaves open only the run the reader is in when a woken turn ends, not what the turn said before it', async () => {
+    const { rowTop, browser, scrollTo, scroller, show } = await open()
+    const said = (run: string, id: string, createdAt: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text: id, createdAt, status: 'done', turnId: run })
+    const first: ChatItem[] = [{ ...turn(60)[0]!, turnId: 'a' }, ...Array.from({ length: 12 }, (_, n) => said('a', `w${n}`, 700 + n))]
+    const woke: ChatItem = { id: 'n', role: 'user', kind: 'message', text: '<mousse_notice kind="subagent_result">done</mousse_notice>', createdAt: 800, status: 'done', turnId: 'b', notice: { subagent: [{ delegationId: 'd', childThreadId: 'c', title: 'Review', runStatus: 'completed', fullyShown: true }] } }
+    const second = Array.from({ length: 12 }, (_, n) => said('b', `v${n}`, 801 + n))
+    await show([...held, ...first])
+    expect(shows('w5')).toBe(false)
+    await show([...held, ...first, woke, ...second.map(({ turnId: _, ...item }) => item)], { phase: 'thinking' })
+    expect(shows('w5')).toBe(false)
+    await scrollTo(scroller().scrollHeight - VIEW - 400)
+    const reading = rowTop('v6')
+    browser.holds = false
+    await show([...held, ...first, woke, ...second])
+    expect(rowTop('v6')).toBe(reading)
+    expect(shows('v0')).toBe(true)
+    expect(shows('w5')).toBe(false)
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect(shows('v0')).toBe(false)
+    expect(shows('v11')).toBe(true)
+  })
+
   it('folds the work of a turn that ends while the view follows the end, or while the reader is in another turn', async () => {
     const { scrollTo, show } = await open()
     const running = (n: number): ChatItem[] => [turn(n)[0]!, { id: `w${n}`, role: 'assistant', kind: 'message', text: 'Step', createdAt: n * 10 + 1, status: 'done' }]
