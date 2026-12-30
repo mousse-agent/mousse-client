@@ -23,12 +23,16 @@ await phone.shell(`pm grant ${APP} android.permission.POST_NOTIFICATIONS`).catch
 await phone.close().catch(() => {})
 await phone.start()
 let page = await phone.page()
-await page.evaluate(`location.replace('https://localhost/?${query}')`).catch(() => {})
-await sleep(1500)
 const probe = async (expression) => page.evaluate(expression)
-await phone.look('the probe is on in the page', 60_000, async () => {
-  try { return await probe('!!window.__probe && document.readyState === "complete"') } catch { page.close(); page = await phone.page(); return false }
-})
+// The demo's address; asked again until the page has it (a cold first start can still be loading and drop the first ask).
+const target = `https://localhost/?${query}`
+await phone.look('the probe is on in the page', 90_000, async () => {
+  try {
+    if (await probe('!!window.__probe && document.readyState === "complete"')) return true
+    if (!(await probe('location.search')).includes('voiceProbe')) await probe(`location.replace(${JSON.stringify(target)})`)
+    return false
+  } catch { page.close(); page = await phone.page(); return false }
+}, 2000)
 await phone.picture(`${name}-${mode}-0-thread`, 'the demo thread, before voice chat')
 
 // Where the page's CSS pixels land on the screen: from the Voice chat button, found both ways.
