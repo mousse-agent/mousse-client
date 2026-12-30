@@ -21,7 +21,7 @@ vi.mock('@capacitor/core', async original => ({
       engine.asked.push({ method, input })
       return engine.answer(method, input)
     },
-    hostedWatch: async () => ({}), hostedUnwatch: async () => {}, removeAllListeners: async () => {},
+    hostedWatch: async (input: Record<string, any>) => { engine.asked.push({ method: 'watch', input }); return {} }, hostedUnwatch: async () => {}, removeAllListeners: async () => {},
     addListener: async (name: string, listener: (event: any) => void) => { engine.listeners[name] = listener; return { remove: async () => {} } },
   }),
 }))
@@ -352,5 +352,88 @@ describe('what may go to the client', () => {
     await expect(read()).resolves.toMatchObject({ version: 42 })
     engine.answer = (m, i) => (m === 'groups.rights.read' ? { ...good(m, i), botId: 'other' } : good(m, i))
     await expect(request('groups.rights.read', { groupId: 'club', botId: 'scout' })).rejects.toMatchObject({ code: 'cannot_check' })
+  })
+})
+
+/** The first answer to `method` is read at once but comes only once let go; later ones come at once. */
+function holdFirst(method: string) {
+  const answer = engine.answer
+  let go = () => {}
+  const held = new Promise<void>(resolve => { go = resolve })
+  let first = true
+  engine.answer = (m, i) => {
+    if (m !== method || !first) return answer(m, i)
+    first = false
+    const said = answer(m, i)
+    return held.then(() => said)
+  }
+  return () => act(async () => { go() })
+}
+const finance = () => screen.queryByRole('button', { name: /@Finance/ })
+
+describe('roles while the Group’s live watch comes up', () => {
+  it('loads the roles read as the watch began, without a retry, and reads each once', async () => {
+    const release = holdFirst('groups.roles.list')
+    await info()
+    await waitFor(() => expect(sent('watch')).toHaveLength(1))
+    await waitFor(() => expect(sent('groups.roles.list')).toHaveLength(1))
+    const features = sent('groups.features').length
+    // A build without private conversations: nothing it was offered hangs on the watch.
+    await tell({ reason: 'coverage', notLive: [] })
+    await release()
+    expect(await screen.findByRole('button', { name: /@Finance/ })).toBeVisible()
+    expect(screen.queryByText('Could not load the roles.')).toBeNull()
+    expect(sent('groups.roles.list')).toHaveLength(1)
+    expect(sent('groups.features')).toHaveLength(features)
+  })
+
+  it('reads them once more, and in full, with the next list once the watch is up', async () => {
+    await info()
+    await waitFor(() => expect(finance()).not.toBeNull())
+    await tell({ reason: 'coverage', notLive: [] })
+    const roles = sent('groups.roles.list').length
+    club.next()
+    await tell({ reason: 'revision', revision: club.group.revision })
+    await waitFor(() => expect(sent('groups.roles.list')).toHaveLength(roles + 1))
+    await waitFor(() => expect(screen.queryByText('Could not load the roles.')).toBeNull())
+    expect(finance()).toBeVisible()
+    expect(sent('groups.roles.list')).toHaveLength(roles + 1)
+  })
+
+  it('still shows that the Group refused them', async () => {
+    await info()
+    await waitFor(() => expect(finance()).not.toBeNull())
+    await tell({ reason: 'coverage', notLive: [] })
+    const answer = engine.answer
+    engine.answer = (m, i) => (m === 'groups.roles.list' ? (() => { throw { code: 'access_denied' } })() : answer(m, i))
+    club.next()
+    await tell({ reason: 'revision', revision: club.group.revision })
+    expect(await screen.findByText('Could not load the roles.')).toBeVisible()
+    expect(finance()).toBeNull()
+  })
+
+  it('shows nothing of them once they are no longer offered', async () => {
+    await info()
+    await waitFor(() => expect(finance()).not.toBeNull())
+    await tell({ reason: 'coverage', notLive: [] })
+    const roles = sent('groups.roles.list').length, features = sent('groups.features').length
+    club.state.offered = club.state.offered.filter(method => !method.startsWith('groups.roles.'))
+    await tell({ reason: 'permissions', what: 'rights' })
+    await waitFor(() => expect(sent('groups.features').length).toBeGreaterThan(features))
+    expect(finance()).toBeNull()
+    expect(screen.queryByText('Could not load the roles.')).toBeNull()
+    expect(sent('groups.roles.list')).toHaveLength(roles)
+  })
+
+  it('shows nothing of an answer read before access may have changed', async () => {
+    const release = holdFirst('groups.roles.list')
+    await info()
+    await waitFor(() => expect(sent('groups.roles.list')).toHaveLength(1))
+    club.state.roles = [{ roleId: 'fin', name: 'Money', memberIds: ['jo'] }]
+    await tell({ reason: 'permissions', what: 'rights' })
+    expect(await screen.findByRole('button', { name: /@Money/ })).toBeVisible()
+    await release()
+    expect(finance()).toBeNull()
+    expect(screen.getByRole('button', { name: /@Money/ })).toBeVisible()
   })
 })
