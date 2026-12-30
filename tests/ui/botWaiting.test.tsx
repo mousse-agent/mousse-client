@@ -96,6 +96,8 @@ it('a voice chat says what is asked during it one at a time, the next once the l
   const { waiting: _waiting, ...said } = first
   expect(nextAloud({ before, said: 'w2' }, [old, second, { ...said, seq: 9 }])).toBeUndefined()
   expect(nextAloud({ before, said: 'w2' }, [old, second])).toBe('w3')
+  // The computer could not be reached for it: it is said once it can, not skipped with all after it.
+  expect(nextAloud({ before, said: 'w2' }, [old, first, second])).toBe('w2')
 })
 
 describe('the followed chat', () => {
