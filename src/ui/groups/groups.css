@@ -4,7 +4,7 @@
   gap: 10px;
   min-width: 0;
 }
-.mg-line, .mg-link, .mg-row { min-height: 46px; }
+.mg-line, .mg-link, .mg-row { min-height: var(--touch-target); }
 .mg-link, .mg-row {
   width: 100%;
   border: 0;
@@ -18,23 +18,31 @@
 .mg-link { flex: 1; border-radius: inherit; font-size: 16px; }
 .mg-link :is(strong, span:not(.m-chat-avatar)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mg-link small {
-  margin-left: auto;
-  padding: 1px 8px;
-  background: var(--accent-tint);
-  border-radius: 16px;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--ui-on-accent);
+  font-size: 12px;
   font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .mg-unread { display: flex; flex: none; gap: 6px; margin-left: auto; }
-.mg-link .mg-unread small { display: inline-flex; align-items: center; gap: 3px; margin-left: 0; }
+.mg-link .mg-unread small { display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
 .mg-link .mg-unread svg { width: 12px; color: inherit; }
-.mg-link .mg-off { flex: none; background: none; color: var(--text-secondary); font-weight: 400; }
+.mg-link .mg-off { flex: none; margin-left: auto; background: none; color: var(--text-secondary); font-weight: 400; }
 .mg-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.mg-branches { margin: 0 0 8px 27px; padding-left: 8px; border-left: 1px solid var(--ui-line-strong); }
-.mg-branches .mg-link { font-size: 15px; }
-.mg-branches :is(b, svg) { width: 16px; text-align: center; color: var(--text-secondary); flex: none; }
+/* A Group's channels: their icons under its picture, their names under its name. */
+.mg-branches { padding-bottom: 8px; }
+.mg-branches .mg-link { font-size: 15px; color: var(--text-secondary); }
+.mg-branches .mg-link > :is(b, svg) { flex: none; width: 32px; text-align: center; }
+.mg-branches .mg-link[data-unread] { font-weight: 600; }
+.mg-branches :is(.mg-link[data-unread], .mg-link[aria-current]) { color: var(--text-primary); }
 .mg-link:disabled { opacity: 0.55; }
 .mg-link:enabled:active, button.mg-row:enabled:active { background-color: var(--ui-pressed); }
-.mg-link .m-chat-avatar, .mg-row .m-chat-avatar { width: 34px; height: 34px; font-size: 15px; border-radius: 11px; }
+.mg-link .m-chat-avatar, .mg-row .m-chat-avatar { width: 32px; height: 32px; font-size: 14px; }
 
 html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   height: calc(var(--vv-height, 100dvh) - var(--safe-top));
@@ -65,7 +73,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 }
 .mg-stack > * { flex-shrink: 0; }
 .mg-lock { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
-/* Group info and Channel info follow the desktop info panel: an accent tile, the name, one line of totals, then the actions. */
+/* Group info and Channel info follow the desktop info panel: a round picture, the name, one line of totals, then the actions. */
 .mg-hero { align-items: center; text-align: center; gap: 8px; padding: 16px 0 8px; }
 .mg-symbol {
   display: inline-flex;
@@ -74,7 +82,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   width: 56px;
   height: 56px;
   flex: none;
-  border-radius: 16px;
+  border-radius: 50%;
   background: color-mix(in srgb, var(--accent) 15%, transparent);
   color: var(--accent);
   box-shadow: var(--ui-specular);
@@ -82,6 +90,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   font-weight: 600;
 }
 .mg-symbol svg { width: 26px; height: 26px; }
+.mg-hero > .m-chat-avatar { width: 56px; height: 56px; font-size: 24px; }
 .mg-hero strong { font-size: 19px; font-weight: 600; }
 .mg-hero .mg-actions { justify-content: center; margin-top: 6px; }
 .mg-hero .mg-actions:empty { display: none; }
@@ -143,47 +152,39 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-page__body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 16px 0; }
 .mg-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .mg-chat > * { flex-shrink: 0; }
-.mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
+/* As wide as the screen, so a selected message's shade and a swipe reach its edges. */
+.mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; margin: 0 -16px; padding: 0 16px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
 .mg-chat__timeline > :first-child { margin-top: auto; }
-/* A channel's messages, as the desktop's Group chat (groups.css there): one's own on the right in the accent, everyone
-   else's on the left in a bubble with the sender's face or initial at the foot of their run, a bot's tinted with its colour. */
 /* Above a channel's messages while older ones can be read, and where they end: quiet, one line, of a height that stays. */
 .mg-earlier { margin: 0; min-height: 20px; font-size: 13px; line-height: 20px; color: var(--text-secondary); text-align: center; }
 .mg-earlier button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
+/* A finger's size to tap, while the line stays compact. */
+:is(.mg-earlier, .mg-not-sent) button { position: relative; }
+:is(.mg-earlier, .mg-not-sent) button::after { content: ''; position: absolute; inset: -14px -4px; }
 .mg-earlier__load:not(:focus-visible) { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* A channel's messages, as the desktop's Group chat (group-rows.css there): rows across the whole screen. The first of a
+   run shows who wrote it, the others only their words. */
 .mg-messages { --bot-meta: 12.5px; list-style: none; margin: 0; padding: 0 0 4px; display: flex; flex-direction: column; }
-.mg-msg { display: flex; align-items: flex-end; gap: 8px; min-width: 0; max-width: 86%; margin-top: 3px; --mg-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
-.mg-msg.is-group-start { margin-top: 14px; }
+.mg-msg { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 10px; padding: 2px 0; }
+.mg-msg.is-group-start { margin-top: 12px; }
 .mg-messages > .mg-msg:first-child { margin-top: 0; }
-/* The day lines and times of a bot's chat (bots.css). Under someone else's message the time lines up with its words. */
 .mg-messages > .mg-day:first-child > .bot-day { margin-top: 4px; }
-.mg-msg.has-foot { row-gap: 0; }
-.mg-msg.has-foot:not(.is-own) { flex-wrap: wrap; }
-.mg-msg.has-foot:not(.is-own) > .mg-msg__bubble { max-width: calc(100% - 36px); }
-.mg-msg:not(.is-own) > .bot-group-time { flex-basis: 100%; padding-left: 48px; }
-.mg-msg.is-own > .bot-group-time { padding-right: 6px; }
-.mg-msg:not(.is-own) > .mg-msg__under { flex-basis: 100%; min-width: 0; max-width: 100%; padding-left: 36px; }
-.mg-msg.is-from-bot { --mg-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
-.mg-msg.is-own { align-self: flex-end; justify-content: flex-end; max-width: 86%; }
-.mg-msg__face, .mg-avatar { flex: none; margin-bottom: 2px; }
-.mg-msg__gutter { flex: none; width: 28px; }
-.mg-avatar {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; border-radius: 8px;
-  font-size: 13px; font-weight: 600; color: #151319; background: var(--chat-hue, var(--hue-1));
-}
-.mg-msg__bubble {
-  position: relative; min-width: 0; max-width: 100%;
-  padding: 7px 12px; border-radius: 16px 16px 16px 5px;
-  background: var(--mg-fill); color: var(--text-primary);
-  font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere;
-}
-.mg-msg:not(.is-group-start) .mg-msg__bubble { border-top-left-radius: 6px; }
-.mg-msg.is-own .mg-msg__bubble { padding: 7px 13px; border-radius: 16px 16px 5px 16px; background: rgba(var(--accent-rgb), .2); }
-.mg-msg.is-own:not(.is-group-start) .mg-msg__bubble { border-top-right-radius: 6px; }
-.mg-msg__name { display: block; margin-bottom: 1px; font-size: 12.5px; font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour, var(--accent)) 62%, var(--text-primary)); }
-.mg-msg__name.is-person { color: var(--text-secondary); }
+/* The face, or the clock of a message on its way that has no name line. */
+.mg-msg__side { display: flex; align-items: flex-start; justify-content: flex-end; padding-top: 2px; }
+.mg-msg__side > .m-chat-avatar { width: 32px; height: 32px; font-size: 14px; }
+.mg-msg__side > .m-sending-clock { height: 20px; }
+.mg-msg__body { min-width: 0; font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere; color: var(--text-primary); }
+.mg-msg__by { display: flex; align-items: baseline; gap: 6px; font-size: 15px; line-height: 20px; }
+.mg-msg__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.mg-msg__by > time { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.mg-msg__by > .m-sending-clock { flex: none; align-self: center; }
+.mg-msg .m-sending-clock { color: var(--text-secondary); }
+.mg-msg__bot { flex: none; padding: 0 5px; border-radius: 5px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--ui-hover); }
 .mg-msg__text { white-space: pre-wrap; }
+/* What a message replies to: 28px to see, 44px to tap. */
+.mg-msg__reply { display: flex; margin-top: -5px; }
+.mg-msg .mg-msg__body .m-reply-chip,
+.mg-msg .mg-msg__body .m-sent-quote { border-block: 8px solid transparent; border-radius: 9px / 17px; background-clip: padding-box; }
 /* A bot's question in its message: its words, the choices it gave, and what became of it. */
 .mg-question { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
 .mg-question p { margin: 0; }
@@ -217,11 +218,9 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 /* The Select message button, hidden but for a keyboard: focused, its message shows it is the one it selects. */
 .mg-msg:has(> .m-sr-only:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
 .mg-chat__notices { display: flex; flex-direction: column; gap: 6px; padding: 0 8px; }
-.mg-not-sent { margin: 2px 4px 0 0; font-size: 12px; line-height: 16px; color: var(--text-secondary); text-align: right; }
-.mg-not-sent button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
+.mg-not-sent { margin: 2px 0 0; font-size: 13px; line-height: 20px; color: var(--text-secondary); }
+.mg-not-sent button { min-height: 0; padding: 0 6px; border: 0; background: none; font: inherit; font-weight: 500; color: var(--accent-text); }
 .mg-not-sent button:disabled { color: var(--text-secondary); }
-.mg-msg.is-own { flex-direction: column; align-items: flex-end; }
-.mg-msg__bubble > .m-sending-clock { position: absolute; right: 3px; bottom: 4px; color: var(--text-secondary); }
 .mg-chat__composer textarea {
   flex: 1;
   min-width: 0;
@@ -276,7 +275,6 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-confirm dt { color: var(--text-secondary); }
 .mg-confirm dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .mg-since { text-align: center; font-size: 13px; color: var(--text-secondary); }
-.mg-msg.is-own > .mg-msg__under { display: flex; flex-direction: column; align-items: flex-end; max-width: 100%; }
 .m-icon-button:has(> .mg-dot) { position: relative; }
 .mg-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .mg-after { margin-top: 8px; }
@@ -297,20 +295,15 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-bring { margin: 0; max-height: 40vh; overflow-y: auto; padding: 10px 12px; border-radius: 10px; background: var(--ui-hover); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mg-unfinished { display: flex; flex-direction: column; gap: 8px; }
 /* The way to a private conversation, off the message it is about: a branch, who replied, how many, and Open. */
-.mg-msg__branches { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; }
-.mg-msg:not(.is-own) > .mg-msg__branches { flex-basis: 100%; padding-left: 36px; }
-.mg-msg.is-own > .mg-msg__branches { align-self: stretch; }
 .mg-branch {
-  position: relative; display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; margin: 0; padding: 4px 8px 4px 10px;
+  display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 44px; margin: 0; padding: 4px 8px 4px 0;
   border: 0; border-radius: 10px; background: none; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: left;
 }
-/* A finger's width to tap, while the row stays compact. */
-.mg-branch::after { content: ''; position: absolute; inset: -6px 0; }
 .mg-branch:active { background: var(--ui-pressed); }
 .mg-branch > svg { flex: none; }
 .mg-branch__line { align-self: flex-start; margin-top: -4px; color: var(--ui-line-strong); }
 .mg-branch__faces { display: flex; flex: none; align-items: center; }
-.mg-branch__face { flex: none; width: 20px; height: 20px; border-radius: 7px; box-shadow: 0 0 0 1.5px var(--app-window-bg); background-color: var(--app-window-bg); }
+.mg-branch__face { flex: none; width: 20px; height: 20px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--app-window-bg); background-color: var(--app-window-bg); }
 .mg-branch__face + .mg-branch__face { margin-left: -6px; }
 /* The one before lies on top, so no initial is covered. */
 .mg-branch__faces { isolation: isolate; }
@@ -318,9 +311,9 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-branch__face:nth-child(1) { z-index: 4; }
 .mg-branch__face:nth-child(2) { z-index: 3; }
 .mg-branch__face:nth-child(3) { z-index: 2; }
-.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: #151319; font-size: 10px; font-weight: 600; line-height: 1; }
+.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
 /* Its number starts past the 6px and the ring of the face that lies over it. */
-.mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
+.mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; border-radius: 10px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
 .mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
 .mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

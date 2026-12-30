@@ -385,8 +385,8 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   border-radius: 50%;
   font-size: 18px;
   font-weight: 600;
-  color: #151319;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--chat-hue) 82%, #ffffff) 0%, var(--chat-hue) 60%, color-mix(in srgb, var(--chat-hue) 82%, #000000) 100%);
+  color: var(--chat-ink);
+  background: var(--chat-hue);
 }
 .m-chat-avatar.is-group {
   border: 1px solid color-mix(in srgb, var(--chat-hue) 34%, transparent);

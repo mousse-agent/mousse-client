@@ -6,6 +6,7 @@ import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { botGroupTime } from '../../src/ui/bots/messageGroups'
 import type { GroupInfo, Message } from '../../src/ui/groups/contract'
+import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 import { atlas } from './atlas'
 import { atlasChat, type SampleMessage, type SampleSend } from './atlasChat'
 
@@ -19,25 +20,27 @@ const message = (n: number, memberId: string, text: string, extra: Partial<Messa
   ({ messageId: 'm' + n, sequence: String(n), memberId, text, ...extra })
 const rows = () => within(screen.getByRole('list', { name: 'Messages' })).getAllByRole('listitem')
 
-it('puts one\'s own messages on the right and names everyone else once per run, at its top', () => {
+it('shows every message as a row, one\'s own too, with a face and name once per run, at its top', () => {
   render(<GroupMessages people={people()} messages={[
     message(1, 'jo', 'One'), message(2, 'jo', 'Two'), message(3, 'mina', 'Mine'), message(4, 'jo', 'Three'),
   ]} />)
   const [one, two, mine, three] = rows()
   expect(one).toHaveClass('is-group-start')
   expect(within(one!).getByText('Jo')).toHaveClass('mg-msg__name')
-  // The second of a run carries no visible name (a screen reader still hears who), and no avatar: the run's foot has it.
+  expect(one!.querySelector('.m-chat-avatar')).toHaveTextContent('J')
+  // The second of a run carries no visible name (a screen reader still hears who), and no face: the run's top has them.
   expect(two).not.toHaveClass('is-group-start')
   expect(within(two!).queryByText('Jo')).toBeNull()
-  expect(two!.querySelector('.mg-avatar')).not.toBeNull()
-  expect(one!.querySelector('.mg-avatar')).toBeNull()
-  expect(mine).toHaveClass('is-own')
+  expect(two!.querySelector('.m-chat-avatar')).toBeNull()
+  expect(two).toHaveTextContent(/^Jo: Two$/)
+  expect(mine).toHaveClass('is-own', 'is-group-start')
+  expect(within(mine!).getByText('You')).toHaveClass('mg-msg__name')
   expect(within(mine!).queryByText('Mina')).toBeNull()
-  expect(mine).toHaveTextContent(/^You: Mine$/)
+  expect(mine!.querySelector('.m-chat-avatar')).toHaveTextContent('M')
   expect(three).toHaveClass('is-group-start')
 })
 
-it('shows a bot\'s message with its name and colour, apart from its owner\'s, and the bots a message names', () => {
+it('shows a bot\'s message with its name and that it is a bot, apart from its owner\'s, and the bots a message names', () => {
   render(<GroupMessages people={people()} messages={[
     message(1, 'jo', 'Hi @Build', { mentions: ['build'] }),
     message(2, 'jo', 'Built.', { botId: 'build' }),
@@ -46,12 +49,12 @@ it('shows a bot\'s message with its name and colour, apart from its owner\'s, an
   expect(within(asked!).getByText('Jo')).toBeInTheDocument()
   expect(asked!.querySelector('.mg-mentions')).toHaveTextContent('Build')
   // Select text starts in the words, not the sender's name, a screen reader's prefix or a chip (preselect.ts).
-  expect(within(asked!).getByText('Jo')).toHaveAttribute('data-not-words')
+  expect(within(asked!).getByText('Jo').parentElement).toHaveAttribute('data-not-words')
+  expect(within(asked!).queryByText('Bot')).toBeNull()
   expect(asked!.querySelector('.mg-mentions')).toHaveAttribute('data-not-words')
-  expect(within(reply!).getByText('Build', { selector: '.mg-msg__name' })).toHaveAttribute('data-not-words')
-  expect(reply).toHaveClass('is-from-bot', 'is-group-start')
+  expect(reply).toHaveClass('is-group-start')
   expect(within(reply!).getByText('Build')).toHaveClass('mg-msg__name')
-  expect(reply!.style.getPropertyValue('--from-colour')).not.toBe('')
+  expect(within(reply!).getByText('Bot').parentElement).toHaveAttribute('data-not-words')
 })
 
 it('reads a removed bot or member, and a saved message from before metadata, without failing', () => {
@@ -88,7 +91,7 @@ const clock = (day: number, time: string) => {
 }
 const sample = (n: number, memberId: string, text: string, at?: string, extra: Partial<SampleMessage> = {}): SampleMessage =>
   ({ ...message(n, memberId, text), ...(at === undefined ? {} : { at }), ...extra })
-/** What the chat shows, line by line: `-- day`, or `> ` where a group starts, the words and the time under them. */
+/** What the chat shows, line by line: `-- day`, or `> ` where a group starts, the words and the time beside the name. */
 const lines = () => rows().map(row => {
   const day = row.querySelector('[role="separator"]')
   if (day) return '-- ' + day.textContent
@@ -102,7 +105,7 @@ function show(messages: SampleMessage[], outgoing: Outgoing[] = []) {
   return (messages: SampleMessage[], outgoing: Outgoing[] = []) => rerender(view(messages, outgoing))
 }
 
-it('groups messages that have a time as a bot\'s chat does: by ten minutes and by day, with one time under each group', () => {
+it('groups messages that have a time as a bot\'s chat does: by ten minutes and by day, with one time beside each group\'s name', () => {
   show([
     sample(1, 'jo', 'Late', clock(11, '23:58')), sample(2, 'jo', 'After midnight', clock(12, '0:01')),
     sample(3, 'jo', 'Ten minutes on', clock(12, '0:11')), sample(4, 'jo', 'Over ten', clock(12, '0:21:01')),
@@ -110,15 +113,14 @@ it('groups messages that have a time as a bot\'s chat does: by ten minutes and b
   ])
   expect(lines()).toEqual([
     '-- Yesterday', '> Late | ' + clock(11, '23:58'),
-    '-- Today', '> After midnight', '  Ten minutes on | ' + clock(12, '0:11'),
+    '-- Today', '> After midnight | ' + clock(12, '0:01'), '  Ten minutes on',
     '> Over ten | ' + clock(12, '0:21:01'),
     '> Mine | ' + clock(12, '0:22'),
   ])
   // Written as a bot's chat writes it.
   expect(rows()[1]!.querySelector('time')).toHaveTextContent(botGroupTime(clock(11, '23:58')))
-  // Each group has its sender's name at its top and their initial at its foot; the list holds only list items.
-  const foot = rows()[4]!
-  expect(foot.querySelector('.mg-avatar')).not.toBeNull()
+  // Each group has its sender's name and initial at its top; the list holds only list items.
+  expect(rows()[3]!.querySelector('.m-chat-avatar')).not.toBeNull()
   expect(within(rows()[3]!).getByText('Jo')).toHaveClass('mg-msg__name')
   expect([...screen.getByRole('list', { name: 'Messages' }).children].every(child => child.tagName === 'LI')).toBe(true)
 })
@@ -137,9 +139,63 @@ it('lets a message without a time open neither a gap nor a day among ones that h
     sample(4, 'jo', 'Undated again'), sample(5, 'jo', 'Much later', clock(12, '9:30')),
   ])
   expect(lines()).toEqual([
-    '-- Today', '> Dated | ' + clock(12, '9:00'), '  Undated', '  Soon after | ' + clock(12, '9:08'), '  Undated again',
+    '-- Today', '> Dated | ' + clock(12, '9:00'), '  Undated', '  Soon after', '  Undated again',
     '> Much later | ' + clock(12, '9:30'),
   ])
+})
+
+it('slides in what comes after the newest message, not the chat as it opens or older messages above', () => {
+  const slid: string[] = []
+  Element.prototype.animate = vi.fn(function (this: HTMLElement) { slid.push(this.dataset.messageId!) }) as never
+  try {
+    const again = show([sample(3, 'jo', 'Three')])
+    again([sample(2, 'jo', 'Two'), sample(3, 'jo', 'Three')])
+    expect(slid).toEqual([])
+    again([sample(2, 'jo', 'Two'), sample(3, 'jo', 'Three'), sample(4, 'mina', 'Four'), sample(5, 'jo', 'Five')])
+    expect(slid).toEqual(['m4', 'm5'])
+  } finally {
+    delete (Element.prototype as { animate?: unknown }).animate
+  }
+})
+
+it('shows what a person replied to as one line over their words, and a tap on it goes to that message', () => {
+  const shown = vi.fn()
+  Element.prototype.scrollIntoView = shown
+  const lit = () => [...document.querySelectorAll<HTMLElement>('[data-quote-shown]')].map(row => row.dataset.messageId)
+  const goTo = (chip: RegExp) => { fireEvent.click(screen.getByRole('button', { name: chip })); return lit() }
+  try {
+    show([
+      message(1, 'jo', 'Ship it\nafter lunch'),
+      message(2, 'jo', '> Jo: Ship it\n> after lunch\n\nI mean it'),
+      message(3, 'mina', '> Jo: Ship it after…\n\nAgreed'),
+      message(4, 'mina', '> Jo: after lunch\n\nWhich day?'),
+      message(5, 'mina', '> Joanna: I mean it\n\nFine'),
+      message(6, 'mina', '> Jo: Never written\n\nWhat?'),
+    ])
+    const texts = [...document.querySelectorAll('.mg-msg__text')].map(text => text.textContent)
+    expect(texts).toEqual(['Ship it\nafter lunch', 'I mean it', 'Agreed', 'Which day?', 'Fine', 'What?'])
+    // The desktop's reply has the message's opening, cut; and the message itself, not one that quotes it.
+    expect(goTo(/^Replying to: Jo: Ship it after…/)).toEqual(['m1'])
+    // Words picked from it.
+    expect(goTo(/^Replying to: Jo: after lunch/)).toEqual(['m1'])
+    // The sender has another name by now.
+    expect(goTo(/^Replying to: Joanna: I mean it/)).toEqual(['m2'])
+    expect(shown).toHaveBeenCalledTimes(3)
+    expect(currentToasts()).toEqual([])
+    goTo(/^Replying to: Jo: Never written/)
+    expect(shown).toHaveBeenCalledTimes(3)
+    expect(currentToasts().map(toast => toast.message)).toEqual(['Original not found'])
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    resetToasts()
+  }
+})
+
+it('leaves a bot\'s own quotes in its words', () => {
+  const group = people()
+  render(<GroupMessages messages={[message(1, 'mina', '> Jo: Ship it\n\nDone', { botId: group.bots[0]!.botId })]} people={group} />)
+  expect(document.querySelector('.mg-msg__text')).toHaveTextContent('> Jo: Ship it Done')
+  expect(screen.queryByRole('button', { name: /^Replying to/ })).toBeNull()
 })
 
 it('never groups a person with a bot of the same ID', () => {
@@ -150,7 +206,7 @@ it('never groups a person with a bot of the same ID', () => {
 it('places only what shows: a hidden message opens no day and splits no group', () => {
   const offer = '[mousse:transfer:offer:v1] ' + JSON.stringify({ transferId: 'a'.repeat(32), successorId: 'b'.repeat(32), revision: '4', expires: 9 })
   show([sample(1, 'mina', offer, clock(10, '9:00')), sample(2, 'jo', 'One', clock(12, '9:00')), sample(3, 'mina', offer, clock(12, '9:01')), sample(4, 'jo', 'Two', clock(12, '9:02'))])
-  expect(lines()).toEqual(['-- Today', '> One', '  Two | ' + clock(12, '9:02')])
+  expect(lines()).toEqual(['-- Today', '> One | ' + clock(12, '9:00'), '  Two'])
 })
 
 it('keeps a message on its way in its group, without a time of its own, until the channel has it', () => {
@@ -160,9 +216,9 @@ it('keeps a message on its way in its group, without a time of its own, until th
   expect(within(rows()[2]!).getByRole('img', { name: 'Sending' })).toBeInTheDocument()
   again([before], [{ id: 'c1', text: 'Second', state: 'failed' }])
   expect(lines()).toEqual(['-- Today', '> First | ' + clock(12, '9:00'), '  Second'])
-  // On the page now: it shows once, and its time is the group's.
+  // On the page now: it shows once.
   again([before, sample(2, 'mina', 'Second', clock(12, '9:01'))], [{ id: 'c1', messageId: 'm2', text: 'Second', state: 'sent' }])
-  expect(lines()).toEqual(['-- Today', '> First', '  Second | ' + clock(12, '9:01')])
+  expect(lines()).toEqual(['-- Today', '> First | ' + clock(12, '9:00'), '  Second'])
 })
 
 it.each([[true, 'now'], [false, 'now'], [false, 'fail']] as [boolean, SampleSend][])('opens the sample conversation and takes a message (dated: %s, send: %s)', async (dated, send) => {
