@@ -16,6 +16,7 @@ import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMess
 import type { RowOnTheWay } from '../lib/sendsOnTheWay'
 import { formatTimestamp } from './format'
 import { PersonMarkdown } from './PersonText'
+import { useLinkCard } from '../links/LinkPreview'
 import './sentFiles.css'
 
 const plainTail = (text: string) => text
@@ -30,6 +31,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 
 export function Outgoing({ scope, message, waiting, onDelete }: { scope: string; message: OutgoingMessage; waiting?: boolean; onDelete?(): void }) {
   const text = wordsBesideImages(message.text, message.tiles).trim()
+  const link = useLinkCard(text)
   const phase = phaseOf(message)
   const failed = message.state === 'failed'
   const attached = message.tiles.length > 0
@@ -48,11 +50,12 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
         )}
         {/* Words alone (a new thread's first message) are drawn as the computer's copy will be, so nothing changes when
             it takes their place. */}
-        {text && (
+        {link.card}
+        {link.words && (
           <div className="m-tl-user__text">
             {attached
-              ? <FoldedText text={text} shape={PERSON_FOLD} renderTail={plainTail}>{text}</FoldedText>
-              : <FoldedText text={text} shape={PERSON_FOLD} renderTail={personTail}><PersonMarkdown text={text} /></FoldedText>}
+              ? <FoldedText text={link.words} shape={PERSON_FOLD} renderTail={plainTail}>{link.words}</FoldedText>
+              : <FoldedText text={link.words} shape={PERSON_FOLD} renderTail={personTail}><PersonMarkdown text={link.words} /></FoldedText>}
           </div>
         )}
       </div>

@@ -1,3 +1,4 @@
+import { LinkPreviewsContext } from '../links/LinkPreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Computer, type ComposerOptions, type ComputerSession, type ListProject, type ModelChoice, type PermissionMode, type ProjectBranches, type ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
@@ -446,6 +447,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       <div className="m-thread__composer">
         {status && <Notice tone="info">{status}</Notice>}
         {error && <Notice>{error}</Notice>}
+        <LinkPreviewsContext.Provider value={session?.linkPreviews}>
         <Composer
           active={false}
           disabled={!mayWrite(session?.access) || noneOnline || !!starting}
@@ -457,6 +459,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           onDraftLength={setDraftLength}
           oneRow
         />
+        </LinkPreviewsContext.Provider>
       </div>
       <Sheet open={open === 'worktree'} title="Where to work" onClose={close}>
         <WorktreeOptions

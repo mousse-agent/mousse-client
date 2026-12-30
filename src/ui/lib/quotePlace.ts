@@ -7,11 +7,11 @@ import { BLOCK, SKIP } from './preselect'
 /** A message's words: one text part of it (`data-words` says which), or a bot's reply. */
 const WORDS = '[data-words], .bot-msg__text'
 
-/** The text nodes of one message part, in reading order, the white space between its blocks too. */
+/** The text nodes of one message part, in reading order, the white space between its blocks too. A link's card is not the message's words. */
 function textNodes(words: Element): Text[] {
   const nodes: Text[] = []
   const walker = document.createTreeWalker(words, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) =>
-    node instanceof Element && node.matches(`${SKIP}, [inert]`) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+    node instanceof Element && node.matches(`${SKIP}, .m-link-preview, [inert]`) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
   while (walker.nextNode()) if (walker.currentNode instanceof Text) nodes.push(walker.currentNode)
   return nodes
 }

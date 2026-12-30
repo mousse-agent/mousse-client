@@ -9,6 +9,7 @@ import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
+import { SessionLinkPreviews, type LinkPreviewsApi } from './linkPreviews'
 import { SessionGroupBots, type GroupBotsLink } from '../ui/groups/ownerComputer'
 import { SessionBackground, type ThreadBackgroundApi, type ThreadNotes } from './backgroundWork'
 import { newId } from '../net/canonical'
@@ -362,6 +363,7 @@ export class RealComputerSession implements ComputerSession {
   readonly panels?: SessionThreadPanels
   readonly quickActions?: QuickActionsApi
   readonly usageLimits?: UsageLimitsApi
+  readonly linkPreviews?: LinkPreviewsApi
   readonly background?: ThreadBackgroundApi
   readonly groupBots?: GroupBotsLink
   private readonly leaf: SessionLink
@@ -426,6 +428,7 @@ export class RealComputerSession implements ComputerSession {
         (method, params) => this.leaf.rpc(method, params),
         async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)),
       )
+      this.linkPreviews = new SessionLinkPreviews((method, params) => this.leaf.rpc(method, params))
       this.background = new SessionBackground(this.leaf, notes)
       if (this.access?.isMe) this.groupBots = new SessionGroupBots(this.leaf)
     }

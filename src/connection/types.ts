@@ -9,6 +9,7 @@ import type { ThreadFiles } from './workspaceFiles'
 import type { ThreadPanelsApi } from './threadPanels'
 import type { QuickActionsApi } from './quickActions'
 import type { UsageLimitsApi } from './usageLimits'
+import type { LinkPreviewsApi } from './linkPreviews'
 import type { ThreadBackgroundApi } from './backgroundWork'
 // The boundary between the phone UI and the connection layer. The UI only
 // talks to MousseConnection; the engine implementation lives in src/connection and
@@ -965,6 +966,8 @@ export interface ComputerSession {
   readonly quickActions?: QuickActionsApi
   /** The computer's provider limits, read from the computer itself (`usage.limits`), with or without bots. */
   readonly usageLimits?: UsageLimitsApi
+  /** What a link in a message shows, read by the computer (`links.preview`). */
+  readonly linkPreviews?: LinkPreviewsApi
   /** What a thread runs in the background (subagents, commands, monitors, wake-ups), and its Stop and Cancel. */
   readonly background?: ThreadBackgroundApi
   /** A thread's requests for a secret (`secret_request`), answered from the phone where the computer offers it. */

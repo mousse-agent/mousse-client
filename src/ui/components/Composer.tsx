@@ -19,6 +19,8 @@ import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib
 import { videoPreviewOf } from '../lib/videoPreview'
 import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { AttachmentTile } from './AttachmentTile'
+import { useDraftLink } from '../links/LinkPreview'
+import { withoutLinkPreviews } from '../../connection/linkPreview'
 import { HugeiconsIcon } from '@hugeicons/react'
 import Video01Icon from '@hugeicons/core-free-icons/Video01Icon'
 import { Sheet } from './Sheet'
@@ -841,6 +843,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     }
   }
 
+  const draftLink = useDraftLink(text)
+
   async function submit(event?: FormEvent, invert = false) {
     const since = handoverNow()
     event?.preventDefault()
@@ -855,7 +859,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // As on the desktop, each quote goes to the agent in double quotes, alone in its paragraph.
     // The picked bots of this message: they go as tags, and come back with the text if the send fails.
     const sentTokens = botTokens.text === typed ? botTokens.tokens : []
-    const draft = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
+    const words = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
+    const draft = draftLink.dismissed ? withoutLinkPreviews(words) : words
+    draftLink.sent()
     const told = quoteSourcesOf(sentQuotes).length ? { quotes: sentQuotes } : {}
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     sentQuotes.forEach(registerQuote)
@@ -1651,6 +1657,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         </div>
       )}
       {limits}
+      {draftLink.strip}
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )
