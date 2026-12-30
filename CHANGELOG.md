@@ -17,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A reply cut off by a restart or crash no longer counts the time until Mousse started again as work.
 - While a message waits for your computer, the message box no longer shows Stop or Queue a message.
 - A picture in a bot's chat that fails to load, for example after the computer restarts, is now tried again by itself.
+- What your bot says before it starts on something now shows in its chat right away.
 - "Worked for" in a thread now counts the time a reply took to write. Before, a long reply could say less than a second.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - On a new phone, join a Group on your own server with a link, right from the first screen and without signing in.
