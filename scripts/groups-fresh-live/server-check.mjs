@@ -8,7 +8,6 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { joinLinkFacts } from './locator.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
-import { addOwnBot, saveAbout } from './own-bot.mjs'
 
 const [serverBinary, clientBinary, outArg] = process.argv.slice(2)
 if (!serverBinary || !clientBinary || !outArg) throw new Failed('usage: server-check.mjs <server binary> <client binary> <out folder>')
@@ -52,7 +51,7 @@ try {
     owner = new NativeClient({ binary: resolve(clientBinary), folder: join(out, 'mina') })
     const hello = await owner.ready
     if (hello?.version !== 2) throw new Failed(`hello answered version ${hello?.version}`)
-    for (const op of ['groups.personal.list', 'groups.personal.add', 'groups.rights.read', 'groups.rights.save']) if (!hello.capabilities?.includes(op)) throw new Failed(`the client does not offer ${op}`)
+    for (const op of ['groups.roles.list', 'groups.roles.save', 'groups.features']) if (!hello.capabilities?.includes(op)) throw new Failed(`the client does not offer ${op}`)
     for (const op of ['groups.invite', 'groups.pending.list', 'groups.pending.decide', 'groups.join.preview']) if (!hello.capabilities?.includes(op)) throw new Failed(`the client does not offer ${op}`)
     return { capabilities: hello.capabilities.length }
   })
@@ -91,16 +90,13 @@ try {
     const { requests = [] } = await owner.request('groups.pending.list', { groupId: group.clientId })
     if (requests.length) throw new Failed(`${requests.length} request(s)`)
   })
-  // Step 0: the client path the phone's bot sheet relies on, before any emulator. A refusal ends the run here, with the
-  // client's exact code.
-  const bot = await step('[server] the owner\'s native client adds a personal bot of its own to #general, with five skills (three on)', 'native client', async () => {
-    const { channels = [] } = await owner.request('groups.info', { groupId: group.clientId })
-    const general = channels.find((one) => one.isGeneral || one.name === 'general')?.channelId
-    if (!general) throw new Failed('no #general in the Group')
-    return addOwnBot((op, input) => owner.request(op, input), { groupId: group.clientId, channelId: general })
+  await step('[server] the owner\'s native client adds a role "Bakers" and reads it back', 'native client', async () => {
+    const before = await owner.request('groups.roles.list', { groupId: group.clientId })
+    await owner.request('groups.roles.save', { groupId: group.clientId, opId: opId(), expectedVersion: before.version, name: 'Bakers', memberIds: [] })
+    const listed = await owner.request('groups.roles.list', { groupId: group.clientId })
+    if (!(listed.roles ?? []).some((one) => one.name === 'Bakers')) throw new Failed(`groups.roles.list answered ${JSON.stringify(listed).slice(0, 300)}`)
+    return { version: listed.version, roles: listed.roles.length }
   })
-  await step('[server] it saves a short description with its skills as chosen, and reads both back intact', 'native client', () =>
-    saveAbout((op, input) => owner.request(op, input), { groupId: group.clientId, botId: bot.botId }))
   // The link is kept for the phone's steps: a made-up Group on a throwaway server, never a real person's.
   writeFileSync(join(out, 'join-link.txt'), locator + '\n')
 } catch (error) {
@@ -112,7 +108,7 @@ try {
   const lines = ['## Fresh install: the server side', '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + one.problem} | ${one.shownBy} |`), '',
     'Server and native client: built from the mousse-spaces revision in scripts/prepare-spaces.mjs. No phone, no desktop app, no Mousse Plus.',
-    '', 'Steps marked [server] are SERVER coverage only: the stdio native client adding and saving a personal bot of its own. They say nothing of the phone, whose coverage is in the phone job\'s report.']
+    '', 'Steps marked [server] are SERVER coverage only: the stdio native client adding a role. They say nothing of the phone, whose coverage is in the phone job\'s report.']
   writeFileSync(join(out, 'server-check.md'), lines.join('\n') + '\n')
 }
 if (failed) process.exit(1)

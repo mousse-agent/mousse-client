@@ -35,6 +35,7 @@ const NAME = 'Jo'
 // The own-bot check needs no older pages: only the welcome is written.
 const MANY = 0
 const BOT = 'Pantry Helper'
+const ROLE = 'Bakers'
 const numbered = (n) => `Message ${n}`
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
@@ -343,7 +344,7 @@ async function freshJoin(attempt) {
     }, 30_000)
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
   })
-  await ownBot()
+  await rolesCheck()
 }
 
 /**
@@ -427,127 +428,70 @@ const PHONE = 'Android app (its native plugin, over the debug socket)'
 const phoneStep = (what, shownBy, act) => step(`[phone] ${what}`, shownBy, act)
 const NOTICE = 'Names show when the computer your bot is on can be reached.'
 
+/** Group info's roles as the screen shows them: whether "Roles · 1" with @Bakers, or the roles error, is there. */
+async function rolesShown() {
+  const names = (await phone.screen()).map((node) => node.name)
+  return {
+    heading: names.find((name) => /^Roles · \d+$/.test(name)),
+    bakers: names.some((name) => name === `@${ROLE}` || name.startsWith(`@${ROLE}`)),
+    failed: names.some((name) => name.includes('Could not load the roles')),
+    open: names.includes('Group info'),
+  }
+}
+
+/** From wherever the app is, to Group info: never a tap on "Try again". */
+async function openGroupInfo() {
+  await phone.look('Group info opens', 60_000, async () => {
+    const screen = await phone.screen()
+    if (screen.some((node) => node.name === 'Group info')) return true
+    const next = [`Group info for ${GROUP}`, `Expand ${GROUP}`, 'Open Groups'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
+    if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
+    else await phone.shell('input keyevent 4')
+  }, 1500)
+}
+
+/** Group info's first read of the roles, as it settles: "Roles · 1" with @Bakers, or the error. Taps nothing. */
+async function firstRolesLoad(picture, about) {
+  const settled = await phone.look('the roles in Group info settle', 45_000, async () => {
+    const now = await rolesShown()
+    return now.failed || (now.heading && now.bakers) ? now : undefined
+  }, 500)
+  const page = await phone.page()
+  try {
+    await page.evaluate(`(document.querySelector('section[aria-label=Roles]') ?? [...document.querySelectorAll('[role=alert],p,div')].find((one) => one.textContent.includes('Could not load the roles')))?.scrollIntoView({ block: 'center' }), true`)
+  } finally { page.close() }
+  await sleep(600)
+  await phone.picture(picture, about)
+  if (settled.failed) throw new Failed('Group info says "Could not load the roles." on its first load (no Try again was tapped)')
+  if (settled.heading !== 'Roles · 1') throw new Failed(`Group info shows "${settled.heading}", not "Roles · 1"`)
+  return { heading: settled.heading, bakers: settled.bakers, tryAgainTapped: false }
+}
+
 /**
- * mousse-client#541, phone coverage. With no computer in the run, the phone's own personal-bot sheet opens from its
- * client's ID-only answer, shows each item by its ID with the notice, saves a description, and then, opened anew,
- * saves a change of only one right. Read back through the plugin and in the sheet opened again: nothing else changed.
+ * mousse-client#546, phone coverage: Group info's FIRST read of the roles, in the app as a person opens it, shows
+ * "Roles · 1" with @Bakers, with no "Could not load the roles." and no tap on Try again. Then the raw answers of the
+ * phone's own client, and Group info opened once more.
  */
-async function ownBot() {
-  const where = await phoneStep('the phone\'s own client names the Group and its #general', PHONE, async () => {
+async function rolesCheck() {
+  await phoneStep(`2. Group info opens, and its FIRST load shows "Roles · 1" with @${ROLE}: no "Could not load the roles.", no Try again`, SHOWN.app, async () => {
+    await openGroupInfo()
+    return firstRolesLoad('07-group-info-roles', `Group info on its first load: "Roles · 1" with @${ROLE}`)
+  })
+  await phoneStep('3. the phone\'s own client answers groups.features and groups.roles.list (raw, as evidence)', PHONE, async () => {
     const { groups = [] } = await pluginAsk('groups.list', {})
     const listed = groups.find((one) => one.name === GROUP)
     if (!listed) throw new Failed(`the phone lists ${JSON.stringify(groups.map((one) => one.name))}`)
-    const info = await pluginAsk('groups.info', { groupId: listed.groupId })
-    const general = (info.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId
-    if (!general) throw new Failed('no #general on the phone')
-    return { groupId: listed.groupId, channelId: general }
+    const features = await pluginAsk('groups.features', { groupId: listed.groupId })
+    const roles = await pluginAsk('groups.roles.list', { groupId: listed.groupId })
+    if (!(roles?.roles ?? []).some((one) => one.name === ROLE)) throw new Failed(`groups.roles.list answered ${JSON.stringify(roles).slice(0, 300)}`)
+    return { features, roles }
   })
-  // 1. The bot is added by a computer of Jo's, as in the supported flow: the phone links a second device of its member
-  // (a fresh native client on the runner, with a key of its own made there), and that device adds it. The phone's own
-  // key never leaves its keystore, and the phone asks nothing it does not offer the app.
-  const me = await phoneStep('1. the phone lists its own devices: its Group and member, and no request yet', PHONE, async () => {
-    const listed = await pluginAsk('groups.devices', { action: 'list', groupId: where.groupId })
-    if (!/^[0-9a-f]{32}$/.test(listed?.group ?? '') || !/^[0-9a-f]{32}$/.test(listed?.memberId ?? '')) throw new Failed(`groups.devices list answered ${JSON.stringify(listed).slice(0, 300)}`)
-    return { group: listed.group, memberId: listed.memberId, devices: (listed.devices ?? []).length, requests: (listed.requests ?? []).length, ...(listed.server ? { server: listed.server } : {}) }
+  await phoneStep('4. closed and opened again, Group info loads the roles again: "Roles · 1" with @Bakers', SHOWN.app, async () => {
+    await phone.tap('Close')
+    await phone.look('Group info has closed', 15_000, async () => !(await rolesShown()).open)
+    await openGroupInfo()
+    return firstRolesLoad('08-group-info-again', `Group info opened again: "Roles · 1" with @${ROLE}`)
   })
-  const asked = await serverStep('1. a fresh native client on the runner, with a key of its own, asks to be a device of Jo', SHOWN.client, async () => {
-    server.provision(deviceFolder, { groups: [] })
-    device = new NativeClient({ binary: resolve(clientBinary), folder: deviceFolder })
-    await device.ready
-    const operationId = opId()
-    const answer = await device.request('groups.devices', { action: 'add', operationId, group: me.group, memberId: me.memberId })
-    if (answer?.state !== 'pending' || !answer.requestId) throw new Failed(`groups.devices add answered ${JSON.stringify(answer).slice(0, 300)}`)
-    return { operationId, requestId: answer.requestId, comparison: answer.comparison }
-  })
-  await phoneStep('1. the phone sees that request with the same comparison and approves it', PHONE, async () => {
-    const listed = await until0(async () => {
-      const now = await pluginAsk('groups.devices', { action: 'list', groupId: where.groupId })
-      return (now.requests ?? []).some((one) => one.requestId === asked.requestId) ? now : 0
-    }, 30_000)
-    const request = (listed?.requests ?? []).find((one) => one.requestId === asked.requestId)
-    if (!request) throw new Failed(`the phone lists requests ${JSON.stringify(listed?.requests ?? [])}`)
-    if (request.comparison !== asked.comparison) throw new Failed(`comparison ${request.comparison} on the phone, ${asked.comparison} on the new device`)
-    const { revision } = await pluginAsk('groups.info', { groupId: where.groupId })
-    const approved = await pluginAsk('groups.devices', { action: 'approve', groupId: where.groupId, opId: opId(), expectedRevision: revision, requestId: asked.requestId })
-    return { deviceId: approved?.deviceId }
-  })
-  const deviceGroup = await serverStep('1. the new device finishes its add: it is now a device of Jo in the Group', SHOWN.client, async () => {
-    const answer = await until0(async () => {
-      const now = await device.request('groups.devices', { action: 'add', operationId: asked.operationId, group: me.group, memberId: me.memberId })
-      return now?.state === 'added' ? now : 0
-    }, 30_000)
-    if (answer?.state !== 'added') throw new Failed(`groups.devices add answered ${JSON.stringify(answer).slice(0, 300)}`)
-    const info = await device.request('groups.info', { groupId: answer.groupId })
-    const general = (info.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId
-    if (!general) throw new Failed('no #general on the new device')
-    return { groupId: answer.groupId, channelId: general }
-  })
-  const bot = await serverStep(`1. the new device, as Jo's computer, adds "${BOT}" for Jo with five skills (three on)`, SHOWN.client, async () => {
-    const added = await addOwnBot((op, input) => device.request(op, input), { ...deviceGroup, name: BOT })
-    await device.stop()
-    device = undefined
-    return added
-  })
-  await phoneStep('the phone\'s own client answers for it by ID alone: no names on its skills or abilities', PHONE, async () => {
-    const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
-    if (read.skills.some((one) => 'name' in one) || read.abilities.some((one) => 'name' in one)) throw new Failed(`the client named them: ${JSON.stringify({ skills: read.skills, abilities: read.abilities }).slice(0, 300)}`)
-    return { version: read.version, skills: read.skills, abilities: read.abilities.map(({ abilityId, to }) => ({ abilityId, to })) }
-  })
-  await phoneStep(`2. with no computer in the run, the sheet of ${BOT} OPENS from the Group's info ("Your own bot", no "Could not load what this bot can do")`, SHOWN.app, async () => {
-    await reopenSheet()
-    await phone.picture('01-sheet-open', `The phone's own sheet of ${BOT}, open with no computer reachable`)
-  })
-  await phoneStep(`2. it shows each skill and ability by its ID, the skills on and off as chosen, and says "${NOTICE}"`, SHOWN.app, async () => {
-    const page = await sheetOnPage()
-    const skills = page.switches.filter(([label]) => /^skill-\d$/.test(label ?? ''))
-    const want = JSON.stringify(SKILLS.map(({ id, on }) => [id, on]))
-    if (JSON.stringify(skills) !== want) throw new Failed(`the sheet's skill switches are ${JSON.stringify(skills)}, not ${want}`)
-    if (!page.status.includes(NOTICE)) throw new Failed(`the sheet says ${JSON.stringify(page.status)}`)
-    if (!(await phone.says('answer'))) throw new Failed('no ability shown as "answer"')
-    await sleep(500)
-    await phone.picture('02-names-notice', `The notice "${NOTICE}" under the items shown by ID`)
-    return { skills, status: page.status }
-  })
-  await phoneStep(`3. a description goes in, Save, and the sheet takes it`, SHOWN.app, async () => {
-    await pasteInto('For the Group to read', ABOUT_SAVED)
-    await phone.look('Save can be pressed', 20_000, () => phone.find('Save'))
-    await saved('03-saved-description', 'The sheet after the description was saved')
-  })
-  await phoneStep('3. closed and opened again, the sheet shows the description; only one right changes ("Only me" to Everyone), Save, and it takes it', SHOWN.app, async () => {
-    await reopenSheet()
-    const value = await aboutOnScreen()
-    if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
-    await phone.tap(/^Only me$/)
-    await phone.tap(/^Everyone/)
-    await phone.tap('Done')
-    await phone.picture('04-right-changed', 'Only the right changed: Everyone in the Group')
-    await saved('05-saved-right', 'The sheet after only the right was saved')
-  })
-  await phoneStep('4. the phone\'s own client reads the description and the skill choices intact, and the right at Everyone', PHONE, async () => {
-    const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
-    const answer = read.abilities.find((one) => one.abilityId === 'answer')
-    if (!answer?.to?.some((one) => one.kind === 'everyone')) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}`)
-    return { version: read.version, ...intact(read, ABOUT_SAVED), answerTo: answer.to }
-  })
-  await phoneStep('4. opened again, the sheet shows the description and the skills as chosen', SHOWN.app, async () => {
-    await reopenSheet()
-    const value = await aboutOnScreen()
-    if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
-    const skills = (await sheetOnPage()).switches.filter(([label]) => /^skill-\d$/.test(label ?? ''))
-    if (JSON.stringify(skills) !== JSON.stringify(SKILLS.map(({ id, on }) => [id, on]))) throw new Failed(`skills ${JSON.stringify(skills)}`)
-    await phone.picture('06-read-back', 'The sheet opened again: the description and the skills as chosen')
-    return { about: value, skills }
-  })
-}
-
-/** Save pressed, and the sheet took it: no Save left and no refusal. */
-async function saved(picture, about) {
-  await phone.tap('Save')
-  await phone.look('the sheet has saved', 60_000, async () => {
-    if (await phone.says('Nothing was saved')) throw new Failed('the sheet says nothing was saved')
-    return !(await phone.find('Save'))
-  })
-  await phone.picture(picture, about)
 }
 
 /** mousse-client#523: from the newest message, swipes down (scrolls up) until "Message 1" is on screen. */
@@ -644,6 +588,15 @@ try {
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
     await stopOwner()
   })
+  await step(`[server] 1. the owner's native client adds a role "${ROLE}" to the Group and lists it`, SHOWN.client, async () => {
+    await openOwner()
+    const before = await owner.request('groups.roles.list', { groupId: group.clientId })
+    const saved = await owner.request('groups.roles.save', { groupId: group.clientId, opId: opId(), expectedVersion: before.version, name: ROLE, memberIds: [] })
+    const listed = await owner.request('groups.roles.list', { groupId: group.clientId })
+    if (!(listed.roles ?? []).some((one) => one.name === ROLE)) throw new Failed(`groups.roles.list answered ${JSON.stringify(listed).slice(0, 300)}`)
+    await stopOwner()
+    return { version: saved.version, roles: listed.roles.map(({ roleId, name }) => ({ roleId, name })) }
+  })
   // One attempt; an emulator lost under it means one more from a clean install, and the same loss twice stops the run.
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -670,10 +623,10 @@ try {
   writeFileSync(join(out, 'fresh-join.json'), JSON.stringify({ ...facts, pictures: phone.pictures }, null, 2))
   const lines = [`## fresh-join on the emulator (${facts.build})`, '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => !/^\[(phone|server)\] /.test(one.what)).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
-    '', '### PHONE coverage (mousse-client#541)', '', 'The app\'s own embedded client and its screens: listing and approving its second device, the ID-only answer, the bot sheet opening with no computer, its saves and the read-back from the phone. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here. Not covered: names merged from a real computer (no desktop in this run).', '',
+    '', '### PHONE coverage (mousse-client#546)', '', 'The app as a person uses it: Group info\'s first read of the roles, with no Try again, and the raw answers of the phone\'s own client to groups.features and groups.roles.list.', '',
     '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => one.what.startsWith('[phone] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what.slice(8)}${one.ok ? '' : ': ' + String(one.detail).slice(0, 600)} | ${one.shownBy} |`),
-    '', '### SERVER coverage in this run', '', 'The runner\'s native client linked as a second device of Jo (its own key, made on the runner) and adding the bot as Jo\'s computer would. Not the phone.', '',
+    '', '### SERVER coverage in this run', '', 'The owner\'s native client on the runner adding the role. Not the phone.', '',
     '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => one.what.startsWith('[server] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what.slice(9)}${one.ok ? '' : ': ' + String(one.detail).slice(0, 600)} | ${one.shownBy} |`),
     '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),
