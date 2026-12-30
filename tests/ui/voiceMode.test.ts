@@ -91,10 +91,26 @@ describe('a reply\'s opening', () => {
     ['See [the docs, here and', null],
     ['**One two three, four', null],
     ['```\nconst a, b, c = 1\n', null],
+    // A sentence that ends at the last word is read whole once the next word starts, not as an opening.
+    ['One two three four five six seven eight nine ten eleven twelve thirteen fourteen. ', null],
+    ['One two three four five six seven eight nine ten eleven twelve thirteen fourteen.\n', null],
+    // Never longer than a piece the computer takes, in bytes: the words after it would be lost.
+    [`See [docs](https://example.com/${'a'.repeat(41_000)}) today, please `, null],
+    [`${'ü'.repeat(1600)} two three, four `, null],
   ]
   it.each(rows)('%j reads %j', (text, read, pause) => {
     const found = speakableOpening(text)
     expect(found && { read: text.slice(0, found.end), pause: found.pause }).toEqual(read === null ? null : { read, pause })
+  })
+
+  it('looks at a long word still being written in one pass, as the reply streams', () => {
+    // Before, every update scanned it again from each of its characters: seconds for 40,000 of them.
+    const started = performance.now()
+    for (const length of [10_000, 20_000, 40_000, 200_000]) {
+      expect(speakableOpening('x'.repeat(length))).toBeNull()
+      expect(speakableOpening(`Look, ${'語'.repeat(length)}`)).toBeNull()
+    }
+    expect(performance.now() - started).toBeLessThan(250)
   })
 })
 
@@ -635,6 +651,42 @@ describe('voice chat', () => {
       ctx.players[0]!.heard = [1, 0.5]
       ctx.voice.interrupt()
       expect(notes).toEqual([[{ cut: 'First of all, the cache was stale.', more: true }]])
+      ctx.voice.exit()
+    })
+
+    it('leaves a fourteen-word sentence that has ended to be read whole, with a sentence\'s pause after it', async () => {
+      const ctx = await start()
+      const first = 'One two three four five six seven eight nine ten eleven twelve thirteen fourteen.'
+      ctx.reply('r1', `${first} `, true)
+      await pause(10)
+      expect(ctx.texts()).toEqual([])
+      ctx.reply('r1', `${first} Next one`, true)
+      expect(ctx.texts()).toEqual([first])
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', `${first} Next one is here.`, false)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual([first, 'Next one is here.']))
+      ctx.reads[1]!.finish()
+      await vi.waitFor(() => expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.sentence]))
+      ctx.voice.exit()
+    })
+
+    it('follows the voice chosen when the computer had none: not early with a provider\'s', async () => {
+      const ctx = await start()
+      // The computer has no voice any more: the chooser opens, and a provider\'s is chosen.
+      ctx.reply('r1', 'First of all, the cache ', true)
+      ctx.reads[0]!.fail(new SpeechError('no_model', 'Choose a voice.'))
+      await vi.waitFor(() => expect(ctx.voice.get().chooser).toBe('readAloud'))
+      ctx.voice.chosen({ source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' })
+      // The opening asked for before is read with it.
+      await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'First of all,']))
+      ctx.reads[1]!.finish()
+      // A reply that comes now waits for its first sentence, as a provider\'s voice does.
+      await speakTurn(ctx)
+      ctx.reply('r2', 'All right then, so the ', true)
+      await pause(20)
+      expect(ctx.texts()).toHaveLength(2)
+      ctx.reply('r2', 'All right then, so the build passed. Next', true)
+      await vi.waitFor(() => expect(ctx.texts().slice(2)).toEqual(['All right then, so the build passed.']))
       ctx.voice.exit()
     })
 

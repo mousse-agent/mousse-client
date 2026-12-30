@@ -9,7 +9,7 @@ import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { OUTBOX_GIVE_UP_MS } from '../../connection/outbox'
-import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
+import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, isListeningSound, withoutEcho } from './bargeIn'
@@ -258,25 +258,36 @@ const OPENING_JOIN = /^(?:and|but|or|so|because|which|that)$/i
  * Where a reply's opening can be read before its first sentence ends, as on the desktop (streamingSpeaker's
  * earlyOpening), so its voice starts sooner: after three words or more that end at a comma, dash, semicolon or colon,
  * or after fourteen, cut before an "and", "but" or the like from the seventh word on. Only whole words, never inside a
- * code block, a code span, a link or bold text not yet closed. `pause` says whether it ends at a natural break.
+ * code block, a code span, a link or bold text not yet closed, and never longer than a piece the computer takes. A
+ * sentence that ends at the last word is left to speakableEnd, which reads it whole once the next word starts. `pause`
+ * says whether it ends at a natural break.
  */
 export function speakableOpening(text: string): { end: number; pause: boolean } | null {
   const blocks = fencedBlocks(text)
+  const written = text.trimEnd().length
   let count = 0
   let joinAt: number | null = null
-  for (const match of text.matchAll(/\S+(?=\s)/g)) {
+  // Each token is matched once, so a long one still being written costs a single pass.
+  for (const match of text.matchAll(/\S+/g)) {
     const token = match[0]
+    const end = match.index + token.length
+    // The last word may still grow; and past a piece's size there is no opening (a character is a byte or more).
+    if (end === text.length || end > MAX_PIECE_BYTES) return null
+    if (end === written && /[.!?…]["'”’)\]*_]*$/.test(token)) return null
     // A spaced dash is a break, not a word.
     const word = /[\p{L}\p{N}]/u.test(token)
     if (word && count >= OPENING_JOIN_AFTER && OPENING_JOIN.test(token.replace(/[^\p{L}]/gu, ''))) joinAt ??= match.index
     if (word) count++
-    const end = match.index + token.length
     const found = count >= OPENING_CLAUSE_WORDS && /[,—;:]$/.test(token) ? { end, pause: true }
       : word && count >= OPENING_RUN_WORDS ? { end: joinAt === null ? end : text.slice(0, joinAt).trimEnd().length, pause: false }
         : null
-    if (!found) continue
-    const line = text.slice(text.lastIndexOf('\n', found.end - 1) + 1, found.end)
-    if (found.end > 0 && !insideFence(text, blocks, found.end) && !openInline(line)) return found
+    if (found) {
+      const line = text.slice(text.lastIndexOf('\n', found.end - 1) + 1, found.end)
+      const fits = new TextEncoder().encode(text.slice(0, found.end)).length <= MAX_PIECE_BYTES
+      if (found.end > 0 && fits && !insideFence(text, blocks, found.end) && !openInline(line)) return found
+    }
+    // From the fourteenth word on every word would do: one that cannot waits for the sentence's end.
+    if (count >= OPENING_RUN_WORDS) return null
   }
   return null
 }
@@ -624,8 +635,9 @@ export class VoiceModeController {
   }
 
   /** A model was chosen in the chooser: carry on where voice chat stopped for it. */
-  chosen = (): void => {
+  chosen = (selection?: SpeechSelection): void => {
     const kind = this.state.chooser
+    if (kind === 'readAloud' && selection) this.openingEarly = selection.source !== 'provider'
     this.activeAt = this.now()
     this.set({ chooser: null })
     if (this.state.phase === 'starting') {
