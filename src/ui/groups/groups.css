@@ -120,7 +120,11 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-sheet .m-search + .mg-card { margin-top: 8px; }
 .mg-row { min-height: 54px; padding-inline: 12px; }
 .mg-row + .mg-row { border-top: 1px solid var(--ui-line); }
-.mg-name { flex: 1; min-width: 0; }
+.mg-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A long name shows a few lines at most: all of it is kept, and read out. */
+.mg-name__text, .mg-hero strong, .mg-stack > strong {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; max-width: 100%;
+}
 .mg-name small { display: block; text-transform: capitalize; }
 .mg-track { flex: none; width: 42px; padding: 3px; border-radius: 16px; background: var(--ui-line-strong); }
 .mg-track::before { content: ''; display: block; width: 21px; height: 21px; border-radius: 50%; background: var(--text-primary); }

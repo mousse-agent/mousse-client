@@ -69,7 +69,7 @@ export function Roster({ title, hint, entries, selection, actions }: {
           const content = (
             <>
               {title === 'Roles' ? <Portrait name={name} group><Users size={18} /></Portrait> : <Portrait name={name} />}
-              <span className="mg-name">{name}{self && ' (you)'}<small className={plain ? 'mg-plain' : undefined}>{detail}</small></span>
+              <span className="mg-name"><span className="mg-name__text">{name}{self && ' (you)'}</span><small className={plain ? 'mg-plain' : undefined}>{detail}</small></span>
             </>
           )
           if (!selection) return <div key={id} className="mg-row">{content}{actions?.(id)}</div>
