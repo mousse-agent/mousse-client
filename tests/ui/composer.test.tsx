@@ -911,6 +911,29 @@ describe('composer controls', () => {
     }
   })
 
+  it('compacts with /compact and a focus instead of sending it, and gives the words back when the computer refuses', async () => {
+    const compact = vi.fn(async (_threadId: string, _focus?: string): Promise<void> => undefined)
+    const session = FakeSession.prototype as { compact?: typeof compact }
+    session.compact = compact
+    try {
+      await open('t-voices')
+      type('/comp')
+      expect(await screen.findByText('Summarize the context now')).toBeInTheDocument()
+      type('/compact the test names')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(compact).toHaveBeenCalledWith('t-voices', 'the test names'))
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+      expect(screen.queryByText('/compact the test names')).not.toBeInTheDocument()
+      compact.mockRejectedValueOnce(new Error('Wait for the turn to finish before compacting.'))
+      type('/compact')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      expect(await screen.findByText('Wait for the turn to finish before compacting.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('/compact')
+    } finally {
+      delete session.compact
+    }
+  })
+
   it('stops a turn with /stop', async () => {
     await open('t-voices', { tickMs: 200 })
     type('Long job')
@@ -1086,6 +1109,51 @@ describe('composer emoji, mentions and recents', () => {
     expect(input.value).toBe('Ask @Juno ')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect((connection as FakeMousseConnection).lastSession!.bots.sent.at(-1)).toMatchObject({ text: 'Ask [@Juno](mousse://bot/bot-release)' }))
+  })
+
+  describe('a thread’s link in the box', () => {
+    const LINK = 'mousse://thread/t-relay'
+    const box = () => screen.getByLabelText('Message') as HTMLTextAreaElement
+
+    it('shows the thread’s name and sends the link', async () => {
+      const { session } = await open()
+      type(`Continue ${LINK}`)
+      expect(box().value).toBe('Continue #Relay reconnect backoff ')
+      expect(document.querySelector('.m-composer__marks mark')).toHaveTextContent('#Relay reconnect backoff')
+      type('Continue #Relay reconnect backoff today')
+      const send = vi.spyOn(session(), 'send')
+      fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message|Steer message)$/ }))
+      await waitFor(() => expect(send).toHaveBeenCalled())
+      expect(send.mock.calls[0]![1]).toBe(`Continue ${LINK} today`)
+      expect(box().value).toBe('')
+    })
+
+    it('keeps the link in the draft and shows the name again', async () => {
+      await open()
+      type(`Continue ${LINK} today`)
+      await waitFor(() => expect(localStorage.getItem('mousse.composer.draft.node-studio.t-voices')).toBe(`Continue ${LINK} today`))
+      cleanup()
+      await open()
+      expect(box().value).toBe('Continue #Relay reconnect backoff today')
+    })
+
+    it('goes whole with one Backspace, and is copied as the link', async () => {
+      await open()
+      type(`Continue ${LINK} today`)
+      box().setSelectionRange(0, box().value.length)
+      const setData = vi.fn()
+      fireEvent.copy(box(), { clipboardData: { setData } })
+      expect(setData).toHaveBeenCalledWith('text/plain', `Continue ${LINK} today`)
+      type('Continue #Relay reconnect backof today')
+      expect(box().value).toBe('Continue  today')
+      expect(document.querySelector('.m-composer__marks')).toBeNull()
+    })
+
+    it('stays a link when no computer here lists the thread', async () => {
+      await open()
+      type('Continue mousse://thread/t-nowhere')
+      expect(box().value).toBe('Continue mousse://thread/t-nowhere')
+    })
   })
 
   it('leaves the list alone while an input method composes', async () => {

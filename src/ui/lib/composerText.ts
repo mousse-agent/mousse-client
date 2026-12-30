@@ -2,6 +2,7 @@
 // queries read up to the caret, the edit a pick makes, and tagging another bot in a bot chat.
 // Ported from mousse-mobile core/src/composer_text.rs and suggestions.rs, which follow the desktop's renderer.
 import type { ReactNode } from 'react'
+import { bareLinkLength, bareLinkStart, parseMousseLink, WORD_CHAR, type MousseLink } from './mousseLinks'
 
 /** The desktop's welcome lines for an empty thread, by local time of day (emptyThreadHeadline.ts). */
 const MORNING = ['Morning. What are we building?', 'Fresh start. What’s first?', 'What are we starting on today?']
@@ -125,29 +126,47 @@ export const botTag = (bot: TaggableBot) => `[@${tagName(bot.name)}](mousse://bo
 /** The word the composer shows for a tagged bot until the message goes: `@Name`. */
 export const botMention = (name: string) => `@${tagName(name)}`
 
-/** A bot picked from the `@` list, where its `@Name` stands in the draft. */
+/** The most of a thread's title a draft shows. */
+const THREAD_TITLE_CHARS = 40
+
+/** The words the composer shows for a thread's link until the message goes: `#Title`, as the desktop's `#` tags. */
+export function threadMention(title: string): string {
+  const characters = [...title.split(/\s+/).filter(Boolean).join(' ')]
+  return `#${characters.length > THREAD_TITLE_CHARS ? `${characters.slice(0, THREAD_TITLE_CHARS - 1).join('').trimEnd()}…` : characters.join('') || 'thread'}`
+}
+
+/** A bot picked from the `@` list, where its `@Name` stands in the draft; or a thread, where its `#Title` stands for its link. */
 export interface BotToken {
+  /** The bot's id, or the thread's whole link. */
   id: string
   name: string
   start: number
   end: number
+  thread?: true
 }
 
-/** Whether `text[start, end)` still reads `@Name` for the token. */
-const tokenHolds = (text: string, token: BotToken) => token.end - token.start === botMention(token.name).length && text.slice(token.start, token.end) === botMention(token.name)
+/** What the token reads in the draft. */
+const tokenWords = (token: BotToken) => (token.thread ? threadMention(token.name) : botMention(token.name))
 
-/**
- * The tokens after the draft changed from `previous` to `next`: those before or after the changed part move with it,
- * and one the change touches (or that no longer reads `@Name`) goes, as a deleted chip does on the desktop.
- */
-export function remapBotTokens(previous: string, next: string, tokens: readonly BotToken[]): BotToken[] {
-  if (previous === next) return tokens.filter((token) => tokenHolds(next, token))
+/** Whether `text[start, end)` still reads as the token. */
+const tokenHolds = (text: string, token: BotToken) => text.slice(token.start, token.end) === tokenWords(token)
+
+/** Where `previous` changed into `next`: `previous[prefix, changedEnd)` was replaced, and the text grew by `delta`. */
+function changeBetween(previous: string, next: string): { prefix: number; changedEnd: number; delta: number } {
   let prefix = 0
   while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) prefix += 1
   let suffix = 0
   while (suffix < previous.length - prefix && suffix < next.length - prefix && previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix += 1
-  const changedEnd = previous.length - suffix
-  const delta = next.length - previous.length
+  return { prefix, changedEnd: previous.length - suffix, delta: next.length - previous.length }
+}
+
+/**
+ * The tokens after the draft changed from `previous` to `next`: those before or after the changed part move with it,
+ * and one the change touches (or that no longer reads as it did) goes, as a deleted chip does on the desktop.
+ */
+export function remapBotTokens(previous: string, next: string, tokens: readonly BotToken[]): BotToken[] {
+  if (previous === next) return tokens.filter((token) => tokenHolds(next, token))
+  const { prefix, changedEnd, delta } = changeBetween(previous, next)
   return tokens.flatMap((token) => {
     const moved = token.end <= prefix ? token : token.start >= changedEnd ? { ...token, start: token.start + delta, end: token.end + delta } : undefined
     return moved && tokenHolds(next, moved) ? [moved] : []
@@ -156,14 +175,80 @@ export function remapBotTokens(previous: string, next: string, tokens: readonly 
 
 /**
  * The message as it goes: each picked bot's `@Name` that still stands on its own as a word becomes the desktop's tag
- * for that bot's id. Anything else, another `@Name` with the same text included, stays as typed.
+ * for that bot's id, and each thread's `#Title` its link. Anything else, another `@Name` with the same text included,
+ * stays as typed.
  */
 export function expandBotTokens(text: string, tokens: readonly BotToken[]): string {
-  let out = text
-  for (const token of [...tokens].sort((a, b) => b.start - a.start)) {
+  const linked = withThreadLinks(text, tokens)
+  let out = linked.text
+  for (const token of linked.tokens.sort((a, b) => b.start - a.start)) {
     if (standsAlone(out, token)) out = out.slice(0, token.start) + botTag(token) + out.slice(token.end)
   }
   return out
+}
+
+/** What would run on into a link right before it. */
+const RUNS_ON = /[\p{L}\p{N}_:/-]/u
+
+/**
+ * `text` with each thread's link in place of its `#Title`, set apart from words typed right against it, and the picked
+ * bots where they stand then. Words that leave the box (kept as a draft, sent, copied) go like this, so a link is never
+ * lost with the tokens.
+ */
+export function withThreadLinks(text: string, tokens: readonly BotToken[]): { text: string; tokens: BotToken[] } {
+  let out = text
+  let bots = tokens.filter((token) => !token.thread)
+  for (const token of tokens.filter((entry) => entry.thread && tokenHolds(text, entry)).sort((a, b) => b.start - a.start)) {
+    const before = out.slice(0, token.start)
+    const after = out.slice(token.end)
+    const next = `${before}${WORD_CHAR.test(before.slice(-1)) ? ' ' : ''}${token.id}${RUNS_ON.test(after.slice(0, 1)) ? ' ' : ''}${after}`
+    const grown = next.length - out.length
+    bots = bots.map((bot) => (bot.start >= token.end ? { ...bot, start: bot.start + grown, end: bot.end + grown } : bot))
+    out = next
+  }
+  return { text: out, tokens: bots }
+}
+
+/**
+ * The draft with each thread's link whose title is known (`titleOf`) as its `#Title`, or undefined when there is none.
+ * A link in code or in a Markdown link's target stays. At the draft's end a space follows, so typing goes on.
+ */
+export function nameThreadLinks(text: string, tokens: readonly BotToken[], titleOf: (link: MousseLink) => string | undefined): { text: string; tokens: BotToken[] } | undefined {
+  let out = text
+  let held = [...tokens]
+  for (let from = 0; ;) {
+    const found = bareLinkStart(out.slice(from), out[from - 1])
+    if (found < 0) break
+    const start = from + found
+    const end = start + bareLinkLength(out, start)
+    const link = parseMousseLink(out.slice(start, end))
+    from = end
+    // A title may hold a link of its own.
+    if (held.some((token) => token.start < end && token.end > start)) continue
+    const literal = out.slice(0, start).endsWith('](') || (out.slice(0, start).split('`').length - 1) % 2 === 1
+    const title = link?.kind === 'thread' && !literal ? titleOf(link) : undefined
+    if (!link || !title) continue
+    const token: BotToken = { id: link.href, name: title, start, end: start + threadMention(title).length, thread: true }
+    const next = `${out.slice(0, start)}${threadMention(title)}${out.slice(end) || ' '}`
+    held = [...remapBotTokens(out, next, held), token]
+    out = next
+    from = token.end
+  }
+  return out === text ? undefined : { text: out, tokens: held }
+}
+
+/**
+ * A deletion that cuts into a thread's `#Title` takes all of it, as Backspace after a chip does on the desktop: the
+ * draft then, and its caret. Undefined for any other change.
+ */
+export function withoutCutThreads(previous: string, next: string, tokens: readonly BotToken[]): { text: string; caret: number } | undefined {
+  const { prefix, changedEnd, delta } = changeBetween(previous, next)
+  if (changedEnd - prefix !== -delta) return undefined
+  const cut = tokens.filter((token) => token.thread && token.start < changedEnd && token.end > prefix)
+  if (!cut.length) return undefined
+  const start = Math.min(prefix, ...cut.map((token) => token.start))
+  const end = Math.max(changedEnd, ...cut.map((token) => token.end))
+  return { text: previous.slice(0, start) + previous.slice(end), caret: start }
 }
 
 /** Whether the token still reads `@Name` in `text`, as a word of its own. */
@@ -177,7 +262,7 @@ function standsAlone(text: string, token: BotToken): boolean {
 
 /** The picked bots `text` still names, each once, for a message that carries their ids beside its words. */
 export const namedBots = (text: string, tokens: readonly BotToken[]): string[] =>
-  [...new Set(tokens.filter((token) => standsAlone(text, token)).map((token) => token.id))]
+  [...new Set(tokens.filter((token) => !token.thread && standsAlone(text, token)).map((token) => token.id))]
 
 /** Characters as a person counts them (an emoji is one), for the welcome mark. */
 export function visibleLength(text: string): number {

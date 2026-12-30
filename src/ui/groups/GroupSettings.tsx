@@ -8,12 +8,13 @@ import { validName, type GroupInfo, type Input, type Request } from './contract'
 type Edit = Pick<Input<'groups.rename'>, 'groupId' | 'opId' | 'expectedRevision'>
 export type Write = (action: (edit: Edit) => Promise<{ revision: string; channelId?: string } | { muted: boolean }>) => void
 
-export function GroupSettings({ group, manage, write, request, writable }: {
+export function GroupSettings({ group, manage, write, request, writable, longNames = false }: {
   group: GroupInfo
   manage: boolean
   writable: boolean
   write: Write
   request: Request
+  longNames?: boolean
 }) {
   const admin = group.role !== 'member'
   const [name, setName] = useState(group.name)
@@ -21,7 +22,7 @@ export function GroupSettings({ group, manage, write, request, writable }: {
   const [member, setMember] = useState<GroupInfo['members'][number]>()
   const [bot, setBot] = useState<GroupInfo['bots'][number]>()
   const { people, bots } = roster(group)
-  const nextName = validName(name)
+  const nextName = validName(name, longNames)
   const retentionDays = Number(days)
   const permissions = (membersCanAddChannels: boolean, membersCanInvite: boolean) =>
     write(edit => request('groups.permissions', { ...edit, membersCanAddChannels, membersCanInvite }))

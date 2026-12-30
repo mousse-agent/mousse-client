@@ -16,9 +16,12 @@
    they will land, the row under it is the recorder, and Done takes send's place. */
 
 /* The text box and the words over it share one cell, so the field grows with the words. */
-.m-composer__text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.m-composer__text { position: relative; flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .m-composer__text > * { grid-area: 1 / 1; }
-.m-composer__text > textarea { width: 100%; }
+.m-composer__text > textarea { position: relative; width: 100%; }
+/* A thread's name in the text (`#Title`, for its link) has a tint under it: the same words, unseen, wrapped alike. */
+.m-composer__marks { position: absolute; inset: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; pointer-events: none; }
+.m-composer__marks > mark { border-radius: 4px; background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent); color: transparent; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 /* The box keeps its place and focus underneath; the words' copy of the text is what shows. */
 .m-composer__text[data-dictating] > textarea { opacity: 0; }
 .m-dictation-text {

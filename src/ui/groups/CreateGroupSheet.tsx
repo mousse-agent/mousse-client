@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { operationId, validName, type GroupSummary } from './contract'
+import { NAME_REFUSED, operationId, validName, type GroupSummary } from './contract'
 import { bounded, trustedHost, verifyCreated, type CreationSession, type GroupCreateRequest, type ServerCandidate, type Usage } from './creation'
 import type { Directory } from './useGroups'
 
@@ -66,6 +66,7 @@ export function CreateGroupSheet({ directory, session, close, select }: {
       setError(result.errorCode === 'group_limit' ? 'Group limit reached'
         : result.errorCode === 'expired' ? 'Group creation expired. Try again.'
         : result.errorCode === 'not_plus' ? 'Your plan does not include hosted Groups.'
+        : result.errorCode === 'invalid_name' ? NAME_REFUSED
         : 'Could not create this Group. Try again.')
     } else if (result.state === 'created') {
       const view = await verifyCreated(directory, result, () => live.current)
@@ -76,8 +77,8 @@ export function CreateGroupSheet({ directory, session, close, select }: {
     } else if (result.state === 'cancelling') setError('Cancellation requested. Check status to confirm.')
   }
 
-  const groupName = validName(name)
-  const displayName = validName(display)
+  const groupName = validName(name, directory.session.longNames)
+  const displayName = validName(display, directory.session.longNames)
   const back = () => {
     if (step.kind === 'review' && !busy) setStep({ kind: 'link' })
     else close()

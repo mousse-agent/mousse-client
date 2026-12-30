@@ -51,7 +51,8 @@ it('keeps the choices, the answer and what the bot said became of it', async () 
   // Its question shows the bot's word; the person's answer stays a message of its own, with who wrote it and the bot it names.
   expect(row('s1')).toBeNull()
   expect(within(row('a1')!).getByText('Jo')).toBeInTheDocument()
-  expect(row('a1')).toHaveTextContent('> Which colour? Red')
+  expect(within(row('a1')!).getByRole('button', { name: 'Replying to: Which colour? Show the quoted message' })).toBeInTheDocument()
+  expect(row('a1')!.querySelector('.mg-msg__text')).toHaveTextContent('Red')
   expect(within(row('a1')!).getByText('@Notes')).toBeInTheDocument()
 })
 
@@ -61,8 +62,9 @@ it('replies to a question as words that name no bot', async () => {
   fireEvent.click(within(row('q1')!).getByRole('button', { name: /select/i }))
   fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
   const box = await screen.findByRole('textbox', { name: 'Message' })
-  await waitFor(() => expect((box as HTMLTextAreaElement).value).toContain('> Which colour?'))
-  fireEvent.change(box, { target: { value: (box as HTMLTextAreaElement).value + 'Blue' } })
+  // With the question and its choices, so the bot knows what is answered.
+  await waitFor(() => expect(screen.getByRole('list', { name: 'Replying to' })).toHaveTextContent('Which colour? 1. Blue 2. Red'))
+  fireEvent.change(box, { target: { value: 'Blue' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({ text: expect.stringMatching(/^> Notes: Sure\.[^]*Blue$/), mentions: [] })))
 })

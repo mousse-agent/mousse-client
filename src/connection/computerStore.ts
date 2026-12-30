@@ -18,7 +18,6 @@ import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
 import { liveApi, NOT_CONNECTED } from './liveApi'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
-import { VOICE_LEARNING_READ } from './voiceLearning'
 import { accessEnded, viewFailed } from './liveViews'
 import { keptThreadChanges, ThreadChanges, type KeptThreadChanges } from './threadChanges'
 
@@ -304,8 +303,6 @@ const WAIT_FOR_LINK_EXTRA_MS = 15_000
 export const STABLE_OPEN_MS = 30_000
 /** How long one call of a recording waits for the link before the recording asks again. */
 const RECORDING_LINK_WAIT_MS = 5_000
-/** Speech reads that wait for the link, as other reads do; actions act only on a link open now. */
-const SPEECH_READS: ReadonlySet<string> = new Set(['speech.options', VOICE_LEARNING_READ])
 /** Why the engine can't use a computer that is there, in words that follow "Lost the connection to Studio: ". */
 const WHY_OFFLINE: Partial<Record<EngineComputerReason, string>> = {
   update_needed: 'Update Mousse on this computer to connect.',
@@ -935,7 +932,7 @@ export class ComputerStore {
       const timer = recording ? setTimeout(() => giveUp.abort(), RECORDING_LINK_WAIT_MS) : undefined
       try {
         const now = this.current.link === 'open' && !this.disposed ? this.current.session : undefined
-        const session = now ?? (recording || SPEECH_READS.has(method) ? await this.whenOpen(!recording, giveUp.signal) : undefined)
+        const session = now ?? (recording || method === 'speech.options' ? await this.whenOpen(!recording, giveUp.signal) : undefined)
         clearTimeout(timer)
         if (!session?.speech?.rpc) throw this.current.link === 'removed' && recording ? removedFromComputer() : new LinkDownError(NOT_CONNECTED)
         // Last, once the link is there: a recording asks whose the phone is now (it may have changed while it waited).

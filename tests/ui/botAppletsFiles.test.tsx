@@ -116,6 +116,17 @@ describe('bot applets and files in the chat', () => {
     second.unmount()
   })
 
+  it('shows a bot chat that opens on a new applet once its height is known', async () => {
+    const scrolls = document.head.appendChild(document.createElement('style'))
+    scrolls.textContent = '.m-thread__scroll { overflow-y: auto }'
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
+    const transcript = applet.closest<HTMLElement>('.bot-transcript')!
+    expect(transcript.style.opacity).toBe('0')
+    await waitFor(() => expect(transcript.style.opacity).toBe(''))
+    scrolls.remove()
+  })
+
   it('runs an applet a bot published, read from its computer as it comes into view', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })

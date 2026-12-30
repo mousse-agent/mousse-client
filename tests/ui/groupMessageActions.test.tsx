@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { readAloud } from '../../src/ui/speech/readAloud'
-import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
+import { resetQuoteRegistry } from '../../src/ui/lib/composerQuotes'
+import { LONG_PRESS_MS, placePill } from '../../src/ui/components/MessageSelection'
 import type { Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
 
@@ -41,7 +42,19 @@ const page = (head = '2') => ({ groupId: 'atlas', channelId: 'd', head, messages
   { messageId: 'm2', sequence: '2', memberId: 'mina', text: 'Mine' },
 ] })
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
-const bar = () => screen.getByRole('toolbar', { name: 'Selected messages' })
+/** What the box replies to, shown over it. */
+const replyingTo = () => within(screen.getByRole('list', { name: 'Replying to' })).getAllByRole('listitem').map(item => item.textContent)
+/** The icons over a held message. */
+const held = () => screen.getByRole('toolbar', { name: 'Message actions' })
+/** All a held message offers, at the foot of the screen. */
+const drawer = () => {
+  fireEvent.click(within(held()).getByRole('button', { name: 'More' }))
+  return screen.getByRole('dialog')
+}
+const nothingHeld = () => {
+  expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+}
 
 function longPress(target: Element) {
   vi.useFakeTimers()
@@ -57,40 +70,162 @@ function open(request: ReturnType<typeof vi.fn>, role: 'owner' | 'member' = 'own
   render(<ChannelChat group={group} channel={{ ...design(group), adminsOnly }} request={request as unknown as Request} writable />)
 }
 
-it('selects a message on a long press and offers Reply, Copy, Share and Read aloud for someone else\'s', async () => {
+it('shows Reply, Copy, Share and More over a held message, and all by name after More', async () => {
   open(vi.fn().mockResolvedValue(page()))
   longPress(await screen.findByText(/Ship it/))
   expect(row('m1')).toHaveClass('is-selected')
-  for (const name of ['Reply', 'Copy', 'Share', 'Read aloud']) expect(within(bar()).getByRole('button', { name })).toBeInTheDocument()
+  expect(within(held()).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Reply', 'Copy', 'Share', 'More'])
+  const all = drawer()
+  expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
+  for (const name of ['Reply', 'Copy', 'Share', 'Read aloud', 'Select text', 'Select more']) expect(within(all).getByRole('button', { name })).toHaveTextContent(name)
+  // Closed, nothing stays selected.
+  fireEvent.click(within(all).getByRole('button', { name: 'Close' }))
+  nothingHeld()
+  expect(row('m1')).not.toHaveClass('is-selected')
+})
+
+it('lets go of a held message with a tap elsewhere or a scroll, never with the finger that held it', async () => {
+  open(vi.fn().mockResolvedValue(page()))
+  const words = await screen.findByText(/Ship it/)
+  const away = () => screen.getByText('Mine')
+  longPress(words)
+  // The finger lifts: a click with no press of its own does nothing, on the icons either.
+  fireEvent.click(away(), { detail: 1 })
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }), { detail: 1 })
+  expect(held()).toBeInTheDocument()
+  fireEvent.touchMove(words)
+  expect(held()).toBeInTheDocument()
+  fireEvent.pointerDown(away())
+  fireEvent.click(away(), { detail: 1 })
+  nothingHeld()
+  expect(document.querySelector('.is-selected')).toBeNull()
+  longPress(words)
+  fireEvent.pointerDown(away())
+  fireEvent.touchMove(away())
+  nothingHeld()
+})
+
+it('moves the icons to another message held meanwhile', async () => {
+  open(vi.fn().mockResolvedValue(page()))
+  longPress(await screen.findByText(/Ship it/))
+  longPress(screen.getByText('Mine'))
+  expect(held()).toBeInTheDocument()
+  expect([...document.querySelectorAll<HTMLElement>('.is-selected')].map(one => one.dataset.messageId)).toEqual(['m2'])
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
+  await waitFor(() => expect(replyingTo()).toEqual(['Mina: Mine']))
+})
+
+it('puts the icons over the message, under it where there is no room, and never off the screen', () => {
+  const view = { top: 100, bottom: 700 }
+  const at = (top: number, bottom: number) => placePill({ top, bottom, left: 16, width: 358 }, view)
+  expect(at(300, 340)).toEqual({ left: 95, top: 236 })
+  expect(at(120, 160)).toEqual({ left: 95, top: 168 })
+  // Longer than the screen.
+  expect(at(-50, 900)).toEqual({ left: 95, top: 108 })
+})
+
+it('goes on to choosing several messages with Select more, and starts at the icons again next time', async () => {
+  open(vi.fn().mockResolvedValue(page()))
+  longPress(await screen.findByText(/Ship it/))
+  fireEvent.click(within(drawer()).getByRole('button', { name: 'Select more' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const bar = screen.getByRole('toolbar', { name: 'Selected messages' })
+  expect(within(bar).getByText('1 selected')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Mine'))
+  expect(within(bar).getByText('2 selected')).toBeInTheDocument()
+  // One left is still the bar's: the person is choosing.
+  fireEvent.click(screen.getByText('Mine'))
+  nothingHeld()
+  fireEvent.click(within(bar).getByRole('button', { name: 'Cancel selection' }))
+  longPress(screen.getByText('Mine'))
+  expect(held()).toBeInTheDocument()
 })
 
 it('offers no Read aloud for one\'s own message', async () => {
   open(vi.fn().mockResolvedValue(page()))
   longPress(await screen.findByText('Mine'))
-  expect(within(bar()).getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-  expect(within(bar()).queryByRole('button', { name: 'Read aloud' })).toBeNull()
+  expect(within(held()).getByRole('button', { name: 'Copy' })).toBeInTheDocument()
+  expect(within(drawer()).queryByRole('button', { name: 'Read aloud' })).toBeNull()
 })
 
-it('replies as the desktop does: the message quoted with who wrote it, before the words written', async () => {
+it('replies as the desktop does: the message shows over the box, and goes quoted with who wrote it before the words written', async () => {
   const request = vi.fn().mockResolvedValueOnce(page())
     .mockImplementationOnce(async (_: string, input: { clientMessageId: string }) => ({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId: 'm3', sequence: '3' }))
     .mockResolvedValue(page('3'))
   open(request)
   longPress(await screen.findByText(/Ship it/))
-  fireEvent.click(within(bar()).getByRole('button', { name: 'Reply' }))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
   const box = screen.getByRole('textbox', { name: 'Message' })
-  await waitFor(() => expect(box).toHaveValue('> Jo: Ship it\n> after lunch\n\n'))
+  await waitFor(() => expect(replyingTo()).toEqual(['Jo: Ship it\nafter lunch']))
+  expect(box).toHaveValue('')
   expect(box).toHaveFocus()
-  fireEvent.change(box, { target: { value: '> Jo: Ship it\n> after lunch\n\nAgreed' } })
+  fireEvent.change(box, { target: { value: 'Agreed' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text: '> Jo: Ship it\n> after lunch\n\nAgreed' })]))
+  // The box is empty for the next message.
+  expect(screen.queryByRole('list', { name: 'Replying to' })).toBeNull()
+})
+
+it('lets go of a reply with one tap, and keeps the words written', async () => {
+  const request = vi.fn().mockResolvedValue(page())
+  open(request)
+  longPress(await screen.findByText(/Ship it/))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
+  const box = screen.getByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'For everyone' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove quote' }))
+  expect(screen.queryByRole('list', { name: 'Replying to' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({ text: 'For everyone' })))
+})
+
+it('still mentions a picked bot when the message replies to one', async () => {
+  const request = vi.fn().mockResolvedValue(page())
+  open(request)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: '@' } })
+  const choice = (await screen.findAllByRole('option'))[0]!
+  fireEvent.click(choice)
+  await waitFor(() => expect((box as HTMLTextAreaElement).value).toMatch(/^@\w/))
+  const mention = (box as HTMLTextAreaElement).value
+  longPress(screen.getByText(/Ship it/))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
+  await waitFor(() => expect(replyingTo()).toHaveLength(1))
+  // Also in a box that opens anew with the draft.
+  cleanup()
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue(mention)
+  expect(replyingTo()).toEqual(['Jo: Ship it\nafter lunch'])
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({
+    text: `> Jo: Ship it\n> after lunch\n\n${mention.trim()}`, mentions: [expect.any(String)],
+  })))
+})
+
+it('quotes only what a reply says itself, not what it replied to', async () => {
+  open(vi.fn().mockResolvedValue({ ...page('3'), messages: [...page().messages, { messageId: 'm3', sequence: '3', memberId: 'mina', text: '> Jo: Ship it\n> after lunch\n\nAgreed' }] }))
+  longPress(await screen.findByText('Agreed'))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
+  await waitFor(() => expect(replyingTo()).toEqual(['Mina: Agreed']))
+})
+
+it('keeps no words of a Group on the phone beside its messages once a reply went', async () => {
+  resetQuoteRegistry()
+  const request = vi.fn().mockResolvedValue(page())
+  open(request)
+  longPress(await screen.findByText(/Ship it/))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
+  await waitFor(() => expect(replyingTo()).toHaveLength(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.anything()))
+  expect(localStorage.getItem('mousse.composerQuotes')).toBeNull()
 })
 
 it('offers no Reply where the person may not post', async () => {
   open(vi.fn().mockResolvedValue(page()), 'member', true)
   longPress(await screen.findByText(/Ship it/))
-  expect(within(bar()).getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-  expect(within(bar()).queryByRole('button', { name: 'Reply' })).toBeNull()
+  expect(within(held()).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Copy', 'Share', 'Select text', 'More'])
+  expect(within(drawer()).queryByRole('button', { name: 'Reply' })).toBeNull()
 })
 
 it('never selects a message still on its way', async () => {
@@ -100,26 +235,27 @@ it('never selects a message still on its way', async () => {
   fireEvent.change(box, { target: { value: 'Pending' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   longPress(await screen.findByText('Pending', { selector: '.mg-msg__text' }))
-  expect(screen.queryByRole('toolbar', { name: 'Selected messages' })).toBeNull()
+  nothingHeld()
 })
 
 it('keeps a reply\'s quote with the draft when the person leaves the channel and comes back', async () => {
   open(vi.fn().mockResolvedValue(page()))
   longPress(await screen.findByText(/Ship it/))
-  fireEvent.click(within(bar()).getByRole('button', { name: 'Reply' }))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
   const box = screen.getByRole('textbox', { name: 'Message' })
-  await waitFor(() => expect(box).toHaveValue('> Jo: Ship it\n> after lunch\n\n'))
-  fireEvent.change(box, { target: { value: '> Jo: Ship it\n> after lunch\n\nYes' } })
+  await waitFor(() => expect(replyingTo()).toHaveLength(1))
+  fireEvent.change(box, { target: { value: 'Yes' } })
   cleanup()
   open(vi.fn().mockResolvedValue(page()))
-  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('> Jo: Ship it\n> after lunch\n\nYes')
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('Yes')
+  expect(replyingTo()).toEqual(['Jo: Ship it\nafter lunch'])
 })
 
 it('counts a reply\'s quote toward the message\'s length, and says so before Send', async () => {
   const long = { messageId: 'm9', sequence: '9', memberId: 'jo', text: 'x'.repeat(16 * 1024 - 4) }
   open(vi.fn().mockResolvedValue({ ...page(), messages: [long] }))
   longPress(await screen.findByText(/^x+$/))
-  fireEvent.click(within(bar()).getByRole('button', { name: 'Reply' }))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
   expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
 })
 
@@ -128,7 +264,7 @@ it('copies the selected message', async () => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   open(vi.fn().mockResolvedValue(page()))
   longPress(await screen.findByText(/Ship it/))
-  fireEvent.click(within(bar()).getByRole('button', { name: 'Copy' }))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Copy' }))
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('Ship it\nafter lunch'))
 })
 
@@ -151,7 +287,7 @@ it('selects a message from the keyboard or a screen reader, which have no long p
   await screen.findByText(/Ship it/)
   fireEvent.click(within(row('m1')).getByRole('button', { name: 'Select message' }))
   expect(row('m1')).toHaveClass('is-selected')
-  expect(within(bar()).getByRole('button', { name: 'Reply' })).toBeInTheDocument()
+  expect(within(held()).getByRole('button', { name: 'Reply' })).toBeInTheDocument()
 })
 
 it('gives picked words Copy and Select all, Reply as the desktop quotes, and Read aloud only for someone else\'s', async () => {
@@ -163,7 +299,7 @@ it('gives picked words Copy and Select all, Reply as the desktop quotes, and Rea
   expect(within(actions).getByRole('button', { name: 'Select all of the message' })).toBeInTheDocument()
   expect(within(actions).getByRole('button', { name: 'Read the selected text aloud' })).toBeInTheDocument()
   fireEvent.click(within(actions).getByRole('button', { name: 'Reply to the selected text' }))
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('> Jo: after lunch\n\n'))
+  await waitFor(() => expect(replyingTo()).toEqual(['Jo: after lunch']))
   select(row('m2'), 'Mine')
   const own = await screen.findByRole('toolbar', { name: 'Selected text' })
   expect(within(own).queryByRole('button', { name: 'Read the selected text aloud' })).toBeNull()
@@ -185,25 +321,26 @@ it('takes a reply into the box once: when posting comes back, the box has the dr
   const channel = design(group)
   const view = render(<ChannelChat group={group} channel={channel} request={request as unknown as Request} writable />)
   longPress(await screen.findByText(/Ship it/))
-  fireEvent.click(within(bar()).getByRole('button', { name: 'Reply' }))
+  fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
   const box = screen.getByRole('textbox', { name: 'Message' })
-  await waitFor(() => expect(box).toHaveValue('> Jo: Ship it\n> after lunch\n\n'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove quote' }))
   fireEvent.change(box, { target: { value: 'Edited instead' } })
   view.rerender(<ChannelChat group={group} channel={{ ...channel, adminsOnly: true }} request={request as unknown as Request} writable />)
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   view.rerender(<ChannelChat group={group} channel={channel} request={request as unknown as Request} writable />)
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('Edited instead')
+  expect(screen.queryByRole('list', { name: 'Replying to' })).toBeNull()
 })
 
 it('leaves Select text once picked words are replied to', async () => {
   open(vi.fn().mockResolvedValue(page()))
   longPress(await screen.findByText(/Ship it/))
-  fireEvent.click(within(bar()).getByRole('button', { name: 'Select text' }))
+  fireEvent.click(within(drawer()).getByRole('button', { name: 'Select text' }))
   expect(await screen.findByRole('toolbar', { name: 'Select text' })).toBeInTheDocument()
   select(row('m1'), 'after lunch')
   fireEvent.click(within(await screen.findByRole('toolbar', { name: 'Selected text' })).getByRole('button', { name: 'Reply to the selected text' }))
   await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Select text' })).toBeNull())
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('> Jo: after lunch\n\n')
+  expect(replyingTo()).toEqual(['Jo: after lunch'])
 })
 
 it('keeps the message replied to in sight as the keyboard comes up and the box grows', async () => {
@@ -223,7 +360,7 @@ it('keeps the message replied to in sight as the keyboard comes up and the box g
     box.scrollTop = 0
     fireEvent.scroll(box)
     longPress(words)
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Reply' }))
+    fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
     shown.mockClear()
     act(() => resized?.())
     expect(shown).toHaveBeenCalledWith({ block: 'nearest' })

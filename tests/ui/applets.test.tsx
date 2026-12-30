@@ -4,6 +4,7 @@ import { appletSourceHash } from '../../src/connection/applets'
 import { toChatItem } from '../../src/connection/timelineItems'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
+import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
 import { OPENING_MS } from '../../src/ui/lib/readingPlace'
 import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
 import { Timeline } from '../../src/ui/timeline/Timeline'
@@ -308,6 +309,32 @@ describe('the place of the words around an applet whose height was not known', (
     expect(scrolled()).toBe(loaded)
   })
 
+  it('lets a view that follows the end go when the person unfolds something in it, not when it grows by itself or folds', async () => {
+    let pressed = false
+    Object.defineProperty(MessageEvent.prototype, 'userActivation', { configurable: true, get: () => ({ isActive: pressed }) })
+    const opened = vi.fn()
+    document.addEventListener(FOLD_OPEN_EVENT, opened)
+    try {
+      const { frame } = thread('unfolds', 100)
+      const grow = async (height: number) => {
+        post(frame, 'resize', height)
+        await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+        expect(frame.style.height).toBe(`${height}px`)
+      }
+      post(frame, 'resize', 60)
+      await grow(120)
+      expect(opened).not.toHaveBeenCalled()
+      pressed = true
+      await grow(280)
+      expect(opened).toHaveBeenCalledTimes(1)
+      await grow(60)
+      expect(opened).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener(FOLD_OPEN_EVENT, opened)
+      delete (MessageEvent.prototype as { userActivation?: unknown }).userActivation
+    }
+  })
+
   it('leaves the words above in place when there are more of those', () => {
     const { frame, scrolled } = thread('above', 400)
     post(frame, 'resize', 42)
@@ -329,5 +356,16 @@ describe('the place of the words around an applet whose height was not known', (
     expect(silent.timeline.style.opacity).toBe('0')
     act(() => { vi.advanceTimersByTime(OPENING_MS) })
     expect(silent.timeline.style.opacity).toBe('')
+  })
+
+  it('knows the height again after the app starts again', async () => {
+    post(thread('kept', 100).frame, 'resize', 42)
+    cleanup()
+    vi.resetModules()
+    const { AppletCard } = await import('../../src/ui/timeline/AppletCard')
+    const { render: draw } = await import('@testing-library/react')
+    const { container, unmount } = draw(<AppletCard applet={{ appletId: 'applet_kept', revisionId: 'rev_1', title: 'Budget', description: '', source }} />)
+    expect(container.querySelector('iframe')!.style.height).toBe('42px')
+    unmount()
   })
 })
