@@ -22,6 +22,9 @@ function setup({ methods, bots = 0 }: { methods?: GroupPermissionMethod[]; bots?
   }
   if (bots) {
     sample.group.bots.push(...extra)
+    // Kept on another device: a locked draft for Scout naming every one of them.
+    const ids = extra.map(bot => bot.botId)
+    sample.drafts.push({ id: 'far', draft: { locked: true, text: ids.map(id => `@Bot${id.slice(1)}`).join(' ') + ' what is left?', mentions: ids, memberIds: [], botIds: ['scout'], audienceVersion: 0 } })
     const served = sample.session.request
     sample.session.request = (async (method, input) => {
       const answer = await served(method, input)
@@ -159,44 +162,41 @@ describe('the lock', () => {
 })
 
 describe('mentions in a private message', () => {
-  // Without kept drafts: their timed saves can hand words back to the box while it is being written, which is not
-  // what these tests are about.
-  const methods: GroupPermissionMethod[] = ['groups.audience', 'groups.private.preview', 'groups.private.start', 'groups.private.list', 'groups.private.open',
-    'groups.private.history', 'groups.private.send', 'groups.private.people']
-  async function pick(count: number) {
-    for (let n = 1; n <= count; n++) {
-      const value = `${(box() as HTMLTextAreaElement).value}@Bot${n}`
-      fireEvent.change(box(), { target: { value, selectionStart: value.length } })
-      fireEvent.click(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: new RegExp(`^Tag Bot${n},`) }))
-    }
-    // Each pick asks again who can read it, and nothing goes until that is known: wait for the readers with the last.
-    expect(await screen.findByText(new RegExp(`^Only you, .*\\bBot${count}\\b`))).toBeVisible()
+  // `setup` keeps a private draft on another device naming all 33, which this box takes as it opens: the same words and
+  // picks as 33 taps on the suggestions, without racing them.
+  const ids = Array.from({ length: 33 }, (_, n) => `b${n + 1}`)
+  const text = ids.map(id => `@Bot${id.slice(1)}`).join(' ') + ' what is left?'
+  async function ready() {
+    await waitFor(() => expect(box()).toHaveValue(text))
+    expect(lock().getAttribute('aria-pressed')).toBe('true')
+    // Nothing goes until who can read it is known, with the last bot named.
+    expect(await screen.findByText(/^Only you, .*\bBot33\b/)).toBeVisible()
   }
 
   // The bundled client holds a sealed message to its own count: the phone adds none of its own.
   it('does not stop 33 mentions itself: they go to the private send', async () => {
-    const { sent } = setup({ methods, bots: 33 })
-    await lockFor(/^Scout/)
-    await pick(33)
+    const { sent } = setup({ bots: 33 })
+    await ready()
     send()
     await page()
-    expect(sent('groups.private.start')).toHaveLength(1)
-    expect(sent('groups.private.start')[0]!.mentions).toHaveLength(33)
+    expect(sent('groups.private.start')).toEqual([expect.objectContaining({ text })])
+    expect([...sent('groups.private.start')[0]!.mentions as string[]].sort()).toEqual([...ids].sort())
     expect(screen.queryByText('Mention up to 32 bots.')).toBeNull()
     expect(sent('groups.send')).toEqual([])
   })
 
   it('keeps what was written when the client refuses it', async () => {
-    const { state, sent } = setup({ methods, bots: 33 })
-    await lockFor(/^Scout/)
-    await pick(33)
+    const { state, sent } = setup({ bots: 33 })
+    await ready()
     state.fail = 'invalid_request'
     send()
     expect(await screen.findByText('This was not sent.')).toBeVisible()
+    expect(screen.queryByText('Mention up to 32 bots.')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Keep as draft' }))
-    await waitFor(() => expect((box() as HTMLTextAreaElement).value).toMatch(/@Bot33/))
+    await waitFor(() => expect(box()).toHaveValue(text))
     expect(lock().getAttribute('aria-pressed')).toBe('true')
     expect(sent('groups.private.start')).toHaveLength(1)
+    expect(sent('groups.private.start')[0]!.mentions).toHaveLength(33)
     expect(sent('groups.send')).toEqual([])
   })
 })
