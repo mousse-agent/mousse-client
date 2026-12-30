@@ -269,10 +269,12 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, holding, longBody, placeholder = `Message #${channel.name}` }: {
+export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
   /** Whether the Group takes messages over 16 KiB now (`Limits.longBody`). Asked at each send: a watch may say otherwise since. */
   longBody?(): boolean
+  /** Whether the Group takes more than 32 mentions in a message now (`Limits.unbounded`). Asked at each send too. */
+  unbounded?(): boolean
   /** Writing privately from this box, where the Group has it. */
   privacy?: Privacy
   /** Set by the chat: what the private screens over it ask of its box. */
@@ -936,9 +938,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
     // A picked bot that left the channel hears nothing: it is said, rather than sent as if it did.
     const here = new Set(channelBots(group, channel).map(bot => bot.botId))
     const gone = mentions.find(id => !here.has(id))
-    // Kept at 32 also where the Group takes more: more waits until mousse-spaces proves each bot named past 32 hears of
-    // it once, also after a retry (mousse-spaces#152, 9.3).
-    if (gone || mentions.length > MAX_MENTIONS) {
+    // Past 32 mentions only while the Group's watch says its server takes more (`unbounded-v1`, mousse-spaces#205), asked
+    // now. Else nothing goes, and what was written and picked stays.
+    if (gone || (mentions.length > MAX_MENTIONS && unbounded?.() !== true)) {
       const name = group.bots.find(bot => bot.botId === gone)?.name
       setSaidFor({ text: typed, words: gone ? `${name ?? 'A bot you mention'} is no longer in #${channel.name}. Nothing was sent.` : `Mention up to ${MAX_MENTIONS} bots.` })
       return false

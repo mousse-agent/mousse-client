@@ -876,13 +876,14 @@ it('keeps a warning about the second message itself when the first one went', as
 
 describe('past the old caps, where the Group takes more', () => {
   /** A Group with 40 bots in #Design, and whether it takes messages over 16 KiB as each send asks. */
-  function many(long: { now: boolean }) {
+  function many(long: { now: boolean }, unbounded?: { now: boolean }) {
     const group = atlas()
     const ids = Array.from({ length: 40 }, (_, n) => `b${n + 1}`)
     group.bots.push(...ids.map(botId => ({ botId, name: `Bot${botId.slice(1)}`, ownerMemberId: 'mina', online: true })))
     const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementation(async (method: string, input: { clientMessageId: string }) =>
       method === 'groups.send' ? receipt('m3', '3')(method, input) : page([]))
-    render(<ChannelChat group={group} channel={{ ...design(group), botIds: ids }} request={request as unknown as Request} writable longBody={() => long.now} />)
+    render(<ChannelChat group={group} channel={{ ...design(group), botIds: ids }} request={request as unknown as Request} writable longBody={() => long.now}
+      {...(unbounded ? { unbounded: () => unbounded.now } : {})} />)
     return request
   }
   async function pick(count: number) {
@@ -935,13 +936,52 @@ describe('past the old caps, where the Group takes more', () => {
     expect(sends(request)).toHaveLength(1)
   })
 
-  it('mentions up to 32 bots, also where the Group takes long messages, until more is proven', async () => {
-    const request = many({ now: true })
+  it('mentions up to 32 bots where the Group takes long messages but not more mentions', async () => {
+    const request = many({ now: true }, { now: false })
     await pick(33)
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByText('Mention up to 32 bots.')).toBeInTheDocument()
     expect(sends(request)).toEqual([])
     expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toMatch(/@Bot33/)
+  })
+
+  it('mentions up to 32 bots without the word', async () => {
+    const request = many({ now: true })
+    await pick(33)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Mention up to 32 bots.')).toBeInTheDocument()
+    expect(sends(request)).toEqual([])
+  })
+
+  it('sends 40 mentions once where the Group takes more', async () => {
+    const request = many({ now: false }, { now: true })
+    await pick(40)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(sends(request)).toHaveLength(1))
+    expect(sends(request)[0].mentions).toEqual(Array.from({ length: 40 }, (_, n) => `b${n + 1}`))
+    expect(screen.queryByText('Mention up to 32 bots.')).toBeNull()
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe(''))
+    expect(sends(request)).toHaveLength(1)
+  })
+
+  it('keeps 40 mentions refused when the watch takes more back, and sends them once when it gives it again', async () => {
+    const unbounded = { now: true }
+    const request = many({ now: false }, unbounded)
+    await pick(40)
+    // The watch ended just before Send: nothing goes, and what was written and picked stays.
+    unbounded.now = false
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Mention up to 32 bots.')).toBeInTheDocument()
+    expect(sends(request)).toEqual([])
+    expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toMatch(/@Bot40/)
+    // It is up again: one tap sends all 40 once, and the box empties.
+    unbounded.now = true
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(sends(request)).toHaveLength(1))
+    expect(sends(request)[0].mentions).toHaveLength(40)
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe(''))
+    expect(sends(request)).toHaveLength(1)
   })
 
   it('keeps the old caps without the word', async () => {

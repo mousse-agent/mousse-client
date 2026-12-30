@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In a Group whose server allows it, mention as many bots as you like in one message.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
