@@ -95,13 +95,13 @@ try {
   })
   // mousse-client#539, step 0: the client path the phone's bot sheet relies on, before any emulator. A refusal ends the
   // run here, with the client's exact code.
-  const bot = await step('the owner\'s native client adds a personal bot of its own to #general, with 300 skills chosen', 'native client', async () => {
+  const bot = await step('[server] the owner\'s native client adds a personal bot of its own to #general, with 300 skills chosen', 'native client', async () => {
     const { channels = [] } = await owner.request('groups.info', { groupId: group.clientId })
     const general = channels.find((one) => one.isGeneral || one.name === 'general')?.channelId
     if (!general) throw new Failed('no #general in the Group')
     return addOwnBot((op, input) => owner.request(op, input), { groupId: group.clientId, channelId: general })
   })
-  await step('it saves 3,000 characters of about with all 300 skills on, and reads both back whole', 'native client', () =>
+  await step('[server] it saves 3,000 characters of about with all 300 skills on, and reads both back whole', 'native client', () =>
     saveLong((op, input) => owner.request(op, input), { groupId: group.clientId, botId: bot.botId }))
   // The link is kept for the phone's steps: a made-up Group on a throwaway server, never a real person's.
   writeFileSync(join(out, 'join-link.txt'), locator + '\n')
@@ -113,7 +113,8 @@ try {
   writeFileSync(join(out, 'server-check.json'), JSON.stringify({ address: server.address, fingerprint: server.key && server.fingerprint, group: group.group, facts }, null, 2))
   const lines = ['## Fresh install: the server side', '', '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + one.problem} | ${one.shownBy} |`), '',
-    'Server and native client: built from the mousse-spaces revision in scripts/prepare-spaces.mjs. No phone, no desktop app, no Mousse Plus.']
+    'Server and native client: built from the mousse-spaces revision in scripts/prepare-spaces.mjs. No phone, no desktop app, no Mousse Plus.',
+    '', 'Steps marked [server] are mousse-client#539 SERVER coverage only: the stdio native client as a desktop that declared both abilities. They say nothing of the phone, whose coverage is in the phone job\'s report.']
   writeFileSync(join(out, 'server-check.md'), lines.join('\n') + '\n')
 }
 if (failed) process.exit(1)
