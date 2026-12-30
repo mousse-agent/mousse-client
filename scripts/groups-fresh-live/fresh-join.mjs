@@ -530,7 +530,7 @@ async function ownBot() {
     const how = await phone.look('the sheet hears of the change', 60_000, async () => {
       const names = (await phone.screen()).map((node) => node.name)
       if (names.some((name) => name.includes('Someone else changed this'))) return 'overtaken'
-      if (names.includes('Mina') && !names.some((name) => /^Only me$/.test(name))) return 'shown'
+      if (answerRow(await phone.screen())?.name.includes('Mina')) return 'shown'
       return undefined
     }, 1000)
     await phone.picture('03a-changed-elsewhere', 'The open sheet after Jo\'s other device changed the right')
@@ -556,11 +556,9 @@ async function ownBot() {
     await reopenSheet()
     const value = await aboutOnScreen()
     if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
-    // The answer row's holder under "Who can use it?", never a "Mina" elsewhere on screen.
-    const screen = await phone.screen()
-    const from = screen.findIndex((node) => node.name === 'Who can use it?')
-    const row = from < 0 ? undefined : screen.slice(from).find((node) => node.enabled && node.name === 'Mina')
-    if (!row) throw new Failed('no "Mina" under "Who can use it?"')
+    // The answer row under "Who can use it?", now holding Mina: never a "Mina" elsewhere on screen.
+    const row = answerRow(await phone.screen())
+    if (!row?.name.includes('Mina')) throw new Failed(`the answer row reads ${JSON.stringify(row?.name)}`)
     await phone.shell(`input tap ${row.x} ${row.y}`)
     await phone.tap(/^Everyone/)
     await phone.tap('Done')
@@ -582,6 +580,22 @@ async function ownBot() {
     await phone.picture('06-read-back', 'The sheet opened again: the description and the skills as chosen')
     return { about: value, skills }
   })
+}
+
+/**
+ * The answer ability's row under "Who can use it?": shown by its ID, "answer", with who holds it. Its words may come as
+ * one name ("answer Only me") or as the row's own text nodes, so the row is found by where it starts.
+ */
+function answerRow(screen) {
+  const from = screen.findIndex((node) => node.name === 'Who can use it?')
+  if (from < 0) return undefined
+  const rest = screen.slice(from + 1)
+  const at = rest.findIndex((node) => node.name === 'answer' || node.name.startsWith('answer '))
+  if (at < 0) return undefined
+  const row = rest[at]
+  // A row read as separate nodes: its name and the holders after it, up to the next row.
+  if (row.name === 'answer') return { ...row, name: [row.name, ...rest.slice(at + 1, at + 3).map((node) => node.name)].join(' ') }
+  return row
 }
 
 /** Save pressed, and the sheet took it: no Save left and no refusal. */
