@@ -479,6 +479,8 @@ async function longNames() {
  * The long role in Group info, whole. What the plugin answers (groups.features, groups.roles.list), whether the session
  * is writable and one Try again go into roles-diagnostic.txt either way: at mousse-spaces 1df9283b the roles did not load.
  */
+// The tree gives "@" and the name as pieces of their own (or joined): either way the whole name.
+const roleShown = (nodes) => has(nodes, `@${ROLE}`) || (nodes.some((node) => node.name === ROLE) && nodes.some((node) => node.name === '@'))
 async function rolesDiagnostic() {
   const said = {}
   const page = await phone.page().catch((error) => { said.page = String(error.message ?? error); return undefined })
@@ -506,7 +508,7 @@ async function rolesDiagnostic() {
   const roleOnScreen = async () => {
     for (let i = 0; i < 5; i++) {
       const now = await phone.screen()
-      if (has(now, `@${ROLE}`) || has(now, 'Could not load the roles.')) return now
+      if (roleShown(now) || has(now, 'Could not load the roles.')) return now
       await phone.shell('input swipe 540 1800 540 1100 400')
       await sleep(800)
     }
@@ -515,19 +517,19 @@ async function rolesDiagnostic() {
   // The roles read waits on the Group's features: a moment, as a person would.
   await sleep(5000)
   let shown = await roleOnScreen()
-  said.firstLook = has(shown, `@${ROLE}`) ? 'role shown' : has(shown, 'Could not load the roles.') ? 'Could not load the roles.' : 'neither'
+  said.firstLook = roleShown(shown) ? 'role shown' : has(shown, 'Could not load the roles.') ? 'Could not load the roles.' : 'neither'
   await phone.picture('12-group-info-roles', `Group info, roles: ${said.firstLook}`)
   if (said.firstLook === 'Could not load the roles.') {
     await phone.tap('Try again').catch((error) => { said.tryAgain = String(error.message ?? error) })
     await sleep(8000)
     shown = await roleOnScreen()
-    said.afterTryAgain = has(shown, `@${ROLE}`) ? 'role shown' : has(shown, 'Could not load the roles.') ? 'Could not load the roles.' : 'neither'
+    said.afterTryAgain = roleShown(shown) ? 'role shown' : has(shown, 'Could not load the roles.') ? 'Could not load the roles.' : 'neither'
     await phone.picture('13-group-info-roles-again', `Group info, roles after Try again: ${said.afterTryAgain}`)
   }
   writeFileSync(join(out, 'roles-diagnostic.txt'), JSON.stringify(said, null, 2) + '\n')
-  const loaded = has(shown, `@${ROLE}`)
+  const loaded = roleShown(shown)
   // Its start on screen without its whole name: loaded, but cut in the tree. That is #536's to answer for.
-  if (!loaded && has(shown, `@${ROLE.slice(0, 24)}`)) throw new Failed(`the role shows cut: ${shown.find((node) => node.name.includes(`@${ROLE.slice(0, 24)}`))?.name.length} characters`)
+  if (!loaded && has(shown, ROLE.slice(0, 24))) throw new Failed(`the role shows cut: ${shown.find((node) => node.name.includes(ROLE.slice(0, 24)))?.name.length} characters`)
   record(`Group info shows the role "@…" whole, ${ROLE.length} characters`, SHOWN.app, loaded, loaded ? { firstLook: said.firstLook, afterTryAgain: said.afterTryAgain } : said)
   if (!loaded) throw new Failed('the roles did not load (see roles-diagnostic.txt)')
 }
