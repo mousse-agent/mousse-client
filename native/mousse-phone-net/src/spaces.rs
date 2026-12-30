@@ -222,6 +222,7 @@ fn permission_methods() -> Vec<String> {
     built_names(
         &mousse_spaces_client::PERMISSION_METHODS,
         &mousse_spaces_client::CAPABILITIES,
+        LONG_NAMES_HELD.load(Ordering::SeqCst),
     )
 }
 
@@ -231,14 +232,48 @@ fn permission_methods() -> Vec<String> {
 /// covers both.
 pub(crate) const LIMITS: &str = "groups.limits";
 
-fn built_names(permission: &[&str], capabilities: &[&str]) -> Vec<String> {
+/// Names past the old limits (120 characters, 64 for a role): this process
+/// declared `long-names-v1` with `groups.names`, so the app may write them.
+/// A server without long names still refuses one with `invalid_name`.
+pub(crate) const LONG_NAMES: &str = "groups.names";
+
+/// Whether `groups.names {"long":true}` was answered in this process. It
+/// cannot be undone, so once is enough.
+static LONG_NAMES_HELD: AtomicBool = AtomicBool::new(false);
+
+fn built_names(permission: &[&str], capabilities: &[&str], long_names: bool) -> Vec<String> {
     let limits = capabilities.contains(&LIMITS).then_some(LIMITS);
+    let long_names = (long_names && capabilities.contains(&LONG_NAMES)).then_some(LONG_NAMES);
     permission
         .iter()
         .copied()
         .chain(limits)
+        .chain(long_names)
         .map(str::to_owned)
         .collect()
+}
+
+/// Send `groups.names {"long":true}` unless `held` says it was answered. A
+/// failure leaves it for the next open, and sending it again changes nothing.
+async fn opt_in_long_names<Fut>(held: &AtomicBool, send: impl FnOnce() -> Fut)
+where
+    Fut: Future<Output = Result<serde_json::Value, SpacesError>>,
+{
+    if held.load(Ordering::SeqCst) {
+        return;
+    }
+    if send().await.is_ok_and(|answer| answer["long"] == true) {
+        held.store(true, Ordering::SeqCst);
+    }
+}
+
+/// This process reads names of any length from now on, as `profile` is opened.
+async fn hold_long_names(profile: &mut Profile) {
+    opt_in_long_names(&LONG_NAMES_HELD, || async move {
+        let answer = profile.request(Operation::Names, r#"{"long":true}"#).await;
+        answer.map_err(SpacesError::from)
+    })
+    .await;
 }
 
 #[uniffi::export]
@@ -289,7 +324,7 @@ impl PhoneSpacesProfile {
                 }
             }
         }
-        let profile = Profile::open_servers(
+        let mut profile = Profile::open_servers(
             Path::new(&config.private_root),
             config
                 .profile_id
@@ -297,6 +332,12 @@ impl PhoneSpacesProfile {
                 .map_err(|_| failure("invalid_request"))?,
             servers,
         )?;
+        // Before any connection opens. Never inside a runtime: the next open tries again.
+        if tokio::runtime::Handle::try_current().is_err() {
+            if let Ok(runtime) = crate::pairing::runtime() {
+                runtime.block_on(hold_long_names(&mut profile));
+            }
+        }
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             profile: Turns::new(Some(profile)),
@@ -1472,7 +1513,8 @@ impl PhoneNetEngine {
         } else {
             let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
             runtime.block_on(async {
-                let profile = hosted.profile.lock().await;
+                let mut profile = hosted.profile.lock().await;
+                hold_long_names(&mut profile).await;
                 profile.pending_hosted()
             })?
         };

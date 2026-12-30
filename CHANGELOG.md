@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group, channel and role names can be as long as you like on servers that take long names.
 - Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
 - Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.

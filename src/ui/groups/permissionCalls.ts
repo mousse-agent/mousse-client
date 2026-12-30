@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { operationId, type Input, type Request } from './contract'
+import { NAME_REFUSED, operationId, type Input, type Request } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
 import { forgetAdds } from './ownerAdds'
 import { codeOf, UNSEEN } from './problems'
@@ -100,7 +100,7 @@ export function permissionTrouble(reason: unknown): string {
     case 'readers_changed':
     case 'approval_void': return 'Something changed, so this was not sent. Check it again.'
     case 'not_confirmed': return 'You didn’t confirm it, so nothing was changed.'
-    case 'invalid_name':
+    case 'invalid_name': return NAME_REFUSED
     case 'name_unavailable': return 'Choose a different name.'
     case 'id_conflict': return 'This was already done differently. Look at it again.'
     case 'expired': return 'This has ended. Nothing was sent.'
