@@ -241,6 +241,18 @@ fn built_names(permission: &[&str], capabilities: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// What this build's readers take past the old caps (mousse-spaces#155): approvals over 4,000 characters or 10 files,
+/// and a personal bot's about and skills over 2,000 and 256. A Group lifts them only while every enrolled device of
+/// the owner announced them, as its watch says in `uncapped`.
+pub(crate) const ABILITIES: [&str; 2] = ["approvals-uncapped", "bot-text-uncapped"];
+
+/// Declare `ABILITIES` on `profile`, right after it opened and before any watch. The client keeps it in memory only,
+/// so every open declares again; one that failed to open declared nothing, and the next open does. Gives the names
+/// the client knows, sorted.
+pub(crate) fn declare_abilities(profile: &mut Profile) -> Vec<String> {
+    profile.declare_abilities(&ABILITIES.map(str::to_owned))
+}
+
 #[uniffi::export]
 impl PhoneSpacesProfile {
     /// The permission methods this build implements at all. A Group offers
@@ -289,7 +301,7 @@ impl PhoneSpacesProfile {
                 }
             }
         }
-        let profile = Profile::open_servers(
+        let mut profile = Profile::open_servers(
             Path::new(&config.private_root),
             config
                 .profile_id
@@ -297,6 +309,7 @@ impl PhoneSpacesProfile {
                 .map_err(|_| failure("invalid_request"))?,
             servers,
         )?;
+        declare_abilities(&mut profile);
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             profile: Turns::new(Some(profile)),
@@ -1444,6 +1457,8 @@ impl PhoneNetEngine {
                 profile.set_hosted_roots(Some(roots))
             });
             profile.set_hosted_key_store(self.hosted_adapter())?;
+            // Before the profile is shared, so no watch starts without it.
+            declare_abilities(&mut profile);
             let generation = self
                 .hosted_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)

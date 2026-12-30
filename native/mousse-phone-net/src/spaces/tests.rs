@@ -1667,3 +1667,15 @@ fn the_app_is_told_of_lifted_caps_only_when_the_embedded_client_says_so() {
     // The client pinned now lifts its caps toward a server that echoes them: the app is told, once.
     assert_eq!(permission_methods().iter().filter(|name| *name == LIMITS).count(), 1);
 }
+
+/// Every open declares both abilities, and the pinned client knows both: one it dropped would hold its caps for good.
+/// The declaration lives in memory only, so a profile opened again declares it again.
+#[test]
+fn every_open_declares_what_this_build_takes_past_the_old_caps() {
+    let root = Root::new();
+    for _ in 0..2 {
+        let mut profile = Profile::open_hosted(&root.0, PROFILE).unwrap();
+        assert_eq!(declare_abilities(&mut profile), ["approvals-uncapped", "bot-text-uncapped"]);
+        drop(profile);
+    }
+}
