@@ -23,6 +23,8 @@ mkdirSync(out, { recursive: true })
 // as root (adb root), and the link is typed by key input in pieces.
 const RELEASE = process.env.BUILD === 'release'
 const phone = new Phone({ out, apk, root: RELEASE })
+// The screen-lock PIN also unlocks the screen before the app starts (`Phone.unlock`).
+phone.pin = PIN
 const PROMPT = 'Confirm this change in your Group'
 const GROUP = 'Harbour Bakery'
 const WELCOME = 'Welcome to Harbour Bakery'
