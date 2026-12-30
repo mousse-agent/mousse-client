@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat starts reading a reply aloud sooner, after its first few words, as on the computer. Before, it waited for the whole first sentence.
 - Group info shows a Group's roles the first time you open it. Before, you had to tap Try again.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
