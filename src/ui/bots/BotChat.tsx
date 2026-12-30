@@ -111,15 +111,21 @@ import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { useTopRoom } from '../hooks/useTopRoom'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
+import { BotWaiting } from './BotWaiting'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   aboveTurn,
+  quietLine,
+  waitingItems,
+  type WaitingItem,
   botExchanges,
   chatRows,
   liveResumeLine,
   namesLine,
   plainCards,
   withNotes,
+  nextAloud,
+  type AskedAloud,
   type BotChatRow,
   type BotExchange,
   type BotWindowLine,
@@ -414,6 +420,8 @@ interface MessageProps {
   marks?: OwnerMarks
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
+  /** The chat's quiet line (`quietLine`): its words, smaller, with no label or steps. */
+  quiet?: boolean
   /** The first of its group: the face and name, and the group's space above it. */
   starts: boolean
   pending?: boolean
@@ -470,7 +478,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
-  a.message === b.message && a.marks === b.marks && a.quote === b.quote &&
+  a.message === b.message && a.marks === b.marks && a.quote === b.quote && a.quiet === b.quiet &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
@@ -492,6 +500,7 @@ const Message = memo(function Message({
   message: row,
   marks,
   quote,
+  quiet,
   starts,
   pending,
   repeats,
@@ -622,7 +631,7 @@ const Message = memo(function Message({
     ? ({ '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(sender?.look).colour] } as CSSProperties)
     : undefined
 
-  const label = botMessageLabel(message)
+  const label = quiet ? undefined : botMessageLabel(message)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // A background command the reply started is one of its steps, not a card in the transcript (as on the computer).
   const commands = cards?.filter((card) => card.type === 'watcher') ?? []
@@ -639,7 +648,7 @@ const Message = memo(function Message({
 
   return (
     <article
-      className={`bot-msg bot-msg--bot${from ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${message.kind === 'run_report' ? ' is-report' : ''}${found ? ' is-found' : ''}${selectable.className}`}
+      className={`bot-msg bot-msg--bot${from ? ' is-from-bot' : ''}${quiet ? ' is-quiet' : ''}${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${message.kind === 'run_report' ? ' is-report' : ''}${found ? ' is-found' : ''}${selectable.className}`}
       ref={selectable.ref}
       data-message-id={message.id}
       style={selectable.style ? { ...fromStyle, ...selectable.style } : fromStyle}
@@ -729,7 +738,7 @@ const Message = memo(function Message({
         <SameFileLinks files={sameAbove} onShow={onShow} />
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
-        {steps.length > 0 && (
+        {steps.length > 0 && !quiet && (
           <div className="bot-bubble-foot">
             <button
               type="button"
@@ -1365,6 +1374,9 @@ export function BotChat({
   }, [showMessage, loadOlder])
 
   const messages = chat?.messages ?? NO_MESSAGES
+  // What the bot asked and is not answered, also what is not in the chat yet (BotWaiting.tsx).
+  const unanswered = followedChat.open ?? NO_MESSAGES
+  const waiting = useMemo(() => waitingItems(unanswered), [unanswered])
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
   // question offers Open page. Bots don't ask for a person in the browser itself; they ask in their reply.
   const waitsOnOwner = bot.needsOwner === true || messages.some((message) => message.question?.status === 'open')
@@ -1373,10 +1385,29 @@ export function BotChat({
   const openPage = pageOpen && onOpenBrowser ? onOpenBrowser : undefined
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
-  // Read receipts follow only messages the computer gives now, never a saved copy.
+  // Read receipts follow only messages the computer gives now, never a saved copy. What only the list above the message
+  // box has is in sight too, and may be newer than the chat's last message.
+  const newestSeq = lastSeq === undefined && !unanswered.length ? undefined : Math.max(lastSeq ?? 0, ...unanswered.map((message) => message.seq))
   useEffect(() => {
-    if (chatLive && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
-  }, [bot.id, bot.unread, bots, lastSeq, chatLive])
+    if (chatLive && newestSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, newestSeq).catch(() => undefined)
+  }, [bot.id, bot.unread, bots, newestSeq, chatLive])
+  // Coming to the chat (it opened, or the app came back): the bot may bring up one thing it kept. Its computer decides;
+  // a call lost with the link is made once more when the chat is live again.
+  const [visit, setVisit] = useState(0)
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') setVisit((count) => count + 1) }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [])
+  const asked = useRef<string>()
+  useEffect(() => {
+    const now = `${bot.id}:${visit}`
+    if (!chatLive || asked.current === now) return
+    asked.current = now
+    if (!bots.bringUp || !unanswered.some((message) => message.waiting)) return
+    bots.bringUp(bot.id).then((message) => { if (message) put([message]) }, () => { asked.current = undefined })
+    // Only a visit asks, not what comes to wait during it.
+  }, [bots, bot.id, visit, chatLive, put])
 
   // The chat's turn, as the desktop shows it: from the bot's row in its live chat, else in the live lists; saved lists
   // describe a turn as it was, and none shows while the computer is out of reach.
@@ -1427,7 +1458,7 @@ export function BotChat({
   // A file may have been written again at its place since this chat was last open: what each is is read again.
   useEffect(() => { refreshBotFileInfo(bot.id) }, [bot.id])
   const places = useMemo(
-    () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
+    () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: quietLine(row) ? 'quiet' : senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],
   )
   // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
@@ -1458,10 +1489,17 @@ export function BotChat({
     else for (const id of exchange.ids) ids.delete(id)
     return { botId: bot.id, ids }
   }), [bot.id])
+  const toggleQuiet = useCallback((id: string) => setOpened((current) => {
+    const ids = new Set(current.botId === bot.id ? current.ids : NO_OPEN_RUNS)
+    if (!ids.delete(id)) ids.add(id)
+    return { botId: bot.id, ids }
+  }), [bot.id])
   const toggleExchange = useCallback((exchange: BotExchange) => setRunOpen(exchange, !runOpen(exchange)), [setRunOpen, runOpen])
   unfoldRef.current = (id: string) => {
     const exchange = exchanges.find((run) => run.ids.includes(id))
     if (exchange && !runOpen(exchange)) setRunOpen(exchange, true)
+    const row = exchange || openIds.has(id) ? undefined : shown.find((one) => one.kind === 'message' && one.message.id === id)
+    if (row && quietLine(row)?.line) toggleQuiet(id)
   }
 
   const newestReply = useMemo(() => messages.reduce((id, message) => (message.author === 'bot' && message.text ? message.id : id), ''), [messages])
@@ -1547,7 +1585,7 @@ export function BotChat({
     () => pinnedOf(messages, { name: bot.name, state: bot.state, ...(botError ? { error: { text: botError, ...(botErrorAction ? { action: botErrorAction } : {}) } } : {}) }),
     [messages, bot.name, bot.state, botError, botErrorAction],
   )
-  const pinnedKey = pinned.map((item) => `${item.kind}:${item.id ?? ''}`).join(' ')
+  const pinnedKey = [...pinned.map((item) => `${item.kind}:${item.id ?? ''}`), ...waiting.flatMap((item) => (item.listed ? [] : [`question:${item.id}`]))].join(' ')
   const [onScreen, setOnScreen] = useState('')
   const onScreenRef = useRef('')
   const measure = useCallback(() => {
@@ -1561,7 +1599,7 @@ export function BotChat({
         const id = entry.slice(entry.indexOf(':') + 1)
         const box = id ? rowIn(element, id)?.getBoundingClientRect() : undefined
         return box && box.bottom > top + 24 && box.top < view.bottom - 24
-      }).map((entry) => entry.slice(0, entry.indexOf(':'))).join(' ')
+      }).join(' ')
     }
     if (visible === onScreenRef.current) return
     onScreenRef.current = visible
@@ -1570,7 +1608,9 @@ export function BotChat({
   useLayoutEffect(() => { measure() }, [measure, messages.length, allPending.length])
   // A page the bot's browser asks the owner to step in on leads the rail; its asks, questions and actions are cards.
   const needs = useMemo(() => botPageNeeds(bot, messages, onOpenBrowser), [bot, messages, onOpenBrowser])
-  const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
+  const inSight = new Set(onScreen.split(' '))
+  const pinnedOff = pinned.filter((item) => !inSight.has(`${item.kind}:${item.id ?? ''}`))
+  const waitingOff = waiting.filter((item) => !inSight.has(`question:${item.id}`))
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = [], options?: BotSendOptions) => {
     const previous = failedSend.current
@@ -1918,6 +1958,19 @@ export function BotChat({
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-chat .m-composer__input')?.focus())
   }, [])
   const show = useCallback((id: string) => { void showMessage(id) }, [showMessage])
+  // A question picked above the message box: one that is not in the chat yet comes into it first.
+  const showWaiting = useCallback(async (item: WaitingItem) => {
+    try {
+      if (item.listed) {
+        const message = await bots.bringUp?.(bot.id, item.id)
+        if (message) put([message])
+      }
+      await nextFrame()
+      await showMessage(item.id)
+    } catch (failure) {
+      botFailure(errorText(failure))
+    }
+  }, [bots, bot.id, put, showMessage])
   const showQuote = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
   const eligible = useMemo(() => selectableBotIds(rows), [rows])
   const selection = useMessageSelection(bot.id, eligible)
@@ -1951,6 +2004,19 @@ export function BotChat({
   // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
   const prepare = useCallback((current: () => boolean) => (live ? bots.prepare?.(bot.id, current) : undefined) ?? Promise.resolve(), [bot.id, bots, live])
   const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  // What it asks of its own accord as they talk is said, as anything else it says.
+  const askedAloud = useRef<AskedAloud>()
+  useEffect(() => {
+    if (!voice.open) {
+      askedAloud.current = undefined
+      return
+    }
+    askedAloud.current ??= { before: new Set(unanswered.map((message) => message.id)) }
+    const next = nextAloud(askedAloud.current, unanswered)
+    if (!next) return
+    askedAloud.current.said = next
+    bots.bringUp?.(bot.id, next).then((message) => { if (message) put([message]) }, () => undefined)
+  }, [voice.open, unanswered, bots, bot.id, put])
   useVoiceLinkBack(voice, live)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
@@ -2083,6 +2149,12 @@ export function BotChat({
                   : day
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
+                // What the bot said of its own accord is one quiet line; one that says more opens its message under it.
+                const quiet = quietLine(row)
+                const line = quiet?.line
+                  ? <>{lead}<p className="bot-quiet-line"><button type="button" aria-expanded={openIds.has(message.id)} onClick={() => toggleQuiet(message.id)}><span>{quiet.line}</span><ChevronRight size={14} className="bot-exchange-chevron" aria-hidden /></button></p></>
+                  : lead
+                if (quiet?.line && !openIds.has(message.id)) return <Fragment key={message.id}>{line}{null}</Fragment>
                 const sending = index >= rows.length
                 // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
                 // turn's message above it shows it already.
@@ -2093,7 +2165,7 @@ export function BotChat({
                 const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
-                    {lead}
+                    {line}
                     <Message
                       bot={bot}
                       repeats={sending ? undefined : repeatsOf.get(message.id)}
@@ -2110,6 +2182,7 @@ export function BotChat({
                       found={find.open && find.currentMessageId === message.id}
                       newest={message.id === newestReply}
                       quote={quote}
+                      quiet={quiet !== undefined && !quiet.line}
                       starts={place.starts}
                       onReply={sending ? undefined : reply}
                       onShow={show}
@@ -2132,7 +2205,7 @@ export function BotChat({
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
-                      : (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
+                      : !quiet && (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
                           onDelete={waitsForLink(message.id) ? () => deleteSend(message.id.slice('pending:'.length)) : undefined} />}
                   </Fragment>
                 )
@@ -2164,6 +2237,8 @@ export function BotChat({
                 })}
               </div>
             )}
+            {live && <BotWaiting items={waitingOff} asking={waitingOff.length < waiting.length} onShow={(item) => void showWaiting(item)}
+              onAnswer={(item) => answerQuestion(item.questionId!, item.answer!)} />}
             {bot.chainHold && (
               <BotChainHoldNotice
                 botName={bot.name}
