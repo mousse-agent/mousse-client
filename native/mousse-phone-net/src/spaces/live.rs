@@ -190,12 +190,14 @@ impl Place {
         };
         let mut input = json!({
             // `limits`: the answer and the watch's events say what the server takes past the old caps. Only the
-            // client pinned with it takes the field: an older one refuses the whole watch. `uncapped` the same, for what
-            // the owner's devices all take.
+            // client pinned with it takes the field: an older one refuses the whole watch.
             "groupId": group, "channelIds": self.channels, "readSync": true, "resume": true, "limits": true,
-            "uncapped": true,
             "cursors": text(&self.seen), "readMarks": text(&self.read),
         });
+        // `uncapped`, for what the owner's devices all take: only of a client that lists `groups.uncapped`.
+        if super::opts_uncapped(&mousse_spaces_client::CAPABILITIES) {
+            input["uncapped"] = json!(true);
+        }
         if let Some(revision) = self.revision {
             input["revision"] = json!(revision.to_string());
         }

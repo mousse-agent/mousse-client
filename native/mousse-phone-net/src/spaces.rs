@@ -254,15 +254,42 @@ fn built_names(permission: &[&str], capabilities: &[&str], long_names: bool) -> 
 }
 
 /// What this build's readers take past the old caps (mousse-spaces#155): approvals over 4,000 characters or 10 files,
-/// and a personal bot's about and skills over 2,000 and 256. A Group lifts them only while every enrolled device of
-/// the owner announced them, as its watch says in `uncapped`.
-pub(crate) const ABILITIES: [&str; 2] = ["approvals-uncapped", "bot-text-uncapped"];
+/// a personal bot's about and skills over 2,000 and 256, and receipts over 256 readers or 3 bots. A Group lifts them
+/// only while every enrolled device of the owner announced them, as its watch says in `uncapped`. Never the sealed
+/// abilities (`sealed-unbounded-v1`, `sealed-long-v1`): this build does not read such content.
+pub(crate) const ABILITIES: [&str; 3] = ["approvals-uncapped", "bot-text-uncapped", "receipts-uncapped"];
 
-/// Declare `ABILITIES` on `profile`, right after it opened and before any watch. The client keeps it in memory only,
-/// so every open declares again; one that failed to open declared nothing, and the next open does. Gives the names
-/// the client knows, sorted.
+/// The embedded client takes a host's declared abilities (`groups.abilities`).
+pub(crate) const DECLARES: &str = "groups.abilities";
+
+/// The embedded client's watch takes `uncapped: true` (`groups.uncapped`). An older one refuses the whole watch.
+pub(crate) const UNCAPPED: &str = "groups.uncapped";
+
+/// What to declare to a client that lists `capabilities`: `ABILITIES` only when it takes them, as `built_names` does
+/// for `groups.limits`.
+fn abilities_for(capabilities: &[&str]) -> &'static [&'static str] {
+    if capabilities.contains(&DECLARES) {
+        &ABILITIES
+    } else {
+        &[]
+    }
+}
+
+/// Whether a watch asks for `uncapped`: only of a client that lists `groups.uncapped`.
+pub(crate) fn opts_uncapped(capabilities: &[&str]) -> bool {
+    capabilities.contains(&UNCAPPED)
+}
+
+/// Declare `ABILITIES` on `profile`, right after it opened and before any watch, when the embedded client takes them.
+/// The client keeps it in memory only, so every open declares again; one that failed to open declared nothing, and
+/// the next open does. Gives the names the client knows, sorted (none when nothing was declared).
 pub(crate) fn declare_abilities(profile: &mut Profile) -> Vec<String> {
-    profile.declare_abilities(&ABILITIES.map(str::to_owned))
+    let abilities = abilities_for(&mousse_spaces_client::CAPABILITIES);
+    if abilities.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<String> = abilities.iter().map(|name| (*name).to_owned()).collect();
+    profile.declare_abilities(&names)
 }
 
 /// Send `groups.names {"long":true}` unless `held` says it was answered. A
