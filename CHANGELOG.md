@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A long turn stays folded while the agent works on, and before the phone has its first message.
 - A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
 - Set labels, reviewers and assignees, comment on lines of code, review and merge a pull request from your phone.
 - Links to GitHub issues in a thread open in the app too.
@@ -26,7 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Copy a thread's reference from the thread list, Projects or the open thread. Paste it in a chat to point an agent at it.
 - A thread reference in the message box now shows the thread's name instead of a long link.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, and an answer before a restart stays in view.
-- A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
+- When finished tasks wake a thread, its older answers become a row each, with a title and pictures. Tap one to read it.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
 - Groups on the phone set no limits of their own: all your Groups show, and you can add many bots at once.
 - "Worked for" in a thread now leaves out the time it waited for you, as on the computer.

@@ -6,9 +6,10 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { REPLY_IMAGE_MAX_BYTES, type ThreadPicture } from '../../connection/threadPictures'
+import { safeHref } from './actions'
 import { Image as ImageIcon } from './icons'
 import { ImageLightbox } from './ImageLightbox'
-import { useShownFrame } from './pictureFrame'
+import { IN_LINE_HEIGHT, LIKELY_IN_LINE, useShownFrame, type PictureSize } from './pictureFrame'
 import { AttachmentTile } from '../components/AttachmentTile'
 import { againPicture, againPictures, mayRetry, pictureFailure, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
 import {
@@ -16,6 +17,7 @@ import {
   ThreadPicturesContext,
   fileNameOf,
   isPictureDataUrl,
+  isThreadPictureSource,
   localImagePath,
   messageImageKey,
   picturesPrefix,
@@ -222,6 +224,32 @@ function PictureLoading({ boxRef, label, title, computer, frame }: { boxRef?: (e
           Loading from {computer}
         </span>
       )}
+    </span>
+  )
+}
+
+/** Whether a picture of a reply is worth a preview: one that is shown, and no badge or icon in a line of its words. */
+export function hasPreview(src: string, size?: PictureSize): boolean {
+  if (size) return size.height > IN_LINE_HEIGHT
+  return isThreadPictureSource(src) || (!LIKELY_IN_LINE.test(src) && !!safeHref(src)?.startsWith('http'))
+}
+
+/**
+ * A reply's picture as a small preview, in the row of an answer that is not open: as wide as its shape asks, within
+ * limits. It is read as the reply itself reads it, once for both; one that can't be shown is a picture's icon here.
+ */
+export function PicturePreview({ messageId, src, size }: { messageId: string; src: string; size?: PictureSize }) {
+  const source = useContext(ThreadPicturesContext)
+  const [box, setBox] = useState<HTMLElement | null>(null)
+  const near = useNearViewport(box)
+  const path = isPictureDataUrl(src) ? null : localImagePath(src)
+  const read = path === null ? undefined : source?.replyImage
+  const image = usePicture(source && path !== null ? replyKey(source, messageId, path) : `none\n${src}`, read && (() => read(messageId, src)), near)
+  const [broken, setBroken] = useState(false)
+  const shown = path === null ? src.trim() : image.step === 'ready' ? image.url : undefined
+  return (
+    <span ref={setBox} className="m-tl-row-picture" style={size && { aspectRatio: `${size.width} / ${size.height}` }}>
+      {shown && !broken ? <img src={shown} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} /> : (broken || image.step === 'failed') && <ImageIcon size={16} />}
     </span>
   )
 }

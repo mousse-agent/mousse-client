@@ -330,11 +330,12 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     readBefore.current = oldest
     void loadEarlier()
   }, [loadEarlier, earlierLoadable, thread.loadingEarlier, oldest])
-  // A thread shorter than the screen has nothing to scroll: read on until it fills the screen or nothing is left.
+  // A thread shorter than the screen has nothing to scroll: read on until it fills the screen or nothing is left. So
+  // does a reader at the top: what came may all be behind a finished turn's line, which moves nothing.
   useEffect(() => {
     const element = scroller.current
-    if (element && element.scrollHeight <= element.clientHeight) readEarlier()
-  }, [thread.items, readEarlier])
+    if (element && (element.scrollHeight <= element.clientHeight || (!following.current && element.scrollTop <= 200))) readEarlier()
+  }, [thread.items, readEarlier, following])
 
   // Another thread: its own rows set where new replies start, never the last thread's.
   const opened = useRef(threadId)
