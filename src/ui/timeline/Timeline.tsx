@@ -2,18 +2,19 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
 import type { ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { activeMs, type WaitSpan } from './activeTime'
-import { KeepReading, OpeningContext, useOpening } from '../lib/readingPlace'
+import { KeepReading, OpeningContext, rowOf, useOpening } from '../lib/readingPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
-import { Pause, WifiOff } from '../components/icons'
+import { ChevronUp, Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
 import {
+  answerViews,
   describeTurnProgress,
   foldTurnWork,
   formatResponseTime,
@@ -35,6 +36,9 @@ import {
   liveThoughtText,
   plainResultText,
   recoveredFailures,
+  EARLIER_NOTE_ID,
+  isPartial,
+  runningFrom,
   segmentReplies,
   settleFinishedTurn,
   shortPath,
@@ -55,6 +59,7 @@ import {
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
+import { AnswerRow } from './AnswerRow'
 import { AgentMessageGroup, AgentMessageRow, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
 import { PersonMarkdown } from './PersonText'
 import { copiedLinkText } from '../../connection/linkPreview'
@@ -65,6 +70,7 @@ import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
 import { ReplyImageMessage, ReplyPictures } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
+import { keepInPlace } from '../lib/keepInPlace'
 import { scrollerOf } from '../lib/scrollerOf'
 import { ReadAloudButton } from '../speech/readAloud'
 import { isApprovalRequest } from './approvalPrompt'
@@ -541,6 +547,7 @@ function WorkStatus({
   continued = false,
   foldedReplies = 0,
   foldedSubagents = 0,
+  onClose,
 }: {
   live: boolean
   /** Whether a running turn was last known to work, not only to be on its way or waiting on the person. */
@@ -559,6 +566,8 @@ function WorkStatus({
   foldedReplies?: number
   /** How many subagents the fold hides. */
   foldedSubagents?: number
+  /** Closes the older answer under this line, which is one row again. */
+  onClose?: (button: HTMLElement) => void
 }) {
   const offline = useOfflineComputer()
   const [now, setNow] = useState(() => Date.now())
@@ -585,7 +594,7 @@ function WorkStatus({
     )
   }
   // A turn with work to open always has its line, even with no time to show.
-  if (durationMs === undefined && !end && !fold) return null
+  if (durationMs === undefined && !end && !fold && !onClose) return null
   const finished = <FinishedLabel durationMs={durationMs} end={end} continued={continued} />
   return (
     <div className="m-tl-work" data-testid="work-status">
@@ -598,6 +607,11 @@ function WorkStatus({
         </button>
       ) : (
         <span className="m-tl-work__label">{finished}</span>
+      )}
+      {onClose && (
+        <button type="button" className="m-tl-work__close" aria-label="Show less of this answer" onClick={(event) => onClose(event.currentTarget)}>
+          <ChevronRight size={15} className="m-tl-work__chevron--open" />
+        </button>
       )}
     </div>
   )
@@ -862,6 +876,17 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   return item.text.trim() ? { kind: 'message', text: true, shows } : { kind: 'message', keep: shows }
 }
 
+/**
+ * What is open in a turn, each section of it named by an item in it: the sections whose work is, the older answers that
+ * show in full, and the ones that show their row though they are among the oldest. Those, behind one line, all do when
+ * `oldest` is an item of the turn.
+ */
+interface Open { work: ReadonlySet<string>; answers: ReadonlySet<string>; rows: ReadonlySet<string>; oldest?: string }
+const NONE: Open = { work: new Set(), answers: new Set(), rows: new Set() }
+const without = (ids: ReadonlySet<string>, section: ReadonlySet<string>): ReadonlySet<string> => new Set([...ids].filter((id) => !section.has(id)))
+/** What a reply says or shows the person, for the row of an older answer. */
+const isSaid = (item: ChatItem): boolean => item.role === 'assistant' && item.kind === 'message' && !item.error && (!!item.text.trim() || showsMore(item))
+
 const TurnView = memo(function TurnView({
   turn,
   live,
@@ -875,6 +900,8 @@ const TurnView = memo(function TurnView({
   start,
   readIn,
   folds,
+  running,
+  keptOpen,
 }: {
   turn: Turn
   live: boolean
@@ -891,32 +918,51 @@ const TurnView = memo(function TurnView({
   unfold?: Unfold
   /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
   start?: { setup?: TurnSetupStep; starting?: boolean }
-  /** Whether the reader, away from the end, has this turn (its element) on screen. */
-  readIn: (turn: HTMLElement | null) => boolean
+  /** Whether the reader, away from the end, has this turn (its element) on screen, from its item `from` on. */
+  readIn: (turn: HTMLElement | null, from?: string) => boolean
   /** Changes when the view is sent to the latest: a turn left open for its reader folds then. */
   folds: number
+  /** The run at work in this turn. */
+  running?: string
+  /** What is open in the turn whose prompt the phone does not have yet. */
+  keptOpen: MutableRefObject<{ opened: Open; left: Open }>
 }) {
+  const partial = isPartial(turn)
+  /** Whether the turn has lines to open its work from: not one that has no prompt at all. */
+  const lined = !!turn.user || partial
   // Mousse's line that a Stop or a restart cut a run off shows nothing itself: the Worked line reads it.
   const ends = useMemo(() => turn.replies.filter((item) => item.turnEnd), [turn.replies])
-  const replies = useMemo(() => turn.replies.filter((item) => !item.turnEnd).map(withTool), [turn.replies])
+  const replies = useMemo(() => turn.replies.filter((item) => !item.turnEnd && item.id !== EARLIER_NOTE_ID).map(withTool), [turn.replies])
   const { flow, nested } = useMemo(() => nestUnderTasks(replies), [replies])
   const cutOff = endedBadly || ends.length > 0
-  // A turn that ends while its reader is in it does not fold its work away under them: it stays open, each row where it
-  // is, until the view is sent to the latest (`folds`) or the line is tapped.
+  // Where the run at work starts: what the turn said before it is finished.
+  const liveAt = useMemo(() => (live ? runningFrom(flow, turn.user?.turnId, running, startedAt) : flow.length), [flow, live, running, startedAt, turn.user])
+  // What the reader opened, and what a run that ended while they were away from the end would close under them (`left`):
+  // the work of that run, when they were in it, and the answers before it that showed, in full or as a row. Those stay as
+  // they are, each row where it is, until the view is sent to the latest (`folds`) or the line is tapped.
   const element = useRef<HTMLDivElement>(null)
-  const [wasLive, setWasLive] = useState(live)
-  const [leftOpen, setLeftOpen] = useState<number>()
-  if (wasLive !== live) {
-    setWasLive(live)
-    if (wasLive && readIn(element.current)) setLeftOpen(folds)
+  const [opened, setOpened] = useState<Open>(keptOpen.current.opened)
+  const [left, setLeft] = useState<{ folds: number; open: Open }>({ folds, open: keptOpen.current.left })
+  if (left.folds !== folds) setLeft({ folds, open: NONE })
+  const atWork = useRef<{ first?: string; last?: string; answers: string[]; rows: string[] }>()
+  const [was, setWas] = useState({ live, running })
+  if (was.live !== live || was.running !== running) {
+    setWas({ live, running })
+    const ended = was.live && (!live || was.running !== undefined) ? atWork.current : undefined
+    if (ended && readIn(element.current)) {
+      const work = ended.first && ended.last && readIn(element.current, ended.first) ? [ended.last] : []
+      setLeft({ folds, open: { ...NONE, work: new Set([...left.open.work, ...work]), answers: new Set([...left.open.answers, ...ended.answers]), rows: new Set([...left.open.rows, ...ended.rows]) } })
+    }
   }
-  if (leftOpen !== undefined && leftOpen !== folds) setLeftOpen(undefined)
-  const allOpen = leftOpen !== undefined
-  // A finished turn has a line per answer in view. Each ends on its answer: the work that led to it comes above it. A
-  // cut-off one keeps its order.
+  const open = useMemo<Open>(() => ({ work: new Set([...opened.work, ...left.open.work]), answers: new Set([...opened.answers, ...left.open.answers]), rows: left.open.rows }), [opened, left])
+  const oldestOpen = opened.oldest !== undefined && turn.replies.some(({ id }) => id === opened.oldest)
+  // The turn is drawn anew once the phone has its prompt.
+  useLayoutEffect(() => { if (partial) keptOpen.current = { opened, left: left.open } }, [partial, opened, left, keptOpen])
+  // A turn has a section per finished answer. Each ends on its answer: the work that led to it comes above it. A cut-off
+  // one keeps its order. The run at work is the last section, open under a line of its own.
   const sections = useMemo<Array<TurnSection & { end?: ChatItem }>>(() => {
-    if (live) return [{ id: '', items: flow }]
-    const parts = allOpen ? [{ id: '', items: flow }] : turnSections(flow, turn.user?.turnId)
+    const parts = liveAt || !live ? turnSections(flow.slice(0, liveAt), turn.user?.turnId) : []
+    if (live) parts.push({ id: liveAt ? flow[liveAt]?.id ?? 'live' : '', items: flow.slice(liveAt) })
     // The run of the prompt and of each item: one sent without its run is of the one before it.
     let run: string | undefined
     const runs = [turn.user, ...flow].map((item) => (run = item?.turnId ?? run))
@@ -932,14 +978,13 @@ const TurnView = memo(function TurnView({
       if (last !== -1 || !flow.at(-1)?.turnId) cutRuns.add(runs.at(last))
     }
     const cutItems = new Set(flow.filter((_, index) => cutRuns.has(runs[index + 1])).map((item) => item.id))
-    return parts.map((part, index) => ({ ...part, end: cut.get(index), items: settleFinishedTurn(part.items, cutItems) }))
-  }, [flow, live, allOpen, endedBadly, ends, turn.user])
-  const drawnSections = useMemo(() => sections.map((section) => segmentReplies(section.items, live)), [sections, live])
-  const segments = useMemo(() => drawnSections.flat(), [drawnSections])
+    return parts.map((part, index) => (live && index === parts.length - 1 ? part : { ...part, end: cut.get(index), items: settleFinishedTurn(part.items, cutItems) }))
+  }, [flow, live, liveAt, endedBadly, ends, turn.user])
+  const drawnSections = useMemo(() => sections.map((section, index) => segmentReplies(section.items, live && index === sections.length - 1)), [sections, live])
   // The turn's current run of work is the live row's while the turn runs: it has no group line of its own yet. While
   // the turn waits on the person (an approval, a question) there is no live row, so the work stays a group to read.
   const waitingOnPerson = waiting || phase === 'awaiting_input'
-  const liveRun = useMemo(() => (waitingOnPerson ? undefined : liveRunOf(segments, live)), [segments, live, waitingOnPerson])
+  const liveRun = useMemo(() => (waitingOnPerson ? undefined : liveRunOf(drawnSections.at(-1)!, live)), [drawnSections, live, waitingOnPerson])
   // The runs whose steps are open, each by its first row, whether the live row or a group line shows them: a run keeps
   // its state as it changes from one to the other, and a new run starts closed (tool-calls-group.tsx shares the open
   // key the same way). Opening one run never closes another.
@@ -967,7 +1012,7 @@ const TurnView = memo(function TurnView({
     for (const item of turn.replies) all[(current = sectionOf.get(item.id) ?? current)]!.push(item)
     return sections.map(({ id, end }, index) => {
       const segments = drawnSections[index]!
-      const folded = live || !turn.user ? segments.map(() => false) : foldTurnWork(segments.map((segment) => foldRowOf(segment, recovered)))
+      const folded = (live && index === sections.length - 1) || !lined ? segments.map(() => false) : foldTurnWork(segments.map((segment) => foldRowOf(segment, recovered)))
       let replies = 0
       const subagents = new Set<string>()
       // The messages drawn whether the line is open or not.
@@ -980,29 +1025,68 @@ const TurnView = memo(function TurnView({
       })
       const worked = index || !turn.user ? all[index]! : [turn.user, ...all[0]!]
       const startedAt = worked[0]?.createdAt
-      return { id, end, segments, folded, replies, subagents: subagents.size, inView, items: new Set(all[index]!.map((item) => item.id)), durationMs: startedAt === undefined ? undefined : workedMs(worked, startedAt) }
+      const said = segments.flatMap((segment, at) => (segment.kind === 'item' && !folded[at] && isSaid(segment.item) ? [segment.item] : []))
+      return { id, end, segments, folded, replies, subagents: subagents.size, inView, said, items: new Set(all[index]!.map((item) => item.id)), durationMs: startedAt === undefined || (partial && !index) ? undefined : workedMs(worked, startedAt) }
     })
-  }, [sections, drawnSections, live, recovered, turn.user, turn.replies])
-  const [openSections, setOpenSections] = useState<ReadonlySet<string>>(() => new Set())
-  const isOpen = (id: string) => allOpen || openSections.has(id)
-  const toggleSection = (id: string) => {
-    if (allOpen) setLeftOpen(undefined)
-    else setOpenSections((open) => (open.has(id) ? new Set([...open].filter((other) => other !== id)) : new Set(open).add(id)))
+  }, [sections, drawnSections, live, recovered, turn.user, turn.replies, lined, partial])
+  // The last answer is in full, and the older ones are a row each, the oldest behind one line. What the turn says now is
+  // in full below them, and the answer before it stays so until it ends.
+  const views = useMemo(() => {
+    const finished = live ? parts.slice(0, -1) : parts
+    if (!lined) return finished.map(() => 'full' as const)
+    return answerViews(finished.map(({ said }) => said)).map((view, index) => (view === 'behind' && [...open.rows].some((id) => finished[index]!.items.has(id)) ? 'row' : view))
+  }, [parts, live, lined, open.rows])
+  const behind = parts.filter((_part, index) => views[index] === 'behind')
+  const inFull = (index: number) =>
+    (views[index] ?? 'full') === 'full' ||
+    [...open.answers].some((id) => parts[index]!.items.has(id)) ||
+    // One cut off before it said anything has no title: it has its own line beside the rows of the others.
+    (oldestOpen && !parts[index]!.said.length)
+  useLayoutEffect(() => {
+    const shown = (full: boolean) => sections.slice(0, -1).flatMap(({ items }, index) => (items.length && inFull(index) === full && (full || views[index] === 'row') ? [items[0]!.id] : []))
+    atWork.current = live ? { first: flow[liveAt]?.id, last: flow.at(-1)?.id, answers: shown(true), rows: shown(false) } : undefined
+  })
+  const isOpen = ({ items }: { items: ReadonlySet<string> }) => [...open.work].some((id) => items.has(id))
+  const openSection = (index: number, what: 'work' | 'answers') => {
+    const id = sections[index]!.items[0]?.id
+    if (id) setOpened((open) => ({ ...open, [what]: new Set([...open[what], id]) }))
   }
-  // A jump to a message behind a line opens it. One that is drawn already leaves the lines as they are, so what the
-  // reader is sent to does not move down while it is lit.
-  const hiddenIn = useRef<(itemId: string) => string | undefined>()
-  hiddenIn.current = (itemId) => (allOpen ? undefined : parts.find((part) => part.items.has(itemId) && !part.inView.has(itemId))?.id)
-  useEffect(() => {
-    const id = unfold && hiddenIn.current?.(unfold.itemId)
-    if (id !== undefined) setOpenSections((open) => new Set(open).add(id))
-  }, [unfold])
+  const closeSection = (index: number, what: 'work' | 'answers') => {
+    const others = (open: Open): Open => ({ ...open, [what]: without(open[what], parts[index]!.items) })
+    // One of the oldest that a jump opened has its row then, with the line of the others closed.
+    const row = what === 'answers' && !oldestOpen ? sections[index]!.items.slice(0, 1).map(({ id }) => id) : []
+    setLeft({ folds, open: { ...others(left.open), rows: new Set([...left.open.rows, ...row]) } })
+    setOpened(others)
+  }
+  // An older answer is one row again, where the button that closed it was on screen: at its top, or at its end.
+  const closed = useRef<{ id: string; at: number }>()
+  const closeAnswer = (index: number, button: HTMLElement) => {
+    closed.current = { id: parts[index]!.id, at: button.getBoundingClientRect().top }
+    closeSection(index, 'answers')
+  }
+  useLayoutEffect(() => {
+    const { id, at } = closed.current ?? {}
+    closed.current = undefined
+    const row = at !== undefined && element.current?.querySelector(`[data-answer="${CSS.escape(id!)}"]`)
+    const scroller = row && scrollerOf(row as HTMLElement)
+    if (scroller) keepInPlace(scroller, row, at!, null)()
+  }, [opened])
+  // A jump to a message behind a line or a row opens it. One that is drawn already leaves the lines as they are, so what
+  // the reader is sent to does not move down while it is lit.
+  const jump = useRef<(itemId: string) => void>()
+  jump.current = (itemId) => {
+    const index = parts.findIndex((part) => part.items.has(itemId))
+    if (index === -1 || (element.current && rowOf(element.current, itemId))) return
+    if (!inFull(index)) openSection(index, 'answers')
+    if (!parts[index]!.inView.has(itemId) && !isOpen(parts[index]!)) openSection(index, 'work')
+  }
+  useEffect(() => { if (unfold) jump.current?.(unfold.itemId) }, [unfold])
   // The live clock stands while the turn waits on the person, as the finished time leaves that out (`workedMs`).
   const waits = useMemo<WaitSpan[]>(() => [
     ...turn.replies.flatMap((item) => item.waited ?? []),
     ...(asking ?? []).flatMap((request) => (request.askedAt === undefined ? [] : [{ from: request.askedAt }])),
   ], [turn.replies, asking])
-  const renderGroup = (grouped: ChatItem[]) => {
+  const renderGroup = (grouped: ChatItem[], live: boolean) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
     // A run of one finished call is its own row: it says more than "Read 1 file".
     const single = grouped.length === 1 && !isRunningCall(grouped[0]) ? grouped[0] : undefined
@@ -1028,34 +1112,50 @@ const TurnView = memo(function TurnView({
       </ToolGroup>
     )
   }
+  /** Whether the reader opened this older answer, which they can make a row again. */
+  const openedAnswer = (index: number) => views[index] !== 'full' && !!parts[index]!.said.length && [...opened.answers].some((id) => parts[index]!.items.has(id))
   // A section's line: how long it worked, what it hides, and whether it was cut off.
   const lineOf = (index: number) => {
-    const { id, end, durationMs, folded, replies, subagents } = parts[index]!
+    const { end, durationMs, folded, replies, subagents } = parts[index]!
     return {
       durationMs,
-      fold: folded.some(Boolean) ? { open: isOpen(id), onToggle: () => toggleSection(id) } : undefined,
+      fold: folded.some(Boolean) ? { open: isOpen(parts[index]!), onToggle: () => (isOpen(parts[index]!) ? closeSection : openSection)(index, 'work') } : undefined,
       end: hideEnd ? undefined : end?.turnEnd,
       foldedReplies: replies,
       foldedSubagents: subagents,
+      onClose: openedAnswer(index) ? (button: HTMLElement) => closeAnswer(index, button) : undefined,
     }
   }
+  const statusOf = (index: number) => (
+    <WorkStatus
+      key={`${parts[index]!.id}-line`}
+      live={live && index === parts.length - 1}
+      atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
+      startedAt={startedAt ?? (index ? sections[index]!.items[0]?.createdAt : turn.user?.createdAt)}
+      waits={waits}
+      continued={index > 0}
+      {...lineOf(index)}
+    />
+  )
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
       <div ref={element} className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} unfold={unfold} />}
-        {turn.user && (
+        {partial && <ReplyItem item={turn.replies[0]!} live={false} />}
+        {behind.length > 0 && (
           <WorkStatus
-            live={live}
-            atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
-            startedAt={startedAt ?? turn.user.createdAt}
-            waits={waits}
-            {...lineOf(0)}
+            live={false}
+            atWork={false}
+            durationMs={partial && behind[0] === parts[0] ? undefined : behind.reduce((sum, { durationMs = 0 }) => sum + durationMs, 0) || undefined}
+            fold={{ open: oldestOpen, onToggle: () => setOpened((open) => ({ ...open, oldest: oldestOpen ? undefined : flow[0]?.id })) }}
+            foldedReplies={behind.filter(({ said }) => said.length).length}
           />
         )}
+        {lined && inFull(0) && statusOf(0)}
         <div className="m-tl-answer">
           {(() => {
-            const drawSegment = (segment: Segment) => {
-              if (segment === segments[liveRun?.index ?? -1]) return null
+            const drawSegment = (segment: Segment, live: boolean) => {
+              if (liveRun && segment === drawnSections.at(-1)![liveRun.index]) return null
               if (segment.kind === 'cards')
                 return (
                   <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
@@ -1067,53 +1167,75 @@ const TurnView = memo(function TurnView({
                 <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
               ) : (
                 <div key={`${segment.items[0].id}-group`} data-testid="chat-item" data-role="tool">
-                  {renderGroup(segment.items)}
+                  {renderGroup(segment.items, live)}
                 </div>
               )
             }
-            if (live) {
-              const rows = segments.map(drawSegment)
-              // What the agent does now, above the steers it has not taken yet.
-              rows.splice(waitingSteersFrom(segments), 0, (
-                <TurnProgressRow
-                  key="live"
-                  replies={flow}
-                  phase={phase}
-                  waiting={waiting}
-                  {...(start ? { start } : {})}
-                  run={liveRun?.items}
-                  nested={nested}
-                  open={!!liveRunKey && openRuns.has(liveRunKey)}
-                  onOpenChange={(open) => setRunOpen(liveRunKey, open)}
-                />
-              ))
-              return rows
-            }
-            return parts.flatMap(({ id, segments, folded }, index) => {
+            return parts.flatMap(({ id, end, items, segments, folded }, index) => {
               const rows: ReactNode[] = []
-              if (index && turn.user) {
+              if (!inFull(index)) {
+                // An older answer: its row stands for what it says. What needs the person, and what they said, stays.
+                let said: ChatItem[] = []
+                const row = (last = false) => {
+                  if (said.length && (views[index] === 'row' || oldestOpen))
+                    rows.push(<AnswerRow key={`${said[0]!.id}-row`} name={id} said={said} end={last && !hideEnd && end?.turnEnd ? TURN_END_WORDS[end.turnEnd.cause].word : undefined} onOpen={() => openSection(index, 'answers')} />)
+                  said = []
+                }
+                segments.forEach((segment, at) => {
+                  const item = segment.kind === 'item' ? segment.item : undefined
+                  if (folded[at] || (item && item.role === 'user' && isNoticeItem(item))) return
+                  if (item && isSaid(item)) return void said.push(item)
+                  row()
+                  rows.push(drawSegment(segment, false))
+                })
+                row(true)
+                return rows
+              }
+              const isLeft = [...left.open.work].some((id) => items.has(id))
+              if (index && lined) {
                 // Twice the gap above what a wake-up started: it is an answer of its own. What woke the thread stands
                 // over the line, when it is in view.
                 rows.push(<div key={`${id}-gap`} aria-hidden />)
-                while (folded[0] === false && segments[0]!.kind === 'item' && segments[0]!.item.role === 'user') {
-                  rows.push(drawSegment(segments[0]!))
+                while (folded[0] === false && segments[0]!.kind === 'item' && segments[0]!.item.role === 'user' && !isWorkNotice(segments[0]!.item)) {
+                  rows.push(drawSegment(segments[0]!, false))
                   segments = segments.slice(1)
                   folded = folded.slice(1)
                 }
-                rows.push(<WorkStatus key={`${id}-line`} live={false} atWork={false} continued {...lineOf(index)} />)
+                rows.push(statusOf(index))
+              }
+              if (live && index === parts.length - 1) {
+                rows.push(...segments.map((segment) => drawSegment(segment, true)))
+                // What the agent does now, above the steers it has not taken yet.
+                rows.splice(rows.length - segments.length + waitingSteersFrom(segments), 0, (
+                  <TurnProgressRow
+                    key="live"
+                    replies={sections[index]!.items}
+                    phase={phase}
+                    waiting={waiting}
+                    {...(start ? { start } : {})}
+                    run={liveRun?.items}
+                    nested={nested}
+                    open={!!liveRunKey && openRuns.has(liveRunKey)}
+                    onOpenChange={(open) => setRunOpen(liveRunKey, open)}
+                  />
+                ))
+                return rows
               }
               // The work behind a line folds as one piece when it is one run of segments, as it usually is.
               const first = folded.indexOf(true)
               const last = folded.lastIndexOf(true)
               // Left open for its reader, its rows stay the elements they were: drawn anew, what is read could move.
-              if (allOpen || first < 0 || !folded.slice(first, last + 1).every(Boolean))
-                return [...rows, ...segments.map((segment, at) => (folded[at] && !isOpen(id) ? null : drawSegment(segment)))]
-              return [
-                ...rows,
-                ...segments.slice(0, first).map(drawSegment),
-                <Collapse key={`${id}-worked-fold`} open={isOpen(id)}>{segments.slice(first, last + 1).map(drawSegment)}</Collapse>,
-                ...segments.slice(last + 1).map(drawSegment),
-              ]
+              if (isLeft || first < 0 || !folded.slice(first, last + 1).every(Boolean))
+                rows.push(...segments.map((segment, at) => (folded[at] && !isOpen({ items }) ? null : drawSegment(segment, false))))
+              else
+                rows.push(
+                  ...segments.slice(0, first).map((segment) => drawSegment(segment, false)),
+                  <Collapse key={`${id}-worked-fold`} open={isOpen({ items })}>{segments.slice(first, last + 1).map((segment) => drawSegment(segment, false))}</Collapse>,
+                  ...segments.slice(last + 1).map((segment) => drawSegment(segment, false)),
+                )
+              if (openedAnswer(index))
+                rows.push(<button key={`${id}-less`} type="button" className="m-fold__toggle m-tl-older-less" onClick={(event) => closeAnswer(index, event.currentTarget)}><ChevronUp size={16} />Show less</button>)
+              return rows
             })
           })()}
         </div>
@@ -1311,13 +1433,13 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   useLayoutEffect(() => { drawn.current = { key: turns[firstShown]?.key, from } })
   const awayRef = useRef(away)
   awayRef.current = away
-  const readIn = useCallback((turn: HTMLElement | null) => {
+  const readIn = useCallback((turn: HTMLElement | null, from?: string) => {
     const scroller = awayRef.current ? scrollerOf(turn) : null
     if (!turn || !scroller) return false
-    const box = turn.getBoundingClientRect()
     const view = scroller.getBoundingClientRect()
-    return box.bottom > view.top && box.top < view.bottom
+    return turn.getBoundingClientRect().bottom > view.top && ((from && rowOf(turn, from)) || turn).getBoundingClientRect().top < view.bottom
   }, [])
+  const keptOpen = useRef({ opened: NONE, left: NONE })
   const [folds, setFolds] = useState(0)
   const keepMounted = useMemo(() => {
     const keep = new Set<number>()
@@ -1365,7 +1487,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   // What stands above the rows drawn: the loading row, the button for older turns, and the oldest row itself. A page can
   // join the turn that was the oldest.
   const oldest = turns[firstShown]
-  const oldestRow = oldest && [oldest.user, ...oldest.replies].find((item) => item && item.id !== 'local-earlier')
+  const oldestRow = oldest && [oldest.user, ...oldest.replies].find((item) => item && item.id !== EARLIER_NOTE_ID)
   const front = `${loadingEarlier} ${firstShown > 0} ${oldest?.key} ${oldestRow?.id}`
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
@@ -1410,6 +1532,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 unfold={unfolded.get(turn.key)}
                 readIn={readIn}
                 folds={folds}
+                running={last && turnRuns ? display.runId : undefined}
+                keptOpen={keptOpen}
               />
             </TurnProvider>
           )

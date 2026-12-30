@@ -50,6 +50,8 @@ const items: ChatItem[] = [
   { id: 'p1', role: 'assistant', kind: 'plan', text: '1. Step', createdAt: at + 121_000, status: 'done', plan: { title: 'Finish relay', markdown: '1. Step' } },
 ]
 const idle: ThreadDisplayState = { questions: [] }
+/** Opens every older answer of a turn, which is one row until then. */
+const openOlder = () => { for (let row; (row = screen.queryAllByTestId('older-answer')[0]);) fireEvent.click(row) }
 
 describe('timeline', () => {
   it('renders turns like the desktop: groups, cards, markdown, toolbar and edits', async () => {
@@ -631,8 +633,10 @@ describe('timeline', () => {
   it('shows subagent results as rows in one turn, each over the reply it woke the agent to write', async () => {
     const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
     const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
-    // One turn: the results are no prompts. Each woke the agent, and as on the desktop every reply stays in view.
+    // One turn: the results are no prompts. Each woke the agent, and the replies before the last are a row each.
     expect(container.querySelectorAll('.m-tl-turn')).toHaveLength(1)
+    expect(screen.getAllByTestId('older-answer').map((row) => row.textContent!.slice(0, 24))).toEqual(['Three helpers are on it:', 'The Actions review is ba', 'Speech uses your compute'])
+    openOlder()
     expect(screen.getAllByTestId('work-status').map((line) => line.textContent)).toEqual(['Worked for 1m', 'Continued for 1m', 'Continued for 30s', 'Continued for 3m'])
     const order = [...container.querySelectorAll('[data-role="notice"] .m-notice__name, .m-tl-assistant__text')].map((node) => node.textContent!.slice(0, 24))
     expect(order).toEqual([
@@ -754,8 +758,97 @@ describe('timeline', () => {
     const thread = [items[0], inRun('a', bash('b1', 2)), inRun('a', reply('r1', 5, 'Here is the plan.')), inRun('b', result), inRun('b', bash('b2', 602)), inRun('b', reply('r2', 604, 'The review is in.'))]
     const lines = () => screen.getAllByTestId('work-status').map((line) => line.textContent)
 
-    it('keeps each answer in view, under a line with the time its own run worked', () => {
+    const titles = () => screen.queryAllByTestId('older-answer').map((row) => row.textContent)
+    const long = 'What the review found, and what was done about it since then.\n\n'.repeat(6)
+
+    it('shows an older answer as a row with its title, which opens the answer and closes it again', () => {
+      render(<Timeline items={thread} display={idle} active={false} />)
+      expect(titles()).toEqual(['Here is the plan'])
+      expect(lines()).toEqual(['Continued for 4s'])
+      expect(screen.queryByText('Here is the plan.')).not.toBeInTheDocument()
+      for (const close of ['Show less of this answer', 'Show less']) {
+        openOlder()
+        expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+        expect(titles()).toEqual([])
+        fireEvent.click(screen.getByRole('button', { name: close }))
+        expect(titles()).toEqual(['Here is the plan'])
+      }
+    })
+
+    it('puts the oldest answers behind one line, which shows their rows', () => {
+      const runs = [1, 2, 3, 4, 5, 6].flatMap((n) => [inRun(`run-${n}`, bash(`b${n}`, n * 100)), inRun(`run-${n}`, reply(`r${n}`, n * 100 + 2, `Answer ${n} says what was done.`))])
+      render(<Timeline items={[items[0], ...runs]} display={idle} active={false} />)
+      const rows = (...numbers: number[]) => numbers.map((n) => `Answer ${n} says what was done`)
+      expect(titles()).toEqual(rows(3, 4, 5))
+      const line = screen.getByRole('button', { name: /2 replies inside/ })
+      // From the prompt to the first answer, and the work of the second.
+      expect(line).toHaveTextContent('Worked for 1m 44s')
+      fireEvent.click(line)
+      expect(titles()).toEqual(rows(1, 2, 3, 4, 5))
+      fireEvent.click(line)
+      expect(titles()).toEqual(rows(3, 4, 5))
+    })
+
+    it('has an old run that was cut off before it answered behind that line too, with a line of its own', () => {
+      const end: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 90_000, status: 'done', turnId: 'cut', turnEnd: { cause: 'daemon_restart' } }
+      const cut = [inRun('cut', reply('half', 80, 'Looking at the relay first.')), inRun('cut', bash('b0', 85)), end]
+      const runs = [1, 2, 3, 4].flatMap((n) => [inRun(`run-${n}`, bash(`b${n}`, n * 100)), inRun(`run-${n}`, reply(`r${n}`, n * 100 + 2, `Answer ${n} says what was done.`))])
+      const view = createRef<TurnWindow>()
+      const { unmount } = render(<Timeline items={[items[0], ...cut, ...runs]} display={idle} active={false} windowRef={view} />)
+      expect(titles()).toHaveLength(3)
+      expect(lines()).toEqual(['Worked', 'Continued for 2s'])
+      fireEvent.click(screen.getByRole('button', { name: 'Worked' }))
+      const own = screen.getByRole('button', { name: /^Interrupted/ })
+      expect(screen.queryByText('Looking at the relay first.')).not.toBeInTheDocument()
+      fireEvent.click(own)
+      expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
+      unmount()
+      // A jump into it shows that line too, which folds it again: it has no title to be a row with.
+      render(<Timeline items={[items[0], ...cut, ...runs]} display={idle} active={false} windowRef={view} />)
+      act(() => { view.current!.showTurnOf('half', { openFold: true }) })
+      expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Show less/ })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /^Interrupted/ }))
+      expect(screen.queryByText('Looking at the relay first.')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Interrupted/ })).toBeInTheDocument()
+    })
+
+    it('shows small previews of the pictures of an older answer, and names its files and applets', () => {
+      const shows = reply('r1', 5, 'Three layouts are ready to compare.\n\n![A](https://example.com/a.png) ![CI](https://example.com/badge.svg)\n\n![B](https://example.com/b.png)', { handedFiles: [{ id: 'f', name: 'plan.pdf', size: 1, type: 'pdf' }] })
+      const { rerender } = render(<Timeline items={[...thread.slice(0, 2), inRun('a', shows), ...thread.slice(3)]} display={idle} active={false} />)
+      // Only a short answer came after it: it is in full still.
+      expect(titles()).toEqual([])
+      rerender(<Timeline items={[...thread.slice(0, 2), inRun('a', shows), ...thread.slice(3, -1), inRun('b', reply('r2', 604, long))]} display={idle} active={false} />)
+      const row = screen.getByTestId('older-answer')
+      expect([...row.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['https://example.com/a.png', 'https://example.com/b.png'])
+      expect(row).toHaveTextContent('Three layouts are ready to compareplan.pdf')
+    })
+
+    it('leaves what needs the person, and what they said, in view beside the row of an older answer', () => {
+      const steer: ChatItem = { ...items[0], id: 's', text: 'Also the footer', createdAt: at + 3000, status: 'done', steered: true, files: undefined, references: undefined }
+      const first = [inRun('a', reply('r0', 2, 'The header is done now, as asked.')), inRun('a', steer)]
+      const { container } = render(<Timeline items={[items[0], ...first, ...thread.slice(1)]} display={idle} active={false} />)
+      expect(titles()).toEqual(['The header is done now, as asked', 'Here is the plan'])
+      expect(screen.getByText('Also the footer')).toBeInTheDocument()
+      const text = container.textContent!
+      expect(text.indexOf('The header')).toBeLessThan(text.indexOf('Also the footer'))
+      expect(text.indexOf('Also the footer')).toBeLessThan(text.indexOf('Here is the plan'))
+      // The result that woke the agent is with the answer it led to.
+      expect(screen.getAllByText('Review the fix')).toHaveLength(1)
+    })
+
+    it('leaves the last answer in full while the agent works on, and until the next one is there', () => {
+      const next = [inRun('c', { ...result, id: 'n2', createdAt: at + 899_000 }), reply('r3', 900, `Looking.\n\n${long}`)]
+      const { rerender } = render(<Timeline items={[...thread, ...next]} display={{ ...idle, phase: 'thinking', turnStartedAt: at + 899_000, runId: 'c' }} active />)
+      expect(titles()).toEqual(['Here is the plan'])
+      expect(screen.getByText('The review is in.')).toBeInTheDocument()
+      rerender(<Timeline items={[...thread, ...next.map((item) => inRun('c', item))]} display={idle} active={false} />)
+      expect(titles()).toEqual(['Here is the plan', 'The review is in'])
+    })
+
+    it('puts each answer under a line with the time its own run worked', () => {
       const { container } = render(<Timeline items={thread} display={idle} active={false} />)
+      openOlder()
       expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s'])
       const text = container.textContent!
       const order = ['Worked for', 'Here is the plan.', 'Review the fix', 'Continued for', 'The review is in.'].map((part) => text.indexOf(part))
@@ -769,30 +862,83 @@ describe('timeline', () => {
     })
 
     it('opens only the line a message it is sent to is behind', () => {
-      const long = [items[0], ...[1, 2, 3, 4, 5].flatMap((n) => [inRun(`run-${n}`, bash(`b${n}`, n * 10)), inRun(`run-${n}`, reply(`r${n}`, n * 10 + 2, `Answer ${n}.`))])]
+      const five = [items[0], ...[1, 2, 3, 4, 5].flatMap((n) => [inRun(`run-${n}`, reply(`s${n}`, n * 10 - 1, `Step ${n}.`)), inRun(`run-${n}`, bash(`b${n}`, n * 10)), inRun(`run-${n}`, reply(`r${n}`, n * 10 + 2, `Answer ${n}.`))])]
       const view = createRef<TurnWindow>()
-      render(<Timeline items={long} display={idle} active={false} windowRef={view} />)
-      expect(lines()).toHaveLength(4)
-      expect(screen.queryByText('Answer 1.')).not.toBeInTheDocument()
-      expect(screen.getByText('Answer 2.')).toBeInTheDocument()
+      render(<Timeline items={five} display={idle} active={false} windowRef={view} />)
+      expect(titles()).toEqual(['Answer 2', 'Answer 3', 'Answer 4'])
       act(() => { view.current!.showTurnOf('r1', { openFold: true }) })
       expect(screen.getByText('Answer 1.')).toBeInTheDocument()
-      expect(screen.getAllByText(/npm test/)).toHaveLength(2)
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      // What led to an answer opens with it.
+      act(() => { view.current!.showTurnOf('s3', { openFold: true }) })
+      expect(screen.getByText('Step 3.')).toBeInTheDocument()
+      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+      expect(titles()).toEqual(['Answer 2', 'Answer 4'])
+      // Closed again, the oldest one has its row too, and the line does not open for the others.
+      fireEvent.click(screen.getAllByRole('button', { name: 'Show less' })[0]!)
+      expect(screen.queryByText('Answer 1.')).not.toBeInTheDocument()
+      expect(titles()).toEqual(['Answer 1', 'Answer 2', 'Answer 4'])
+    })
+
+    it('opens the oldest answers of the turn it was tapped in only, when earlier messages come', () => {
+      const six = (name: string, from: number) => [1, 2, 3, 4, 5, 6].map((n) => inRun(`${name}${n}`, reply(`${name}${n}`, from + n * 10, `Answer ${name}${n}.`)))
+      const note: ChatItem = { id: 'local-earlier', role: 'system', text: '12 earlier messages', createdAt: at, status: 'done' }
+      const { rerender } = render(<Timeline items={[note, ...six('b', 1000)]} display={idle} active={false} />)
+      fireEvent.click(screen.getByRole('button', { name: /2 replies inside/ }))
+      expect(titles()).toEqual(['Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
+      // The turn before it comes in part, and then whole.
+      for (const first of [note, items[0]!]) {
+        rerender(<Timeline items={[first, ...six('a', 0), { ...items[0], id: 'next', createdAt: at + 900_000 }, ...six('b', 1000)]} display={idle} active={false} />)
+        expect(titles()).toEqual(['Answer a3', 'Answer a4', 'Answer a5', 'Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
+      }
     })
 
     it('says which answer a restart cut off, when a later run went on', () => {
       const restart: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 8000, status: 'done', turnId: 'a', turnEnd: { cause: 'daemon_restart' } }
       render(<Timeline items={[...thread.slice(0, 3), restart, ...thread.slice(3)]} display={idle} active={false} />)
+      expect(titles()).toEqual(['Here is the planInterrupted'])
+      openOlder()
       // The reply was saved without its end: nothing says how long that run worked.
       expect(lines()).toEqual([expect.stringMatching(/^Interrupted: /), 'Continued for 4s'])
       expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
     })
 
-    it('is one turn again, all of it in view, while the agent works on', () => {
-      render(<Timeline items={[...thread, inRun('c', bash('b3', 900))]} display={{ ...idle, phase: 'tool_running' }} active />)
-      expect(lines()).toHaveLength(1)
-      expect(lines()[0]).toMatch(/^Working/)
+    // As a computer sends it: the message that starts a run names it at once, the rest of the run once it ended.
+    const wokenAgain = [...thread, inRun('c', { ...result, id: 'n2', createdAt: at + 899_000 }), reply('r3', 900, 'Looking at the last one.'), bash('b3', 901)]
+    const working = { ...idle, phase: 'tool_running' as const, turnStartedAt: Date.now() - 5000 }
+
+    it('leaves what the finished runs said as it was while the agent works on, and opens only the run at work', () => {
+      render(<Timeline items={wokenAgain} display={working} active />)
+      openOlder()
+      expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s', expect.stringMatching(/^Working/)])
+      for (const text of ['Here is the plan.', 'The review is in.', 'Looking at the last one.']) expect(screen.getByText(text)).toBeInTheDocument()
+      // The commands of the finished runs stay behind their lines.
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+    })
+
+    it('folds a turn whose prompt is further up than the messages the phone has, and keeps what is open when it comes', () => {
+      const note: ChatItem = { id: 'local-earlier', role: 'system', text: '12 earlier messages', createdAt: at, status: 'done' }
+      const { rerender } = render(<Timeline items={[note, ...thread.slice(1)]} display={idle} active={false} />)
+      openOlder()
+      // Nothing says yet when the first one started.
+      expect(lines()).toEqual(['Worked', 'Continued for 4s'])
+      expect(screen.getByText('12 earlier messages')).toBeInTheDocument()
       expect(screen.getByText('Here is the plan.')).toBeInTheDocument()
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /^Worked/ }))
+      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+      rerender(<Timeline items={thread} display={idle} active={false} />)
+      expect(screen.getByRole('button', { name: /Worked for 5s/ })).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByRole('button', { name: /Continued for/ })).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('opens nothing of the run before when the next one has started but wrote nothing yet', () => {
+      render(<Timeline items={thread} display={{ ...working, runId: 'c' }} active />)
+      openOlder()
+      expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s', expect.stringMatching(/^Working/)])
+      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
     })
 
     const cutOff = (turnId: string, second: number, cause: 'user' | 'daemon_restart' | 'crash'): ChatItem => ({ id: `end-${turnId}`, role: 'system', kind: 'message', text: '', createdAt: at + second * 1000, status: 'done', turnId, turnEnd: { cause } })
@@ -815,6 +961,7 @@ describe('timeline', () => {
       ['two Stops', [...thread.slice(0, 3), cutOff('a', 40, 'user'), ...thread.slice(3), cutOff('b', 640, 'user')], [/^Stopped after 40s/, /^Stopped after 40s/]],
     ])('says which answer was cut off, and how long it worked: %s', (_name, chat, expected) => {
       render(<Timeline items={saved(chat)} display={idle} active={false} />)
+      openOlder()
       expect(lines()).toEqual(expected.map((line) => expect.stringMatching(line)))
     })
 

@@ -682,6 +682,9 @@ export function genericTitle(tool: ChatToolCall, state: ToolState): { title: str
 
 // ---- Turns (message-list.tsx, utils/assistant-blocks.ts) ----
 
+/** The note above the first item the phone has, of how many are further up on the computer. */
+export const EARLIER_NOTE_ID = 'local-earlier'
+
 export interface Turn {
   key: string
   user?: ChatItem
@@ -1017,44 +1020,118 @@ const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g
 export const showsMore = (item: ChatItem): boolean =>
   item.role === 'assistant' && item.kind === 'message' && (!!item.parts || !!item.pictures || !!item.handedFiles?.length || item.text.replace(CODE, '').search(PICTURE) !== -1)
 
-/** How many of a turn's newest answers stay in view, when wake-ups made it say several. */
-const ANSWERS_IN_VIEW = 4
+/** The pictures a reply shows in its words, in order. */
+export const replyPictures = (item: ChatItem): Array<{ src: string; alt: string }> =>
+  [...item.text.replace(CODE, '').matchAll(PICTURE)].map((match) => ({ src: match[2]!, alt: match[1]!.trim() }))
 
-/** A part of a finished turn with a line of its own; `id` names it for as long as its answer is in view (the first: ''). */
-export type TurnSection = { id: string; items: ChatItem[] }
+// ---- An older answer as a row (its title) ----
+
+/** The words of a reply, a paragraph, list item or heading each, without its code blocks and pictures. */
+function proseBlocks(markdown: string): string[] {
+  const lines = markdown.replace(PICTURE, '').split('\n')
+  const code = fencedLines(lines)
+  const blocks: string[] = []
+  let open = false
+  lines.forEach((line, index) => {
+    const words = code[index] ? '' : plainResultText(line)
+    if (open && words && !/^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\|)/.test(line)) blocks.push(`${blocks.pop()!} ${words}`)
+    else if (words) blocks.push(words)
+    open = !!words && !/^\s*#{1,6}\s/.test(line)
+  })
+  return blocks
+}
+
+/** A first sentence shorter than this says too little to stand for an answer ("Got it."). */
+const TITLE_MIN = 16
 
 /**
- * The sections of a finished turn, one per answer that stays in view (assistant-blocks.ts `turnSections`). When the
- * thread is woken (a background task or a subagent finished, a reminder, a restart), what it said before was an answer,
- * and the new run says its own. The newest answers stay in view, and every one that shows more than words
- * (`showsMore`); an older one is in the section of the next answer in view, with the work that led to it. A run that
- * says nothing stays in the section before it. A steered message, and the run it starts, stay in the section they are
- * in, and items without their run (a crash, a restart) start none: they are of the one before them, the prompt's
- * (`promptRun`) at first.
+ * The title of an answer: its first sentence, with the next one when that says too little or only leads up to it ("Two
+ * updates:"). An answer without words has the name of what it shows, or its first line of code.
  */
-export function turnSections(items: ChatItem[], promptRun?: string): TurnSection[] {
-  const stretches: TurnSection[] = []
+export function answerTitle(item: ChatItem): string {
+  const blocks = proseBlocks(item.text)
+  const next = () => {
+    const block = blocks.shift() ?? ''
+    const end = firstSentenceEnd(block)
+    if (end !== -1 && end < block.length) blocks.unshift(block.slice(end).trim())
+    return end === -1 ? block : block.slice(0, end)
+  }
+  let title = next()
+  if (title && blocks.length && (title.length < TITLE_MIN || title.endsWith(':'))) title += `${/[\p{L}\p{N})]$/u.test(title) ? ':' : ''} ${next()}`
+  if (title) return cutCodePoints(title.replace(/(?<!\.)[.:]$/, ''), HEADLINE_MAX)
+  const applet = item.parts?.find((part) => part.type === 'applet')
+  const code = () => item.text.split('\n').map((line) => line.trim()).find((line) => line && !/^(?:`{3,}|~{3,})/.test(line))
+  return (applet?.type === 'applet' && applet.applet.title) || item.handedFiles?.[0]?.name || replyPictures(item)[0]?.alt || (showsMore(item) ? 'Picture' : cutCodePoints(code() ?? 'Code', HEADLINE_MAX))
+}
+
+/** An answer of up to this many lines on a phone, of about this many letters, is a short one. */
+const SHORT_LINES = 8
+const LINE_LETTERS = 38
+const isShort = (text: string): boolean =>
+  text.trim().split('\n').reduce((lines, line) => lines + (line.trim() ? Math.ceil(stripInlineMarkdown(line).length / LINE_LETTERS) : 0.5), 0) <= SHORT_LINES
+
+/** How many of a turn's newest answers are in view, when wake-ups made it say several. */
+const ANSWERS_IN_VIEW = 4
+
+/**
+ * How each answer of a turn shows (`answers`: what each says, in order; none for a part that was cut off before it said
+ * anything): the last one in `full`, and the ones before it in a `row` with their title. After a short last answer ("The
+ * checks passed too") the newest longer one is in full too, with what came after it. Answers older than the newest few
+ * are `behind` one line for all of them, except the ones that show a picture, an applet or a file.
+ */
+export function answerViews(answers: ReadonlyArray<readonly ChatItem[]>): Array<'full' | 'row' | 'behind'> {
+  const shows = answers.map((said) => said.some(showsMore))
+  const inView = answers.length - ANSWERS_IN_VIEW
+  const longer = answers.map((said, index) => index >= inView && (shows[index] || !said.every(({ text }) => isShort(text)))).lastIndexOf(true)
+  const full = longer === -1 ? answers.length - 1 : longer
+  return answers.map((said, index) => (index >= full || (index >= inView && !said.length) ? 'full' : index >= inView || shows[index] ? 'row' : 'behind'))
+}
+
+/** A part of a finished turn: an answer, and the work that led to it. `id` names it for as long as the turn is there (the first: ''). */
+export type TurnSection = { id: string; items: ChatItem[] }
+
+/** Where a turn's items start, and each run a wake-up made it go on with. */
+function wakeUps(items: ChatItem[], promptRun?: string): number[] {
+  const starts: number[] = []
   let run = promptRun
   items.forEach((item, index) => {
     const woken = index > 0 && !!item.turnId && !!run && item.turnId !== run && !isSteered(item) && !isSteered(items[index - 1])
-    if (woken || !index) stretches.push({ id: index ? item.id : '', items: [] })
-    stretches.at(-1)!.items.push(item)
+    if (woken || !index) starts.push(index)
     if (item.turnId && !isSteered(item)) run = item.turnId
   })
-  const newest = new Set(stretches.filter((stretch) => stretch.items.some(isReplyText)).slice(-ANSWERS_IN_VIEW))
+  return starts
+}
+
+/**
+ * Where the run at work (`running`) starts in its turn: what is before it is finished. The message that starts a run
+ * names it at once, its other items once it ended. After a restart no message may start it: it is what came since
+ * `startedAt` then. After the last item when nothing of it is there yet.
+ */
+export function runningFrom(items: ChatItem[], promptRun?: string, running?: string, startedAt?: number): number {
+  const named = !running || promptRun === running || items.some((item) => item.turnId === running)
+  if (named || startedAt === undefined) return wakeUps(items, promptRun).at(-1) ?? 0
+  const first = items.findIndex((item) => !item.turnId && item.createdAt >= startedAt)
+  return first === -1 ? items.length : first
+}
+
+/** A turn whose prompt is further up than the items the phone has: the note of how many are there is its first item. */
+export const isPartial = (turn: Turn): boolean => !turn.user && turn.replies[0]?.id === EARLIER_NOTE_ID
+
+/**
+ * The sections of a finished turn, one per answer. When the thread is woken (a background task or a subagent finished,
+ * a reminder, a restart), what it said before was an answer, and the new run says its own. A run that says nothing
+ * stays in the section before it. A steered message, and the run it starts, stay in the section they are in, and items
+ * without their run (a crash, a restart) start none: they are of the one before them, the prompt's (`promptRun`) at first.
+ */
+export function turnSections(items: ChatItem[], promptRun?: string): TurnSection[] {
+  const starts = wakeUps(items, promptRun)
   const sections: TurnSection[] = []
-  let held: ChatItem[] = []
-  for (const stretch of stretches) {
-    const inView = newest.has(stretch) || stretch.items.some(showsMore)
-    if (!inView && !held.length && sections.length && !stretch.items.some(isReplyText)) {
-      sections.at(-1)!.items.push(...stretch.items)
-      continue
-    }
-    held.push(...stretch.items)
-    if (!inView) continue
-    sections.push({ id: stretch.id, items: held })
-    held = []
-  }
+  const unsaid: ChatItem[] = []
+  starts.forEach((start, at) => {
+    const run = items.slice(start, starts[at + 1])
+    if (run.some((item) => isReplyText(item) || showsMore(item))) sections.push({ id: start ? items[start]!.id : '', items: [...unsaid.splice(0), ...run] })
+    else (sections.at(-1)?.items ?? unsaid).push(...run)
+  })
   return sections.length ? sections : [{ id: '', items }]
 }
 
