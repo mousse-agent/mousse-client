@@ -169,8 +169,11 @@ function liveWatches() {
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
-  /** What works there is asked anew, now that private conversations may, or may no longer. */
-  const changed = (groupId: string) => { bump(groupId); if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
+  /**
+   * What works there is asked anew, now that private conversations may, or may no longer. A build without them offers
+   * the same whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
+   */
+  const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
   const clear = () => { asked.clear(); up.clear(); lifted.clear(); signIns++ }
   return {
     clear,
