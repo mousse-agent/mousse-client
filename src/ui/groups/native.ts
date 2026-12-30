@@ -89,7 +89,8 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
     } catch (reason) {
-      if (latest.get(groupId) === turn) said.delete(groupId)
+      // The newest failed: an older answer that comes after it restores nothing.
+      if (latest.get(groupId) === turn) { said.delete(groupId); answered.set(groupId, turn) }
       throw reason
     }
     // What it offered before is no word of what it offers now.
