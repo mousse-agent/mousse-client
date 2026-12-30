@@ -4,10 +4,10 @@ import { isNoticeText } from '../timeline/mousseContent'
 import type { VoiceMessage } from './voiceMode'
 
 export interface VoiceTurnTarget {
-  /** A reply runs and the composer is in steer mode: the turn joins that reply, as typed text would. */
+  /** A reply runs: the turn joins it. */
   steering: boolean
   steer(text: string, options: SteerOptions): Promise<boolean>
-  /** Sends the turn, or queues it while a reply runs or messages wait. */
+  /** Sends the turn, or queues it while messages wait. */
   send(text: string, options: SendOptions): Promise<boolean>
 }
 
@@ -18,7 +18,7 @@ export function replyWaits({ phase, questions }: Pick<ThreadDisplayState, 'phase
 
 /**
  * Sends voice chat's turn marked spoken, so the computer asks the agent for a reply that reads well aloud: steered
- * into the running reply in steer mode, else sent or queued as typed text is.
+ * into the running reply, else sent as typed text is.
  */
 export function sendVoiceTurn(text: string, target: VoiceTurnTarget): Promise<boolean> {
   return target.steering ? target.steer(text, { spoken: true }) : target.send(text, { spoken: true })

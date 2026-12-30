@@ -7,7 +7,7 @@ import type { LiveChange } from '../net/live'
 /** The speeds a computer reads aloud at (mousse/src/shared/speechRelay.ts). */
 export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] as const
 
-/** How voice chat speaks and listens on this phone: read aloud speed, spoken fillers, and the pause that ends a turn. */
+/** How voice chat speaks and listens on this phone: read aloud speed, the sound while a reply is awaited, and the pause that ends a turn. */
 export interface VoiceValues {
   speed: number
   processingCues: boolean

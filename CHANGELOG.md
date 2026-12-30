@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
+- While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
+- In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, and an answer before a restart stays in view.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
@@ -98,7 +101,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
 - The words now show while you speak, in the message box and in voice chat, and a recording can go on past five minutes.
 - When the connection drops while you dictate, nothing you said is lost. It goes on once the connection is back.
-- In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.
+- In voice chat, ask for a faster voice, a longer pause or no waiting sound, or to end it, and the phone does so.
 - When an agent needs you on a page, to sign in or solve a captcha, the browser screen says why. Tap it to take control.
 - When you hand a page back and the connection drops just then, the agent now goes on by itself. Before, it could wait.
 - A computer that stops sharing its browser with this phone no longer leaves the last page on the bot's Panels tab.
