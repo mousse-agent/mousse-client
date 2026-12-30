@@ -310,6 +310,56 @@ describe('roles and Group bot rights on a hosted Group', () => {
 
 describe('what may go to the client', () => {
   const session = async () => (await nativeGroups(true)!.session()) as Session
+  /** The answers to `groups.features` come only once let go, each as it was when asked. */
+  function holdFeatures() {
+    const answer = engine.answer, waiting: (() => void)[] = []
+    engine.answer = (m, i) => {
+      if (m !== 'groups.features') return answer(m, i)
+      const said = answer(m, i)
+      return new Promise(resolve => { waiting.push(() => resolve(said)) })
+    }
+    return (n: number) => waiting[n]!()
+  }
+  const roles = (request: Session['request']) => request('groups.roles.list', { groupId: 'club' })
+
+  it('reads the roles on the first answer of what the Group offers, while another screen still asks it', async () => {
+    const { request } = await session()
+    const release = holdFeatures()
+    const first = request('groups.features', { groupId: 'club' }), second = request('groups.features', { groupId: 'club' })
+    release(0)
+    expect((await first).methods).toContain('groups.roles.list')
+    await expect(roles(request)).resolves.toMatchObject({ version: 42 })
+    release(1)
+    expect((await second).methods).toContain('groups.roles.list')
+    await expect(roles(request)).resolves.toMatchObject({ version: 42 })
+    expect(sent('groups.roles.list')).toHaveLength(2)
+  })
+
+  it('offers no more than the newer answer once an older one comes after it', async () => {
+    const { request } = await session()
+    const release = holdFeatures()
+    const older = request('groups.features', { groupId: 'club' })
+    club.state.offered = club.state.offered.filter(method => !method.startsWith('groups.roles.'))
+    const newer = request('groups.features', { groupId: 'club' })
+    release(1)
+    expect((await newer).methods).not.toContain('groups.roles.list')
+    release(0)
+    expect((await older).methods).not.toContain('groups.roles.list')
+    await expect(roles(request)).rejects.toMatchObject({ code: 'not_available' })
+    expect(sent('groups.roles.list')).toEqual([])
+  })
+
+  it('offers nothing once the newest ask failed, until the Group is asked again', async () => {
+    const { request } = await session()
+    await request('groups.features', { groupId: 'club' })
+    const answer = engine.answer
+    engine.answer = (m, i) => (m === 'groups.features' ? (() => { throw { code: 'timeout' } })() : answer(m, i))
+    await expect(request('groups.features', { groupId: 'club' })).rejects.toMatchObject({ code: 'timeout' })
+    await expect(roles(request)).rejects.toMatchObject({ code: 'not_available' })
+    engine.answer = answer
+    await request('groups.features', { groupId: 'club' })
+    await expect(roles(request)).resolves.toMatchObject({ version: 42 })
+  })
   it('is only what this Group offers now, and approvals never carry a Group', async () => {
     const { request } = await session()
     const list = () => request('groups.roles.list', { groupId: 'club' })
