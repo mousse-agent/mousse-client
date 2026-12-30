@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { NetError } from '../../src/net/errors'
+import { foldActivity, type ActivityEntry } from '../../src/github/activityLogic'
+import type { PullRequestChange } from '../../src/github/changes'
+import type { PullRequestDetail } from '../../src/github/types'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeGitHub } from '../../src/ui/dev/fakeGitHub'
+import { GitHubText, RemarkPageContext } from '../../src/ui/github/GitHubText'
+import { forgetPages } from '../../src/ui/github/usePage'
+import { installMatchMedia, renderApp } from './helpers'
+
+beforeEach(() => {
+  installMatchMedia()
+  forgetPages()
+  localStorage.clear()
+})
+afterEach(() => vi.restoreAllMocks())
+
+const ROUTES = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: 'pullRequest' as const }]
+async function open() {
+  const { connection } = renderApp({ signedIn: true, routes: ROUTES })
+  await screen.findByRole('heading', { level: 2, name: 'Thread panels on the phone' })
+  const github = (connection as FakeMousseConnection).sessions.get('node-studio')!.github
+  return { github, changes: () => github.calls.flatMap(({ change }) => change ?? []) }
+}
+const press = (name: string | RegExp, within_: HTMLElement = document.body) => fireEvent.click(within(within_).getAllByRole('button', { name }).at(-1)!)
+const sheet = () => screen.getByRole('dialog')
+const type = (words: string) => fireEvent.change(within(sheet()).getByRole('textbox'), { target: { value: words } })
+const refusal = () => new NetError('pull_request_unavailable', 'GitHub said no.')
+
+describe('a pull request’s page', () => {
+  it('changes labels in one go: they show at once, and go back when GitHub refuses', async () => {
+    const { changes } = await open()
+    let refuse: (error: Error) => void = () => undefined
+    vi.spyOn(FakeGitHub.prototype, 'change').mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    const pick = async () => {
+      press(/^Labels/)
+      fireEvent.click(await within(sheet()).findByRole('checkbox', { name: /^bug/ }))
+      fireEvent.click(within(sheet()).getByRole('checkbox', { name: /^phone/ }))
+      press('Save 2 changes', sheet())
+    }
+    const row = () => screen.getByRole('button', { name: /^Labels/ })
+    await pick()
+    await waitFor(() => expect(row()).toHaveTextContent('Labelsfeatureneeds designbug'))
+    refuse(refusal())
+    await waitFor(() => expect(row()).toHaveTextContent('Labelsfeaturephoneneeds design'))
+    expect(await screen.findByText('GitHub said no.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await pick()
+    await waitFor(() => expect(changes()).toEqual([{ type: 'labels', add: ['bug'], remove: ['phone'] }]))
+  })
+
+  it('keeps a comment that could not be sent, and sends it again as the same one', async () => {
+    const { changes } = await open()
+    const send = vi.spyOn(FakeGitHub.prototype, 'change').mockRejectedValueOnce(refusal())
+    press('Comment')
+    type('It works.')
+    press('Comment', sheet())
+    expect(await within(sheet()).findByText('GitHub said no.')).toBeInTheDocument()
+    const first = (send.mock.calls[0]![2] as Extract<PullRequestChange, { type: 'comment' }>).send
+    // Left and opened again, as after a restart: the words and their key are still there.
+    press('Close', sheet())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    press('Go on with your comment')
+    expect(within(sheet()).getByRole('textbox')).toHaveValue('It works.')
+    press('Comment', sheet())
+    await waitFor(() => expect(changes()).toHaveLength(1))
+    const again = (changes()[0] as Extract<PullRequestChange, { type: 'comment' }>).send
+    expect(again.key).toBe(first.key)
+    expect(again.tried).toBeTruthy()
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('It works.')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeInTheDocument()
+  })
+
+  it('sends a review with the comments made on lines, for the commit that was shown', async () => {
+    const { changes } = await open()
+    fireEvent.click(screen.getByRole('tab', { name: /Files/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /useSwipeOpen\.ts/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Line 10, added' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Line 11, added' }))
+    press('Comment', screen.getByRole('region', { name: 'src/ui/hooks/useSwipeOpen.ts' }))
+    type('One ref?')
+    press('Add to review', sheet())
+    expect(await screen.findByText('Goes with your review')).toBeInTheDocument()
+    expect(changes()).toEqual([])
+    press('Back to the files')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    press(/^Review ?1/)
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /Request changes/ }))
+    // A request for changes says what.
+    expect(within(sheet()).getByRole('button', { name: 'Send review' })).toBeDisabled()
+    type('One question.')
+    press('Send review', sheet())
+    await waitFor(() => expect(changes()).toHaveLength(1))
+    expect(changes()[0]).toMatchObject({ type: 'review', verdict: 'request_changes', body: 'One question.', head: 'b41f7c20d9e84a5b8f0c6e2d7a913f45c8e06b12', comments: [{ path: 'src/ui/hooks/useSwipeOpen.ts', line: 11, startLine: 10, side: 'RIGHT', body: 'One ref?' }] })
+    expect((changes()[0] as { comments: object[] }).comments[0]).not.toHaveProperty('head')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Review' })).toBeInTheDocument())
+  })
+
+  it('keeps showing the commit it was opened at until newer ones are asked for, and merges that one', async () => {
+    const { github } = await open()
+    const page = await github.own('t-redesign')
+    const next = { ...page, headSha: 'f'.repeat(40), mergeState: 'clean', reviewDecision: 'approved', checkCounts: { ...page.checkCounts, failed: 0, pending: 0 }, reviews: [] } as PullRequestDetail
+    vi.spyOn(FakeGitHub.prototype, 'own').mockResolvedValue(next)
+    const merge = vi.spyOn(FakeGitHub.prototype, 'merge').mockResolvedValue()
+    press('More')
+    press('Refresh', sheet())
+    expect(await screen.findByText('The commits changed since you opened this')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Merge' })).toBeNull()
+    press('Show')
+    press('Merge')
+    expect(await within(sheet()).findByText(/as one squashed commit/)).toBeInTheDocument()
+    press('Merge', sheet())
+    await waitFor(() => expect(merge).toHaveBeenCalledWith('t-redesign', expect.objectContaining({ number: 412 }), next.headSha, 'squash'))
+  })
+
+  it('puts what the agent is to fix into the thread’s message box, unsent', async () => {
+    await open()
+    fireEvent.click(within(screen.getByRole('region', { name: 'Checks' })).getByRole('button', { name: /unit tests/ }))
+    await within(sheet()).findByText('Run npm test')
+    press('Fix', sheet())
+    const box = await screen.findByLabelText('Message')
+    await waitFor(() => expect((box as HTMLTextAreaElement).value ?? box.textContent).toContain('Fix the failing check below, from pull request #412.'))
+    expect((box as HTMLTextAreaElement).value ?? box.textContent).toContain('> AssertionError: expected "onOpen"')
+  })
+
+  it('hides what bots wrote until asked, and folds a resolved thread', async () => {
+    await open()
+    const activity = screen.getByRole('region', { name: 'Activity' })
+    expect(within(activity).queryByText(/Three files changed/)).toBeNull()
+    expect(within(activity).queryByText('Yes, sheets are at 40.')).toBeNull()
+    press('Show 1 from bots', activity)
+    expect(within(activity).getByText(/Three files changed/)).toBeInTheDocument()
+    press(/app\.css:4/, activity)
+    expect(within(activity).getByText('Yes, sheets are at 40.')).toBeInTheDocument()
+  })
+
+  it('puts resolved threads in a row together, up to one that is open', () => {
+    const entry = (key: string, resolved: boolean) => ({ type: 'thread', key, at: '2026-12-01T10:00:00Z', thread: { key, host: { resolved } } }) as unknown as ActivityEntry
+    const rows = foldActivity([entry('a', true), entry('b', true), entry('c', true), entry('d', false), entry('e', false), entry('f', true)])
+    expect(rows.map((row) => (row.type === 'threads' ? row.threads.map(({ key }) => key).join('') : row.type))).toEqual(['abc', 'd', 'e', 'f'])
+  })
+
+  it('opens an issue its text links over it, and Back returns to the pull request', async () => {
+    await open()
+    fireEvent.click(screen.getAllByRole('link', { name: '#398' })[0]!)
+    expect(await screen.findByRole('heading', { level: 2, name: /Reach a thread’s files/ })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /Files/ })).toBeNull()
+    fireEvent.click(document.querySelector('.thread-page-layer .m-topbar [aria-label="Back"]')!)
+    expect(await screen.findByRole('heading', { level: 2, name: 'Thread panels on the phone' })).toBeInTheDocument()
+  })
+})
+
+describe('the words of a comment', () => {
+  const draw = (text: string, copies?: Record<string, string>) => render(
+    <RemarkPageContext.Provider value={{ page: { url: 'https://github.com/o/r/pull/7', repository: 'o/r', ref: 'abc' }, renew: () => undefined, ...(copies ? { copies } : {}) }}><GitHubText text={text} /></RemarkPageContext.Provider>,
+  ).container
+
+  it('draws what GitHub draws, and nothing that runs', () => {
+    const box = draw('> [!WARNING]\n> Careful\n\n<details><summary>More</summary>\n\n**bold** #12 @ann\n\n</details>\n\n<script>alert(1)</script><a href="javascript:alert(1)" onclick="alert(1)">x</a><iframe src="https://evil.example"></iframe>')
+    expect(box.querySelector('.m-gh-note')).toHaveTextContent('WarningCareful')
+    expect(box.querySelector('details summary')).toHaveTextContent('More')
+    expect([...box.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://github.com/o/r/issues/12', 'https://github.com/ann'])
+    expect(box.querySelector('script, iframe, [onclick]')).toBeNull()
+    expect(box).not.toHaveTextContent('alert')
+  })
+
+  it('loads pictures and videos from GitHub alone; one from elsewhere is a link', () => {
+    const attached = 'https://github.com/user-attachments/assets/7d1f0a4c-7c2e-4a53-9a43-3f1f0f0a1c11'
+    const box = draw(`![mine](https://user-images.githubusercontent.com/1/a.gif) ![spy](https://evil.example/a.png)\n\n${attached}`, { [attached]: 'https://private-user-images.githubusercontent.com/1/a.mp4' })
+    expect([...box.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['https://user-images.githubusercontent.com/1/a.gif'])
+    expect(within(box).getByRole('link', { name: 'spy' })).toHaveAttribute('href', 'https://evil.example/a.png')
+    expect(box.querySelector('video')?.getAttribute('src')).toContain('https://private-user-images.githubusercontent.com/1/a.mp4')
+  })
+})

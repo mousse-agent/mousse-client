@@ -1,10 +1,10 @@
-// A thread's Changes, Pull request and Browser panels for the fake connection: the dev preview and UI tests show them
+// A thread's Changes and Browser panels for the fake connection: the dev preview and UI tests show them
 // without a desktop.
 import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
 import type { BrowserAck, BrowserInput, BrowserSent } from '../../connection/browserInput'
 import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
-import type { BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, LiveBrowser, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {
@@ -18,28 +18,6 @@ const FILES: Array<ChangedFile & { before: string | null; after: string | null }
     after: '.m-page-layer {\n  position: absolute;\n  inset: 0;\n  z-index: 20;\n}\n',
   },
 ]
-
-const PULL_REQUEST: PullRequestDetail = {
-  number: 412,
-  title: 'Thread panels on the phone',
-  url: 'https://github.com/mousse-agent/mousse-client/pull/412',
-  state: 'open',
-  isDraft: false,
-  headRefName: 'mousse/thread-panels',
-  baseRefName: 'main',
-  checks: 'pending',
-  checkCounts: { passed: 2, failed: 0, pending: 1, waiting: 0, total: 3 },
-  body: 'Swipe right in a thread to open its panels.',
-  author: 'animatrix',
-  reviewDecision: 'review_required',
-  reviews: [{ id: 'r1', author: 'reviewer', state: 'commented', body: 'Looks good so far.', submittedAt: '2026-12-08T09:00:00Z', url: 'https://github.com/mousse-agent/mousse-client/pull/412#r1' }],
-  comments: [{ id: 'c1', author: 'reviewer', body: 'Could this list be 48px rows?', createdAt: '2026-12-08T09:01:00Z', url: 'https://github.com/mousse-agent/mousse-client/pull/412#c1', path: 'src/ui/theme/app.css', line: 12 }],
-  checkRuns: [
-    { name: 'typecheck', state: 'passing', url: null },
-    { name: 'test', state: 'passing', url: null },
-    { name: 'android', state: 'pending', url: null },
-  ],
-}
 
 const BROWSER: BrowserState = {
   open: true,
@@ -135,28 +113,6 @@ function printedMarks(printed: { click?: { x: number; y: number }; said?: string
   }
   if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${xmlText(printed.said)}</text>`
   return width > 0 ? out : ''
-}
-
-/** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
-export const LINKED_PULL_REQUEST: PullRequestDetail = {
-  number: 2931,
-  title: 'Open pull request links in the Pull request panel',
-  url: 'https://github.com/mousse-agent/mousse/pull/2931',
-  state: 'merged',
-  isDraft: false,
-  headRefName: 'fix/pr-links-in-panel',
-  baseRefName: 'main',
-  checks: 'passing',
-  checkCounts: { passed: 2, failed: 0, pending: 0, waiting: 0, total: 2 },
-  body: 'A GitHub pull request link in a thread opens in the Pull request panel instead of the browser.',
-  author: 'animatrix',
-  reviewDecision: 'approved',
-  reviews: [{ id: 'r2', author: 'reviewer', state: 'approved', body: 'Works on a thread of another computer too.', submittedAt: '2026-12-08T10:00:00Z', url: 'https://github.com/mousse-agent/mousse/pull/2931#r2' }],
-  comments: [],
-  checkRuns: [
-    { name: 'typecheck', state: 'passing', url: null },
-    { name: 'test', state: 'passing', url: null },
-  ],
 }
 
 /** A dev flag of the demo's address (`?heldElsewhere`); off in tests. */
@@ -283,34 +239,6 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     const found = FILES.find((entry) => entry.path === file.path)
     if (!found) throw new NetError('not_found', 'This file is gone.')
     return { original: found.before === null ? null : { content: found.before }, modified: found.after === null ? null : { content: found.after } }
-  }
-
-  async pullRequest(threadId: string): Promise<PullRequestLookup> {
-    this.calls.push({ method: 'pullRequest', threadId })
-    await this.wait()
-    if (threadId !== 't-redesign') return { state: 'none' }
-    const { body: _body, author: _author, reviewDecision: _decision, reviews: _reviews, comments: _comments, checkRuns: _runs, ...info } = PULL_REQUEST
-    return { state: 'found', pullRequest: info }
-  }
-
-  async pullRequestDetail(threadId: string): Promise<PullRequestDetail> {
-    this.calls.push({ method: 'pullRequestDetail', threadId })
-    await this.wait()
-    return PULL_REQUEST
-  }
-
-  /** As the thread's computer: only a pull request a message of the thread links. */
-  async viewPullRequest(threadId: string, pullRequest: PullRequestIdentity): Promise<PullRequestDetail> {
-    this.calls.push({ method: 'viewPullRequest', threadId })
-    await this.wait()
-    const linked = threadId === 't-redesign' && pullRequest.host === 'github.com' && pullRequest.nameWithOwner.toLowerCase() === 'mousse-agent/mousse' && pullRequest.number === LINKED_PULL_REQUEST.number
-    if (!linked) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
-    return LINKED_PULL_REQUEST
-  }
-
-  async diffStats(): Promise<DiffStats | undefined> {
-    await this.wait()
-    return { additions: 4, deletions: 1, filesChanged: 2 }
   }
 
   async browser(threadId: string): Promise<BrowserState> {

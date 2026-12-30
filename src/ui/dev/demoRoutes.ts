@@ -21,6 +21,8 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &offlineAfterMs=8000  (Studio Mac goes offline that long after the start: the phone says so once its quiet tries end)
  *   &lostBotAnswers  (the computer keeps each message to a bot, but the answer to its send never comes back)
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
+ *   ?signedIn&screen=pullRequest:node-studio:t-redesign  (the thread's pull request, fakeGitHub.ts; &prReady: it can merge,
+ *     &prBig: hundreds of files, dozens of checks and a long talk)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
  *   &startMs=8000  (a new thread's first turn takes that long to set up on the computer, as making a worktree does)
  *   &steerReadMs=8000  (a steered message waits that long before the running reply reads it, as while a command runs)

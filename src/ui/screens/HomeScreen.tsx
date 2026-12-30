@@ -51,7 +51,7 @@ import { useSwipePage } from '../hooks/useSwipeOpen'
 import { showToast } from '../toast/toastStore'
 import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { openLink } from '../timeline/actions'
-import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
+import { parseGitHubPageUrl } from '../lib/pullRequestLinks'
 import { plusLinked } from '../../net/engine/contract'
 import { plusErrorText } from '../../plus/plusApi'
 import { isLimited, mayWrite, refusalText } from '../../net/accessByPerson'
@@ -619,18 +619,27 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     router.push({ name: 'thread', nodeId, threadId, panel: view, ...(linked ? { pullRequest: linked } : {}) })
   }, [router, pageOf, nodeId, threadId])
   const closePage = useCallback(() => router.unwind(pageOf), [router, pageOf])
-  const step = useCallback((view: ThreadPanelView, at: { path?: string; file?: string }) => {
-    router.push({ name: 'thread', nodeId, threadId, panel: view, ...(at.path ? { path: at.path } : {}), ...(at.file ? { file: at.file } : {}) })
-  }, [router, nodeId, threadId])
+  const step = useCallback((view: ThreadPanelView, at: { path?: string; file?: string }, replace?: boolean) => {
+    // A file's diff is of the pull request that shows.
+    const route: Route = { name: 'thread', nodeId, threadId, panel: view, ...(at.path ? { path: at.path } : {}), ...(at.file ? { file: at.file } : {}), ...(view === 'pullRequest' && pullRequest ? { pullRequest } : {}) }
+    if (replace) router.replace(route)
+    else router.push(route)
+  }, [router, nodeId, threadId, pullRequest])
   const openThread = useCallback((other: string) => router.push({ name: 'thread', nodeId, threadId: other }), [router, nodeId, threadId])
-  // A GitHub pull request link in the thread opens in its Pull request panel, read by the thread's computer, as on the
-  // desktop. In an agent chat, or while the computer is out of reach, it opens in the browser.
+  // A link to a GitHub pull request or issue in the thread opens in its Pull request panel, read by the thread's
+  // computer, as on the desktop. In an agent chat, or while the computer is out of reach, it opens in the browser.
   const openWebLink = useCallback((href: string): boolean => {
-    const linked = chat || !session?.panels || session.state() !== 'open' ? undefined : parseGitHubPullRequestUrl(href)
+    const linked = chat || !session?.github || session.state() !== 'open' ? undefined : parseGitHubPageUrl(href)
     if (!linked) return false
     showPanel('pullRequest', { ...linked, url: href })
     return true
   }, [chat, session, showPanel])
+  // One in such a page opens over it, so Back returns to that page.
+  const openPageLink = useCallback((href: string): boolean => {
+    const linked = parseGitHubPageUrl(href)
+    if (linked) router.push({ name: 'thread', nodeId, threadId, panel: 'pullRequest', pullRequest: { ...linked, url: href } })
+    return linked !== undefined
+  }, [router, nodeId, threadId])
   // A linked pull request the computer can't show (an older Mousse, a refusal, no answer) opens in the browser, unless
   // its panel was left meanwhile. The page closes once the browser took it, and only while that opening (the route's
   // object stands for it) is still the route on top, as the stack is then: not one shown since, even by a pane mounted
@@ -690,12 +699,14 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           pullRequest={swipePage.shown?.pullRequest}
           offers={offers}
           {...(session?.panels ? { panels: session.panels } : {})}
+          {...(session?.github ? { github: session.github } : {})}
           onShow={showPanel}
           onClose={closePage}
           onBack={router.pop}
-          onStep={(at) => step(shownView, at)}
+          onStep={(at, replace) => step(shownView, at, replace)}
           onOpenThread={openThread}
           onOpenInBrowser={openInBrowser}
+          onPageLink={openPageLink}
           closing={!panel}
         />
       </ErrorBoundary>

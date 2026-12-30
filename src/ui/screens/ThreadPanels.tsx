@@ -9,10 +9,12 @@ import type { LinkedPullRequest, ThreadPanelKind, ThreadPanelView } from '../sta
 import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, Terminal, Zap, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
 import { SendModeChoice } from '../components/SendModeChoice'
+import type { GitHubApi } from '../../connection/github'
 import type { ThreadPanelsApi } from '../../connection/threadPanels'
+import { GitHubPanel } from '../github/GitHubPanel'
 import { TerminalPanel } from './TerminalPanel'
 import { FilesPanel } from './FilesPanel'
-import { BrowserPanel, ChangesPanel, PullRequestPanel, SideChatsPanel } from './ThreadPanelViews'
+import { BrowserPanel, ChangesPanel, SideChatsPanel } from './ThreadPanelViews'
 import { ActionsPanel } from './ActionsPanel'
 
 export type { ThreadPanelKind, ThreadPanelView }
@@ -99,31 +101,35 @@ export interface ThreadPanelPageProps {
   /** The computer's name, where a panel names it. */
   computerName?: string
   view: ThreadPanelView
-  /** In Files: the folder shown and the file; in Changes: the file whose diff shows. */
+  /** In Files: the folder shown and the file; in Changes and Pull request: the file whose diff shows. */
   path?: string
   file?: string
-  /** In Pull request: one a link in the thread names, shown in place of the thread's own. */
+  /** In Pull request: one, or an issue, a link in the thread names, shown in place of the thread's own. */
   pullRequest?: LinkedPullRequest
   offers: PanelOffers
-  /** The computer's reads behind Changes, Pull request and Browser. */
+  /** The computer's reads behind Changes and Browser. */
   panels?: ThreadPanelsApi
+  /** Its pull requests and issues. */
+  github?: GitHubApi
   /** Shows a panel (or the list), in place of the one shown. */
   onShow(view: ThreadPanelView): void
   /** Back to the thread, from the list of panels. */
   onClose(): void
   /** One step back within a panel (a folder up in Files, a diff back to the list in Changes). */
   onBack(): void
-  /** A step into the panel shown: a folder or file in Files, a file's diff in Changes. */
-  onStep(step: { path?: string; file?: string }): void
+  /** A step into the panel shown: a folder or file in Files, a file's diff in Changes; `replace`: in place of the last. */
+  onStep(step: { path?: string; file?: string }, replace?: boolean): void
   /** Opens another thread (a side chat). */
   onOpenThread(threadId: string): void
   /** Closes the page and opens a linked pull request the computer can't show in the browser. */
   onOpenInBrowser(url: string): void
+  /** Opens a link of the page over it when it is a pull request's or an issue's: false for another. */
+  onPageLink(href: string): boolean
   /** The page is on its way out: its route closed, and it slides out. */
   closing?: boolean
 }
 
-export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, closing }: ThreadPanelPageProps) {
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, offers, panels, github, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, onPageLink, closing }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
   // A panel's Back goes to the list of panels, as Android's back does; the list's Back goes to the thread.
   const toPanels = <IconButton label="Back to panels" onClick={() => onShow('choose')}><ChevronLeft size={22} /></IconButton>
@@ -152,8 +158,16 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
     content = <ActionsPanel nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} bar={bar} closing={closing} terminals={offers.terminal === true} onOpenTerminal={() => onShow('terminal')} onOpenThread={onOpenThread} />
   } else if (panels && view === 'changes') {
     content = <ChangesPanel panels={panels} threadId={threadId} file={file} bar={bar} onOpen={(opened) => onStep({ file: opened })} />
-  } else if (panels && view === 'pullRequest') {
-    content = <PullRequestPanel key={pullRequest ? `linked-${openingOf(pullRequest)}` : 'own'} panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})} />
+  } else if (github && view === 'pullRequest') {
+    content = (
+      <GitHubPanel
+        key={pullRequest ? `linked-${openingOf(pullRequest)}` : 'own'} api={github} nodeId={nodeId} threadId={threadId} file={file}
+        // One opened from another's page goes back to that one.
+        bar={{ leading: <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton>, trailing: choose }}
+        onFile={(opened, replace) => onStep({ file: opened }, replace)} onBack={onBack} onLink={onPageLink} onAsked={onClose}
+        {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})}
+      />
+    )
   } else if (panels && view === 'browser') {
     content = <BrowserPanel panels={panels} threadId={threadId} threadTitle={threadTitle} {...(computerName ? { computerName } : {})} bar={bar} />
   } else {
