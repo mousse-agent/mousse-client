@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Older answers of a long turn are a row each, with a title and small pictures. Tap one to read it in place.
+- A long turn stays folded while the agent works on, and before the phone has its first message.
 - A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
 - Set labels, reviewers and assignees, comment on lines of code, review and merge a pull request from your phone.
 - Links to GitHub issues in a thread open in the app too.

@@ -1027,7 +1027,7 @@ const TurnView = memo(function TurnView({
       const worked = index || !turn.user ? all[index]! : [turn.user, ...all[0]!]
       const startedAt = worked[0]?.createdAt
       const said = segments.flatMap((segment, at) => (segment.kind === 'item' && !folded[at] && isSaid(segment.item) ? [segment.item] : []))
-      return { id, end, segments, folded, replies, subagents: subagents.size, inView, said, worked, items: new Set(all[index]!.map((item) => item.id)), durationMs: startedAt === undefined || (partial && !index) ? undefined : workedMs(worked, startedAt) }
+      return { id, end, segments, folded, replies, subagents: subagents.size, inView, said, items: new Set(all[index]!.map((item) => item.id)), durationMs: startedAt === undefined || (partial && !index) ? undefined : workedMs(worked, startedAt) }
     })
   }, [sections, drawnSections, live, recovered, turn.user, turn.replies, lined, partial])
   // The last answer is in full, and the older ones are a row each, the oldest behind one line. What the turn says now is
@@ -1036,8 +1036,12 @@ const TurnView = memo(function TurnView({
     const finished = live ? parts.slice(0, -1) : parts
     return lined ? answerViews(finished.map(({ said }) => said)) : finished.map(() => 'full' as const)
   }, [parts, live, lined])
-  const behind = parts.filter((part, index) => views[index] === 'behind' && part.said.length > 0)
-  const inFull = (index: number) => (views[index] ?? 'full') === 'full' || [...open.answers].some((id) => parts[index]!.items.has(id))
+  const behind = parts.filter((_part, index) => views[index] === 'behind')
+  const inFull = (index: number) =>
+    (views[index] ?? 'full') === 'full' ||
+    [...open.answers].some((id) => parts[index]!.items.has(id)) ||
+    // One cut off before it said anything has no title: it has its own line beside the rows of the others.
+    (open.oldest && !parts[index]!.said.length)
   useLayoutEffect(() => {
     atWork.current = live ? { first: flow[liveAt]?.id, last: flow.at(-1)?.id, answers: sections.slice(0, -1).flatMap(({ items }, index) => (inFull(index) && items.length ? [items[0]!.id] : [])) } : undefined
   })
@@ -1139,9 +1143,9 @@ const TurnView = memo(function TurnView({
           <WorkStatus
             live={false}
             atWork={false}
-            durationMs={partial && behind[0] === parts[0] ? undefined : workedMs(behind.flatMap(({ worked }) => worked), behind[0]!.worked[0]!.createdAt)}
+            durationMs={partial && behind[0] === parts[0] ? undefined : behind.reduce((sum, { durationMs = 0 }) => sum + durationMs, 0) || undefined}
             fold={{ open: open.oldest, onToggle: () => setOpened((open) => ({ ...open, oldest: !open.oldest })) }}
-            foldedReplies={behind.length}
+            foldedReplies={behind.filter(({ said }) => said.length).length}
           />
         )}
         {lined && inFull(0) && statusOf(0)}

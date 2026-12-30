@@ -789,6 +789,20 @@ describe('timeline', () => {
       expect(titles()).toEqual(rows(3, 4, 5))
     })
 
+    it('has an old run that was cut off before it answered behind that line too, with a line of its own', () => {
+      const end: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 90_000, status: 'done', turnId: 'cut', turnEnd: { cause: 'daemon_restart' } }
+      const cut = [inRun('cut', reply('half', 80, 'Looking at the relay first.')), inRun('cut', bash('b0', 85)), end]
+      const runs = [1, 2, 3, 4].flatMap((n) => [inRun(`run-${n}`, bash(`b${n}`, n * 100)), inRun(`run-${n}`, reply(`r${n}`, n * 100 + 2, `Answer ${n} says what was done.`))])
+      render(<Timeline items={[items[0], ...cut, ...runs]} display={idle} active={false} />)
+      expect(titles()).toHaveLength(3)
+      expect(lines()).toEqual(['Worked', 'Continued for 2s'])
+      fireEvent.click(screen.getByRole('button', { name: 'Worked' }))
+      const own = screen.getByRole('button', { name: /^Interrupted/ })
+      expect(screen.queryByText('Looking at the relay first.')).not.toBeInTheDocument()
+      fireEvent.click(own)
+      expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
+    })
+
     it('shows small previews of the pictures of an older answer, and names its files and applets', () => {
       const shows = reply('r1', 5, 'Three layouts are ready to compare.\n\n![A](https://example.com/a.png) ![CI](https://example.com/badge.svg)\n\n![B](https://example.com/b.png)', { handedFiles: [{ id: 'f', name: 'plan.pdf', size: 1, type: 'pdf' }] })
       const { rerender } = render(<Timeline items={[...thread.slice(0, 2), inRun('a', shows), ...thread.slice(3)]} display={idle} active={false} />)
