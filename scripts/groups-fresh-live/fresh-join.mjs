@@ -95,7 +95,7 @@ const phoneConnections = async () => {
   const lines = stdout.split('\n').filter(Boolean)
   if (lines.some((line) => !/users:\(\("/.test(line))) return undefined
   const owners = lines.map((line) => line.match(/users:\(\("([^"]+)"/)?.[1] ?? '?')
-  return { phone: owners.filter((name) => /qemu/.test(name)).length, others: owners.filter((name) => !/qemu/.test(name)).length, owners: [...new Set(owners)] }
+  return { phone: owners.filter((name) => /qemu|netsimd/.test(name)).length, others: owners.filter((name) => !/qemu|netsimd/.test(name)).length, owners: [...new Set(owners)] }
 }
 /** Connections the server has open now, counted on the runner. With the owner's client stopped, any is the phone's. */
 const connections = async () => {
@@ -534,6 +534,13 @@ async function ownBot() {
     const general = (info.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId
     if (!general) throw new Failed('no #general on the new device')
     return { groupId: answer.groupId, channelId: general }
+  })
+  // A device announces what it declared on its first verified watch of the Group (mousse-spaces abilities::on_start),
+  // as Jo's computer does when it opens the Group: only then has every device of Jo announced the abilities.
+  await serverStep('1. the new device watches the Group once, so its declared abilities are announced', SHOWN.client, async () => {
+    const reply = await device.request('groups.watch', { groupId: deviceGroup.groupId, channelIds: [deviceGroup.channelId], uncapped: true })
+    await device.request('groups.unwatch', { groupId: deviceGroup.groupId }).catch(() => {})
+    return { uncapped: reply?.uncapped ?? null }
   })
   const bot = await serverStep(`1. the new device, as Jo's computer, adds "${BOT}" for Jo with five skills (three on)`, SHOWN.client, async () => {
     const added = await addOwnBot((op, input) => device.request(op, input), { ...deviceGroup, name: BOT })
