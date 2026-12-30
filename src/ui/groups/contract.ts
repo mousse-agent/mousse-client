@@ -209,7 +209,10 @@ export function visibleChannels({ channels }: Pick<GroupSummary, 'channels'>) {
   return [...channels].sort((a, b) => Number(b.isGeneral) - Number(a.isGeneral) || a.name.localeCompare(b.name))
 }
 
-/** The old limits of a name, in characters: they hold until this phone has long names (`Session.longNames`). */
+/**
+ * The old limits of a name, in characters. A Group or channel name has no limit here once this phone has long names
+ * (`Session.longNames`); a role keeps 64, as the server's role check does.
+ */
 export const NAME_LIMIT = 120
 export const ROLE_NAME_LIMIT = 64
 

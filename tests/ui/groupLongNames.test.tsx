@@ -53,8 +53,8 @@ function roles(longNames: boolean) {
 const save = () => screen.getByRole('button', { name: 'Save' })
 
 describe('role names', () => {
-  it('refuses 65 characters before the phone has long names, and says why', async () => {
-    roles(false)
+  it.each([false, true])('refuses 65 characters (long names: %s), and says why', async (longNames) => {
+    roles(longNames)
     fireEvent.click(await screen.findByRole('button', { name: 'Add role' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'r'.repeat(65) } })
     expect(save()).toBeDisabled()
@@ -63,19 +63,19 @@ describe('role names', () => {
     expect(save()).toBeEnabled()
   })
 
-  it('saves a role past 64 characters once it has them', async () => {
+  it('saves a role of exactly 64 characters with long names', async () => {
     const { sent } = roles(true)
     fireEvent.click(await screen.findByRole('button', { name: 'Add role' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'r'.repeat(65) } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'r'.repeat(64) } })
     fireEvent.click(save())
     await waitFor(() => expect(sent()).toHaveLength(1))
-    expect(sent()[0]).toMatchObject({ name: 'r'.repeat(65) })
+    expect(sent()[0]).toMatchObject({ name: 'r'.repeat(64) })
   })
 
-  it('shows a refused long name in plain words and keeps what was typed', async () => {
+  it('shows a refused name in plain words and keeps what was typed', async () => {
     const { change, sent } = roles(true)
     fireEvent.click(await screen.findByRole('button', { name: 'Add role' }))
-    const name = 'é'.repeat(2500)
+    const name = 'é'.repeat(64)
     fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: name } })
     change.fail = 'invalid_name'
     fireEvent.click(save())

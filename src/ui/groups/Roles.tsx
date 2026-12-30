@@ -48,8 +48,8 @@ function RoleSheet({ directory, group, roles, role, version, mark, done, again, 
   const [name, setName] = useState(unsaved?.name ?? role?.name ?? '')
   const [memberIds, setMemberIds] = useState(unsaved?.memberIds ?? role?.memberIds ?? [])
   const [removing, setRemoving] = useState(held === 'remove')
-  const longNames = directory.session.longNames === true
-  const good = validName(name.replace(/^@/, ''), longNames, ROLE_NAME_LIMIT)
+  // Roles keep 64 characters with long names too: the server's own role check (spaces-core `rights::role_name`) is unchanged.
+  const good = validName(name.replace(/^@/, ''), false, ROLE_NAME_LIMIT)
   // A change with no answer may have been made: then the newer version, and the name, are its own.
   const taken = !held && roles.roles.some(other => other.roleId !== role?.roleId && other.name.toLowerCase() === good?.toLowerCase())
   const stale = !held && roles.version !== expectedVersion
@@ -74,7 +74,7 @@ function RoleSheet({ directory, group, roles, role, version, mark, done, again, 
         <fieldset className="mg-lock" disabled={busy || !!held}>
           <Field label="Name"><input className="m-input" value={name} placeholder="Design" onChange={event => setName(event.target.value)} /></Field>
           {taken && <p role="alert">There is a role with that name.</p>}
-          {!good && name.trim() !== '' && name.trim() !== '@' && <p role="alert">{nameRule(longNames, ROLE_NAME_LIMIT)}</p>}
+          {!good && name.trim() !== '' && name.trim() !== '@' && <p role="alert">{nameRule(false, ROLE_NAME_LIMIT)}</p>}
           <Roster title="People" entries={people} selection={{ ids: memberIds, set: setMemberIds }} />
           <p>For Group bots, a change here counts at once. For somebody’s own bot, a person you add waits for its owner’s yes.</p>
         </fieldset>

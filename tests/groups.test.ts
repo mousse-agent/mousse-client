@@ -26,14 +26,13 @@ describe('Group projections', () => {
     expect(validName('n'.repeat(65), false, ROLE_NAME_LIMIT)).toBeNull()
     expect(validName('n'.repeat(64), false, ROLE_NAME_LIMIT)).toBe('n'.repeat(64))
     expect(nameRule()).toBe('Use 1 to 120 characters without control characters.')
-    // After it: any length, also 5,000 bytes that are not ASCII, and a role past 64.
+    // After it: any length for a Group or channel name, also 5,000 bytes that are not ASCII.
     const long = 'n'.repeat(5000)
     expect(validName(long, true)).toBe(long)
     const wide = 'é'.repeat(2500)
     expect(new TextEncoder().encode(wide).length).toBe(5000)
     expect(validName(wide, true)).toBe(wide)
     expect(validName('🚲'.repeat(1250), true)).toBe('🚲'.repeat(1250))
-    expect(validName('n'.repeat(65), true, ROLE_NAME_LIMIT)).toBe('n'.repeat(65))
     expect(channelName(long, [], undefined, true)).toBe(long)
     expect(nameRule(true)).toBe('Use a name without control characters.')
     // Never empty, never only spaces, never a control character, whatever the length.
