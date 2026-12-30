@@ -1,5 +1,5 @@
 diff --git a/src/ui/dev/fakeConnection.ts b/src/ui/dev/fakeConnection.ts
-index f223e577..8845a765 100644
+index 975e2047..6402807c 100644
 --- a/src/ui/dev/fakeConnection.ts
 +++ b/src/ui/dev/fakeConnection.ts
 @@ -54,6 +54,7 @@ import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
@@ -9,8 +9,8 @@ index f223e577..8845a765 100644
 +import { mark, presetProbeSpeech, probeReply } from './voiceProbe'
  import { NetError } from '../../net/errors'
  import { foldItems, toChatItem } from '../../connection/timelineItems'
- import type { ThreadPicture } from '../../connection/threadPictures'
-@@ -330,6 +331,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
+ import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
+@@ -332,6 +333,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
  }
  
  function replyFor(text: string): string {
@@ -19,7 +19,7 @@ index f223e577..8845a765 100644
    if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
    const { quotes, words } = demoQuotesOf(text)
    if (quotes.length) {
-@@ -414,6 +417,7 @@ export class FakeSession implements ComputerSession {
+@@ -417,6 +420,7 @@ export class FakeSession implements ComputerSession {
    constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
      this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
      this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
@@ -27,7 +27,7 @@ index f223e577..8845a765 100644
      this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
      this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
      if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
-@@ -1092,6 +1096,7 @@ export class FakeSession implements ComputerSession {
+@@ -1098,6 +1102,7 @@ export class FakeSession implements ComputerSession {
          this.runIds.delete(threadId)
          Object.assign(item, replyWords(fullText))
          item.status = 'done'
@@ -35,7 +35,7 @@ index f223e577..8845a765 100644
          const thread = this.threads.find((entry) => entry.id === threadId)
          if (thread) thread.active = false
          this.done.add(threadId)
-@@ -1102,6 +1107,7 @@ export class FakeSession implements ComputerSession {
+@@ -1108,6 +1113,7 @@ export class FakeSession implements ComputerSession {
          this.drain(threadId)
          return
        }
