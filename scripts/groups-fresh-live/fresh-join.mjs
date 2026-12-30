@@ -25,12 +25,12 @@ const phone = new Phone({ out, apk, root: RELEASE })
 const PROMPT = 'Confirm this change in your Group'
 const GROUP = 'Harbour Bakery'
 const WELCOME = 'Welcome to Harbour Bakery'
-const HELLO = 'Hello from a fresh phone'
+const HELLO = 'Hello helpers'
 const NAME = 'Jo'
-// mousse-client#523: the owner writes this many messages before the phone joins, oldest first, well past the 240 a
-// Group chat used to show; the phone then scrolls up to the first.
-const MANY = 300
-const numbered = (n) => `Message ${n}`
+// mousse-client#535: the owner adds this many made-up bots to the Group (so to #general), past the 32 one message used
+// to name; the phone picks every one from the `@` list and sends one message naming them all.
+const BOTS = 40
+const botName = (n) => `Helper${String(n).padStart(2, '0')}`
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
 const facts = { build: RELEASE ? 'release-like (preview type: not debuggable, R8 shrunk, debug-signed; Rust PROFILE=release; x86_64)' : 'CI debug APK', simulated: [
@@ -318,78 +318,58 @@ async function freshJoin(attempt) {
     await openChannel()
     await phone.picture('06-in-the-group', 'The phone in #general, with the owner\'s message')
   })
-  await step('the phone sends a message', SHOWN.app, async () => {
+  await step(`the phone types "${HELLO}", then picks all ${BOTS} bots from the \`@\` list, one by one`, SHOWN.app, async () => {
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
     await phone.shell(`input tap ${box.x} ${box.y}`)
     await sleep(600)
-    await phone.shell(`input text '${HELLO.replace(/ /g, '%s')}'`)
+    await phone.shell(`input text '${HELLO.replace(/ /g, '%s')}%s'`)
     await sleep(600)
-    await phone.tap('Send')
-    await phone.look('the message shows once', 30_000, async () => (await phone.screen()).filter((node) => node.name === HELLO).length === 1)
+    for (let n = 1; n <= BOTS; n++) {
+      await phone.shell(`input text '@${botName(n)}'`)
+      // The list's option is labelled "Tag <name>, <owner>".
+      const option = new RegExp(`^Tag ${botName(n)}(,|$)`)
+      const node = await phone.look(`the \`@\` list offers ${botName(n)}`, 20_000, () => phone.find(option))
+      if (n === 1) await phone.picture('07-mention-list', `The \`@\` list after typing "@${botName(1)}": the bot to pick`)
+      await phone.shell(`input tap ${node.x} ${node.y}`)
+      await sleep(400)
+    }
+    const nodes = await phone.picture('08-draft-40-picked', `The draft with all ${BOTS} bots picked, before Send`)
+    const draft = nodes.findLast((node) => node.kind === 'EditText' && node.enabled)?.name ?? ''
+    const missing = Array.from({ length: BOTS }, (_, i) => botName(i + 1)).filter((name) => !draft.includes('@' + name))
+    if (missing.length) throw new Failed(`the draft lacks ${missing.join(', ')}: ${JSON.stringify(draft.slice(0, 200))}`)
+    return { draftLength: draft.length }
   })
-  await step('the owner\'s native client reads it once, from Jo', SHOWN.client, async () => {
+  await step(`Send: the message goes, with no "Mention up to 32 bots." and an empty box`, SHOWN.app, async () => {
+    await phone.tap('Send')
+    await phone.look('the message is sent and the box is empty', 30_000, async () => {
+      const screen = await phone.screen()
+      const refused = screen.find((node) => /Mention up to|Nothing was sent|couldn.t be sent|wasn.t sent/i.test(node.name))
+      if (refused) throw new Failed(`the app says: ${refused.name}`)
+      const box = screen.findLast((node) => node.kind === 'EditText' && node.enabled)
+      return box && !box.text.includes('@Helper') && screen.some((node) => node.kind !== 'EditText' && node.name.includes(HELLO))
+    })
+    await sleep(1500)
+    await phone.picture('09-sent-40-mentions', `The message naming all ${BOTS} bots, sent from the phone in #general`)
+  })
+  await step(`the owner's native client reads it once, from Jo, and its mentions name each of the ${BOTS} bots exactly once`, SHOWN.client, async () => {
     const info = await owner.request('groups.info', { groupId: group.clientId })
     const jo = (info.members ?? []).find((one) => one.name === NAME || one.displayName === NAME)
     if (!jo) throw new Failed(`no member ${NAME}: ${JSON.stringify((info.members ?? []).map((one) => one.name ?? one.displayName))}`)
     const held = await until0(async () => {
       const page = await owner.request('groups.open', { groupId: group.clientId, channelId: group.general })
-      const mine = (page.messages ?? []).filter((one) => one.text === HELLO)
+      const mine = (page.messages ?? []).filter((one) => one.text?.startsWith(HELLO))
       return mine.length ? mine : 0
     }, 30_000)
-    if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
-  })
-  await scrollBack()
-}
-
-/** mousse-client#523: from the newest message, swipes down (scrolls up) until "Message 1" is on screen. */
-async function scrollBack() {
-  const [width, height] = (await phone.shell('wm size')).match(/(\d+)x(\d+)/).slice(1).map(Number)
-  const swipe = `input swipe ${Math.round(width / 2)} ${Math.round(height * 0.35)} ${Math.round(width / 2)} ${Math.round(height * 0.8)} 200`
-  const lowest = (nodes) => Math.min(Infinity, ...nodes.map((node) => Number(node.name.match(/^Message (\d+)$/)?.[1] ?? Infinity)))
-  await step(`the newest messages show: "${HELLO}" and "${numbered(MANY)}"`, SHOWN.app, async () => {
-    const nodes = await phone.picture('08-newest', `The newest end of #general: ${MANY} numbered messages, the welcome and the phone's own message`)
-    if (!nodes.some((node) => node.name === HELLO)) throw new Failed(`no "${HELLO}"`)
-    return { lowestShown: lowest(nodes) }
-  })
-  const seen = { swipes: 0, loadingSeen: 0, lowestBySwipe: [] }
-  const began = Date.now()
-  await step(`swiping down repeatedly scrolls up through every older page to "${numbered(1)}", the channel's first message`, SHOWN.app, async () => {
-    let low = Infinity, still = 0, middle = false
-    while (seen.swipes < 250) {
-      await phone.shell(swipe)
-      seen.swipes++
-      await sleep(400)
-      const png = await phone.run(['exec-out', 'screencap', '-p'], { binary: true })
-      const nodes = await phone.screen().catch((error) => { if (gone(error)) throw error; return [] })
-      const names = nodes.map((node) => node.name)
-      if (names.some((name) => name.startsWith('Loading earlier messages'))) {
-        if (!seen.loadingSeen++) { writeFileSync(join(out, '09-loading-earlier.png'), png); phone.pictures.push({ name: '09-loading-earlier', about: 'Just after a swipe: "Loading earlier messages…" above the messages' }) }
-      }
-      if (names.some((name) => name.includes('Couldn’t load earlier messages') || name.includes("Couldn't load earlier messages"))) throw new Failed(`the app says it couldn't load earlier messages (swipe ${seen.swipes}, lowest shown ${low})`)
-      if (names.some((name) => name.includes('Older messages were removed'))) throw new Failed(`the app says older messages were removed (swipe ${seen.swipes}, lowest shown ${low})`)
-      const now = lowest(nodes)
-      seen.lowestBySwipe.push(Number.isFinite(now) ? now : null)
-      if (now < low) { low = now; still = 0 } else still++
-      if (!middle && low <= MANY - 250) {
-        middle = true
-        await phone.picture('10-past-240', `Scrolled up past the newest 240: "${numbered(low)}" and around it`)
-      }
-      if (nodes.some((node) => node.name === numbered(1))) break
-      if (still >= 25) throw new Failed(`25 swipes without an older message (lowest shown ${low})`)
+    if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)?.slice(0, 300)}`)
+    const mentions = held[0].mentions ?? []
+    const want = [...group.bots].sort()
+    const got = [...mentions].sort()
+    const twice = got.filter((id, at) => got[at - 1] === id)
+    if (mentions.length !== BOTS || twice.length || JSON.stringify(got) !== JSON.stringify(want)) {
+      throw new Failed(`${mentions.length} mention(s), ${twice.length} twice, missing ${want.filter((id) => !got.includes(id)).length}, unknown ${got.filter((id) => !want.includes(id)).length}`)
     }
-    if (!(await phone.find(numbered(1)))) throw new Failed(`"${numbered(1)}" not reached in ${seen.swipes} swipes`)
-    seen.seconds = Math.round((Date.now() - began) / 1000)
-    return { swipes: seen.swipes, seconds: seen.seconds, loadingSeenAfterSwipes: seen.loadingSeen }
+    return { mentions: mentions.length, unique: new Set(mentions).size, sequence: held[0].sequence, text: held[0].text.slice(0, 80) }
   })
-  await step(`at the channel's start: "${numbered(1)}" stays on screen after two more swipes, with nothing older and no error`, SHOWN.app, async () => {
-    for (let i = 0; i < 2; i++) { await phone.shell(swipe); await sleep(1500) }
-    const nodes = await phone.picture('11-top-message-1', `The top of #general: "${numbered(1)}", the channel's first message`)
-    const names = nodes.map((node) => node.name)
-    if (!names.includes(numbered(1))) throw new Failed(`no "${numbered(1)}" after two more swipes`)
-    const shown = names.filter((name) => /^Message \d+$/.test(name))
-    return { numberedShown: shown, loadingLine: names.some((name) => name.startsWith('Loading earlier messages')), removedLine: names.some((name) => name.includes('Older messages were removed')) }
-  })
-  facts.scrollBack = seen
 }
 
 /** `probe` until it gives something other than 0, for a while; gives its last answer. */
@@ -413,27 +393,32 @@ try {
     return { address: server.address, fingerprint: server.fingerprint }
   })
   await step('the server starts on that address', SHOWN.server, () => server.start())
-  await step(`the owner\'s native client opens and writes "${numbered(1)}" … "${numbered(MANY)}", then a welcome, in #general`, SHOWN.client, async () => {
+  await step(`the owner's native client opens, writes a welcome in #general and registers ${BOTS} made-up bots of its own`, SHOWN.client, async () => {
     server.provision(ownerFolder, { groups: [group.group], keys: { [group.group]: 'mina.key' } })
     await openOwner()
     if (!group.general) throw new Failed('no #general in the Group')
-    const began = Date.now()
-    let retries = 0
-    for (let n = 1; n <= MANY; n++) {
-      for (let tries = 0; ; tries++) {
-        try {
-          await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: numbered(n), mentions: [] })
-          break
-        } catch (error) {
-          if (tries >= 5) throw error
-          retries++
-          await sleep(1000 * (tries + 1))
-        }
-      }
-    }
-    record(`the owner's native client sent ${MANY} numbered messages`, SHOWN.client, true, { seconds: Math.round((Date.now() - began) / 1000), retries })
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
+    let { revision } = await owner.request('groups.info', { groupId: group.clientId })
+    group.bots = []
+    for (let n = 1; n <= BOTS; n++) {
+      const made = await owner.request('groups.bots.register', { groupId: group.clientId, opId: opId(), expectedRevision: revision, name: botName(n) })
+      revision = made.revision
+      group.bots.push(made.botId)
+    }
+    return { bots: group.bots.length, unique: new Set(group.bots).size }
+  })
+  await step(`#general lists all ${BOTS} bots as active (groups.audience), and the server echoes unbounded-v1 (a watch's limits)`, SHOWN.client, async () => {
+    const audience = await owner.request('groups.audience', { groupId: group.clientId, channelId: group.general })
+    const listed = (audience.bots ?? []).map((one) => one.botId)
+    const missing = group.bots.filter((id) => !listed.includes(id))
+    if (missing.length || listed.length !== BOTS) throw new Failed(`#general lists ${listed.length} bot(s), ${missing.length} of ours missing`)
+    const info = await owner.request('groups.info', { groupId: group.clientId })
+    const inactive = (info.bots ?? []).filter((one) => group.bots.includes(one.botId) && (one.inactive || one.active === false)).length
+    if (inactive) throw new Failed(`${inactive} bot(s) inactive`)
+    const watch = await owner.request('groups.watch', { groupId: group.clientId, channelIds: [group.general], limits: true })
+    if (watch.limits?.unbounded !== true) throw new Failed(`the watch says limits ${JSON.stringify(watch.limits)}`)
     await stopOwner()
+    return { listed: listed.length, limits: watch.limits }
   })
   // One attempt; an emulator lost under it means one more from a clean install, and the same loss twice stops the run.
   for (let attempt = 1; attempt <= 2; attempt++) {

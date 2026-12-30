@@ -89,6 +89,27 @@ try {
     const { requests = [] } = await owner.request('groups.pending.list', { groupId: group.clientId })
     if (requests.length) throw new Failed(`${requests.length} request(s)`)
   })
+  // mousse-client#535, before any emulator: the owner can give #general 40 made-up bots, and the server takes more than
+  // 32 mentions in a message (it echoes unbounded-v1, which a watch's limits say).
+  await step('the owner registers 40 bots, #general lists all 40, and a watch says limits.unbounded', 'native client', async () => {
+    const offered = (await owner.ready).capabilities ?? []
+    const lacking = ['groups.bots.register', 'groups.audience', 'groups.limits'].filter((op) => !offered.includes(op))
+    if (lacking.length) throw new Failed(`the client does not offer ${lacking.join(', ')}`)
+    const info = await owner.request('groups.info', { groupId: group.clientId })
+    let { revision } = info
+    const general = (info.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId ?? group.general
+    const bots = []
+    for (let n = 1; n <= 40; n++) {
+      const made = await owner.request('groups.bots.register', { groupId: group.clientId, opId: opId(), expectedRevision: revision, name: `Helper${String(n).padStart(2, '0')}` })
+      revision = made.revision
+      bots.push(made.botId)
+    }
+    const listed = ((await owner.request('groups.audience', { groupId: group.clientId, channelId: general })).bots ?? []).map((one) => one.botId)
+    if (listed.length !== 40 || bots.some((id) => !listed.includes(id))) throw new Failed(`#general lists ${listed.length} bot(s)`)
+    const watch = await owner.request('groups.watch', { groupId: group.clientId, channelIds: [general], limits: true })
+    if (watch.limits?.unbounded !== true) throw new Failed(`limits ${JSON.stringify(watch.limits)}`)
+    return { bots: new Set(bots).size, listed: listed.length, limits: watch.limits }
+  })
   // The link is kept for the phone's steps: a made-up Group on a throwaway server, never a real person's.
   writeFileSync(join(out, 'join-link.txt'), locator + '\n')
 } catch (error) {
