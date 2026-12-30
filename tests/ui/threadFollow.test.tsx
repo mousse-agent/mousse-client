@@ -31,10 +31,11 @@ function layout(scroller: HTMLElement, height: number) {
 
 /** jsdom has no ResizeObserver: this one records what is observed, and `resized` says when a size changed. */
 function observeSizes() {
-  const observers: Array<{ callback: () => void; targets: Element[] }> = []
+  type Changed = (changes: Array<{ target: Element }>) => void
+  const observers: Array<{ callback: Changed; targets: Element[] }> = []
   vi.stubGlobal('ResizeObserver', class {
-    private readonly entry: { callback: () => void; targets: Element[] }
-    constructor(callback: () => void) {
+    private readonly entry: { callback: Changed; targets: Element[] }
+    constructor(callback: Changed) {
       this.entry = { callback, targets: [] }
       observers.push(this.entry)
     }
@@ -43,7 +44,7 @@ function observeSizes() {
     disconnect() { this.entry.targets = [] }
   })
   // What `target` is in grows with it.
-  return (target: Element) => { for (const observer of observers) if (observer.targets.some((observed) => observed.contains(target))) observer.callback() }
+  return (target: Element) => { for (const observer of observers) if (observer.targets.some((observed) => observed.contains(target))) observer.callback([{ target }]) }
 }
 
 async function open(options: { tickMs?: number } = {}) {
@@ -133,6 +134,34 @@ describe('following the end of a thread', () => {
     view.height = 3400
     act(() => resized(transcript))
     expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('does not follow the end again when the keyboard closes on a reader who moved up after an unfold', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    act(() => { transcript.dispatchEvent(new CustomEvent(FOLD_OPEN_EVENT, { bubbles: true })) })
+    view.height = 3216
+    act(() => resized(transcript))
+    const taller = () => {
+      const reading = view.top
+      // The view grows until the end is in it.
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: view.height - reading })
+      act(() => resized(scroller))
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+      expect(jumpShown()).toBe(true)
+      view.height += 300
+      act(() => resized(transcript))
+      expect(scroller.scrollTop).toBe(reading)
+    }
+    taller()
+    // Go to latest was the reader's choice: what was unfolded before no longer counts.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to latest' }))
+    expect(jumpShown()).toBe(false)
+    dragConversation(scroller, 50)
+    expect(jumpShown()).toBe(true)
+    taller()
   })
 
   it('leaves a reader who moves up though what is under the finger is redrawn as the reply streams', async () => {

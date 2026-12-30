@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
+- Set labels, reviewers and assignees, comment on lines of code, review and merge a pull request from your phone.
+- Links to GitHub issues in a thread open in the app too.
+- Debug builds of the Android app open Groups connections much faster, so Group reads no longer run out of time there.
 - Voice chat starts reading a reply aloud after its first few words, as on the computer, not after a whole sentence.
 - Group info shows a Group's roles the first time you open it. Before, you had to tap Try again.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
@@ -16,6 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
 - In a Group whose server allows it, mention as many bots as you like in one message.
 - A video, picture or file you send while a reply runs shows at once, with how far it has come, also when you come back.
+- A queued message keeps the previews of its videos and files. Before, they shrank to a paperclip and a number.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
@@ -320,6 +325,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 - Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Your own bot's sheet in a Group now opens, and quickly. Names show when the computer your bot is on can be reached.
 - `/compact` in a thread summarizes its context now, as on the computer. Before, it was sent as a message.
 - A button in an applet at the end of a chat stays under your finger when the applet grows.
 - A bot chat that opens on an applet no longer jumps right after it shows.

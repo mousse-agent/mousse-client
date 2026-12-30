@@ -1,11 +1,10 @@
 // The panels of a thread's page (ThreadPanels.tsx) beyond Terminal and Files, as the desktop's panels show them:
-// Changes (the files the thread changed, and each one's diff), Pull request (the thread's branch's pull request, or one
-// a link in the thread names: its state, checks, reviews and comments, and the size of the change), Browser (the
-// thread agent's browser, watched live: a picture of its page with its address, title and tabs; view only) and Side
-// chats (the thread's side chats, each opened as a thread).
+// Changes (the files the thread changed, and each one's diff), Browser (the thread agent's browser, watched live: a
+// picture of its page with its address, title and tabs; view only) and Side chats (the thread's side chats, each opened
+// as a thread). Pull request is a page of its own (ui/github).
 import { useBrowserUse, useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
+import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, LiveBrowser, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
 import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'
@@ -15,12 +14,10 @@ import { OpenTabButton, useTabOps, useTabRow } from '../browser/BrowserTabs'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
-import { Check, CircleDotDashed, CircleX, ExternalLink, GitCompare, GitPullRequest, Globe, MessagesSquare, RefreshCw } from '../components/icons'
+import { GitCompare, Globe, MessagesSquare, RefreshCw } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
 import { diffLines } from '../lib/lineDiff'
-import { openLink, opensLinksLater, safeHref } from '../timeline/actions'
 import { agoWords } from '../usage/usage'
-import type { LinkedPullRequest } from '../state/router'
 
 export interface PanelBar {
   /** The page's own buttons for the title bar: Back, and Switch panel. */
@@ -169,144 +166,6 @@ export function ChangesPanel({ panels, threadId, file, bar, onOpen }: { panels: 
         <div className="m-panel__scopes"><Segmented label="Which changes" options={SCOPES} value={scope} onChange={(next: ReviewScopeKind) => setScope(next)} /></div>
       )}
       <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'} data-overscroll="">{body}</div>
-    </div>
-  )
-}
-
-// ------------------------------------------------------------------------------------------------ Pull request
-
-const PR_STATE: Record<string, string> = { open: 'Open', closed: 'Closed', merged: 'Merged', draft: 'Draft' }
-const DECISION: Record<string, string> = { approved: 'Approved', changes_requested: 'Changes requested', review_required: 'Review required' }
-const VERDICT: Record<string, string> = { approved: 'approved', changes_requested: 'asked for changes', commented: 'commented', dismissed: 'review dismissed', pending: 'review pending' }
-
-function CheckIcon({ state }: { state: string }) {
-  if (state === 'passing') return <Check size={16} className="m-pr__check--pass" aria-label="Passed" />
-  if (state === 'failing') return <CircleX size={16} className="m-pr__check--fail" aria-label="Failed" />
-  return <CircleDotDashed size={16} className="m-pr__check--wait" aria-label={state === 'skipped' ? 'Skipped' : 'Pending'} />
-}
-
-const when = (iso: string | null) => {
-  const at = iso ? Date.parse(iso) : NaN
-  return Number.isFinite(at) ? agoWords(at) : ''
-}
-
-function PullRequestView({ detail, stats, repo }: { detail: PullRequestDetail; stats?: DiffStats; repo?: string }) {
-  const state = detail.isDraft && detail.state === 'open' ? 'draft' : detail.state
-  const counts = detail.checkCounts
-  const href = safeHref(detail.url)
-  return (
-    <div className="m-pr">
-      <div className="m-pr__head">
-        {repo && <p className="m-pr__meta">{repo}</p>}
-        <h2>{detail.title} <span className="m-pr__number">#{detail.number}</span></h2>
-        <p className="m-pr__meta">
-          <span className="m-pr__state" data-state={state}>{PR_STATE[state]}</span>
-          {detail.headRefName && detail.baseRefName && <span className="m-pr__branches">{detail.headRefName} → {detail.baseRefName}</span>}
-        </p>
-        {detail.author && <p className="m-pr__meta">by {detail.author}{detail.reviewDecision ? ` · ${DECISION[detail.reviewDecision]}` : ''}</p>}
-        {stats && <p className="m-pr__meta">{stats.filesChanged} {stats.filesChanged === 1 ? 'file' : 'files'} changed <Counts additions={stats.additions} deletions={stats.deletions} /></p>}
-        {href && <Button icon={<ExternalLink size={16} />} onClick={() => openLink(href)}>Open in browser</Button>}
-      </div>
-      <section className="m-pr__section" aria-label="Checks">
-        <h3>Checks</h3>
-        {counts.total ? (
-          <>
-            <p className="m-pr__meta">{counts.passed} passed{counts.failed ? ` · ${counts.failed} failed` : ''}{counts.pending + counts.waiting ? ` · ${counts.pending + counts.waiting} pending` : ''}</p>
-            <ul className="m-pr__list">
-              {detail.checkRuns.map((run) => (
-                <li key={`${run.workflowName ?? ''}/${run.name}`} className="m-pr__check">
-                  <CheckIcon state={run.state} />
-                  <span>{run.workflowName ? `${run.workflowName} / ${run.name}` : run.name}</span>
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : <p className="m-pr__meta">No checks.</p>}
-      </section>
-      {detail.body.trim() && (
-        <section className="m-pr__section" aria-label="Description">
-          <h3>Description</h3>
-          <p className="m-pr__body">{detail.body}</p>
-        </section>
-      )}
-      <section className="m-pr__section" aria-label="Reviews and comments">
-        <h3>Reviews and comments</h3>
-        {!detail.reviews.length && !detail.comments.length && <p className="m-pr__meta">No reviews or comments yet.</p>}
-        <ul className="m-pr__list">
-          {detail.reviews.map((review) => (
-            <li key={review.id} className="m-pr__comment">
-              <p className="m-pr__meta"><strong>{review.author}</strong> {VERDICT[review.state] ?? review.state}{review.submittedAt ? ` · ${when(review.submittedAt)}` : ''}</p>
-              {review.body.trim() && <p className="m-pr__body">{review.body}</p>}
-            </li>
-          ))}
-          {detail.comments.map((comment) => (
-            <li key={comment.id} className="m-pr__comment">
-              <p className="m-pr__meta">
-                <strong>{comment.author}</strong>
-                {comment.path ? <> on <code>{comment.path}{comment.line ? `:${comment.line}` : ''}</code></> : ''}
-                {comment.createdAt ? ` · ${when(comment.createdAt)}` : ''}
-              </p>
-              <p className="m-pr__body">{comment.body}</p>
-            </li>
-          ))}
-        </ul>
-      </section>
-    </div>
-  )
-}
-
-/**
- * The linked pull requests already handed to the browser on their own, by opening (the route's object): a panel
- * mounted again for the same opening (the connection came back) does not hand it over again without a tap.
- */
-const handedOver = new WeakSet<LinkedPullRequest>()
-
-/**
- * The thread's branch's pull request, or `linked`: one a link in the thread names, read by the thread's computer. When
- * the computer can't show a linked one (an older Mousse, a refusal, no answer), `onCantShow` hands it to the browser,
- * which closes the panel once the browser took it. Where a link can't open without a tap (the web build), or the
- * browser didn't take it, the panel says why and offers Open in browser, which hands it over the same way.
- */
-export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, onCantShow }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar; linked?: LinkedPullRequest; onCantShow?(url: string): void }) {
-  const [force, setForce] = useState(false)
-  const host = linked?.host
-  const nameWithOwner = linked?.nameWithOwner
-  const number = linked?.number
-  const read = useMemo(() => async (): Promise<{ detail?: PullRequestDetail; stats?: DiffStats; unavailable?: string }> => {
-    if (host && nameWithOwner && number) return { detail: await panels.viewPullRequest(threadId, { host, nameWithOwner, number }, force) }
-    const lookup = await panels.pullRequest(threadId, force)
-    if (lookup.state === 'unavailable') return { unavailable: lookup.message }
-    if (lookup.state !== 'found') return {}
-    const [detail, stats] = await Promise.all([panels.pullRequestDetail(threadId, lookup.pullRequest.number, force), panels.diffStats(threadId)])
-    return { detail, ...(stats ? { stats } : {}) }
-  }, [panels, threadId, force, host, nameWithOwner, number])
-  const { value, error, reload } = useRead(read, 'Couldn’t read the pull request.')
-  const refresh = () => { if (force) reload(); else setForce(true) }
-  // A linked pull request the computer never showed goes to the browser, once per opening; a refresh that fails later
-  // says why.
-  const url = linked?.url
-  useEffect(() => {
-    if (!linked || !onCantShow || !error || value || handedOver.has(linked) || !opensLinksLater()) return
-    handedOver.add(linked)
-    onCantShow(linked.url)
-  }, [linked, onCantShow, error, value])
-
-  let body: ReactNode
-  if (error) {
-    body = (
-      <Failed icon={<GitPullRequest size={28} aria-hidden="true" />} message={error} onRetry={reload}>
-        {url && <Button icon={<ExternalLink size={16} />} onClick={() => (onCantShow ? onCantShow(url) : void openLink(url))}>Open in browser</Button>}
-      </Failed>
-    )
-  }
-  else if (!value) body = loading('Loading the pull request')
-  else if (value.unavailable) body = <Empty icon={<GitPullRequest size={28} aria-hidden="true" />}>{value.unavailable}</Empty>
-  else if (!value.detail) body = <Empty icon={<GitPullRequest size={28} aria-hidden="true" />}>This thread’s branch has no pull request.</Empty>
-  else body = <PullRequestView detail={value.detail} {...(value.stats ? { stats: value.stats } : {})} {...(nameWithOwner ? { repo: nameWithOwner } : {})} />
-  return (
-    <div className="m-screen m-panel">
-      <TopBar leading={bar.leading} title="Pull request" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={refresh}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />
-      <div className="m-files__body" data-overscroll="">{body}</div>
     </div>
   )
 }

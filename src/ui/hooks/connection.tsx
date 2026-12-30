@@ -8,6 +8,8 @@ import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
 import { handOverComposers, noteComputerBots, returnToComposer } from '../lib/composerPrefs'
 import { handOverShares } from '../share/shareHandover'
+import { dropKept } from '../github/drafts'
+import { forgetPages } from '../github/usePage'
 import { dropDraftAttachments } from '../lib/draftAttachments'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
@@ -94,8 +96,10 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
     // cuts off finds its message box handed over; its bots are the ones this phone last read for it.
     // A share not yet put into a chat goes too: it can't say for which computer it was meant.
     if (change?.handedOver) handOverShares()
+    if (change?.handedOver) dropKept(nodeId)
     if (change?.handedOver) void dropDraftAttachments(handOverComposers(nodeId, ((store?.view().lists ?? cache.read('', nodeId))?.bots ?? []).map((bot) => bot.id)))
     if (state === 'ended') {
+      forgetPages(nodeId)
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
       dropAppletSources(threadIn(nodeId))

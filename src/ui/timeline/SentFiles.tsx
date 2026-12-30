@@ -8,7 +8,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { AttachedFileEntry } from '../../connection/attachedFilesMarker'
 import { isThreadAttachmentPath } from '../../connection/attachedFiles'
-import type { ChatImage } from '../../connection/types'
+import type { ChatImage, SentTile } from '../../connection/types'
 import {
   fetchReplyFile,
   openReplyFile,
@@ -30,9 +30,19 @@ import { ThreadPicturesContext, imageDataUrl, isImageFile, type ThreadPictureSou
 import { VideoViewer } from './VideoViewer'
 import './sentFiles.css'
 
-/** What this phone kept of a file it sent to the thread, if it sent this one this run: found by the path it was kept at. */
-function useKept(source: ThreadPictureSource | undefined, file: AttachedFileEntry): SentAttachment | undefined {
-  return useSentAttachment(source?.sentScope, file.path)
+/** What a tile shows of a file besides its name. */
+type Details = Partial<Pick<SentAttachment, 'poster' | 'durationMs' | 'size'>>
+
+/** What this phone kept of a file it sent to the thread, found by the path it was kept at; until then, what it showed of it on the way (`tile`). */
+function useKept(source: ThreadPictureSource | undefined, file: AttachedFileEntry, tile?: SentTile): Details | undefined {
+  const kept = useSentAttachment(source?.sentScope, file.path)
+  return kept ?? (tile && { poster: tile.src, durationMs: tile.durationMs, size: tile.size })
+}
+
+/** The tiles of one kind this phone showed on the way, when they are the message's `files` of that kind, one for one. */
+function tilesFor(sent: readonly SentTile[] | undefined, kind: SentTile['kind'], files: readonly AttachedFileEntry[]): readonly SentTile[] {
+  const tiles = sent?.filter((tile) => tile.kind === kind) ?? []
+  return tiles.length === files.length ? tiles : []
 }
 
 /** The file's path when the phone can read it: one in the thread's attachment folder, from a computer that hands such files over. */
@@ -62,15 +72,18 @@ type Problem = { name: string; why: string }
 
 /**
  * A message's pictures, videos and other files, in that order, as one row of tiles; why a file did not open under it.
- * `queued`: `messageId` is a message the thread does not have yet, which its computer keeps in the queue.
+ * `queued`: `messageId` is a message the thread does not have yet, which its computer keeps in the queue. `sent`: the
+ * tiles this phone showed while it sent it (`QueueRow.sent`).
  */
-export function SentAttachments({ messageId, queued = false, images, files }: { messageId: string; queued?: boolean; images: readonly ChatImage[]; files: readonly AttachedFileEntry[] }) {
+export function SentAttachments({ messageId, queued = false, images, files, sent }: { messageId: string; queued?: boolean; images: readonly ChatImage[]; files: readonly AttachedFileEntry[]; sent?: readonly SentTile[] }) {
   const source = useContext(ThreadPicturesContext)
   const [viewing, setViewing] = useState<{ src: string; name: string }>()
   const [playing, setPlaying] = useState<{ file: AttachedFileEntry; path: string }>()
   const [problem, setProblem] = useState<Problem>()
   const videos = files.filter((file) => isVideoName(file.name))
   const others = files.filter((file) => !isVideoName(file.name))
+  const videoTiles = tilesFor(sent, 'video', videos)
+  const otherTiles = tilesFor(sent, 'file', others)
   const count = images.length + files.length
   if (!count) return null
   return (
@@ -87,10 +100,10 @@ export function SentAttachments({ messageId, queued = false, images, files }: { 
         })}
         {videos.map((file, index) => {
           const path = readablePath(source, file)
-          return <SentVideoTile key={`v${index}`} source={source} file={file} path={path} onPlay={path && source ? () => setPlaying({ file, path }) : undefined} />
+          return <SentVideoTile key={`v${index}`} source={source} file={file} tile={videoTiles[index]} path={path} onPlay={path && source ? () => setPlaying({ file, path }) : undefined} />
         })}
         {others.map((file, index) => (
-          <SentFileTile key={`f${index}`} source={source} file={file} onView={(src) => setViewing({ src, name: file.name })} onProblem={setProblem} />
+          <SentFileTile key={`f${index}`} source={source} file={file} tile={otherTiles[index]} onView={(src) => setViewing({ src, name: file.name })} onProblem={setProblem} />
         ))}
       </div>
       {problem && (
@@ -104,8 +117,8 @@ export function SentAttachments({ messageId, queued = false, images, files }: { 
   )
 }
 
-function SentVideoTile({ source, file, path, onPlay }: { source: ThreadPictureSource | undefined; file: AttachedFileEntry; path?: string; onPlay?: () => void }) {
-  const kept = useKept(source, file)
+function SentVideoTile({ source, file, tile, path, onPlay }: { source: ThreadPictureSource | undefined; file: AttachedFileEntry; tile?: SentTile; path?: string; onPlay?: () => void }) {
+  const kept = useKept(source, file, tile)
   const load = useReplyFile(keyOf(source, path ?? file.name))
   const [posterFailed, setPosterFailed] = useState(false)
   const poster = kept?.poster && !posterFailed ? kept.poster : undefined
@@ -116,11 +129,11 @@ function SentVideoTile({ source, file, path, onPlay }: { source: ThreadPictureSo
   )
 }
 
-function SentFileTile({ source, file, onView, onProblem }: { source: ThreadPictureSource | undefined; file: AttachedFileEntry; onView: (src: string) => void; onProblem: (problem: Problem | undefined) => void }) {
+function SentFileTile({ source, file, tile, onView, onProblem }: { source: ThreadPictureSource | undefined; file: AttachedFileEntry; tile?: SentTile; onView: (src: string) => void; onProblem: (problem: Problem | undefined) => void }) {
   const path = readablePath(source, file)
   const key = keyOf(source, path ?? file.name)
   const load = useReplyFile(key)
-  const kept = useKept(source, file)
+  const kept = useKept(source, file, tile)
   const live = useRef(true)
   useEffect(
     () => () => {
