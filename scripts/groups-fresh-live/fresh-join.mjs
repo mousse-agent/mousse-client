@@ -539,12 +539,15 @@ async function ownBot() {
   await serverStep('one Groups session holds one connection to the server: sampled for 10 s, with the runner\'s clients stopped', SHOWN.server, async () => {
     await stopOwner()
     if (device) { await device.stop(); device = undefined }
-    await sleep(2000)
+    // A connection of a client just stopped can stay counted for a moment while it closes (run 52848465736: 2, 2, 2,
+    // then 1): the count settles first, then every sample of the next 10 s must be exactly 1.
+    const settling = []
+    for (let i = 0; i < 30 && (settling.length < 4 || settling.slice(-4).some((n) => n !== 1)); i++) { settling.push(await connections()); await sleep(500) }
     const counts = []
     for (let i = 0; i < 20; i++) { counts.push(await connections()); await sleep(500) }
     const most = Math.max(...counts)
-    if (most !== 1) throw new Failed(`${most} connections at most, not 1: ${JSON.stringify(counts)}`)
-    return { most, counts }
+    if (counts.some((n) => n !== 1)) throw new Failed(`not exactly 1 connection throughout: ${JSON.stringify(counts)} (while settling: ${JSON.stringify(settling)})`)
+    return { most, counts, settling }
   })
   await phoneStep(`2. with no computer in the run, the sheet of ${BOT} OPENS from the Group's info ("Your own bot", no "Could not load what this bot can do")`, SHOWN.app, async () => {
     await reopenSheet()
