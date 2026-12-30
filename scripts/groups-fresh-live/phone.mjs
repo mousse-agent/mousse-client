@@ -177,7 +177,26 @@ export class Phone {
     return nodes.filter((node) => node.enabled && node.kind === 'EditText' && node.y > caption.y).sort((a, b) => a.y - b.y)[0]
   }
 
+  /**
+   * The screen woken and unlocked, as a person does before opening an app: the emulator sets a screen-lock PIN at boot,
+   * and its lock screen came up over the app in run 52722235036. With `pin` set, a lock that stays is answered with it.
+   */
+  async unlock() {
+    await this.shell('input keyevent KEYCODE_WAKEUP').catch(() => {})
+    await this.shell('wm dismiss-keyguard').catch(() => {})
+    await sleep(1000)
+    const locked = async () => /isKeyguardShowing=true|mShowingLockscreen=true|mDreamingLockscreen=true/.test(
+      await this.shell('dumpsys window policy 2>/dev/null; dumpsys window 2>/dev/null | grep -i lockscreen').catch(() => ''))
+    if (!(await locked()) || !this.pin) return
+    await this.shell('input swipe 540 1800 540 600 300').catch(() => {})
+    await sleep(1000)
+    await this.shell(`input text ${this.pin}`)
+    await this.shell('input keyevent 66')
+    await sleep(2000)
+  }
+
   async start() {
+    await this.unlock()
     await this.shell(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1 > /dev/null`)
     return this.look('the app is running', 30_000, () => this.pid())
   }
