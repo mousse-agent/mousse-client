@@ -10,7 +10,7 @@ import { countText } from '../../github/headerLogic'
 import { MAX_REVIEW_COMMENTS } from '../../github/remarks'
 import { safeWebUrl } from '../../github/text'
 import type { PullRequestDetail } from '../../github/types'
-import { Check, ChevronLeft, ChevronRight, CircleCheck, Comment, FileText, GitCompare, Pencil, TextWrap, Trash2, X } from '../components/icons'
+import { Check, ChevronLeft, ChevronRight, CircleCheck, Comment, FileText, GitCommit, GitCompare, Pencil, TextWrap, Trash2, X } from '../components/icons'
 import { Button, IconButton, SearchField, Spinner, TopBar } from '../components/primitives'
 import { useFileViewPrefs } from '../lib/fileViewPrefs'
 import { diffLines } from '../lib/lineDiff'
@@ -172,10 +172,12 @@ export function FileView({ page, path, line, changed, moved, commit, onBack, onF
   const step = (by: number) => { const next = files[index + by]; if (next) onFile(next.path) }
   const failed = error ?? changed.error
   let body
-  if (failed) body = <div className="m-files__state" role="alert"><GitCompare size={28} aria-hidden="true" /><p>{failed}</p><Button variant="ghost" onClick={() => (error ? setTries(tries + 1) : changed.reload())}>Try again</Button></div>
+  // The code of newer commits is not what a review or merge from this page would be about.
+  if (moved) body = <div className="m-files__state"><GitCommit size={28} aria-hidden="true" /><p>New commits came in since you opened this page.</p><Button onClick={actions.showNewer}>Show them</Button></div>
+  else if (failed) body = <div className="m-files__state" role="alert"><GitCompare size={28} aria-hidden="true" /><p>{failed}</p><Button variant="ghost" onClick={() => (error ? setTries(tries + 1) : changed.reload())}>Try again</Button></div>
   else if (changed.files && !file) body = <div className="m-gh-file-body"><p className="m-gh-none">This file is not part of the change any more.</p>{threads.map((thread) => <ThreadView key={thread.key} thread={thread} />)}</div>
   else if (!content || !file) body = <div className="m-loading m-loading--late"><Spinner label="Reading the file" /></div>
-  else body = <FileBody key={`${headSha}:${path}`} file={file} content={content} threads={threads} head={headSha!} aim={line} wrap={prefs.wrap} readOnly={commit !== undefined || moved} />
+  else body = <FileBody key={`${headSha}:${path}`} file={file} content={content} threads={threads} head={headSha!} aim={line} wrap={prefs.wrap} readOnly={commit !== undefined} />
   return (
     <div className="m-screen m-panel m-gh-over" role="region" aria-label={path}>
       <TopBar
@@ -183,9 +185,8 @@ export function FileView({ page, path, line, changed, moved, commit, onBack, onF
         title={nameOf(path)} subtitle={folderOf(path) || undefined}
         trailing={<IconButton label={prefs.wrap ? 'Don’t wrap lines' : 'Wrap lines'} aria-pressed={prefs.wrap} onClick={() => setPrefs({ wrap: !prefs.wrap })}><TextWrap size={19} /></IconButton>}
       />
-      {moved && <div className="m-gh-newer"><span>This has newer commits than the page shows. Show them there to comment on lines.</span><Button onClick={actions.showNewer}>Show</Button></div>}
       <div className="m-gh-file-scroll" data-overscroll="">{body}</div>
-      {file && (
+      {file && !moved && (
         <div className="m-gh-dock">
           <IconButton label="Previous file" disabled={index <= 0} onClick={() => step(-1)}><ChevronLeft size={22} /></IconButton>
           {commit ? <span className="m-gh-dock__where">{index + 1} of {countText(files.length)}</span> : (

@@ -235,15 +235,15 @@ function PageMenu({ open, viewer: { page, actions, ask }, onEdit, onClose }: { o
 
 /** The title and the description, each sent only when it changed. */
 function EditSheet({ open, viewer, onClose }: { open: boolean; viewer: Viewer; onClose(): void }) {
-  return <Sheet open={open} title="Edit" onClose={onClose}><EditBody viewer={viewer} onClose={onClose} /></Sheet>
+  const [busy, setBusy] = useState(false)
+  return <Sheet open={open} title="Edit" onClose={onClose} dismissible={!busy}><EditBody viewer={viewer} busy={busy} setBusy={setBusy} onClose={onClose} /></Sheet>
 }
 
-function EditBody({ viewer: { page, actions }, onClose }: { viewer: Viewer; onClose(): void }) {
+function EditBody({ viewer: { page, actions }, busy, setBusy, onClose }: { viewer: Viewer; busy: boolean; setBusy(busy: boolean): void; onClose(): void }) {
   // What the person started from: the page may be read again meanwhile, and GitHub is asked whether it still is that.
   const [from] = useState({ title: page.title, body: page.body })
   const [title, setTitle] = useState(from.title)
   const [body, setBody] = useState(() => draftOf(actions.key, 'body')?.text ?? from.body)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const change = { ...(title.trim() && title !== from.title ? { title: { from: from.title, to: title.trim() } } : {}), ...(body !== from.body ? { body: { from: from.body, to: body } } : {}) }
   const save = async () => {
@@ -255,6 +255,7 @@ function EditBody({ viewer: { page, actions }, onClose }: { viewer: Viewer; onCl
       onClose()
     } catch (failure) {
       setError(panelMessage(failure, 'It could not be saved.'))
+    } finally {
       setBusy(false)
     }
   }

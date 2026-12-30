@@ -98,6 +98,64 @@ describe('a pull request’s page', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Review' })).toBeInTheDocument())
   })
 
+  it('sends a review whose answer was lost again as the same one, also after it was closed; a changed one is another', async () => {
+    const { changes } = await open()
+    const send = vi.spyOn(FakeGitHub.prototype, 'change').mockRejectedValueOnce(refusal()).mockRejectedValueOnce(refusal())
+    const review = (at: number) => (send.mock.calls[at]![2] as Extract<PullRequestChange, { type: 'review' }>).send
+    press('Review')
+    type('Reads well.')
+    press('Send review', sheet())
+    expect(await within(sheet()).findByText('GitHub said no.')).toBeInTheDocument()
+    press('Close', sheet())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    press('Review')
+    expect(within(sheet()).getByRole('textbox')).toHaveValue('Reads well.')
+    press('Send review', sheet())
+    expect(await within(sheet()).findByText('GitHub said no.')).toBeInTheDocument()
+    expect(review(1)).toEqual({ key: review(0).key, tried: expect.any(String) })
+    type('Reads very well.')
+    press('Send again', sheet())
+    await waitFor(() => expect(changes()).toHaveLength(1))
+    expect(review(2).key).not.toBe(review(0).key)
+    expect(review(2).tried).toBeUndefined()
+  })
+
+  it('stays open while it sends, so nothing newer is written that the answer would clear', async () => {
+    await open()
+    let arrive: () => void = () => undefined
+    vi.spyOn(FakeGitHub.prototype, 'change').mockImplementationOnce(() => new Promise((resolve) => { arrive = () => resolve({} as never) }))
+    press('Comment')
+    type('On its way.')
+    press('Comment', sheet())
+    await waitFor(() => expect(within(sheet()).queryByRole('button', { name: 'Close' })).toBeNull())
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(document.querySelector('.m-sheet')!)
+    expect(within(sheet()).getByRole('textbox')).toBeDisabled()
+    arrive()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    press('Comment')
+    expect(within(sheet()).getByRole('textbox')).toHaveValue('')
+    expect(within(sheet()).getByRole('button', { name: 'Close' })).toBeInTheDocument()
+  })
+
+  it('shows no code of newer commits under a page that is still at the older one', async () => {
+    const { github } = await open()
+    const [page, files] = [await github.own('t-redesign'), await github.files('t-redesign', { host: 'github.com', nameWithOwner: 'o/r', number: 412 })]
+    const head = 'f'.repeat(40)
+    vi.spyOn(FakeGitHub.prototype, 'files').mockResolvedValue({ ...files, headSha: head })
+    const own = vi.spyOn(FakeGitHub.prototype, 'own').mockRejectedValue(refusal())
+    fireEvent.click(screen.getByRole('tab', { name: /Files/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /useSwipeOpen\.ts/ }))
+    const file = screen.getByRole('region', { name: 'src/ui/hooks/useSwipeOpen.ts' })
+    expect(await within(file).findByText('New commits came in since you opened this page.')).toBeInTheDocument()
+    expect(within(file).queryByRole('button', { name: /^Line / })).toBeNull()
+    // Asked for before the page itself was read again.
+    own.mockResolvedValue({ ...page, headSha: head } as PullRequestDetail)
+    press('Show them', file)
+    await waitFor(() => expect(within(file).getByRole('button', { name: 'Line 10, added' })).toBeInTheDocument())
+    expect(within(file).queryByText(/^New commits came in/)).toBeNull()
+  })
+
   it('keeps showing the commit it was opened at until newer ones are asked for, and merges that one', async () => {
     const { github } = await open()
     const page = await github.own('t-redesign')

@@ -11,6 +11,7 @@ import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '..
 import { ensureDraftOrigin, handOverComposers, holdUnsent, loadDraft, loadDraftSending, resetHandovers, saveDraft, saveDraftSending, saveDraftSkill, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { saveDraftAttachments } from '../../src/ui/lib/draftAttachments'
 import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes } from '../../src/ui/lib/composerQuotes'
+import { draftOf as pageDraft, reviewAttempt, saveDraft as savePageDraft, saveReviewAttempt } from '../../src/ui/github/drafts'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { installMatchMedia, renderApp, savedOnPhone } from './helpers'
 
@@ -99,6 +100,21 @@ it('drops the draft of a bot read live once a removal took the computer’s list
   await act(async () => tell('node-studio', 'ended', { handedOver: true }))
   expect(loadDraft('bot:bot-inbox')).toBe('')
   expect(loadDraft('bot:elsewhere')).toBe('Another computer’s bot')
+})
+
+it('drops what was written on that computer’s pull requests, sent or not; another computer’s stays', async () => {
+  const { handOver, sameHolder } = open([{ name: 'home' }])
+  await screen.findAllByText('Studio Mac')
+  const [mine, other] = ['node-studio/github.com/o/r#7', 'node-laptop/github.com/o/r#7']
+  for (const page of [mine, other]) {
+    savePageDraft(page, 'comment', { text: 'Not for the next one' })
+    saveReviewAttempt(page, { of: 'a review', send: { key: 'k' } })
+  }
+  await sameHolder()
+  expect(pageDraft(mine, 'comment')?.text).toBe('Not for the next one')
+  await handOver()
+  expect([pageDraft(mine, 'comment'), reviewAttempt(mine), localStorage.getItem(`mousse.github.${mine}`)]).toEqual([undefined, undefined, null])
+  expect([pageDraft(other, 'comment')?.text, reviewAttempt(other)?.send.key]).toEqual(['Not for the next one', 'k'])
 })
 
 it('keeps them all for a change of level of the same person', async () => {

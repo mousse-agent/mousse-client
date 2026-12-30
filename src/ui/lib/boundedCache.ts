@@ -16,6 +16,8 @@ export class BoundedCache<K, V> {
   get size(): number { return this.entries.size }
   get totalSize(): number { return this.total }
 
+  keys(): K[] { return [...this.entries.keys()] }
+
   get(key: K): V | undefined {
     const entry = this.entries.get(key)
     if (!entry) return undefined

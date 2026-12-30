@@ -10,7 +10,7 @@ import { Check, CircleCheck, CircleX, Comment, Trash2 } from '../components/icon
 import { Button, IconButton, ListRow, Notice, Segmented, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { showToast } from '../toast/toastStore'
-import { draftOf, dropLineDrafts, saveDraft, useKept } from './drafts'
+import { draftOf, dropLineDrafts, reviewAttempt, saveDraft, saveReviewAttempt, useKept } from './drafts'
 import { GitHubText } from './GitHubText'
 import type { PageActions } from './usePage'
 
@@ -46,15 +46,17 @@ function Words({ value, onChange, placeholder, label, disabled }: { value: strin
 
 export function ComposeSheet({ writing, pageKey, onClose }: { writing?: Writing; pageKey: string; onClose(): void }) {
   const [last, setLast] = useState(writing)
+  // It stays while it sends: the words on their way are cleared once they arrived, and must not be newer ones by then.
+  const [busy, setBusy] = useState(false)
   if (writing && writing !== last) setLast(writing)
   return (
-    <Sheet open={writing !== undefined} title={last?.title ?? ''} onClose={onClose}>
-      {last && <ComposeBody key={last.place} writing={last} pageKey={pageKey} onClose={onClose} />}
+    <Sheet open={writing !== undefined} title={last?.title ?? ''} onClose={onClose} dismissible={!busy}>
+      {last && <ComposeBody key={last.place} writing={last} pageKey={pageKey} busy={busy} setBusy={setBusy} onClose={onClose} />}
     </Sheet>
   )
 }
 
-function ComposeBody({ writing, pageKey, onClose }: { writing: Writing; pageKey: string; onClose(): void }) {
+function ComposeBody({ writing, pageKey, busy, setBusy, onClose }: { writing: Writing; pageKey: string; busy: boolean; setBusy(busy: boolean): void; onClose(): void }) {
   const { place, initial = '', submit, other } = writing
   const [text, setText] = useState(() => {
     const kept = draftOf(pageKey, place)?.text
@@ -62,7 +64,6 @@ function ComposeBody({ writing, pageKey, onClose }: { writing: Writing; pageKey:
     // A quote goes under what was written here before.
     return !initial.trim() || place.startsWith('edit:') || kept.includes(initial.trim()) ? kept : `${kept.trimEnd()}\n\n${initial}`
   })
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const write = (next: string) => {
     setText(next)
@@ -80,6 +81,7 @@ function ComposeBody({ writing, pageKey, onClose }: { writing: Writing; pageKey:
       onClose()
     } catch (failure) {
       setError(panelMessage(failure, 'It could not be sent. Your words are kept.'))
+    } finally {
       setBusy(false)
     }
   }
@@ -104,18 +106,18 @@ const VERDICTS: Array<{ value: ReviewVerdict; label: string; detail: string; ico
 const REVIEW = 'review'
 
 export function ReviewSheet({ open, page, actions, onClose, onOpenFile }: { open: boolean; page: PullRequestDetail; actions: PageActions; onClose(): void; onOpenFile(path: string): void }) {
+  const [busy, setBusy] = useState(false)
   return (
-    <Sheet open={open} title="Review" onClose={onClose}>
-      <ReviewBody page={page} actions={actions} onClose={onClose} onOpenFile={onOpenFile} />
+    <Sheet open={open} title="Review" onClose={onClose} dismissible={!busy}>
+      <ReviewBody page={page} actions={actions} busy={busy} setBusy={setBusy} onClose={onClose} onOpenFile={onOpenFile} />
     </Sheet>
   )
 }
 
-function ReviewBody({ page, actions, onClose, onOpenFile }: { page: PullRequestDetail; actions: PageActions; onClose(): void; onOpenFile(path: string): void }) {
+function ReviewBody({ page, actions, busy, setBusy, onClose, onOpenFile }: { page: PullRequestDetail; actions: PageActions; busy: boolean; setBusy(busy: boolean): void; onClose(): void; onOpenFile(path: string): void }) {
   const kept = useKept(actions.key)
   const [verdict, setVerdict] = useState<ReviewVerdict>('comment')
   const [text, setText] = useState(() => draftOf(actions.key, REVIEW)?.text ?? '')
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   // GitHub takes no verdict on one's own.
   const own = page.activity?.viewer.toLowerCase() === page.author.toLowerCase()
@@ -123,28 +125,30 @@ function ReviewBody({ page, actions, onClose, onOpenFile }: { page: PullRequestD
   const older = kept.lines.filter(({ head }) => head !== page.headSha)
   const needsWords = !text.trim() && (verdict === 'request_changes' || (verdict === 'comment' && !now.length))
   // Another verdict or another comment on a line makes it another review, so the attempt is named by all of it.
-  const attempt = useRef<{ of: string; send: RemarkSend }>()
   const send = async () => {
     const of = JSON.stringify([verdict, text, now, page.headSha])
-    if (attempt.current?.of !== of) attempt.current = { of, send: { key: crypto.randomUUID() } }
-    const key = attempt.current.send
-    attempt.current.send = { ...key, tried: key.tried ?? new Date().toISOString() }
+    const tried = reviewAttempt(actions.key)
+    const key: RemarkSend = tried?.of === of ? tried.send : { key: crypto.randomUUID() }
+    // Kept before it goes, as a comment's: closed and opened again, it is still the same review.
+    saveReviewAttempt(actions.key, { of, send: { ...key, tried: key.tried ?? new Date().toISOString() } })
     setBusy(true)
     setError(undefined)
     try {
       await actions.change({ type: 'review', verdict, body: text, head: page.headSha, comments: now.map(({ id: _id, head: _head, ...comment }) => comment), send: key }, { quiet: true })
       saveDraft(actions.key, REVIEW, undefined)
+      saveReviewAttempt(actions.key, undefined)
       dropLineDrafts(actions.key, now.map(({ id }) => id))
       showToast({ message: verdict === 'approve' ? `Approved #${page.number}` : 'Review sent', tone: 'success' })
       onClose()
     } catch (failure) {
       setError(panelMessage(failure, 'It could not be sent. Your review is kept.'))
+    } finally {
       setBusy(false)
     }
   }
   const lines = (drafts: typeof now) => drafts.map((draft) => (
     <ListRow
-      key={draft.id} className="m-gh-line-draft" title={draft.body} detail={`${draft.path.slice(draft.path.lastIndexOf('/') + 1)}:${draft.startLine ? `${draft.startLine}-` : ''}${draft.line}`}
+      key={draft.id} className="m-gh-line-draft" disabled={busy} title={draft.body} detail={`${draft.path.slice(draft.path.lastIndexOf('/') + 1)}:${draft.startLine ? `${draft.startLine}-` : ''}${draft.line}`}
       onClick={() => { onClose(); onOpenFile(draft.path) }}
     />
   ))

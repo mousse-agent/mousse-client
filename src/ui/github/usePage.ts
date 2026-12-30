@@ -20,7 +20,10 @@ interface Held { page: GitHubPage; at: number }
 /** The last pages, so one opened again shows at once and is then read again. */
 const held = new BoundedCache<string, Held>(12, 4_000_000, (_key, { page }) => page.body.length + page.comments.reduce((sum, comment) => sum + comment.body.length, 2_000))
 
-export function forgetPages(): void { held.clear() }
+/** Those read from one computer, or all. */
+export function forgetPages(nodeId?: string): void {
+  for (const place of held.keys()) if (nodeId === undefined || place.startsWith(`${nodeId}/`)) held.delete(place)
+}
 
 export type PageRead =
   | { state: 'loading' }
@@ -141,6 +144,11 @@ export function usePage(api: GitHubApi, nodeId: string, threadId: string, linked
   const moved = !isIssue(page) && opened !== undefined && headMoved(opened, page)
   const shown = moved ? withShownHead(opened, page) : page
   const target = targetOf(page)
+  const showNewer = () => {
+    setOpened(moved ? page : undefined)
+    // Known from the files alone: the page itself is still to be read.
+    if (!moved) void load(true)
+  }
   return {
     read: {
       state: 'ready',
@@ -149,6 +157,6 @@ export function usePage(api: GitHubApi, nodeId: string, threadId: string, linked
       ...(moved ? { newer: page } : {}),
       ...(error ? { stale: error } : {}),
     },
-    actions: { target, key: keyOf(target), refresh: () => void load(true), showNewer: () => setOpened(isIssue(page) ? undefined : page), change },
+    actions: { target, key: `${nodeId}/${keyOf(target)}`, refresh: () => void load(true), showNewer, change },
   }
 }

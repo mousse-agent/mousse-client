@@ -50,7 +50,6 @@
 .m-gh-newer { display: flex; align-items: center; gap: 10px; margin: 12px 16px 0; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--accent-tint); font-size: 14px; }
 .m-gh-newer > span { flex: 1; }
 .m-gh-newer .m-button { min-height: 40px; }
-.m-gh-over > .m-gh-newer { margin: 8px 12px; }
 .m-gh > .m-gh-scroll > .m-notice { margin: 12px 16px 0; }
 .m-gh-tabs { position: sticky; top: 0; z-index: 3; max-width: 760px; margin: 8px auto 0; padding: 8px 16px; background: var(--app-window-bg); }
 .m-gh-tabs small { font-variant-numeric: tabular-nums; }

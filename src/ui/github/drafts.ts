@@ -9,11 +9,14 @@ export interface Draft { text: string; send?: RemarkSend }
 /** A comment on lines of the commit `head`, waiting for the review it goes out with. */
 export interface LineDraft extends ReviewLineComment { id: string; head: string }
 
+/** The review last tried and not known to have arrived. `of` is all it says: the same one goes under the same key. */
+export interface ReviewAttempt { of: string; send: RemarkSend }
+
 const PREFIX = 'mousse.github.'
 /** Pages with something kept; the ones used longest ago go first. */
 const MAX_PAGES = 60
 
-interface Kept { drafts: Record<string, Draft>; lines: LineDraft[]; viewed: Record<string, string> }
+interface Kept { drafts: Record<string, Draft>; lines: LineDraft[]; viewed: Record<string, string>; review?: ReviewAttempt }
 const NOTHING: Kept = { drafts: {}, lines: [], viewed: {} }
 
 const pages = new Map<string, Kept>()
@@ -25,7 +28,7 @@ function read(page: string): Kept {
   let kept = NOTHING
   try {
     const saved = JSON.parse(globalThis.localStorage?.getItem(PREFIX + page) ?? 'null') as Partial<Kept> | null
-    if (saved && typeof saved === 'object') kept = { drafts: saved.drafts ?? {}, lines: Array.isArray(saved.lines) ? saved.lines : [], viewed: saved.viewed ?? {} }
+    if (saved && typeof saved === 'object') kept = { drafts: saved.drafts ?? {}, lines: Array.isArray(saved.lines) ? saved.lines : [], viewed: saved.viewed ?? {}, ...(saved.review ? { review: saved.review } : {}) }
   } catch {
     // Storage that can't be read starts empty.
   }
@@ -38,7 +41,7 @@ function write(page: string, change: Partial<Kept>): void {
   pages.set(page, next)
   try {
     const store = globalThis.localStorage
-    const empty = !Object.keys(next.drafts).length && !next.lines.length && !Object.keys(next.viewed).length
+    const empty = !Object.keys(next.drafts).length && !next.lines.length && !Object.keys(next.viewed).length && !next.review
     // Set again, a key is the newest of the index.
     const index = (JSON.parse(store.getItem(`${PREFIX}pages`) ?? '[]') as string[]).filter((other) => other !== page)
     if (empty) store.removeItem(PREFIX + page)
@@ -74,6 +77,10 @@ export function saveDraft(page: string, place: string, draft: Draft | undefined)
   write(page, { drafts: { ...others, [place]: { text: draft.text, ...(send ? { send } : {}) } } })
 }
 
+export const reviewAttempt = (page: string): ReviewAttempt | undefined => read(page).review
+
+export const saveReviewAttempt = (page: string, review: ReviewAttempt | undefined): void => write(page, { review })
+
 export function addLineDraft(page: string, draft: Omit<LineDraft, 'id'>): void {
   write(page, { lines: [...read(page).lines, { ...draft, id: crypto.randomUUID() }] })
 }
@@ -86,4 +93,19 @@ export function dropLineDrafts(page: string, ids: readonly string[]): void {
 export function setViewed(page: string, path: string, version: string | undefined): void {
   const { [path]: _before, ...others } = read(page).viewed
   write(page, { viewed: version === undefined ? others : { ...others, [path]: version } })
+}
+
+/** The phone changed hands on that computer: what the last person kept on its pages is not the next one's. */
+export function dropKept(nodeId: string): void {
+  const of = (page: string) => page.startsWith(`${nodeId}/`)
+  for (const page of [...pages.keys()]) if (of(page)) pages.delete(page)
+  try {
+    const store = globalThis.localStorage
+    const index = JSON.parse(store.getItem(`${PREFIX}pages`) ?? '[]') as string[]
+    for (const page of index.filter(of)) store.removeItem(PREFIX + page)
+    store.setItem(`${PREFIX}pages`, JSON.stringify(index.filter((page) => !of(page))))
+  } catch {
+    // Nothing is kept where storage can't be used.
+  }
+  for (const listener of listeners) listener()
 }
