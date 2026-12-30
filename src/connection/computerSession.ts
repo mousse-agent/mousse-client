@@ -6,6 +6,7 @@ import { secretPlaceOf, SessionSecretRequests } from './secretRequests'
 import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
+import { SessionGitHub } from './github'
 import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
@@ -72,7 +73,7 @@ import { stagedFileOf, stagedFilesJsonOf } from '../net/engine/stagedFiles'
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
 /** Errors within this window after sending are thrown to the caller; later ones land in the chat. */
 const SEND_EARLY_WINDOW_MS = 1_500
-/** Longer than the computer gives a compaction. */
+/** Longer than the computer gives a compaction: it answers `threads.compact` once that ended. */
 const COMPACT_DEADLINE_MS = 15 * 60 * 1000
 /** How long the phone waits to learn whether a Stop the computer did not confirm left the turn running. */
 export const STOP_CHECK_DEADLINE_MS = 10_000
@@ -362,6 +363,7 @@ export class RealComputerSession implements ComputerSession {
   readonly terminals?: ThreadTerminals
   readonly files?: ThreadFiles
   readonly panels?: SessionThreadPanels
+  readonly github?: SessionGitHub
   readonly quickActions?: QuickActionsApi
   readonly usageLimits?: UsageLimitsApi
   readonly linkPreviews?: LinkPreviewsApi
@@ -423,6 +425,7 @@ export class RealComputerSession implements ComputerSession {
       this.terminals = new SessionTerminals(this.leaf, this.views)
       this.files = new SessionFiles(this.leaf)
       this.panels = new SessionThreadPanels(this.leaf)
+      this.github = new SessionGitHub(this.leaf)
       // The phone method's reply may come in pages, put together here.
       this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
       this.usageLimits = new SessionUsageLimits(
@@ -1102,16 +1105,8 @@ export class RealComputerSession implements ComputerSession {
   async compact(threadId: string, focus?: string): Promise<void> {
     // Only some agents can (Claude Code, Codex), and the computer's refusal for another doesn't say so.
     const usage = await this.leaf.rpc('orchestrator.contextUsage', { threadId }).catch(() => undefined)
-    if (isObject(usage) && usage.canCompact === false) throw new Error('This thread’s agent can’t compact its context.')
-    // It answers once the compaction ended, minutes later. A refusal comes at once; after that the thread's row tells.
-    const ended = this.leaf.rpc('threads.compact', { threadId, ...(focus ? { focus } : {}) }, { idem: crypto.randomUUID(), deadlineMs: COMPACT_DEADLINE_MS }).then(refusal)
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      await Promise.race([ended, new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_EARLY_WINDOW_MS)))])
-    } finally {
-      clearTimeout(timer)
-      ended.catch(() => undefined)
-    }
+    if (isObject(usage) && usage.canCompact === false) throw new NetError('unsupported', 'This thread’s agent can’t compact its context.')
+    refusal(await this.leaf.rpc('threads.compact', { threadId, ...(focus ? { focus } : {}) }, { idem: crypto.randomUUID(), deadlineMs: COMPACT_DEADLINE_MS }))
   }
 
   /**

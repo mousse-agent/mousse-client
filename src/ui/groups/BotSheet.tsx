@@ -4,10 +4,10 @@ import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { joinNames } from './audience'
 import { plain } from './ApprovalCards'
-import type { HoldersOnly } from './permissionAnswers'
+import { labelled, type HoldersOnly, type Unnamed } from './permissionAnswers'
 import type { AbilityRight, BotRights, ChannelInfo, GroupInfo, GroupRole, GroupRoles, JoinableBot, RightAgreement, RightHolder } from './contract'
 import { aboutTrouble, alike, asShown, CALENDARS, changeOf, cleanAbout, formOf, holderWords, isEveryone, live, startOf, unfinished, type Form, type Whose } from './holders'
-import { addWords, askedComputer, isOpen, signInOf, useOwnerAdds, type Add, type OwnerComputer } from './ownerAdds'
+import { addWords, askedComputer, isOpen, signInOf, useOwnerAdds, useOwnerComputers, type Add, type OwnerComputer } from './ownerAdds'
 import { ReceiptsSheet } from './Receipts'
 import { goesOut, settled, useChange, useRead, type Features, type Read } from './permissionCalls'
 import { isRefusal } from './problems'
@@ -200,7 +200,14 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
   const listed = directory.groups.find(one => one.groupId === groupId)
   const office = !!listed && !listed.unreachable && listed.role !== 'member'
   const barred = !!told?.canEdit && !(told.personal ? mine : office)
-  const now: BotRights | undefined = told && barred ? { ...told, canEdit: false, skills: [], abilities: [], privateAnswers: undefined, agreements: [] } : told
+  const now: (BotRights & Unnamed) | undefined = told && barred ? { ...told, canEdit: false, skills: [], abilities: [], privateAnswers: undefined, agreements: [] } : told
+  // What one's own bot's skills, calendars and abilities are called is known only to the computers it may be on. They
+  // name what the client gave by ID, and nothing else: what it can do and who holds it are as the client said.
+  const computers = useOwnerComputers().flatMap(one => (one.link ? [{ ...one, link: one.link }] : []))
+  const named = useRead(directory, mine && now?.unnamed && computers.length ? JSON.stringify([groupId, computers.map(one => [one.nodeId, one.grant])]) : undefined,
+    async () => (await Promise.allSettled(computers.map(one => one.link.list({ groupId, memberId: group.myMemberId }))))
+      .flatMap(one => (one.status === 'fulfilled' ? [one.value.template] : [])), { keep: true, ready: settled(directory, groupId) })
+  const templates = named.value ?? []
   const canSave = !!now?.canEdit && features.has('groups.rights.save')
   const roles = listing.value?.roles
   // What is being changed, and the sheet as it was when that was begun. Of a personal bot also the version of the roles
@@ -224,7 +231,10 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
   // Without the roles nothing of a personal bot can be saved, nor anybody's access taken away.
   const stuck = canSave && !!now?.personal && !held && settled(directory, groupId) && unread(listing)
   // What was sent, and what somebody else overtook, show whole. Else it is what is there now, with what was changed.
-  const form = now && (!edit ? formOf(now) : stale || held === 'save' ? edit.form : asShown(live(edit.form, now), group, roles, now))
+  const base = now && (!edit ? formOf(now) : stale || held === 'save' ? edit.form : asShown(live(edit.form, now), group, roles, now))
+  const shown = base && now?.unnamed ? labelled(base, templates) : undefined
+  const form = shown ? formOf(shown) : base
+  const abilities = now?.unnamed ? labelled(now, templates).abilities : now?.abilities
   // Of a personal bot, longer text while every device of its owner takes it. Asked at each look and again at each save.
   const botText = () => !!now?.personal && directory.session.uncapped?.(groupId).botText === true
   const [, askAgain] = useReducer((n: number) => n + 1, 0)
@@ -277,11 +287,13 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
             {agreements.map(one => (
               <AgreementCard key={one.agreementId} agreement={one} bot={bot?.name ?? 'the bot'} group={group} roles={roles ?? []} busy={busy} held={held} answer={yes => void agree(one, yes)} />
             ))}
+            {shown?.nameless && (named.value || !named.loading) && <p role="status">{templates.length ? 'Some of these are not on your computer now, so they show by ID.'
+              : 'Names show when the computer your bot is on can be reached.'}</p>}
             <RightsEditor whose={!now.personal ? 'group' : mine ? 'mine' : 'theirs'} sees={now.canEdit ? 'holders' : barred ? 'nothing' : 'own'} rights={{ ...now, canEdit: canSave }} form={form}
               set={next => setEdit(edit ? { ...edit, form: next } : { from: now, form: next, ...(now.personal ? { rolesVersion } : {}) })} group={group} roles={roles ?? []}
               disabled={busy || !!held || stale || (now.personal && canSave && rolesVersion === undefined)} uncapped={uncapped} />
             {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
-            {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} abilities={now?.abilities} onClose={() => setReceipts(false)} />}
+            {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} abilities={abilities} onClose={() => setReceipts(false)} />}
           </>
         )}
       </div>

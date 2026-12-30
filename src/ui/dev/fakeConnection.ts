@@ -56,6 +56,7 @@ import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_I
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { foldItems, toChatItem } from '../../connection/timelineItems'
+import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
@@ -63,6 +64,7 @@ import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
 import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
+import { FakeGitHub } from './fakeGitHub'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground, type FakeBlocker } from './fakeBackground'
@@ -374,6 +376,7 @@ export class FakeSession implements ComputerSession {
   readonly files: FakeFiles
   /** The threads' changes, pull request and browser. */
   readonly panels: FakeThreadPanels
+  readonly github: FakeGitHub
   /** The projects' quick actions: the phone app's project has one of each kind. */
   readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
@@ -420,6 +423,7 @@ export class FakeSession implements ComputerSession {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId), (threadId) => this.background.blockers(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
+    this.github = new FakeGitHub(opts.latencyMs)
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     if (opts.manyThreads && nodeId === 'node-studio') this.background.addLongListWork()
@@ -622,14 +626,16 @@ export class FakeSession implements ComputerSession {
   }
 
   /** The computer's turn for a message it took: the message shows, then the reply streams. */
-  private beginTurn(threadId: string, text: string, options: SendOptions | undefined, runId: string): void {
+  private beginTurn(threadId: string, content: string, options: SendOptions | undefined, runId: string): void {
     // The person's turn lets go what a Stop held: it goes after this reply.
     const held = this.queues.get(threadId)
     if (held?.some((item) => item.heldAfterStop)) this.queues.set(threadId, held.map(({ heldAfterStop: _held, ...item }) => item))
     const now = Date.now()
     const list = this.itemsFor(threadId)
-    // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
-    const files = (options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))
+    // As the session shows it: pictures beside the text, and other files by the attached-files line, which a message
+    // from the queue already has.
+    const { text, files: named } = withoutAttachedFiles(content)
+    const files = [...named, ...(options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))]
     const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })

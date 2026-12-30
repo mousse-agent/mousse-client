@@ -145,8 +145,11 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   // Undefined until the view first has rows (a thread whose history is on its way); null when the reader went to the end
   // of an empty conversation (a send), so every reply after is new.
   const passed = useRef<string | null>()
+  // Something at the end was unfolded while the view followed it, and the reader has not chosen a place since.
+  const unfolded = useRef(false)
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
+    unfolded.current = false
     if (on) passed.current = newestRef.current?.()?.id
     setAway(!on)
   }, [])
@@ -192,20 +195,17 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     element.addEventListener('scroll', onScroll, { passive: true })
     // A long message opened with Show more grows from where the reader is: they read on from there, not from the end.
     // Folded again, the end can be back where they are: the view follows it again.
-    let unfolded = false
     const onFoldOpen = () => {
       if (!following.current) return
       setFollowing(false)
-      unfolded = true
+      unfolded.current = true
     }
     element.addEventListener(FOLD_OPEN_EVENT, onFoldOpen)
     // The view shrinks (the composer grows, the keyboard opens) or the conversation grows after it is drawn (a turn
     // drawn at its real height, a picture, a card opening): a view that follows the end stays on it.
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
-      if (unfolded && atEnd(element)) {
-        unfolded = false
-        if (!following.current) setFollowing(true)
-      }
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((changes) => {
+      // Only what is in it folds: a view made taller (the keyboard closing) is not the reader coming back.
+      if (unfolded.current && atEnd(element) && changes.some((change) => change.target !== element)) setFollowing(true)
       land()
     })
     observer?.observe(element)
