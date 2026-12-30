@@ -5,7 +5,7 @@ import type { LiveBatch } from '../net/live'
 import type { LiveState } from '../net/liveReader'
 import { GapReader } from './gapReader'
 import { joinPage, savedChat, upsertMessages, type BotChatCacheScope } from './botChatCache'
-import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotTalkUsage, type ListBot } from './bots'
+import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotChatPage, type BotTalkUsage, type ListBot } from './bots'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
 /** A message the bot's chat turn writes: voice chat says it before it is posted, if it ever is (`botVoiceMessages`). */
@@ -24,6 +24,8 @@ export interface BotLine {
 export interface BotChatShown {
   /** Undefined while the phone has nothing of it, and once it may not read it (any more). */
   messages?: BotChatMessage[]
+  /** What the bot asked and its owner has not answered, however old, also what is not in the chat yet (`waiting`). */
+  open?: readonly BotChatMessage[]
   /** Older messages are on the computer. */
   hasMore: boolean
   /** Messages in the middle are still being read: the newest page starts after all the phone held. */
@@ -49,8 +51,12 @@ const TOO_OLD = 'Update Mousse on this computer to see new messages here.'
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** Whether a message asks its owner something they have not answered. */
+const asksYou = (message: BotChatMessage): boolean => message.waiting === true || message.question?.status === 'open'
+
 export class FollowedBot implements LiveModel {
   private messages?: BotChatMessage[]
+  private open: readonly BotChatMessage[] = []
   private hasMore = false
   /** The bot's row as sent, with the status its activity last said. */
   private row: Record<string, unknown> = {}
@@ -69,6 +75,8 @@ export class FollowedBot implements LiveModel {
   private generation = 0
   /** Messages a call answered with that the view did not bring yet: they say nothing of the ones before them. */
   private readonly unseen = new Set<string>()
+  /** Messages older than those held that came: each goes in with its page, which may have been read before it changed. */
+  private readonly early = new Map<string, BotChatMessage>()
   /**
    * What the phone held when the newest page shared nothing with it: it shows in front of `messages` until the pages
    * between are read and the two meet. The computer may have deleted it meanwhile (a clear), so it is not saved.
@@ -141,9 +149,15 @@ export class FollowedBot implements LiveModel {
     return () => this.listeners.delete(listener)
   }
 
-  /** Messages a call answered with (one sent, answered or reacted to), before the view brings them. */
+  /**
+   * Messages a call answered with (one sent, answered or reacted to), before the view brings them. A question that is
+   * not open here was answered before the call's answer came, or the view brings it: that is newer.
+   */
   put(messages: readonly BotChatMessage[]): void {
-    for (const message of messages) if (!this.take(message)) this.unseen.add(message.id)
+    for (const message of messages) {
+      if (asksYou(message) && !this.open.some(({ id }) => id === message.id)) continue
+      if (!this.take(message)) this.unseen.add(message.id)
+    }
     // Until the view is back, what is held may have been deleted: the view brings these messages too.
     if (this.live === 'live') this.saveSoon()
     this.emit()
@@ -170,6 +184,7 @@ export class FollowedBot implements LiveModel {
       // What the view brought while the page was read is newer than the page.
       this.messages = upsertMessages(messages, this.messages!)
       this.hasMore = messages.length > 0
+      this.joinEarly()
       this.saveSoon()
       this.emit()
       return messages.length > 0 && messages[0]!.seq < oldest
@@ -218,10 +233,17 @@ export class FollowedBot implements LiveModel {
   private replace(full: unknown): void {
     const page = isObject(full) ? this.read(full.page) : undefined
     if (!isObject(full) || !page) throw new Error('The computer sent an unreadable chat.')
+    this.replaceMessages(page)
     this.row = { ...(isObject(full.bot) ? full.bot : {}), status: page.live?.status }
+    // The page's messages and its `open` may each lack what the other has.
+    this.open = [...new Map([...page.messages, ...(page.open ?? [])].filter(asksYou).map((message) => [message.id, message])).values()]
+  }
+
+  private replaceMessages(page: BotChatPage): void {
     const { messages } = page
     const held = this.messages?.filter(({ id }) => !this.unseen.has(id))
     this.unseen.clear()
+    this.early.clear()
     if (messages.length && held?.length) {
       const joined = joinPage(held, messages)
       if (joined) this.messages = joined
@@ -262,9 +284,18 @@ export class FollowedBot implements LiveModel {
       // What the view brought while the page was read is newer than the page.
       this.messages = upsertMessages(messages, this.messages)
       this.meet(messages)
+      this.joinEarly()
     }
     this.saveSoon()
     this.emit()
+  }
+
+  /** Puts the messages that came before their page where it has now brought the chat to. */
+  private joinEarly(): void {
+    const from = this.hasMore ? this.messages![0]!.seq : -Infinity
+    const reached = [...this.early.values()].filter(({ seq }) => seq >= from)
+    for (const { id } of reached) this.early.delete(id)
+    this.messages = upsertMessages(this.messages!, reached)
   }
 
   /** Lets go of what is before the missing messages. */
@@ -273,8 +304,12 @@ export class FollowedBot implements LiveModel {
     this.apart = undefined
   }
 
-  /** Adds a message, or its newer copy. Whether it was held already. */
+  /** Adds a message, or its newer copy. Whether it was held already, or is not in the chat yet (`waiting`). */
   private take(message: BotChatMessage): boolean {
+    if (asksYou(message) || this.open.some(({ id }) => id === message.id)) {
+      this.open = [...this.open.filter(({ id }) => id !== message.id), ...(asksYou(message) ? [message] : [])]
+    }
+    if (message.waiting) return true
     const { apart } = this
     const at = apart?.messages.findIndex(({ id }) => id === message.id) ?? -1
     if (at >= 0) {
@@ -282,6 +317,11 @@ export class FollowedBot implements LiveModel {
       return true
     }
     const held = this.messages ?? []
+    // In front here, the next page would start at it and skip the messages between.
+    if (this.hasMore && held.length && message.seq < held[0]!.seq) {
+      this.early.set(message.id, message)
+      return true
+    }
     this.messages = upsertMessages(held, [message])
     return this.messages.length === held.length
   }
@@ -289,10 +329,12 @@ export class FollowedBot implements LiveModel {
   private empty(): void {
     this.generation += 1
     this.lines = []
+    this.open = []
     this.messages = undefined
     this.hasMore = false
     this.apart = undefined
     this.unseen.clear()
+    this.early.clear()
   }
 
   private change(type: string, data: Record<string, unknown>): void {
@@ -303,7 +345,7 @@ export class FollowedBot implements LiveModel {
       if (!message) return
       this.take(message)
       this.unseen.delete(message.id)
-      this.landed(message)
+      if (!message.waiting) this.landed(message)
     } else if (type === 'bots.reply') {
       this.write(data)
     } else if (type === 'bots.changed' && isObject(data.bot)) {
@@ -359,7 +401,7 @@ export class FollowedBot implements LiveModel {
     const bot = state === 'live' ? parseBot(this.row) : undefined
     const failed = !messages && (state === 'refused' || state === 'offline' || this.error !== undefined)
     const problem = !messages ? undefined : state === 'refused' ? TOO_OLD : viewFailed(this.error) ? 'The computer could not read this chat.' : undefined
-    return { ...(messages ? { messages } : {}), hasMore, ...(apart ? { missing: true as const } : {}), state, ...(bot ? { bot } : {}), ...(this.lines.length ? { lines: this.lines } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
+    return { ...(messages ? { messages } : {}), ...(this.open.length ? { open: this.open } : {}), hasMore, ...(apart ? { missing: true as const } : {}), state, ...(bot ? { bot } : {}), ...(this.lines.length ? { lines: this.lines } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
   }
 
   private emit(): void {
