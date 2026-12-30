@@ -23,19 +23,21 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: 4b1a6704d63519ad04f121bfa9dc5eb7a09d9937
-  AFTER_SHA: 38fa64f8e5e632b8ba8353efd8db3fe164c2ef21
+  AFTER_SHA: b19b1d7660197c99e0380cdda49d9a3779a70a5f
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
 jobs:
   # The APKs of an earlier run of this workflow are used again when scripts/voice-opening-live/apks.env names it (the
-  # probe in hooks.patch unchanged since): only the emulator job runs then.
+  # probe in hooks.patch unchanged since): only the emulator job runs then. With BEFORE_APK_FROM_RUN only the base's APK
+  # is taken from that run (checked by its hash) and the head's is built.
   plan:
     name: Build, or the APKs of an earlier run
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      before_run: ${{ steps.plan.outputs.before_run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,9 +45,10 @@ jobs:
           persist-credentials: false
       - id: plan
         run: |
-          APKS_FROM_RUN=''
+          APKS_FROM_RUN='' BEFORE_APK_FROM_RUN=''
           [ -f scripts/voice-opening-live/apks.env ] && . scripts/voice-opening-live/apks.env
           echo "run=$APKS_FROM_RUN" | tee -a "$GITHUB_OUTPUT"
+          echo "before_run=$BEFORE_APK_FROM_RUN" | tee -a "$GITHUB_OUTPUT"
 
   build:
     name: Two demo debug APKs (base and head, same probe)
@@ -120,11 +123,26 @@ jobs:
           mkdir -p ../after/android/app/build
           cp -r android/app/build/rust ../after/android/app/build/rust
 
-      - name: Demo web bundle, Android project and debug APK, each tree
+      - name: The base's APK of run ${{ needs.plan.outputs.before_run }}
+        if: needs.plan.outputs.before_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.before_run }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"run \(.id) of \(.head_branch) \(.head_sha): \(.path)"'
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n voice-apks -D "$RUNNER_TEMP/old"
+          # That run built before.apk from BEFORE_SHA with the same hooks.patch; its build log printed this hash.
+          ( cd "$RUNNER_TEMP/old" && grep ' before.apk$' apks.sha256 | tee /dev/stderr | sha256sum -c - )
+          mkdir -p "$RUNNER_TEMP/apks" && cp "$RUNNER_TEMP/old/before.apk" "$RUNNER_TEMP/apks/before.apk"
+
+      - name: Demo web bundle, Android project and debug APK, each tree to build
         timeout-minutes: 25
+        env:
+          BEFORE_RUN: ${{ needs.plan.outputs.before_run }}
         run: |
           mkdir -p "$RUNNER_TEMP/apks"
-          for tree in before after; do
+          trees='before after'; [ -n "$BEFORE_RUN" ] && trees=after
+          for tree in $trees; do
             ( cd "$tree" && npm ci --no-audit --no-fund && VITE_FAKE_CONNECTION=1 npm run build && npx cap sync android )
             ( cd "$tree/android" && sh ./gradlew assembleDebug --no-daemon --stacktrace -q )
             cp "$tree/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/apks/$tree.apk"
