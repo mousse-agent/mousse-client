@@ -9,7 +9,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-scroll-back-live]
+    branches: [ci/groups-optin-live]
 
 permissions:
   contents: read
