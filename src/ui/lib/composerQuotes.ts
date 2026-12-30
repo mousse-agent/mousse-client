@@ -11,6 +11,7 @@
  * sent them (its registry knows them).
  */
 
+import { MAX_QUOTE_SOURCES, sentQuoteSource, type QuotePlace, type SentQuoteSource, type SentReplySource } from '../../connection/quoteSources'
 import { ensureDraftOrigin } from './composerPrefs'
 
 const STORAGE_KEY = 'mousse.composerQuotes'
@@ -21,6 +22,8 @@ const MAX_KEPT = 200
 export interface ComposerQuote {
   text: string
   sourceId?: string
+  /** Where in that item its words were selected, or that it is the whole of it. Unknown for a quote put back by its words. */
+  place?: QuotePlace | 'whole'
 }
 
 /** Quoted words → the item they were quoted from ('' when unknown). Kept across restarts, as drafts are. */
@@ -91,6 +94,20 @@ export function expandQuotes(quotes: readonly ComposerQuote[], typed: string): s
   const words = typed.trim()
   if (words) parts.push(words)
   return parts.join('\n\n')
+}
+
+/** Where the quotes of a message sent now are from, for its agent (`SentQuoteSource`): the known ones only, never a guess. */
+export function quoteSourcesOf(quotes: readonly ComposerQuote[]): Array<SentQuoteSource | SentReplySource> {
+  return quotes.flatMap(({ sourceId, place }, quote) => {
+    if (!sourceId || !place) return []
+    return [place === 'whole' ? { quote, messageId: sourceId } : { quote, messageId: sourceId, ...place }]
+  }).slice(0, MAX_QUOTE_SOURCES)
+}
+
+/** Whether two quotes are the same words of the same place: picked twice, they are one quote. */
+export function sameQuote(one: ComposerQuote, other: ComposerQuote): boolean {
+  const at = ({ sourceId, place }: ComposerQuote) => (typeof place === 'object' ? `${sourceId} ${place.part} ${place.start}` : sourceId)
+  return one.text === other.text && at(one) === at(other)
 }
 
 export type SentSegment = { kind: 'text'; text: string } | { kind: 'quote'; text: string }
@@ -201,9 +218,12 @@ export function loadDraftQuotes(key: string): ComposerQuote[] {
   try {
     const saved = JSON.parse(globalThis.localStorage?.getItem(DRAFT_KEY + key) ?? '[]') as unknown
     if (!Array.isArray(saved)) return []
-    return saved.flatMap((entry) => (entry && typeof entry === 'object' && typeof (entry as ComposerQuote).text === 'string'
-      ? [{ text: (entry as ComposerQuote).text, ...(typeof (entry as ComposerQuote).sourceId === 'string' ? { sourceId: (entry as ComposerQuote).sourceId } : {}) }]
-      : []))
+    return saved.flatMap((entry) => {
+      const { text, sourceId, place } = (entry ?? {}) as Partial<ComposerQuote>
+      if (typeof text !== 'string') return []
+      const known = place === 'whole' || (typeof place === 'object' && sentQuoteSource({ quote: 0, messageId: sourceId, ...place }))
+      return [{ text, ...(typeof sourceId === 'string' ? { sourceId } : {}), ...(known ? { place } : {}) }]
+    })
   } catch {
     return []
   }

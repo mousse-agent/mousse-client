@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, Loader2, Reply, Stop, TextSelect, VolumeHigh } from './icons'
 import { selectAllOf } from '../lib/preselect'
+import { quotePlaceOf } from '../lib/quotePlace'
 import type { ComputerSpeech } from '../../connection/speech'
 import { readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
 import { showToast } from '../toast/toastStore'
@@ -178,7 +179,10 @@ export function SelectionActions({ source, speech: given, rules }: {
       })
     : target
     ? () => {
-        const detail: ComposerQuoteDetail = { target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}) } }
+        // Read now, from the words picked: the handles may have moved since the bar was placed.
+        const picked = window.getSelection()
+        const place = spot.sourceId && picked?.rangeCount ? quotePlaceOf(picked.getRangeAt(0), spot.text) : undefined
+        const detail: ComposerQuoteDetail = { target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}), ...(place ? { place } : {}) } }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
         window.getSelection()?.removeAllRanges()
         setSpot(null)

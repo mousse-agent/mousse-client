@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession, STOP_CHECK_DEADLINE_MS, type RealSessionOptions } from '../../src/connection/computerSession'
 import { LiveViews } from '../../src/connection/liveViews'
+import { quoteSourcesNote } from '../../src/connection/quoteSources'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { SteerNotReadyError } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
@@ -815,6 +816,32 @@ describe('composer controls', () => {
     const stale = session.editQueued('t1', 'q1', 'Mine', 'Old')
     await remote.answer('queue.list', { items: [pending('q1', 'Theirs')] })
     expect(await stale).toEqual({ item: expect.objectContaining({ content: 'Theirs' }), changed: true })
+    session.close()
+  })
+
+  it('tells the agent where the quotes are from after the words, and shows and edits the words alone', async () => {
+    const { session, remote } = setup()
+    const quoteNote = quoteSourcesNote(['retry the build'], [{ quote: 0, messageId: 'm7', part: 0, start: 4, end: 19, before: 'Now ', after: '' }])
+    const words = '> retry the build\n\nwhy?'
+    const pending = (id: string, content: string) => ({ id, content, enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending' })
+    const queueing = session.enqueue('t1', words, { quoteNote })
+    expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toMatchObject({ content: `${words}\n\n${quoteNote}` })
+    await queueing
+    const listing = session.listQueue('t1')
+    await remote.answer('queue.list', { items: [pending('q1', `${words}\n\n${quoteNote}`)] })
+    expect((await listing)[0]!.content).toBe(words)
+
+    // Other words of your own: the quote is where it was. Another quote: what the note says is no longer so.
+    for (const [text, sent] of [['> retry the build\n\nwhy not?', `> retry the build\n\nwhy not?\n\n${quoteNote}`], ['> retry it\n\nwhy?', '> retry it\n\nwhy?']] as const) {
+      const editing = session.editQueued('t1', 'q1', text, words)
+      await remote.answer('queue.list', { items: [pending('q1', `${words}\n\n${quoteNote}`)] })
+      expect((await remote.answer('queue.edit', { item: pending('q1', sent), items: [] })).params).toMatchObject({ content: sent })
+      expect((await editing).item.content).toBe(text)
+    }
+
+    const sending = session.send('t1', words, { quoteNote })
+    expect((await remote.answer('orchestrator.send', { runId: 'r1' })).params).toMatchObject({ content: `${words}\n\n${quoteNote}` })
+    await sending
     session.close()
   })
 

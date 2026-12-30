@@ -27,7 +27,7 @@ import { ListRow } from './primitives'
 import { SkillSheet } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { appendSharedText, withAddedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
-import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
+import { expandQuotes, quoteSourcesOf, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
 import { SECRET_NOT_SAVED, withoutSecret } from '../../connection/secretRequests'
@@ -52,6 +52,8 @@ export interface SendExtras {
   fileDetails?: Array<{ poster?: string; durationMs?: number }>
   /** With `botPicks`: the ids of the picked bots the text still names. */
   mentions?: string[]
+  /** Its quotes, when where one is from is known: what the agent or bot is told of it (`quoteSourcesOf`). */
+  quotes?: readonly ComposerQuote[]
 }
 
 /** What a send answers: sent, not sent (the draft comes back), or not sent because the computer refused one file. */
@@ -202,7 +204,7 @@ export interface ComposerProps {
   onVoiceChat?(): void
   onStop(): void
   /** `/steer <text>`: guidance for the running turn. */
-  onSteer?(text: string): Promise<boolean> | boolean
+  onSteer?(text: string, extras?: Pick<SendExtras, 'quotes'>): Promise<boolean> | boolean
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
   /**
@@ -854,6 +856,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // The picked bots of this message: they go as tags, and come back with the text if the send fails.
     const sentTokens = botTokens.text === typed ? botTokens.tokens : []
     const draft = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
+    const told = quoteSourcesOf(sentQuotes).length ? { quotes: sentQuotes } : {}
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     sentQuotes.forEach(registerQuote)
     const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
@@ -874,7 +877,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const sentFiles = files
     const sentSkill = skill
     // Pictures go with the message through the queue, and from there into the reply (the steer call takes words alone).
-    const payload: SendExtras = { ...extras(), ...(steer ? { steer: true } : {}), ...(botPicks ? { mentions: namedBots(typed, sentTokens) } : {}) }
+    const payload: SendExtras = { ...extras(), ...told, ...(steer ? { steer: true } : {}), ...(botPicks ? { mentions: namedBots(typed, sentTokens) } : {}) }
     setText('')
     setQuotes([])
     setImages([])
@@ -889,7 +892,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     let sent: SendResult
     try {
       sent = steer && onSteer && !images.length && !files.length
-        ? await onSteer(draft.trim())
+        ? await onSteer(draft.trim(), told)
         : await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
@@ -947,7 +950,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       return
     }
     const sentDraft: SentDraft = { text: typed, quotes: sentQuotes, tokens: sentTokens, ...(skill ? { skill } : {}), images, files: files.map(({ refusal: _refusal, ...entry }) => entry) }
-    const payload: SendExtras = { ...extras(), ...(steer ? { steer: true } : {}) }
+    const payload: SendExtras = { ...extras(), ...(quoteSourcesOf(sentQuotes).length ? { quotes: sentQuotes } : {}), ...(steer ? { steer: true } : {}) }
     saveDraftSending(key, true)
     pausedSaves.current = true
     // The attachments as sent are saved before the send goes: an earlier save may still be on its way.

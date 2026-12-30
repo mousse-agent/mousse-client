@@ -210,6 +210,22 @@ describe('a voice chat message to a bot', () => {
   })
 })
 
+describe('where the quotes of a message to a bot were selected', () => {
+  const quotes = [{ quote: 0, messageId: 'm7', part: 0, start: 4, end: 19, before: 'Now ', after: '' }]
+  // An older computer refuses keys it does not know: the message goes without them.
+  it.each([[7, quotes], [6, undefined]])('goes to a computer whose bots.chat.send is version %d: %j', async (version, told) => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const rpc = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params })
+      return method === 'net.info' ? { bots: { 'bots.chat.send': version } } : { message: { ...MESSAGE, quotes } }
+    })
+    const bots = new SessionBots(rpc as never, undefined, undefined, undefined, vi.fn() as never)
+    const sent = await bots.send('bot-1', '> retry the build\n\nwhy?', undefined, 'req-q', [], { quotes })
+    expect(calls.find((call) => call.method === 'bots.chat.send')!.params.quotes).toEqual(told)
+    expect(sent.quotes).toEqual(quotes)
+  })
+})
+
 describe('the largest file a bot chat takes', () => {
   it('is read from the computer again each time the chat asks, so a computer updated while the link recovered counts', async () => {
     let info: Record<string, unknown> = { bots: { 'bots.send.open': 1, 'bots.chat.send': 2 } }

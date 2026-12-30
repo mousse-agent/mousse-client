@@ -1,12 +1,18 @@
 // Failed chat turn Retry (#1630), ported from mousse/src/renderer/components/bots/botRetry.ts.
 import type { BotChatMessage } from '../../connection/bots'
+import { MAX_QUOTE_SOURCES, type SentQuoteSource } from '../../connection/quoteSources'
+import { splitSentQuotes } from '../lib/composerQuotes'
 
 const MAX_REMOTE_BOT_TEXT = 32 * 1024
+
+const quotesIn = (text: string) => splitSentQuotes(text).filter((segment) => segment.kind === 'quote').length
 
 /** What Retry on a failed chat turn sends again: the owner's words and optional reply target. */
 export interface BotRetry {
   text: string
   replyTo?: string
+  /** Where its quotes were selected. */
+  quotes?: SentQuoteSource[]
 }
 
 /**
@@ -22,5 +28,12 @@ export function botRetryOf(messages: readonly BotChatMessage[], failed: BotChatM
   const text = asked.map((message) => message.text.trim()).filter(Boolean).join('\n\n').slice(0, MAX_REMOTE_BOT_TEXT)
   if (!text) return null
   const replyTo = asked[0]!.replyTo?.id
-  return { text, ...(replyTo ? { replyTo } : {}) }
+  // Each message's quotes are counted on from those of the messages before it.
+  let counted = 0
+  const quotes = asked.flatMap((message) => {
+    const from = counted
+    counted += quotesIn(message.text)
+    return (message.quotes ?? []).map((source) => ({ ...source, quote: source.quote + from }))
+  }).filter((source) => source.quote < quotesIn(text)).slice(0, MAX_QUOTE_SOURCES)
+  return { text, ...(replyTo ? { replyTo } : {}), ...(quotes.length ? { quotes } : {}) }
 }

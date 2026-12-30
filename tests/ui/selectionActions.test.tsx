@@ -117,7 +117,7 @@ describe('the bar beside selected words', () => {
       select(row('a1'), 'relay retries')
       fireEvent.click(within(await bar()).getByRole('button', { name: 'Reply to the selected text' }))
       expect(quotes).toHaveLength(1)
-      expect(quotes[0]!.quote).toEqual({ text: 'relay retries', sourceId: 'a1' })
+      expect(quotes[0]!.quote).toEqual({ text: 'relay retries', sourceId: 'a1', place: { part: 0, start: 9, end: 22, before: 'Done. The ', after: ' now.' } })
       expect(quotes[0]!.target).toBe(screen.getByLabelText('Message'))
       expect(window.getSelection()!.isCollapsed).toBe(true)
       await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).not.toBeInTheDocument())

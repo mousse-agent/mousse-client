@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { Reply, X } from './icons'
 import '../theme/quotes.css'
-import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, saveDraftQuotes, type ComposerQuote, type ComposerQuoteDetail } from '../lib/composerQuotes'
+import { COMPOSER_QUOTE_EVENT, loadDraftQuotes, sameQuote, saveDraftQuotes, type ComposerQuote, type ComposerQuoteDetail } from '../lib/composerQuotes'
 
 export interface ComposerQuotesState {
   quotes: ComposerQuote[]
@@ -30,8 +30,8 @@ export function useComposerQuotes(field: RefObject<HTMLTextAreaElement>, draftKe
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail
       if (!detail || detail.target !== field.current) return
-      // The same words twice are one quote.
-      setQuotes((list) => (list.some((quote) => quote.text === detail.quote.text) ? list : [...list, detail.quote]))
+      // The same words of the same place twice are one quote; those of another place are another.
+      setQuotes((list) => (list.some((quote) => sameQuote(quote, detail.quote)) ? list : [...list, detail.quote]))
       field.current?.focus()
     }
     window.addEventListener(COMPOSER_QUOTE_EVENT, onQuote)

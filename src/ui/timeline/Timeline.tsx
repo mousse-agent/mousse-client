@@ -178,7 +178,7 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
           {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
           {attached && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
           {hasText && (
-            <div className="m-tl-user__text">
+            <div className="m-tl-user__text" data-words="0">
               <FoldedText text={text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
                 <WithSentQuotes text={text} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
               </FoldedText>
@@ -233,7 +233,7 @@ const AgentMessage = memo(function AgentMessage({ item, unfold }: { item: ChatIt
         {(images.length > 0 || files.length > 0) && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
         <References references={references} />
         {item.text.trim() && (
-          <div className="m-notice__words">
+          <div className="m-notice__words" data-words="0">
             <FoldedText text={item.text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
               <WithSentQuotes text={item.text} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
             </FoldedText>
@@ -395,13 +395,13 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
           ) : part.type === 'applet-pending' ? (
             <AppletPending key={`p${index}`} />
           ) : part.text.trim() ? (
-            <div key={`t${index}`} className="m-tl-assistant__text">
+            <div key={`t${index}`} className="m-tl-assistant__text" data-words={index}>
               <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
             </div>
           ) : null,
         )
       ) : item.text.trim() && (
-        <div className="m-tl-assistant__text">
+        <div className="m-tl-assistant__text" data-words="0">
           <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
         </div>
       )}
@@ -1191,7 +1191,7 @@ function quoteWholeMessage(id: string, text: string, timeline: Element | null): 
   // A reply of yours is quoted by its own words, not the quote it opens with.
   const quote = quoteTextOf(row?.getAttribute('data-role') === 'user' ? ownWords(text).trim() || text : text)
   if (!target || !quote) return
-  const detail: ComposerQuoteDetail = { target, quote: { text: quote, sourceId: id } }
+  const detail: ComposerQuoteDetail = { target, quote: { text: quote, sourceId: id, place: 'whole' } }
   window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
 }
 

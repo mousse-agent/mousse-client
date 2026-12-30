@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { expandQuotes, leadingReply, quotesOfMessage, registerQuote, resetQuoteRegistry, splitSentQuotes } from '../../src/ui/lib/composerQuotes'
+import { expandQuotes, leadingReply, loadDraftQuotes, quoteSourcesOf, quotesOfMessage, registerQuote, resetQuoteRegistry, saveDraftQuotes, splitSentQuotes } from '../../src/ui/lib/composerQuotes'
 import { placeReplyButton } from '../../src/ui/components/SelectionReplyButton'
+import { ShowQuotedContext, WithSentQuotes } from '../../src/ui/components/SentQuotes'
 import { currentToasts } from '../../src/ui/toast/toastStore'
 
 function memoryStorage(): Storage {
@@ -39,11 +40,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** Selects `words` inside the element whose text holds them, as a long press and the handles would. */
-function select(container: HTMLElement, words: string) {
+/** Selects `words` (the `nth` place of them in one run of text) inside `container`, as a long press and the handles would. */
+function select(container: HTMLElement, words: string, nth = 0) {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const at = node.textContent!.indexOf(words)
+    let at = node.textContent!.indexOf(words)
+    for (let left = nth; left > 0 && at >= 0; left -= 1) at = node.textContent!.indexOf(words, at + 1)
     if (at < 0) continue
     const range = document.createRange()
     range.setStart(node, at)
@@ -153,6 +155,40 @@ describe('replying to selected text in a thread', () => {
     expect(quoted.scrollIntoView).toHaveBeenCalled()
   })
 
+  it('keeps the same words from two places as two quotes, and tells the agent which is which without showing it', async () => {
+    const session = await open()
+    // "The working tree is clean, so this starts from main. Tell me what to change next."
+    const reply = await screen.findByText(/The working tree is clean/)
+    select(reply, 't', 1)
+    await replyToSelection()
+    select(reply, ' t', 2)
+    await replyToSelection()
+    // The very same place again is the quote already there.
+    select(reply, 't', 1)
+    await replyToSelection()
+    expect(within(screen.getByRole('list', { name: 'Replying to' })).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['t', 't'])
+
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Which?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'send', text: '> t\n\n> t\n\nWhich?' }))
+    expect(session().sent.at(-1)!.options!.quoteNote!.split('\n').filter((line) => line.startsWith('- '))).toEqual([
+      '- quote 1 ("t"): message i3, offsets 30–31 in its text as shown, right after "The working tree is clean, so ", right before "his starts from main. Tell me what to change next."',
+      '- quote 2 ("t"): message i3, offsets 66–67 in its text as shown, right after "The working tree is clean, so this starts from main. Tell me what ", right before "o change next."',
+    ])
+    expect(document.body.textContent).not.toMatch(/Mousse references|offsets \d/)
+  })
+
+  it('tells the agent the message a whole one replied to is, and keeps places with the draft', async () => {
+    const quotes = [{ text: 'Done.', sourceId: 'i3', place: 'whole' as const }, { text: 'clean', sourceId: 'i3', place: { part: 0, start: 20, end: 25, before: 'is ', after: ', so' } }]
+    saveDraftQuotes('d', [...quotes, { text: 'typed', sourceId: 'i3', place: { part: 0, start: 9 } as never }])
+    // A broken place is dropped, not guessed at.
+    expect(loadDraftQuotes('d')).toEqual([...quotes, { text: 'typed', sourceId: 'i3' }])
+    expect(quoteSourcesOf(loadDraftQuotes('d'))).toEqual([{ quote: 0, messageId: 'i3' }, { quote: 1, messageId: 'i3', ...quotes[1]!.place as object }])
+    // A quote put back by its words alone (a message moved back for editing) has no place.
+    registerQuote(quotes[1]!)
+    expect(quoteSourcesOf(quotesOfMessage('> clean\n\nwhy?').quotes)).toEqual([])
+  })
+
   it('offers nothing for a selection in the composer or outside the conversation', async () => {
     await open()
     await screen.findByText(/The working tree is clean/)
@@ -204,6 +240,24 @@ describe('replying to selected text in a bot chat', () => {
     const bots = (connection as FakeMousseConnection).lastSession!.bots
     await waitFor(() => expect(bots.sent.at(-1)).toMatchObject({ botId: 'bot-inbox', text: `> ${passage}\n\nTell me more` }))
     expect(await within(log).findByRole('button', { name: `Replying to: ${passage}. Show the quoted message` })).toBeInTheDocument()
+    // Where the words were selected goes beside them, and the message names it.
+    const [quote] = bots.sent.at(-1)!.quotes!
+    expect(quote).toMatchObject({ quote: 0, part: 0, end: quote!.start + passage.length })
+    const words = log.querySelector(`[data-message-id="${quote!.messageId}"] .bot-msg__text`)!.textContent!
+    expect(words.slice(quote!.start, quote!.end)).toBe(passage)
+  })
+
+  it('leads each of two quotes with the same words back to its own message', async () => {
+    const shown: string[] = []
+    const say = (quote: number, messageId: string) => ({ quote, messageId, part: 0, start: 0, end: 15 })
+    const sources = [say(0, 'm7'), say(1, 'm9')]
+    render(
+      <ShowQuotedContext.Provider value={(quote) => shown.push(quote.id ?? 'by its words')}>
+        <WithSentQuotes text={'> retry the build\n\nthis one, or\n\n> retry the build\n\nor\n\n> retry the build'} messageId="m12" sourceOf={(quote) => sources[quote]?.messageId} render={(part) => part} />
+      </ShowQuotedContext.Provider>,
+    )
+    for (const pill of screen.getAllByRole('button', { name: /^Replying to: retry the build/ })) fireEvent.click(pill)
+    expect(shown).toEqual(['m7', 'm9', 'by its words'])
   })
 })
 
