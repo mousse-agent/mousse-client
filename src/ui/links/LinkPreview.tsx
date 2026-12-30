@@ -1,10 +1,6 @@
 // The preview of a video, reel or post linked in a message a person sends, after the desktop's
 // src/renderer/components/LinkPreview.tsx: a card in the sent bubble, and a slim one with × above the text being written.
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import Facebook01Icon from '@hugeicons/core-free-icons/Facebook01Icon'
-import InstagramIcon from '@hugeicons/core-free-icons/InstagramIcon'
-import YoutubeIcon from '@hugeicons/core-free-icons/YoutubeIcon'
 import { LINK_PREVIEW_DOMAINS, previewLength, previewLinkIn, previewShape, textBesidePreview, type LinkPreview, type LinkPreviewSite, type PreviewLink } from '../../connection/linkPreview'
 import type { LinkPreviewsApi } from '../../connection/linkPreviews'
 import { X } from '../components/icons'
@@ -65,7 +61,12 @@ function useLinkPreview(link: PreviewLink | null): LinkPreview | null | undefine
   return api && failed !== api ? undefined : null
 }
 
-const ICONS: Readonly<Record<LinkPreviewSite, IconSvgElement>> = { youtube: YoutubeIcon, instagram: InstagramIcon, facebook: Facebook01Icon }
+/** The sites' own marks. Filled or plain shapes: with a curved outline icon here, the phone's WebView (124) drew the header and the composer in the wrong places. */
+const MARKS: Readonly<Record<LinkPreviewSite, ReactNode>> = {
+  youtube: <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />,
+  instagram: <><rect x="2" y="2" width="20" height="20" rx="6" fill="none" stroke="currentColor" strokeWidth="2" /><circle cx="12" cy="12" r="4.6" fill="none" stroke="currentColor" strokeWidth="2" /><circle cx="17.6" cy="6.4" r="1.4" /></>,
+  facebook: <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />,
+}
 const imageUrl = ({ mime, data }: NonNullable<LinkPreview['image']>) => `data:${mime};base64,${data}`
 
 function PlayMark() {
@@ -104,7 +105,7 @@ function LinkPreviewCard({ link, preview }: { link: PreviewLink; preview: LinkPr
       <span className="m-link-preview__words">
         {preview && <span className="m-link-preview__title">{preview.title}</span>}
         {byline && <span className="m-link-preview__author">{byline}</span>}
-        <span className="m-link-preview__site"><HugeiconsIcon icon={ICONS[link.site]} size={15} strokeWidth={1.6} aria-hidden />{domain}</span>
+        <span className="m-link-preview__site"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{MARKS[link.site]}</svg>{domain}</span>
       </span>
     </a>
   )
