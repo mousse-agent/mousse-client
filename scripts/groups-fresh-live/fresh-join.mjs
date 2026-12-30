@@ -342,8 +342,14 @@ async function freshJoin(attempt) {
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
     await phone.shell(`input tap ${box.x} ${box.y}`)
     await sleep(600)
-    await phone.shell(`input text '${HELLO.replace(/ /g, '%s')}'`)
-    await sleep(600)
+    // Put in as a paste would and read back: adb's key input lost the last word on a slow emulator (run 52806558152).
+    const page = await phone.page()
+    try {
+      await page.send('Input.insertText', { text: HELLO })
+      const value = await page.evaluate('document.activeElement?.value ?? null')
+      if (value !== HELLO) throw new Failed(`the message box holds ${JSON.stringify(value)}`)
+    } finally { page.close() }
+    await sleep(300)
     await phone.tap('Send')
     await phone.look('the message shows once', 30_000, async () => (await phone.screen()).filter((node) => node.name === HELLO).length === 1)
   })
