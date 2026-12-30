@@ -371,6 +371,10 @@ const LONG_BODY = (() => {
 async function longMessage() {
   const said = { characters: LONG_BODY.length, bytes: Buffer.byteLength(LONG_BODY) }
   await step(`the phone pastes a ${Math.round(said.bytes / 1024)} KiB message into #general, and "Shorten your message" does not show`, SHOWN.app, async () => {
+    // The keyboard closed first, and a moment before any screen read: the emulator died here three times with it up.
+    const ime = async () => /mInputShown=true/.test(await phone.shell('dumpsys input_method | grep mInputShown').catch(() => ''))
+    if (await ime()) await phone.shell('input keyevent KEYCODE_BACK')
+    await sleep(3000)
     // From Group info, back to #general.
     if (await phone.find('Close')) { await phone.tap('Close'); await sleep(1000) }
     await openChannel()
