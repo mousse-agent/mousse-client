@@ -355,6 +355,7 @@ async function freshJoin(attempt) {
   // #536's own checks first; the 64 KiB message last: the emulator was lost three times in a row as it began.
   await longNames()
   await longMessage()
+  if (group.roleError) throw group.roleError
 }
 
 /**
@@ -472,7 +473,8 @@ async function longNames() {
     })
     return { group: GROUP.length, people: people.filter((node) => ['Mina', 'Jo'].includes(node.name)).map((node) => node.name) }
   })
-  await rolesDiagnostic()
+  // A role that fails is kept for the end: the 64 KiB message still runs.
+  await rolesDiagnostic().catch((error) => { group.roleError = error })
 }
 
 /**
