@@ -793,7 +793,8 @@ describe('timeline', () => {
       const end: ChatItem = { id: 'end', role: 'system', kind: 'message', text: '', createdAt: at + 90_000, status: 'done', turnId: 'cut', turnEnd: { cause: 'daemon_restart' } }
       const cut = [inRun('cut', reply('half', 80, 'Looking at the relay first.')), inRun('cut', bash('b0', 85)), end]
       const runs = [1, 2, 3, 4].flatMap((n) => [inRun(`run-${n}`, bash(`b${n}`, n * 100)), inRun(`run-${n}`, reply(`r${n}`, n * 100 + 2, `Answer ${n} says what was done.`))])
-      render(<Timeline items={[items[0], ...cut, ...runs]} display={idle} active={false} />)
+      const view = createRef<TurnWindow>()
+      const { unmount } = render(<Timeline items={[items[0], ...cut, ...runs]} display={idle} active={false} windowRef={view} />)
       expect(titles()).toHaveLength(3)
       expect(lines()).toEqual(['Worked', 'Continued for 2s'])
       fireEvent.click(screen.getByRole('button', { name: 'Worked' }))
@@ -801,6 +802,15 @@ describe('timeline', () => {
       expect(screen.queryByText('Looking at the relay first.')).not.toBeInTheDocument()
       fireEvent.click(own)
       expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
+      unmount()
+      // A jump into it shows that line too, which folds it again: it has no title to be a row with.
+      render(<Timeline items={[items[0], ...cut, ...runs]} display={idle} active={false} windowRef={view} />)
+      act(() => { view.current!.showTurnOf('half', { openFold: true }) })
+      expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Show less/ })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /^Interrupted/ }))
+      expect(screen.queryByText('Looking at the relay first.')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Interrupted/ })).toBeInTheDocument()
     })
 
     it('shows small previews of the pictures of an older answer, and names its files and applets', () => {
@@ -876,8 +886,11 @@ describe('timeline', () => {
       const { rerender } = render(<Timeline items={[note, ...six('b', 1000)]} display={idle} active={false} />)
       fireEvent.click(screen.getByRole('button', { name: /2 replies inside/ }))
       expect(titles()).toEqual(['Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
-      rerender(<Timeline items={[items[0], ...six('a', 0), { ...items[0], id: 'next', createdAt: at + 900_000 }, ...six('b', 1000)]} display={idle} active={false} />)
-      expect(titles()).toEqual(['Answer a3', 'Answer a4', 'Answer a5', 'Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
+      // The turn before it comes in part, and then whole.
+      for (const first of [note, items[0]!]) {
+        rerender(<Timeline items={[first, ...six('a', 0), { ...items[0], id: 'next', createdAt: at + 900_000 }, ...six('b', 1000)]} display={idle} active={false} />)
+        expect(titles()).toEqual(['Answer a3', 'Answer a4', 'Answer a5', 'Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
+      }
     })
 
     it('says which answer a restart cut off, when a later run went on', () => {
