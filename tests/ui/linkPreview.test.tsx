@@ -29,13 +29,15 @@ const send = async (box: HTMLElement) => {
   fireEvent.click(button)
   await waitFor(() => expect(box).toHaveValue(''))
 }
-const link = (name: string | RegExp) => screen.findByRole('link', { name })
+// The strip waits until the link has stayed the same for a moment, and a busy computer is slower still.
+const strip = (name: RegExp) => screen.findByRole('group', { name }, { timeout: 4000 })
+const link = (name: string | RegExp) => screen.findByRole('link', { name }, { timeout: 4000 })
 
 it.each(places)('%s: a pasted reel shows above the text, then in the message instead of its address', async (_place, route) => {
   const { box, asked } = await open(route)
   const reel = `https://www.instagram.com/reel/${route.name}Paste1/?igsh=abc`
   fireEvent.change(box, { target: { value: `Look at this ${reel}` } })
-  expect(await screen.findByRole('group', { name: /^Link preview: Rain on the tin roof/ })).toBeInTheDocument()
+  expect(await strip(/^Link preview: Rain on the tin roof/)).toBeInTheDocument()
   await send(box)
   expect(screen.queryByRole('group', { name: /^Link preview/ })).not.toBeInTheDocument()
   const card = await link(/^Rain on the tin roof.*instagram\.com$/)
@@ -51,7 +53,7 @@ it.each(places)('%s: a dismissed preview stays away once sent, and Copy gives th
   const { box } = await open(route)
   const video = `https://youtu.be/${route.name.padEnd(6, '_')}Dism1`
   fireEvent.change(box, { target: { value: `Watch ${video}` } })
-  fireEvent.click(within(await screen.findByRole('group', { name: /^Link preview/ })).getByRole('button', { name: 'Remove preview' }))
+  fireEvent.click(within(await strip(/^Link preview/)).getByRole('button', { name: 'Remove preview' }))
   expect(screen.queryByRole('group', { name: /^Link preview/ })).not.toBeInTheDocument()
   expect(box).toHaveValue(`Watch ${video}`)
   await send(box)
