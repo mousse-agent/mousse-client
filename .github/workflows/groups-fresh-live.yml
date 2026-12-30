@@ -1,6 +1,6 @@
 # The fresh-install check of mousse-client#502: the real Android app, fresh from install and never signed in to Mousse
 # Plus, joins a Group on a real server from open-source mousse-spaces by its link. A test branch only: it runs on a
-# push to ci/groups-fresh-live and on nothing else.
+# push to ci/groups-mentions-live and on nothing else. Here (mousse-client#535) the phone also names 40 bots in one message.
 #
 # The other side is only the server and the native client of mousse-spaces, both built from the exact revision in
 # scripts/prepare-spaces.mjs. No desktop app, no iOS, no Mousse Plus. The app under test is named once, in
@@ -9,7 +9,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-optin-live]
+    branches: [ci/groups-mentions-live]
 
 permissions:
   contents: read
