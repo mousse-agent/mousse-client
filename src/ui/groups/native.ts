@@ -1,6 +1,6 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request } from './contract'
+import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
@@ -165,13 +165,15 @@ function liveWatches() {
   const asked = new Set<string>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
   // What the watch of each Group, up now, said its server takes past the old caps.
   const lifted = new Map<string, Partial<Limits>>()
+  // What the watch of each Group, up now, said the owner's devices all take past the old caps.
+  const owned = new Map<string, Partial<Uncapped>>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
   /** What works there is asked anew, now that private conversations may, or may no longer. */
   const changed = (groupId: string) => { bump(groupId); if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
-  const clear = () => { asked.clear(); up.clear(); lifted.clear(); signIns++ }
+  const clear = () => { asked.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -191,6 +193,10 @@ function liveWatches() {
             const lifts = (key: keyof Limits) => said?.[key] === true && names.includes(LIMITS)
             return { unbounded: lifts('unbounded'), longBody: lifts('longBody') }
           },
+          uncapped: (groupId: string): Uncapped => {
+            const said = watched(groupId) ? owned.get(groupId) : undefined
+            return { approvals: said?.approvals === true, botText: said?.botText === true }
+          },
           watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
             // one that goes on: it is begun anew, and says so.
@@ -202,6 +208,7 @@ function liveWatches() {
             if (current === sessionId) {
               asked.delete(groupId)
               lifted.delete(groupId)
+              owned.delete(groupId)
               if (up.delete(groupId)) changed(groupId)
             }
             await calls.unwatch(groupId)
@@ -223,10 +230,15 @@ function liveWatches() {
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
           // Each watch says it anew, and its server during it. A watch that ended said nothing of the next, and a word
           // with no values takes back what was lifted: a `true` from before never lets a send past an old cap.
-          if (!up.has(groupId)) lifted.delete(groupId)
-          else if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '')) {
-            const said = event.limits && typeof event.limits === 'object' ? event.limits : {}
-            lifted.set(groupId, { unbounded: said.unbounded === true, longBody: said.longBody === true })
+          if (!up.has(groupId)) { lifted.delete(groupId); owned.delete(groupId) } else {
+            if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '')) {
+              const said = event.limits && typeof event.limits === 'object' ? event.limits : {}
+              lifted.set(groupId, { unbounded: said.unbounded === true, longBody: said.longBody === true })
+            }
+            if (['coverage', 'resumed', 'uncapped'].includes(reason ?? '')) {
+              const said = event.uncapped && typeof event.uncapped === 'object' ? event.uncapped : {}
+              owned.set(groupId, { approvals: said.approvals === true, botText: said.botText === true })
+            }
           }
           change(event)
           if (began) changed(groupId)

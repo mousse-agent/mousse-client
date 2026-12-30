@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -85,16 +85,18 @@ function Covers({ ability: { abilityId, name, scope = [], fields }, set }: { abi
 const toolChanged = ({ scope }: AbilityRight) => !!scope?.some(one => one.tool?.changed)
 
 /** What a bot helps with and who can use it: one line for each ability. Who may not change it only reads it. */
-function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees = 'holders' }: {
+function RightsEditor({ rights, form, set, group, roles, disabled, whose, sees = 'holders', uncapped = false }: {
   /** `holders`: who holds each right, for whoever may change them. `own`: only what this person can use. `nothing`: that is not known. */
   sees?: 'holders' | 'own' | 'nothing'
+  /** Every device of the owner takes a personal bot's longer text, as the Group's watch says now. */
+  uncapped?: boolean
   whose: Whose; rights: Pick<BotRights, 'personal' | 'canEdit' | 'groupOwner'> & HoldersOnly; form: Form; set(form: Form): void; group: GroupInfo; roles: GroupRole[]; disabled: boolean
 }) {
   const [open, setOpen] = useState<string>()
   const { personal, canEdit } = rights
   // What stops the sheet is said in it, not in a list on top of it.
   useEffect(() => { if (disabled) setOpen(undefined) }, [disabled])
-  const unfit = aboutTrouble(form.about, personal)
+  const unfit = aboutTrouble(form.about, personal, uncapped)
   const names = { group, roles }
   /** For the private notes, where the owner may choose themselves: that it is them is said. */
   const you = { ...group, members: group.members.map(m => (m.memberId === group.myMemberId ? { ...m, name: `${m.name} (you)` } : m)) }
@@ -223,13 +225,21 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
   const stuck = canSave && !!now?.personal && !held && settled(directory, groupId) && unread(listing)
   // What was sent, and what somebody else overtook, show whole. Else it is what is there now, with what was changed.
   const form = now && (!edit ? formOf(now) : stale || held === 'save' ? edit.form : asShown(live(edit.form, now), group, roles, now))
-  const missing = edit && form && !held && !stale ? unfinished(form, now) : undefined
-  const unfit = !!form && !!now && !!aboutTrouble(form.about, now.personal)
+  // Of a personal bot, longer text while every device of its owner takes it. Asked at each look and again at each save.
+  const botText = () => !!now?.personal && directory.session.uncapped?.(groupId).botText === true
+  const [, askAgain] = useReducer((n: number) => n + 1, 0)
+  const uncapped = botText()
+  const missing = edit && form && !held && !stale ? unfinished(form, now, uncapped) : undefined
+  const unfit = !!form && !!now && !!aboutTrouble(form.about, now.personal, uncapped)
   // Paused until the owner saves it, as it is or changed.
   const paused = canSave && !!now?.abilities.some(one => one.paused && !toolChanged(one))
   const saves = canSave && (!!edit || paused)
   async function save() {
     if (!form || !now) return
+    // What the owner's devices take may have changed since the sheet was drawn: asked now. Held back, the sheet says why
+    // and keeps what was written.
+    const lifted = botText()
+    if (!held && (aboutTrouble(form.about, now.personal, lifted) || (edit && unfinished(form, now, lifted)))) return askAgain()
     const began = read.mark()
     const begun = edit ?? { from: now, form, ...(now.personal ? { rolesVersion } : {}) }
     if (!held) setEdit({ ...begun, form })
@@ -269,7 +279,7 @@ export function BotSheet({ directory, features, group, roles: listing, botId, on
             ))}
             <RightsEditor whose={!now.personal ? 'group' : mine ? 'mine' : 'theirs'} sees={now.canEdit ? 'holders' : barred ? 'nothing' : 'own'} rights={{ ...now, canEdit: canSave }} form={form}
               set={next => setEdit(edit ? { ...edit, form: next } : { from: now, form: next, ...(now.personal ? { rolesVersion } : {}) })} group={group} roles={roles ?? []}
-              disabled={busy || !!held || stale || (now.personal && canSave && rolesVersion === undefined)} />
+              disabled={busy || !!held || stale || (now.personal && canSave && rolesVersion === undefined)} uncapped={uncapped} />
             {features.has('groups.receipts.list') && <Button variant="ghost" onClick={() => setReceipts(true)}>What it did</Button>}
             {receipts && <ReceiptsSheet directory={directory} group={group} botId={botId} abilities={now?.abilities} onClose={() => setReceipts(false)} />}
           </>
