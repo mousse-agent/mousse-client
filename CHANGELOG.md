@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Bots now ask you one simple thing at a time. What they need from you waits above the message box with a button to answer, instead of filling the chat with reports.
+- Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
 - Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
 - Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
