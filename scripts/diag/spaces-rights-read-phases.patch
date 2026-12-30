@@ -1,9 +1,9 @@
 diff --git a/crates/mousse-spaces-client/src/diag.rs b/crates/mousse-spaces-client/src/diag.rs
 new file mode 100644
-index 0000000..cbf2584
+index 0000000..11c8671
 --- /dev/null
 +++ b/crates/mousse-spaces-client/src/diag.rs
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +//! DIAGNOSTIC ONLY (mousse-client diag branch, never merged): how long each
 +//! phase of a read took, written to Android's log as `MoussePerf` lines in a
 +//! debug build. Phase names and milliseconds only: no keys, IDs or contents.
@@ -28,9 +28,10 @@ index 0000000..cbf2584
 +}
 +
 +#[cfg(all(target_os = "android", debug_assertions))]
++#[allow(unsafe_code)]
 +fn write(line: &str) {
 +    use std::ffi::CString;
-+    extern "C" {
++    unsafe extern "C" {
 +        fn __android_log_write(priority: i32, tag: *const i8, text: *const i8) -> i32;
 +    }
 +    if let (Ok(tag), Ok(text)) = (CString::new("MoussePerf"), CString::new(line)) {
