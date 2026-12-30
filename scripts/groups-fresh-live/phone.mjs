@@ -35,6 +35,9 @@ export function nodesOf(xml) {
   return nodes
 }
 
+/** System apps whose "isn't responding" dialog on a fresh emulator is waited out and closed: nothing else's. */
+const SYSTEM_DIALOGS = /^(Pixel Launcher|System UI) isn.t responding$/
+
 export class Phone {
   /** `root`: the app's files are read as root (`adb root` on a google_apis image), for a build that is not debuggable. */
   constructor({ out, adb = 'adb', apk, root = false }) {
@@ -95,8 +98,9 @@ export class Phone {
   }
 
   /**
-   * Another app's "isn't responding" dialog on a freshly booted emulator (Pixel Launcher, System UI): waited for, as a
-   * person would, with its Wait button. The app's own is no such thing: it fails, as an app that hangs.
+   * An "isn't responding" dialog of a system app named here, on a freshly booted emulator (Pixel Launcher, System UI):
+   * waited for, as a person would, then closed. Any other app's, the app's own above all, fails: it is a hang, or not
+   * known to be harmless.
    */
   async waitOutOthers() {
     for (let i = 0; i < 20; i++) {
@@ -104,6 +108,7 @@ export class Phone {
       const dialog = nodes.find((node) => /isn.t responding$/.test(node.name))
       if (!dialog) return
       if (/Mousse/i.test(dialog.name)) throw new Error(`the app hangs: "${dialog.name}"`)
+      if (!SYSTEM_DIALOGS.test(dialog.name)) throw new Error(`an app not known to be harmless hangs: "${dialog.name}"`)
       this.waited = [...(this.waited ?? []), dialog.name]
       // Wait three times; a dialog still there then (a launcher frozen at boot) is closed, and Android starts it anew.
       const press = nodes.find((node) => node.name === (i < 3 ? 'Wait' : 'Close app') && node.enabled)
@@ -112,8 +117,9 @@ export class Phone {
     }
   }
 
-  /** A picture of the screen, and the screen's contents beside it as text. */
+  /** A picture of the screen, and the screen's contents beside it as text. Never of a system dialog over the app. */
   async picture(name, about = '') {
+    await this.waitOutOthers()
     const png = await this.run(['exec-out', 'screencap', '-p'], { binary: true })
     writeFileSync(join(this.out, `${name}.png`), png)
     const nodes = await this.screen().catch(() => [])
@@ -125,6 +131,7 @@ export class Phone {
 
   /** The last enabled node named `name` (exactly, or matching a RegExp). */
   async find(name) {
+    await this.waitOutOthers()
     const matches = (node) => (name instanceof RegExp ? name.test(node.name) : node.name === name)
     return (await this.screen()).findLast((node) => node.enabled && matches(node))
   }
