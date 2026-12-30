@@ -22,6 +22,8 @@ mkdirSync(out, { recursive: true })
 // as root (adb root), and the link is typed by key input in pieces.
 const RELEASE = process.env.BUILD === 'release'
 const phone = new Phone({ out, apk, root: RELEASE })
+// The screen-lock PIN also unlocks the screen before the app starts (`Phone.unlock`).
+phone.pin = PIN
 const PROMPT = 'Confirm this change in your Group'
 // mousse-client#536: long names. The server's command line makes the Group under a short name; the owner's native client
 // opts in to long names (`groups.names`) and renames it, then adds a role and, once the phone is in, a channel with
