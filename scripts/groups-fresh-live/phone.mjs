@@ -36,6 +36,8 @@ export function nodesOf(xml) {
 }
 
 /** System apps whose "isn't responding" dialog on a fresh emulator is waited out and closed: nothing else's. */
+/** The packages behind SYSTEM_DIALOGS: their hang on a fresh emulator is harmless to the check. */
+const SYSTEM_APPS = ['com.google.android.apps.nexuslauncher', 'com.android.systemui']
 const SYSTEM_DIALOGS = /^(Pixel Launcher|System UI) isn.t responding$/
 
 export class Phone {
@@ -103,6 +105,7 @@ export class Phone {
    * known to be harmless.
    */
   async waitOutOthers() {
+    await this.noOtherHangs()
     for (let i = 0; i < 20; i++) {
       const nodes = await this.screen().catch((error) => { if (gone(error)) throw error; return [] })
       const dialog = nodes.find((node) => /isn.t responding$/.test(node.name))
@@ -121,6 +124,25 @@ export class Phone {
       }
       await sleep(2000)
     }
+  }
+
+  /**
+   * A hang is read from the system's own log, not only from its dialog: system error dialogs are hidden on these runners
+   * (`quietSystemDialogs`), as a launcher that froze at boot kept covering the app. The app's own "ANR in" fails as a
+   * hang, and so does any app's not named in SYSTEM_APPS; those named are only counted.
+   */
+  async noOtherHangs() {
+    const log = await this.shell('logcat -d -s ActivityManager:E 2>/dev/null | grep "ANR in " ; true').catch(() => '')
+    for (const [, app] of log.matchAll(/ANR in (\S+)/g)) {
+      if (app === APP || app.startsWith(`${APP}:`)) throw new Error(`the app hangs: ANR in ${app}`)
+      if (!SYSTEM_APPS.includes(app)) throw new Error(`an app not known to be harmless hangs: ANR in ${app}`)
+      this.waited = [...new Set([...(this.waited ?? []), `${app} isn't responding (hidden)`])]
+    }
+  }
+
+  /** System error dialogs hidden for the run; their hangs are still read from the log (`noOtherHangs`). */
+  async quietSystemDialogs() {
+    await this.shell('settings put global hide_error_dialogs 1').catch(() => {})
   }
 
   /** A picture of the screen, and the screen's contents beside it as text. Never of a system dialog over the app. */
@@ -196,6 +218,7 @@ export class Phone {
   }
 
   async start() {
+    await this.quietSystemDialogs()
     await this.unlock()
     await this.shell(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1 > /dev/null`)
     return this.look('the app is running', 30_000, () => this.pid())
