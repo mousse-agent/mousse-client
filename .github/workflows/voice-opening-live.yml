@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: voice-opening-live-${{ github.ref }}
@@ -27,8 +28,29 @@ env:
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
 jobs:
+  # The APKs of an earlier run of this workflow are used again when scripts/voice-opening-live/apks.env names it (the
+  # probe in hooks.patch unchanged since): only the emulator job runs then.
+  plan:
+    name: Build, or the APKs of an earlier run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - id: plan
+        run: |
+          APKS_FROM_RUN=''
+          [ -f scripts/voice-opening-live/apks.env ] && . scripts/voice-opening-live/apks.env
+          echo "run=$APKS_FROM_RUN" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: Two demo debug APKs (base and head, same probe)
+    needs: plan
+    if: needs.plan.outputs.run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     defaults:
@@ -136,7 +158,8 @@ jobs:
 
   emulator:
     name: Before and after on the emulator
-    needs: build
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -151,9 +174,21 @@ jobs:
         with:
           node-version: 24
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.run == ''
         with:
           name: voice-apks
           path: ${{ runner.temp }}/apks
+      - name: The APKs of run ${{ needs.plan.outputs.run }}
+        if: needs.plan.outputs.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.run }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"run \(.id) of \(.head_branch) \(.head_sha): \(.path) \(.conclusion // .status)"'
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n voice-apks -D "$RUNNER_TEMP/apks"
+      - name: The APKs are the ones the build checked
+        run: |
+          cd "$RUNNER_TEMP/apks" && sha256sum -c apks.sha256 && cat tree-diff.txt
       - name: KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
