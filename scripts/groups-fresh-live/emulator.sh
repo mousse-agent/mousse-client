@@ -11,7 +11,7 @@ pkill -f qemu-system-x86_64 2>/dev/null || true
 timeout 20 "$adb" kill-server > /dev/null 2>&1 || true
 (
   "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
-    -gpu swiftshader_indirect -memory 4096 -cores 3
+    -gpu swangle_indirect -memory 4096 -cores 3
   echo "EMULATOR EXITED with status $? at $(date -u +%H:%M:%S)"
 ) >> "$log" 2>&1 &
 timeout 300 "$adb" wait-for-device || { echo "no emulator came up"; tail -n 40 "$log"; exit 1; }

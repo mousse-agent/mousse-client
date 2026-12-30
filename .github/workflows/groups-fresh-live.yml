@@ -1,6 +1,6 @@
 # The fresh-install check of mousse-client#502: the real Android app, fresh from install and never signed in to Mousse
 # Plus, joins a Group on a real server from open-source mousse-spaces by its link. A test branch only: it runs on a
-# push to ci/groups-own-bot-live and on nothing else. Here, for mousse-client#541, the server job first has the native
+# push to ci/groups-539-live and on nothing else. Here, for mousse-client#539, the server job first has the native
 # client add and save a personal bot of its own, and the phone then opens its own bot's sheet with no computer, saves a
 # description and then only one right, and reads both back.
 #
@@ -11,7 +11,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-own-bot-live]
+    branches: [ci/groups-539-live]
 
 permissions:
   contents: read
