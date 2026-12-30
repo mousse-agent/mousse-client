@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Set labels, reviewers and assignees, comment on lines of code, review and merge a pull request from your phone.
 - Links to GitHub issues in a thread open in the app too.
 - Debug builds of the Android app open Groups connections much faster, so Group reads no longer run out of time there.
+- Voice chat starts reading a reply aloud after its first few words, as on the computer, not after a whole sentence.
 - Group info shows a Group's roles the first time you open it. Before, you had to tap Try again.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
