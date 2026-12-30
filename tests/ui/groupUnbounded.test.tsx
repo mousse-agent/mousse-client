@@ -90,6 +90,15 @@ it('follows the server during a watch, and goes back to the old caps when it doe
   tell('club', { reason: 'resumed', limits: all })
   tell('club', { reason: 'coverage', notLive: [], limits: { longBody: false } })
   expect(limits()).toEqual(none)
+  // A word with no values at all takes back a `true` from before, until the watch says it again.
+  tell('club', { reason: 'capabilities', limits: all })
+  tell('club', { reason: 'capabilities' })
+  expect(limits()).toEqual(none)
+  tell('club', { reason: 'coverage', notLive: [], limits: all })
+  tell('club', { reason: 'coverage', notLive: [] })
+  expect(limits()).toEqual(none)
+  tell('club', { reason: 'capabilities', limits: 'yes' })
+  expect(limits()).toEqual(none)
 })
 
 it('is of one Group: another keeps its caps, and one closed or of another sign-in has none to lift', async () => {
