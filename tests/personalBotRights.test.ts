@@ -29,7 +29,7 @@ describe('one’s own bot as the client gives it', () => {
         scope: [{ id: 'work', name: 'work', on: true, tool: { name: '', digest: 'd1' } }, { id: 'home', name: 'home', on: false }] },
     ])
     // So is what a save answers with.
-    expect(checkedAnswer('groups.rights.save', { ...at, expectedVersion: 4, ...changeOf(formOf(saved), true), rolesVersion: 3 }, projected(saved))).toEqual(rights)
+    expect(checkedAnswer('groups.rights.save', { ...at, opId: 'o1', expectedVersion: 4, ...changeOf(formOf(saved), true), rolesVersion: 3 }, projected(saved))).toEqual(rights)
   })
 
   it('saves exactly what was saved, with no names and the same calendar pin', () => {

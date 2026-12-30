@@ -48,7 +48,7 @@ function setup({ about = 'Knows my calendar and the print shop.', skills = 2 } =
     const answer = await plain(method as never, input as never)
     if (method === 'groups.rights.save') sent.push(structuredClone(input))
     if ((method !== 'groups.rights.read' && method !== 'groups.rights.save') || input.botId !== 'notes') return answer
-    return checkedAnswer(method, input, projected(answer as BotRights, sample.roles.version))
+    return checkedAnswer(method, input, projected(answer as unknown as BotRights, sample.roles.version))
   }) as typeof plain
   const listed: string[] = []
   const studio = (list?: () => unknown): OwnerComputer => ({
@@ -153,7 +153,9 @@ describe('the sheet of one’s own bot', () => {
     show([studio()])
     await open()
     await giveToEveryone(/^Answer questions/)
-    expect(sent).toEqual([{
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.opId).toEqual(expect.any(String))
+    expect(sent.map(({ opId: _, ...rest }) => rest)).toEqual([{
       groupId: 'atlas', botId: 'notes', expectedVersion: 5, rolesVersion: roles.version, about: 'Knows my calendar and the print shop.', skills: ['s0'],
       abilities: [
         { abilityId: 'answer', version: 1, to: [{ kind: 'everyone' }] },
