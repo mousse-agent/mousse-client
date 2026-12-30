@@ -29,9 +29,8 @@ const PROMPT = 'Confirm this change in your Group'
 const BASE = 'Harbour Bakery'
 const GROUP = 'Harbour Bakery and the Riverside Sourdough Collective of the Old Town Market, where the morning bakers, the night proofers and the weekend stall keepers plan every single loaf together each week GROUP-NAME-ENDS-HERE'
 const CHANNEL = 'weekend market stall rota for the spring season with deliveries to the riverside cafes, the school kitchen, the harbour office and the Sunday farmers market loading bay behind the old fish hall CHANNEL-NAME-ENDS-HERE'
-const ROLE_LONG = 'Morning bakers and proofers of the riverside oven team ROLE-NAME-ENDS-HERE plus weekend helpers and Sunday cover bakers'
-const ROLE_SHORT = 'Morning bakers of the riverside oven ROLE-NAME-ENDS-HERE'
-let ROLE = ROLE_LONG
+// Roles keep the old 64 characters with long names too (spaces-core `rights::role_name`): a role of exactly 64.
+const ROLE = 'Morning bakers and proofers of the riverside oven ROLE-ENDS-HERE'
 const WELCOME = 'Welcome to Harbour Bakery'
 const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
@@ -425,23 +424,14 @@ try {
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
     return { characters: GROUP.length }
   })
-  await step(`the owner\'s native client adds a role of ${ROLE_LONG.length} characters (or, if the server keeps roles to 64, of ${ROLE_SHORT.length})`, SHOWN.client, async () => {
+  await step(`the owner\'s native client adds a role of ${ROLE.length} characters`, SHOWN.client, async () => {
     const { myMemberId } = await owner.request('groups.info', { groupId: group.clientId })
-    const save = async (name) => {
-      const { version } = await owner.request('groups.roles.list', { groupId: group.clientId })
-      return owner.request('groups.roles.save', { groupId: group.clientId, opId: opId(), expectedVersion: version, name, memberIds: [myMemberId] })
-    }
-    let refused
-    try { await save(ROLE_LONG) } catch (error) {
-      if (error.code !== 'invalid_name') throw error
-      refused = error.code
-      ROLE = ROLE_SHORT
-      await save(ROLE)
-    }
+    const { version } = await owner.request('groups.roles.list', { groupId: group.clientId })
+    await owner.request('groups.roles.save', { groupId: group.clientId, opId: opId(), expectedVersion: version, name: ROLE, memberIds: [myMemberId] })
     const { roles = [] } = await owner.request('groups.roles.list', { groupId: group.clientId })
     if (!roles.some((one) => one.name === ROLE)) throw new Failed(`roles read back: ${roles.map((one) => one.name.length)}`)
     await stopOwner()
-    return { characters: ROLE.length, ...(refused ? { longRefused: refused } : {}) }
+    return { characters: ROLE.length }
   })
   // One attempt; an emulator lost under it means one more from a clean install, and the same loss twice stops the run.
   for (let attempt = 1; attempt <= 2; attempt++) {
