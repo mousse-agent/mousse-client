@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
+import { ChevronDown, Info, Lock, Plus } from '../components/icons'
+import { Collapse } from '../components/Collapse'
 import { EmptyState } from '../components/EmptyState'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
@@ -372,7 +373,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         </Sheet>
       )}
       {opened === 'join' && (
-        <JoinGroupSheet profileId={session.profileId} request={session.request} close={close}
+        <JoinGroupSheet profileId={session.profileId} request={session.request} longNames={session.longNames} close={close}
           joined={() => {
             close()
             directory.refresh()
@@ -418,38 +419,41 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
               <div className="mg-line">
                 <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`}
                   aria-describedby={closed || expanded ? undefined : `${unreadId}-${groupId}`} onClick={() => show({ groupId })}>
-                  <Portrait name={label} group>#</Portrait><strong>{label}</strong>
+                  <Portrait name={label} /><strong>{label}</strong>
                   {problem && <small className="mg-off">{problem}</small>}
                   {!closed && !expanded && <Unread id={`${unreadId}-${groupId}`} open={unread} secret={channels.reduce((sum, c) => sum + (secret.get(c.channelId) ?? 0), 0)} />}
                 </button>
                 {!closed && (
                   <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
                     onClick={() => remember(group, { expanded: !expanded })}>
-                    {expanded ? <ChevronDown /> : <ChevronRight />}
+                    <ChevronDown className={'m-sb-chevron' + (expanded ? ' is-open' : '')} />
                   </IconButton>
                 )}
               </div>
-              {!closed && expanded && (
-                <div className="mg-branches">
-                  {channels.map(({ channelId, name, isGeneral, unread }) => (
-                    <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
-                      <button className="mg-link" aria-label={`Open #${name}`} aria-describedby={`${unreadId}-${groupId}-${channelId}`}
-                        aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
-                        onClick={() => show({ groupId, channelId })}>
-                        {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
-                        <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unread} secret={secret.get(channelId) ?? 0} />
+              {!closed && (
+                <Collapse open={expanded}>
+                  <div className="mg-branches">
+                    {channels.map(({ channelId, name, isGeneral, unread }) => (
+                      <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
+                        <button className="mg-link" aria-label={`Open #${name}`} aria-describedby={`${unreadId}-${groupId}-${channelId}`}
+                          data-unread={unread > 0 || !!secret.get(channelId) || undefined}
+                          aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
+                          onClick={() => show({ groupId, channelId })}>
+                          {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
+                          <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unread} secret={secret.get(channelId) ?? 0} />
+                        </button>
+                        <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
+                          <Info size={18} />
+                        </IconButton>
+                      </div>
+                    ))}
+                    {!hosted && canCreate(group) && (
+                      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
+                        <Plus size={16} />Add channel
                       </button>
-                      <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
-                        <Info size={18} />
-                      </IconButton>
-                    </div>
-                  ))}
-                  {!hosted && canCreate(group) && (
-                    <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
-                      <Plus size={16} />Add channel
-                    </button>
-                  )}
-                </div>
+                    )}
+                  </div>
+                </Collapse>
               )}
             </section>
             )}</WithPrivateUnread>

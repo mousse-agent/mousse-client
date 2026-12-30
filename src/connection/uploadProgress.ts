@@ -59,6 +59,15 @@ export function uploadPercent(value: UploadProgress | undefined): number | undef
   return percent < 1 ? percent : Math.min(100, Math.floor(percent))
 }
 
+/**
+ * Where a message's files are: `preparing` while the phone reads them, before the computer has their first bytes (a
+ * large video is read whole first), then the percent it holds. Undefined while no send of `key` runs.
+ */
+export function uploadStep(key: string): number | 'preparing' | undefined {
+  const now = progress.get(key)
+  return now && (uploadPercent(now) ?? 'preparing')
+}
+
 export function subscribeUploads(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

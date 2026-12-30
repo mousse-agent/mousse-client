@@ -9,6 +9,8 @@ import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from 
 const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
 /** Named by a build whose client lifts its own caps toward a Group's server that takes more (both of `Limits`). */
 const LIMITS = 'groups.limits'
+/** This phone declared long names: its names have no length limit of their own. */
+const LONG_NAMES = 'groups.names'
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -187,6 +189,7 @@ function liveWatches() {
       return {
         standing,
         session: {
+          longNames: names.includes(LONG_NAMES),
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           limits: (groupId: string): Limits => {
             const said = watched(groupId) ? lifted.get(groupId) : undefined

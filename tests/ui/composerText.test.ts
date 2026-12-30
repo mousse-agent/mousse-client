@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { botMention, botTag, expandBotTokens, markFill, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, welcomeLine } from '../../src/ui/lib/composerText'
+import { botMention, botTag, expandBotTokens, markFill, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, threadMention, visibleLength, welcomeLine, withoutCutThreads, withThreadLinks } from '../../src/ui/lib/composerText'
 
 describe('welcome line', () => {
   it('picks a line by the hour and keeps one per thread', () => {
@@ -81,5 +81,61 @@ describe('bot tags', () => {
     expect(remapBotTokens('Ask @Ada now', 'Ask @Ada now!', [token])).toEqual([token])
     expect(remapBotTokens('Ask @Ada now', 'Ask @Adx now', [token])).toEqual([])
     expect(remapBotTokens('Ask @Ada now', '', [token])).toEqual([])
+  })
+})
+
+describe('thread names in the text', () => {
+  const A = 'mousse://thread/cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa:t-1'
+  const titles: Record<string, string> = { 't-1': 'Relay reconnect', 't-2': 'Landing page' }
+  const name = (text: string, tokens: Parameters<typeof nameThreadLinks>[1] = []) => nameThreadLinks(text, tokens, (link) => titles[link.id])
+  /** The draft as it shows, and as it goes. */
+  const both = (text: string) => { const named = name(text)!; return [named.text, expandBotTokens(named.text, named.tokens)] }
+
+  it('shows a link as its thread’s name and sends the same link', () => {
+    expect(both(`look at ${A} and mousse://thread/t-2, please`)).toEqual(['look at #Relay reconnect and #Landing page, please', `look at ${A} and mousse://thread/t-2, please`])
+    // A space follows a link that ends the draft, so typing goes on after the name.
+    expect(both(A)).toEqual(['#Relay reconnect ', `${A} `])
+    expect(both(`${A}\nmousse://thread/t-2\n`)[0]).toBe('#Relay reconnect\n#Landing page\n')
+  })
+
+  it('leaves unknown threads, bots, code and Markdown targets as written', () => {
+    for (const text of ['mousse://thread/t-9', 'mousse://bot/t-1', `run \`${A}\``, `\`\`\`\n${A}`, `[it](${A})`, 'no link']) expect(name(text)).toBeUndefined()
+  })
+
+  it('keeps a link apart from words typed right against its name', () => {
+    const { text, tokens } = name(A)!
+    const joined = `see${text.trimEnd()}now`
+    expect(expandBotTokens(joined, [{ ...tokens[0]!, start: 3, end: 3 + threadMention('Relay reconnect').length }])).toBe(`see ${A} now`)
+  })
+
+  it('cuts a long title, and never reads a link inside a title', () => {
+    expect(threadMention('x'.repeat(60))).toBe(`#${'x'.repeat(39)}…`)
+    expect(threadMention('  two\n lines ')).toBe('#two lines')
+    const own = nameThreadLinks('mousse://thread/t-2 ', [], () => 'mousse://thread/t-2')!
+    expect(own.text).toBe('#mousse://thread/t-2 ')
+    expect(nameThreadLinks(own.text, own.tokens, () => 'mousse://thread/t-2')).toBeUndefined()
+    expect(expandBotTokens(own.text, own.tokens)).toBe('mousse://thread/t-2 ')
+  })
+
+  it('keeps picked bots in place beside threads', () => {
+    const bot = { id: 'b1', name: 'Ada', start: A.length + 5, end: A.length + 9 }
+    const text = `${A} for @Ada`
+    expect(text.slice(bot.start, bot.end)).toBe('@Ada')
+    const named = name(text, [bot])!
+    expect(named.text).toBe('#Relay reconnect for @Ada')
+    expect(expandBotTokens(named.text, named.tokens)).toBe(`${A} for [@Ada](mousse://bot/b1)`)
+    expect(withThreadLinks(named.text, named.tokens)).toEqual({ text, tokens: [bot] })
+    expect(namedBots(named.text, named.tokens)).toEqual(['b1'])
+  })
+
+  it('deletes a name whole', () => {
+    const { text, tokens } = name(`see ${A} now`)!
+    expect(text).toBe('see #Relay reconnect now')
+    // Backspace right after the name, and a selection that ends inside it.
+    expect(withoutCutThreads(text, 'see #Relay reconnec now', tokens)).toEqual({ text: 'see  now', caret: 4 })
+    expect(withoutCutThreads(text, 'sreconnect now', tokens)).toEqual({ text: 's now', caret: 1 })
+    // Other edits stay as they are.
+    expect(withoutCutThreads(text, 'see #Relay reconnect no', tokens)).toBeUndefined()
+    expect(withoutCutThreads(text, 'see #Relay Xreconnect now', tokens)).toBeUndefined()
   })
 })

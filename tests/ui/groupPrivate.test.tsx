@@ -12,11 +12,24 @@ afterEach(() => {
   forgetUnconfirmedSends()
 })
 
-function setup({ methods }: { methods?: GroupPermissionMethod[] } = {}) {
+function setup({ methods, bots = 0 }: { methods?: GroupPermissionMethod[]; bots?: number } = {}) {
   const sample = atlasPrivate(atlasChat({ readers: 'told' }))
+  // More bots in #design, Sam's, named Bot1 and on.
+  const extra = Array.from({ length: bots }, (_, n) => ({ botId: `b${n + 1}`, name: `Bot${n + 1}`, ownerMemberId: 'sam', online: true }))
   if (methods) {
     const all = sample.request
     sample.session.request = ((method, input) => (method === 'groups.features' ? Promise.resolve({ methods }) : all(method, input))) as typeof all
+  }
+  if (bots) {
+    sample.group.bots.push(...extra)
+    // Kept on another device: a locked draft for Scout naming every one of them.
+    const ids = extra.map(bot => bot.botId)
+    sample.drafts.push({ id: 'far', draft: { locked: true, text: ids.map(id => `@Bot${id.slice(1)}`).join(' ') + ' what is left?', mentions: ids, memberIds: [], botIds: ['scout'], audienceVersion: 0 } })
+    const served = sample.session.request
+    sample.session.request = (async (method, input) => {
+      const answer = await served(method, input)
+      return method === 'groups.channels.info' ? { ...answer as object, botIds: [...(answer as { botIds: string[] }).botIds, ...extra.map(bot => bot.botId)] } : answer
+    }) as typeof served
   }
   const { group, session } = sample
   const directory = (more: object = {}): Directory => ({
@@ -145,6 +158,46 @@ describe('the lock', () => {
     await screen.findByText('This may not have been sent.')
     act(() => forgetUnconfirmedSends())
     expect(screen.queryByText('Not for the next person')).toBeNull()
+  })
+})
+
+describe('mentions in a private message', () => {
+  // `setup` keeps a private draft on another device naming all 33, which this box takes as it opens: the same words and
+  // picks as 33 taps on the suggestions, without racing them.
+  const ids = Array.from({ length: 33 }, (_, n) => `b${n + 1}`)
+  const text = ids.map(id => `@Bot${id.slice(1)}`).join(' ') + ' what is left?'
+  async function ready() {
+    await waitFor(() => expect(box()).toHaveValue(text))
+    expect(lock().getAttribute('aria-pressed')).toBe('true')
+    // Nothing goes until who can read it is known, with the last bot named.
+    expect(await screen.findByText(/^Only you, .*\bBot33\b/)).toBeVisible()
+  }
+
+  // The bundled client holds a sealed message to its own count: the phone adds none of its own.
+  it('does not stop 33 mentions itself: they go to the private send', async () => {
+    const { sent } = setup({ bots: 33 })
+    await ready()
+    send()
+    await page()
+    expect(sent('groups.private.start')).toEqual([expect.objectContaining({ text })])
+    expect([...sent('groups.private.start')[0]!.mentions as string[]].sort()).toEqual([...ids].sort())
+    expect(screen.queryByText('Mention up to 32 bots.')).toBeNull()
+    expect(sent('groups.send')).toEqual([])
+  })
+
+  it('keeps what was written when the client refuses it', async () => {
+    const { state, sent } = setup({ bots: 33 })
+    await ready()
+    state.fail = 'invalid_request'
+    send()
+    expect(await screen.findByText('This was not sent.')).toBeVisible()
+    expect(screen.queryByText('Mention up to 32 bots.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep as draft' }))
+    await waitFor(() => expect(box()).toHaveValue(text))
+    expect(lock().getAttribute('aria-pressed')).toBe('true')
+    expect(sent('groups.private.start')).toHaveLength(1)
+    expect(sent('groups.private.start')[0]!.mentions).toHaveLength(33)
+    expect(sent('groups.send')).toEqual([])
   })
 })
 

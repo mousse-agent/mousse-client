@@ -170,6 +170,11 @@ export type Session = Availability & {
    * the old caps hold. A hint for what to offer: the client decides at each save.
    */
   uncapped?(groupId: string): Uncapped
+  /**
+   * This phone reads and writes names past the old limits (`groups.names`): no length is checked here. A Group's server
+   * without long names still refuses a longer one, with `invalid_name`.
+   */
+  longNames?: boolean
   watch?(groupId: string, channelIds: string[]): Promise<unknown>
   unwatch?(groupId: string): Promise<void>
 }
@@ -216,15 +221,26 @@ export function visibleChannels({ channels }: Pick<GroupSummary, 'channels'>) {
   return [...channels].sort((a, b) => Number(b.isGeneral) - Number(a.isGeneral) || a.name.localeCompare(b.name))
 }
 
-export function validName(input: string) {
+/** The old limits of a name, in characters: they hold until this phone has long names (`Session.longNames`). */
+export const NAME_LIMIT = 120
+export const ROLE_NAME_LIMIT = 64
+
+export function validName(input: string, long = false, limit = NAME_LIMIT) {
   const name = input.trim().normalize('NFC')
-  return name && [...name].length <= 120 && !/[\p{Cc}\p{Cs}]/u.test(name) ? name : null
+  return name && (long || [...name].length <= limit) && !/[\p{Cc}\p{Cs}]/u.test(name) ? name : null
 }
+
+/** What a name may be, in the app's own words. */
+export const nameRule = (long = false, limit = NAME_LIMIT) =>
+  long ? 'Use a name without control characters.' : `Use 1 to ${limit} characters without control characters.`
+
+/** `invalid_name` for a name this phone took: the Group's server has no long names yet. What was typed stays. */
+export const NAME_REFUSED = 'This Group’s server can’t take a name this long yet. Try a shorter one.'
 
 const fold = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase())
 
-export function channelName(input: string, channels: ChannelSummary[], editing?: string) {
-  const name = validName(input)
+export function channelName(input: string, channels: ChannelSummary[], editing?: string, long = false) {
+  const name = validName(input, long)
   if (!name || fold(name) === 'general') return null
   return channels.some(c => c.channelId !== editing && fold(c.name) === fold(name)) ? null : name
 }

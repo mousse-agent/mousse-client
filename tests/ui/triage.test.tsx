@@ -6,6 +6,8 @@ import { BAR_TIP_MS } from '../../src/ui/sidebar/ThreadBatch'
 import { installMatchMedia, renderApp } from './helpers'
 import { currentToasts } from '../../src/ui/toast/toastStore'
 import { takeBack } from '../../src/ui/state/router'
+import { appComputerPins } from '../../src/connection/computerProofPort'
+import type { ComputerId } from '../../src/net/ref'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
 function memoryStorage(): Storage {
@@ -395,6 +397,56 @@ describe('the selection bar under changes and fingers', () => {
     fireEvent.click(within(bar).getByRole('button', { name: 'Done selecting' }))
     expect(screen.queryByRole('toolbar')).toBeNull()
     expect(session.threadMenu.calls).toEqual([])
+  })
+
+  describe('Copy reference', () => {
+    const STUDIO = `cmp_${'0123456789abcdefghjkmnpqrs'}` as ComputerId
+    /** The phone's clipboard; `refuse` makes every way to write it fail. */
+    function clipboard(refuse = false) {
+      const writeText = vi.fn(async (_text: string) => { if (refuse) throw new Error('refused') })
+      const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      onTestFinished(() => {
+        if (before) Object.defineProperty(navigator, 'clipboard', before)
+        else Reflect.deleteProperty(navigator, 'clipboard')
+      })
+      return writeText
+    }
+
+    it('copies the picked thread’s link, which names its computer the same on every device, and ends selection', async () => {
+      const writeText = clipboard()
+      await appComputerPins().pin('node-studio', 'enrollment', STUDIO)
+      onTestFinished(() => appComputerPins().forget('node-studio'))
+      renderFake()
+      await screen.findByText('Landing page copy')
+      await holdCard('Landing page copy')
+      const button = within(screen.getByRole('toolbar')).getByRole('button', { name: 'Copy reference to 1 thread' })
+      expect(button).toHaveAttribute('title', 'Copy reference')
+      fireEvent.click(button)
+      expect(writeText.mock.calls).toEqual([[`mousse://thread/${STUDIO}:t-landing`]])
+      expect(await screen.findByText('Reference copied')).toBeInTheDocument()
+      expect(screen.queryByRole('toolbar')).toBeNull()
+    })
+
+    it('copies several as one link per line, by the thread’s own id where the computer has not proved its id', async () => {
+      const writeText = clipboard()
+      renderFake()
+      await screen.findByText('Landing page copy')
+      await holdCard('Landing page copy')
+      fireEvent.click(card('Relay reconnect backoff'))
+      fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Copy references to 2 threads' }))
+      expect(writeText.mock.calls[0]![0].split('\n').sort()).toEqual(['mousse://thread/t-landing', 'mousse://thread/t-relay'])
+      expect(await screen.findByText('References copied')).toBeInTheDocument()
+    })
+
+    it('says so when the phone refuses the copy', async () => {
+      clipboard(true)
+      renderFake()
+      await screen.findByText('Landing page copy')
+      await holdCard('Landing page copy')
+      fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Copy reference to 1 thread' }))
+      expect(await screen.findByText('Could not copy')).toBeInTheDocument()
+    })
   })
 
   it('keeps the other buttons in place when Mark read goes because Done cleared elsewhere', async () => {
