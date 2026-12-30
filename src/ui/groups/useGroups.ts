@@ -419,8 +419,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (listed?.current()) leaveThrough(listed.session)
         return owed ? silentRefresh() : undefined
       }
-      // What the Group's server takes changed: the chat asks it at each send, and nothing it shows goes.
-      if (event?.reason === 'capabilities') return
+      // What the Group's server, or the owner's devices, take changed: each is asked at each send or save, and nothing
+      // shown goes.
+      if (event?.reason === 'capabilities' || event?.reason === 'uncapped') return
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
         if ((notLive.get(event.groupId) ?? []).join() !== left.join()) {

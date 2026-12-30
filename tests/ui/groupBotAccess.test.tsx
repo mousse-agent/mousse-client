@@ -235,6 +235,118 @@ describe('what the service would refuse whole', () => {
   })
 })
 
+describe('a personal bot’s longer text, while every device of its owner takes it', () => {
+  const LONG = 'This text is too long. Use at most 2,000 characters.', MANY = 'Choose at most 256 skills.'
+  const about = () => screen.findByRole('textbox', { name: 'For the Group to read' })
+  const write = async (value: string) => fireEvent.change(await about(), { target: { value } })
+  const many = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `s${n}`, name: `S${n}`, on: true }))
+  /** What the Group's watch says of `botText` now: asked by the sheet whenever it looks. */
+  function lifting(lifted: boolean) {
+    const sample = setup()
+    const state = { lifted }
+    sample.session.uncapped = () => ({ approvals: false, botText: state.lifted })
+    return { ...sample, state }
+  }
+  /** A change of somebody's right only, with the text and skills left as they are. */
+  const giveKim = async () => { await ability(/^Create events/); flip('Kim'); press('Done') }
+
+  it('takes 5,000 characters and 300 skills, and sends them whole', async () => {
+    const { info, notes, sent } = lifting(true)
+    notes.skills = many(300)
+    info()
+    await open('Notes')
+    await write('a'.repeat(5000))
+    expect(screen.queryByText(LONG)).toBeNull()
+    expect(screen.queryByText(MANY)).toBeNull()
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toHaveLength(1))
+    const [saved] = sent('groups.rights.save')
+    expect(saved.about).toHaveLength(5000)
+    expect(saved.skills).toHaveLength(300)
+  })
+
+  it('holds the old caps without it, in the old words', async () => {
+    const { info, notes, sent } = lifting(false)
+    notes.skills = many(300)
+    info()
+    await open('Notes')
+    await write('a'.repeat(5000))
+    expect(screen.getByText(LONG)).toBeVisible()
+    expect(screen.getByText(MANY)).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+    press('Save')
+    await settle()
+    expect(sent('groups.rights.save')).toEqual([])
+  })
+
+  it('never lifts a Group bot’s caps', async () => {
+    const { info } = lifting(true)
+    info()
+    await open('Scout')
+    await write('a'.repeat(2001))
+    expect(screen.getByText(LONG)).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+  })
+
+  it('is asked again at Save: taken back meanwhile, nothing is sent and what was written stays', async () => {
+    const { info, sent, state } = lifting(true)
+    info()
+    await open('Notes')
+    await write('a'.repeat(5000))
+    expect(button('Save')).toBeEnabled()
+    state.lifted = false
+    press('Save')
+    await settle()
+    expect(sent('groups.rights.save')).toEqual([])
+    expect(screen.getByText(LONG)).toBeVisible()
+    expect(await about()).toHaveValue('a'.repeat(5000))
+  })
+
+  it('keeps what was written when the client refuses it', async () => {
+    const { info, by, sent } = lifting(true)
+    by.set('groups.rights.save', refuse('invalid_request'))
+    info()
+    await open('Notes')
+    await write('a'.repeat(5000))
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toHaveLength(1))
+    await settle()
+    expect(await about()).toHaveValue('a'.repeat(5000))
+  })
+
+  // The owner's bot: text and skills already past the old caps are never cut short by a change of something else.
+  it('saves a change of a right with the stored text and skills whole', async () => {
+    const { info, notes, sent } = lifting(true)
+    notes.about = 'b'.repeat(3000)
+    notes.skills = many(300)
+    info()
+    await open('Notes')
+    await giveKim()
+    press('Save')
+    await waitFor(() => expect(sent('groups.rights.save')).toHaveLength(1))
+    const [saved] = sent('groups.rights.save')
+    expect(saved.about).toBe('b'.repeat(3000))
+    expect(saved.skills).toEqual(many(300).map(one => one.id))
+    expect(said(saved, 'event')).toEqual(expect.objectContaining({ to: [KIM] }))
+  })
+
+  it('without it, holds such a change back and cuts nothing of the stored text or skills', async () => {
+    const { info, notes, sent } = lifting(false)
+    notes.about = 'b'.repeat(3000)
+    notes.skills = many(300)
+    info()
+    await open('Notes')
+    await giveKim()
+    expect(screen.getByText(LONG)).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+    press('Save')
+    await settle()
+    expect(sent('groups.rights.save')).toEqual([])
+    expect(await about()).toHaveValue('b'.repeat(3000))
+    expect(screen.getAllByRole('switch', { name: /^S\d+$/ }).filter(one => one.getAttribute('aria-checked') === 'true')).toHaveLength(300)
+  })
+})
+
 describe('saving a bot’s sheet', () => {
   it('goes on from a newer version that left the sheet as it was', async () => {
     const { info, notes, sent } = setup()

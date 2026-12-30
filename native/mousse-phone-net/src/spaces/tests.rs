@@ -1668,6 +1668,31 @@ fn the_app_is_told_of_lifted_caps_only_when_the_embedded_client_says_so() {
     assert_eq!(permission_methods().iter().filter(|name| *name == LIMITS).count(), 1);
 }
 
+/// Every open declares all three abilities, and the pinned client knows all three: one it dropped would hold its caps
+/// for good. The declaration lives in memory only, so a profile opened again declares it again.
+#[test]
+fn every_open_declares_what_this_build_takes_past_the_old_caps() {
+    let root = Root::new();
+    for _ in 0..2 {
+        let mut profile = Profile::open_hosted(&root.0, PROFILE).unwrap();
+        assert_eq!(declare_abilities(&mut profile), ["approvals-uncapped", "bot-text-uncapped", "receipts-uncapped"]);
+        drop(profile);
+    }
+}
+
+/// Only a client that lists `groups.abilities` is declared to, and only one that lists `groups.uncapped` is asked for
+/// `uncapped` in a watch: an older one refuses the field. The pinned client lists both. No sealed ability, ever.
+#[test]
+fn abilities_and_the_uncapped_watch_go_only_to_a_client_that_takes_them() {
+    assert!(abilities_for(&["groups.limits", "groups.names"]).is_empty());
+    assert_eq!(abilities_for(&["groups.limits", DECLARES]), ABILITIES);
+    assert!(!opts_uncapped(&["groups.limits", DECLARES]));
+    assert!(opts_uncapped(&[UNCAPPED]));
+    assert_eq!(abilities_for(&mousse_spaces_client::CAPABILITIES), ABILITIES);
+    assert!(opts_uncapped(&mousse_spaces_client::CAPABILITIES));
+    assert!(ABILITIES.iter().all(|name| !name.starts_with("sealed-")));
+}
+
 #[test]
 fn the_app_is_told_of_long_names_only_once_this_process_holds_them() {
     let permission = ["groups.features"];

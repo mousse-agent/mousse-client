@@ -103,6 +103,8 @@ struct Place {
     reads_unknown: bool,
     /// What the server takes past the old wire caps, as its watch said last (mousse-spaces#152).
     limits: Limits,
+    /// What the owner's devices all take past the old caps, as its watch said last (mousse-spaces#155).
+    uncapped: Uncapped,
     seen: BTreeMap<String, u64>,
     read: BTreeMap<String, u64>,
     revision: Option<u64>,
@@ -128,6 +130,27 @@ impl Limits {
 
     fn told(self) -> Value {
         json!({"unbounded": self.unbounded, "longBody": self.long_body})
+    }
+}
+
+/// A watch's `uncapped`: `approvals` and `botText`, each `true` only while every enrolled device of the owner
+/// announced `approvals-uncapped` or `bot-text-uncapped`. Only `true` counts: a missing word holds the old caps.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Uncapped {
+    approvals: bool,
+    bot_text: bool,
+}
+
+impl Uncapped {
+    fn of(said: &Value) -> Self {
+        Self {
+            approvals: said["approvals"] == json!(true),
+            bot_text: said["botText"] == json!(true),
+        }
+    }
+
+    fn told(self) -> Value {
+        json!({"approvals": self.approvals, "botText": self.bot_text})
     }
 }
 
@@ -171,6 +194,10 @@ impl Place {
             "groupId": group, "channelIds": self.channels, "readSync": true, "resume": true, "limits": true,
             "cursors": text(&self.seen), "readMarks": text(&self.read),
         });
+        // `uncapped`, for what the owner's devices all take: only of a client that lists `groups.uncapped`.
+        if super::opts_uncapped(&mousse_spaces_client::CAPABILITIES) {
+            input["uncapped"] = json!(true);
+        }
         if let Some(revision) = self.revision {
             input["revision"] = json!(revision.to_string());
         }
@@ -184,6 +211,7 @@ impl Place {
         let ids = ack["notLive"]["channelIds"].as_array().into_iter().flatten();
         self.not_live = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
         self.limits = Limits::of(&ack["limits"]);
+        self.uncapped = Uncapped::of(&ack["uncapped"]);
         self.reads_unknown = false;
         let mut moved = Vec::new();
         for channel in ack["channels"].as_array().into_iter().flatten() {
@@ -347,6 +375,8 @@ pub(crate) async fn keep<W, S, R>(
     let mut not_live: Option<BTreeSet<String>> = None;
     // What the server takes past the old caps, as the app was told.
     let mut limits: Option<Limits> = None;
+    // What the owner's devices all take past the old caps, as the app was told.
+    let mut uncapped: Option<Uncapped> = None;
     place.show(&signals.channels.borrow_and_update());
     'watch: loop {
         tokio::select! {
@@ -373,16 +403,19 @@ pub(crate) async fn keep<W, S, R>(
                 down.0.set(true);
                 if ended.take().is_some() {
                     // The app forgot what the watch said when it ended.
-                    moved = vec![json!({"reason": "resumed", "limits": place.limits.told()})];
+                    moved = vec![json!({"reason": "resumed", "limits": place.limits.told(), "uncapped": place.uncapped.told()})];
                     limits = Some(place.limits);
+                    uncapped = Some(place.uncapped);
                 }
                 // Also when a read elsewhere may have been missed: the app then reads the counts. And when the server
                 // was updated, or went back to an older one, while the watch started again without a word.
-                let other = limits != Some(place.limits);
+                let other = limits != Some(place.limits) || uncapped != Some(place.uncapped);
                 if place.reads_unknown || not_live.as_ref() != Some(&place.not_live) || other {
-                    moved.push(json!({"reason": "coverage", "notLive": place.not_live, "limits": place.limits.told()}));
+                    let (told, owner) = (place.limits.told(), place.uncapped.told());
+                    moved.push(json!({"reason": "coverage", "notLive": place.not_live, "limits": told, "uncapped": owner}));
                     not_live = Some(place.not_live.clone());
                     limits = Some(place.limits);
+                    uncapped = Some(place.uncapped);
                 }
                 for mut change in moved {
                     change["ev"] = json!("groups.changed");
@@ -439,6 +472,16 @@ pub(crate) async fn keep<W, S, R>(
                         if limits != Some(place.limits) {
                             tell(json!({"ev": "groups.changed", "groupId": group, "reason": "capabilities", "limits": place.limits.told()}));
                             limits = Some(place.limits);
+                        }
+                        continue;
+                    }
+                    // The owner's devices changed what they take since the last watch: the same, and one with no
+                    // values holds the old caps again.
+                    if event["reason"] == "uncapped" {
+                        place.uncapped = Uncapped::of(&event["uncapped"]);
+                        if uncapped != Some(place.uncapped) {
+                            tell(json!({"ev": "groups.changed", "groupId": group, "reason": "uncapped", "uncapped": place.uncapped.told()}));
+                            uncapped = Some(place.uncapped);
                         }
                         continue;
                     }
