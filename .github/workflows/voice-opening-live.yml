@@ -112,18 +112,21 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/apks"
           for apk in before after; do
-            unzip -l $apk.apk | grep -q 'lib/x86_64/libmousse_phone_net.so' || { echo "$apk has no x86_64 engine library"; exit 1; }
+            unzip -l $apk.apk > "x-$apk.list"
+            grep -q 'lib/x86_64/libmousse_phone_net.so' "x-$apk.list" || { echo "$apk has no x86_64 engine library"; exit 1; }
             mkdir -p "x-$apk" && unzip -q -o $apk.apk 'assets/public/*' -d "x-$apk"
-            probe=$(grep -l -r 'voiceProbe' "x-$apk/assets/public" | wc -l)
-            opening=$(grep -l -r -F 'because|which|that)$' "x-$apk/assets/public" | wc -l)
+            # grep finds nothing in one of them by design: counted, not failed.
+            probe=$( (grep -l -r 'voiceProbe' "x-$apk/assets/public" || true) | wc -l)
+            opening=$( (grep -l -r -F 'because|which|that)$' "x-$apk/assets/public" || true) | wc -l)
+            echo "$apk=$opening" >> openings.txt
             echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; files with the early opening: $opening"
             test "$probe" -gt 0
           done
-          test "$(grep -l -r -F 'because|which|that)$' x-before/assets/public | wc -l)" = 0
-          test "$(grep -l -r -F 'because|which|that)$' x-after/assets/public | wc -l)" -gt 0
+          grep -qx 'before=0' openings.txt || { echo "the base APK has the early opening"; exit 1; }
+          grep -q 'after=[1-9]' openings.txt || { echo "the head APK has no early opening"; exit 1; }
           sha256sum before.apk after.apk > apks.sha256
           cp "$RUNNER_TEMP/tree-diff.txt" "$RUNNER_TEMP/tree-diff-probed.txt" .
-          rm -rf x-before x-after
+          rm -rf x-before x-after x-*.list openings.txt
       - uses: actions/upload-artifact@v4
         with:
           name: voice-apks
