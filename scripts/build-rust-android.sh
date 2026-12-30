@@ -39,9 +39,13 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CRATE/target}"
 
 cargo_profile=dev
 rust_profile=debug
+# A debug build keeps this crate's debug checks but optimizes its dependencies: unoptimized TLS and crypto made every
+# connection to a Groups server take about a second on the emulator, long enough for reads to run out of time.
+profile_config=(--config 'profile.dev.package."*".opt-level=3')
 if [[ "$PROFILE" == "release" ]]; then
   cargo_profile=release
   rust_profile=release
+  profile_config=()
 fi
 
 node "$ROOT/scripts/prepare-spaces.mjs"
@@ -59,7 +63,7 @@ rm -rf "$KOTLIN_OUT" "$JNI_LIBS"
 
 build_abi() {
   local target=$1 abi=$2
-  cargo build --locked --profile "$cargo_profile" --lib --target "$target"
+  cargo build --locked --profile "$cargo_profile" ${profile_config[@]+"${profile_config[@]}"} --lib --target "$target"
   mkdir -p "$JNI_LIBS/$abi"
   cp "$CARGO_TARGET_DIR/$target/$rust_profile/$LIB" "$JNI_LIBS/$abi/"
 }

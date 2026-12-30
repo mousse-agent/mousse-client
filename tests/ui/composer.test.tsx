@@ -7,7 +7,7 @@ import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { APPROVAL_SETTLE_MS } from '../../src/ui/timeline/ApprovalDock'
 import { NetError } from '../../src/net/errors'
-import { LinkDownError, SteerNotReadyError, type PendingQuestions } from '../../src/connection/types'
+import { LinkDownError, SteerNotReadyError, type ChatItem, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
 function openModelSheet() {
@@ -931,6 +931,56 @@ describe('composer controls', () => {
       expect(screen.getByLabelText('Message')).toHaveValue('/compact')
     } finally {
       delete session.compact
+    }
+  })
+
+  it('gives /compact back when it fails late before it ran, and leaves it to its row once it ran', async () => {
+    let fail!: (cause: Error) => void
+    const proto = FakeSession.prototype as { compact?: () => Promise<void> }
+    proto.compact = () => new Promise<void>((_, reject) => { fail = reject })
+    try {
+      const { session } = await open('t-voices')
+      const compact = async () => {
+        type('/compact the test names')
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+      }
+      await compact()
+      await act(async () => fail(new NetError('peer_offline', 'The other computer stopped answering.')))
+      expect(await screen.findByText('The other computer stopped answering.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('/compact the test names')
+      await compact()
+      const fake = session() as unknown as { itemsFor(id: string): ChatItem[]; emit(id: string): void }
+      act(() => {
+        fake.itemsFor('t-voices').push({ id: 'compacting', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: Date.now(), status: 'streaming', compactionManual: true })
+        fake.emit('t-voices')
+      })
+      expect(await screen.findByText(/Compacting context/)).toBeInTheDocument()
+      await act(async () => fail(new NetError('peer_offline', 'The other computer stopped answering.')))
+      expect(screen.queryByText('The other computer stopped answering.')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+    } finally {
+      delete proto.compact
+    }
+  })
+
+  it.each([
+    ['puts a refused /compact in the thread’s draft', new NetError('thread_busy', 'Wait for the turn to finish before compacting.'), '/compact the test names'],
+    ['puts nothing in the draft for one that may have run', new NetError('peer_offline'), null],
+  ])('%s when the thread was left meanwhile', async (_, cause, draft) => {
+    let fail!: (cause: Error) => void
+    const proto = FakeSession.prototype as { compact?: () => Promise<void> }
+    proto.compact = () => new Promise<void>((_resolve, reject) => { fail = reject })
+    try {
+      await open('t-voices')
+      type('/compact the test names')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+      cleanup()
+      await act(async () => fail(cause))
+      expect(localStorage.getItem('mousse.composer.draft.node-studio.t-voices')).toBe(draft)
+    } finally {
+      delete proto.compact
     }
   })
 

@@ -903,7 +903,8 @@ export interface ComputerSession {
   sendSteersNow(threadId: string, wait: SteerWaitRef): Promise<boolean>
   /**
    * `/compact`: the computer summarizes the thread's context now; `focus` says what the summary keeps. Resolves once it
-   * runs, and its row in the thread says how it ends. Rejects when the computer refuses (a turn is running).
+   * ended, minutes later; its row in the thread shows it from the start. Rejects when the computer refuses (a turn is
+   * running), and when it fails or its answer is lost, also after it started.
    */
   compact?(threadId: string, focus?: string): Promise<void>
   /**
