@@ -1,6 +1,8 @@
 # The fresh-install check of mousse-client#502: the real Android app, fresh from install and never signed in to Mousse
 # Plus, joins a Group on a real server from open-source mousse-spaces by its link. A test branch only: it runs on a
-# push to ci/groups-fresh-live and on nothing else.
+# push to ci/groups-uncapped-live and on nothing else. Here, for mousse-client#539, the server job first has the native
+# client save a personal bot past the old caps, and the phone then saves its own bot's 3,000-character about in its
+# bot sheet and reads it back whole.
 #
 # The other side is only the server and the native client of mousse-spaces, both built from the exact revision in
 # scripts/prepare-spaces.mjs. No desktop app, no iOS, no Mousse Plus. The app under test is named once, in
@@ -9,7 +11,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-optin-live]
+    branches: [ci/groups-uncapped-live]
 
 permissions:
   contents: read

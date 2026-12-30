@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 import { joinLinkFacts } from './locator.mjs'
 import { gone, Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
+import { addOwnBot, longAbout, readOwn, whole } from './own-bot.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
 if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
@@ -29,7 +30,9 @@ const HELLO = 'Hello from a fresh phone'
 const NAME = 'Jo'
 // mousse-client#523: the owner writes this many messages before the phone joins, oldest first, well past the 240 a
 // Group chat used to show; the phone then scrolls up to the first.
-const MANY = 300
+// mousse-client#539 needs no older pages: only the welcome is written.
+const MANY = 0
+const BOT = 'Pantry Helper'
 const numbered = (n) => `Message ${n}`
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
 
@@ -338,7 +341,123 @@ async function freshJoin(attempt) {
     }, 30_000)
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
   })
-  await scrollBack()
+  await ownBot()
+}
+
+/**
+ * One operation of the phone's own client, asked of the app's MousseGroups plugin from its page (a debug build's socket).
+ * A refusal throws with the plugin's code, as a native client's does.
+ */
+async function pluginAsk(method, input) {
+  const page = await phone.page()
+  try {
+    const answer = await page.evaluate(`(async () => {
+      const plugin = window.Capacitor?.Plugins?.MousseGroups
+      if (!plugin) return { code: 'no MousseGroups plugin on the page' }
+      const session = await plugin.session().catch((error) => ({ code: String(error?.code ?? error?.message ?? error) }))
+      if (!session?.sessionId) return { code: 'no session: ' + JSON.stringify(session).slice(0, 200) }
+      try {
+        return { answer: await plugin.request({ sessionId: session.sessionId, method: ${JSON.stringify(method)}, input: ${JSON.stringify(input)} }) }
+      } catch (error) {
+        return { code: String(error?.code ?? error?.message ?? error).slice(0, 300) }
+      }
+    })()`)
+    if (answer?.code) throw Object.assign(new Failed(`${method}: ${answer.code}`), { code: answer.code })
+    return answer?.answer
+  } finally { page.close() }
+}
+
+/** The value of the bot sheet's about field, read from the page: what the person sees there. */
+async function aboutOnScreen() {
+  const page = await phone.page()
+  try {
+    return await page.evaluate(`[...document.querySelectorAll('textarea')].map((one) => one.value).find((value) => value.length > 0) ?? null`)
+  } finally { page.close() }
+}
+
+/** From wherever the app is, to the Group's info sheet and the bot's own sheet in it. */
+async function openBotSheet() {
+  await phone.look(`the sheet of ${BOT} opens`, 90_000, async () => {
+    const screen = await phone.screen()
+    const names = screen.map((node) => node.name)
+    if (names.includes('For the Group to read') || names.some((name) => name.startsWith('Your own bot'))) return true
+    if (names.some((name) => name.includes('Could not load what this bot can do'))) throw new Failed('the bot sheet says "Could not load what this bot can do."')
+    const next = [BOT, `Group info for ${GROUP}`, `Expand ${GROUP}`, 'Open Groups'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
+    if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
+    else await phone.shell('input keyevent 4')
+  }, 1500)
+}
+
+/**
+ * mousse-client#539: the phone's person owns a personal bot, every device of theirs (the phone alone) declared
+ * `bot-text-uncapped`, and the bot sheet saves a 3,000-character about with one right changed, then reads it back whole.
+ */
+async function ownBot() {
+  const where = await step('the phone\'s own client names the Group and its #general (asked of the app\'s plugin)', 'Android app (its native plugin, over the debug socket)', async () => {
+    const { groups = [] } = await pluginAsk('groups.list', {})
+    const listed = groups.find((one) => one.name === GROUP)
+    if (!listed) throw new Failed(`the phone lists ${JSON.stringify(groups.map((one) => one.name))}`)
+    const info = await pluginAsk('groups.info', { groupId: listed.groupId })
+    const general = (info.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId
+    if (!general) throw new Failed('no #general on the phone')
+    return { groupId: listed.groupId, channelId: general }
+  })
+  // Its 300 skills are on from the start: the sheet changes none of them, and must send all of them back whole.
+  const bot = await step(`the phone adds a personal bot of its own, "${BOT}", with 300 skills on (through its plugin)`, 'Android app (its native plugin, over the debug socket)', () => addOwnBot(pluginAsk, { ...where, name: BOT, skillsOn: true }))
+  const shown = await step('the phone\'s own client reads it as its own: short about, 300 skills on, answer at Only me', 'Android app (its native plugin, over the debug socket)', async () => {
+    const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
+    if (read.skills.length !== 300 || read.skills.some((one) => !one.on)) throw new Failed(`${read.skills.length} skills, ${read.skills.filter((one) => one.on).length} on`)
+    return { version: read.version, about: read.about.length, abilities: read.abilities.map((one) => ({ abilityId: one.abilityId, to: one.to })), skillFields: Object.keys(read.skills[0] ?? {}), abilityFields: Object.keys(read.abilities[0] ?? {}) }
+  })
+  await step(`the Group's info sheet opens the sheet of ${BOT}, "Your own bot"`, SHOWN.app, async () => {
+    await phone.close()
+    await phone.start()
+    try {
+      await openBotSheet()
+    } catch (error) {
+      // What the sheet was given, so the report says why it could not show it.
+      throw new Failed(`${error.message} The phone's own client answered groups.rights.read with skill fields ${JSON.stringify(shown.skillFields)} and ability fields ${JSON.stringify(shown.abilityFields)}.`)
+    }
+    await phone.picture('12-bot-sheet', `The sheet of ${BOT} as read: its short about and its skills`)
+  })
+  const about = longAbout()
+  await step('3,000 characters go in the about field, no "too long" shows, and Save can be pressed', SHOWN.app, async () => {
+    await pasteInto('For the Group to read', about)
+    await sleep(800)
+    if (await phone.says('This text is too long')) throw new Failed('the sheet says the text is too long')
+    const save = await phone.look('Save', 20_000, () => phone.find('Save'))
+    await phone.picture('13-long-about', 'A 3,000-character about, with no "too long", and Save enabled')
+    return { saveEnabled: save.enabled }
+  })
+  await step('one right changes too: "Only me" to Everyone, then Done', SHOWN.app, async () => {
+    await phone.tap(/^Only me$/)
+    await phone.tap(/^Everyone$/)
+    await phone.tap('Done')
+  })
+  await step('Save, and the sheet takes it (no Save left, no refusal)', SHOWN.app, async () => {
+    await phone.tap('Save')
+    await phone.look('the sheet has saved', 60_000, async () => {
+      if (await phone.says('Nothing was saved')) throw new Failed('the sheet says nothing was saved')
+      return !(await phone.find('Save'))
+    })
+    await phone.picture('14-saved', 'The sheet after Save')
+  })
+  await step('the phone\'s own client reads the about letter for letter, all 300 skills on, and the right at Everyone', 'Android app (its native plugin, over the debug socket)', async () => {
+    const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
+    const answer = read.abilities.find((one) => one.abilityId === 'answer')
+    const everyone = answer?.to?.some((one) => one.kind === 'everyone')
+    if (!everyone) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}`)
+    return { version: read.version, ...whole(read, about), answerTo: answer.to }
+  })
+  await step('closed and opened again, the sheet shows the 3,000 characters whole', SHOWN.app, async () => {
+    await phone.close()
+    await phone.start()
+    await openBotSheet()
+    const value = await aboutOnScreen()
+    if (value !== about) throw new Failed(`the field holds ${value?.length ?? 'nothing'} characters${value?.length === about.length ? ' of other text' : ''}`)
+    await phone.picture('15-read-back', 'The sheet opened again: the 3,000-character about, whole')
+    return { about: value.length }
+  })
 }
 
 /** mousse-client#523: from the newest message, swipes down (scrolls up) until "Message 1" is on screen. */
@@ -413,7 +532,7 @@ try {
     return { address: server.address, fingerprint: server.fingerprint }
   })
   await step('the server starts on that address', SHOWN.server, () => server.start())
-  await step(`the owner\'s native client opens and writes "${numbered(1)}" … "${numbered(MANY)}", then a welcome, in #general`, SHOWN.client, async () => {
+  await step('the owner\'s native client opens and writes a welcome in #general', SHOWN.client, async () => {
     server.provision(ownerFolder, { groups: [group.group], keys: { [group.group]: 'mina.key' } })
     await openOwner()
     if (!group.general) throw new Failed('no #general in the Group')
@@ -431,7 +550,7 @@ try {
         }
       }
     }
-    record(`the owner's native client sent ${MANY} numbered messages`, SHOWN.client, true, { seconds: Math.round((Date.now() - began) / 1000), retries })
+    if (MANY) record(`the owner's native client sent ${MANY} numbered messages`, SHOWN.client, true, { seconds: Math.round((Date.now() - began) / 1000), retries })
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
     await stopOwner()
   })
