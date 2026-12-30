@@ -37,8 +37,15 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = fileURLToPath(new URL('../native/spaces-sources', import.meta.url))
   if (!existsSync(root)) mkdirSync(root)
   if (!lstatSync(root).isDirectory()) throw new Error('Expected a source directory: ' + root)
+  // DIAGNOSTIC BRANCH ONLY, never merged: time the phases of groups.rights.read in a debug build.
+  const patch = fileURLToPath(new URL('./diag/spaces-rights-read-phases.patch', import.meta.url))
+  const spaces = join(root, 'mousse-spaces')
+  const applied = () => { try { execFileSync('git', ['apply', '--reverse', '--check', patch], { cwd: spaces, stdio: 'ignore' }); return true } catch { return false } }
+  if (existsSync(join(spaces, '.git')) && applied()) execFileSync('git', ['apply', '--reverse', patch], { cwd: spaces })
   for (const [name, format, revision] of pins) {
     checkout(join(root, name), 'https://github.com/mousse-agent/' + name, format, revision)
     console.log('Verified', name, revision)
   }
+  execFileSync('git', ['apply', patch], { cwd: spaces })
+  console.log('Applied the diagnostic patch')
 }

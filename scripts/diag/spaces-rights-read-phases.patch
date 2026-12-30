@@ -1,0 +1,176 @@
+diff --git a/crates/mousse-spaces-client/src/diag.rs b/crates/mousse-spaces-client/src/diag.rs
+new file mode 100644
+index 0000000..cbf2584
+--- /dev/null
++++ b/crates/mousse-spaces-client/src/diag.rs
+@@ -0,0 +1,38 @@
++//! DIAGNOSTIC ONLY (mousse-client diag branch, never merged): how long each
++//! phase of a read took, written to Android's log as `MoussePerf` lines in a
++//! debug build. Phase names and milliseconds only: no keys, IDs or contents.
++use std::time::Instant;
++
++pub(crate) struct Phase(&'static str, Instant);
++
++impl Phase {
++    pub(crate) fn start(name: &'static str) -> Self {
++        write(&format!("spaces-diag {name} start"));
++        Self(name, Instant::now())
++    }
++}
++
++impl Drop for Phase {
++    // Also on an error return or a cancelled future: the line says which.
++    fn drop(&mut self) {
++        let ms = self.1.elapsed().as_millis();
++        let how = if std::thread::panicking() { "panicked" } else { "end" };
++        write(&format!("spaces-diag {} {how} {ms} ms", self.0));
++    }
++}
++
++#[cfg(all(target_os = "android", debug_assertions))]
++fn write(line: &str) {
++    use std::ffi::CString;
++    extern "C" {
++        fn __android_log_write(priority: i32, tag: *const i8, text: *const i8) -> i32;
++    }
++    if let (Ok(tag), Ok(text)) = (CString::new("MoussePerf"), CString::new(line)) {
++        unsafe {
++            __android_log_write(4, tag.as_ptr().cast(), text.as_ptr().cast());
++        }
++    }
++}
++
++#[cfg(not(all(target_os = "android", debug_assertions)))]
++fn write(_: &str) {}
+diff --git a/crates/mousse-spaces-client/src/groups.rs b/crates/mousse-spaces-client/src/groups.rs
+index 9547ed1..5f92bd9 100644
+--- a/crates/mousse-spaces-client/src/groups.rs
++++ b/crates/mousse-spaces-client/src/groups.rs
+@@ -188,6 +188,7 @@ async fn login(entry: &Binding) -> Result<Login<'_>> {
+ 
+ async fn connect<'a>(groups: &'a [Binding], handle: &str) -> Result<Client<'a, Binding>> {
+     let entry = groups.iter().find(|g| g.handle == handle).ok_or(DENIED)?;
++    let _phase = crate::diag::Phase::start("connect");
+     match login(entry).await? {
+         Login::Open(opened) => Ok(opened?),
+         Login::Refused => Err(PASS_REQUIRED),
+diff --git a/crates/mousse-spaces-client/src/groups/agree.rs b/crates/mousse-spaces-client/src/groups/agree.rs
+index b4f181f..10b7fd0 100644
+--- a/crates/mousse-spaces-client/src/groups/agree.rs
++++ b/crates/mousse-spaces-client/src/groups/agree.rs
+@@ -500,12 +500,14 @@ pub(crate) async fn read(profile: &mut crate::Profile, input: &str) -> Result<Va
+     let raw: Value = serde_json::from_str(input).map_err(|_| INVALID)?;
+     let handle = raw["groupId"].as_str().ok_or(INVALID)?.to_owned();
+     let bot = raw["botId"].as_str().ok_or(INVALID)?.to_owned();
++    let _phase = crate::diag::Phase::start("rights.read");
+     let rights = super::tools::read(profile, input).await?;
+     if rights["personal"] != true {
+         return Ok(rights);
+     }
+     // Add to the read already made: reading again would rebuild the input
+     // and drop what it asked for (`includeRunner`).
++    let _agreements = crate::diag::Phase::start("agreements");
+     Ok(Native {
+         profile,
+         handle: handle.clone(),
+diff --git a/crates/mousse-spaces-client/src/groups/personal_io.rs b/crates/mousse-spaces-client/src/groups/personal_io.rs
+index d4f1047..f8ad9e9 100644
+--- a/crates/mousse-spaces-client/src/groups/personal_io.rs
++++ b/crates/mousse-spaces-client/src/groups/personal_io.rs
+@@ -689,13 +689,21 @@ async fn rights_version(live: &mut Live<'_>, bot: Id) -> Result<u64> {
+ impl Live<'_> {
+     /// The verified plaintexts of the owner stream "personal".
+     async fn sealed(&mut self) -> Result<Vec<Vec<u8>>> {
++        let _phase = crate::diag::Phase::start("sealed");
+         let seal = super::private::seal_key(&self.profile.db, &self.scope)?;
+         let mut client = connect(&self.profile.groups, &self.scope).await?;
+         if !client.supports_private() {
+             return Err(CANNOT_CHECK);
+         }
+-        super::private::enroll(&self.profile.db, &self.scope, &mut client).await;
+-        let place = super::owner_ops::general(&mut client).await?;
++        {
++            let _phase = crate::diag::Phase::start("sealed.enroll");
++            super::private::enroll(&self.profile.db, &self.scope, &mut client).await;
++        }
++        let place = {
++            let _phase = crate::diag::Phase::start("sealed.general");
++            super::owner_ops::general(&mut client).await?
++        };
++        let _read = crate::diag::Phase::start("sealed.read");
+         // A read only: no authority confirms anything here.
+         let mut io = OwnerIo::new(
+             &mut client,
+@@ -709,14 +717,22 @@ impl Live<'_> {
+ 
+     /// The owner's own personal bot: its rights version and sealed body.
+     async fn rights(&mut self, bot: Id) -> Result<(u64, personal::Admission)> {
+-        if !self.mine(bot).await? {
++        let mine = {
++            let _phase = crate::diag::Phase::start("mine");
++            self.mine(bot).await?
++        };
++        if !mine {
+             return Err(personal::ACCESS_DENIED);
+         }
+         let plains = self.sealed().await?;
+         let (version, body) =
+             super::personal_rights::latest(&plains, &hex::encode(bot))?.ok_or(CANNOT_CHECK)?;
+         // The sealed record and the server's version must be the same one.
+-        if rights_version(self, bot).await? != version {
++        let server = {
++            let _phase = crate::diag::Phase::start("rights_version");
++            rights_version(self, bot).await?
++        };
++        if server != version {
+             return Err(CANNOT_CHECK);
+         }
+         Ok((version, body))
+@@ -745,11 +761,17 @@ pub(super) async fn sealed_rights(
+ /// projection of the verified sealed record. Never a server holder list.
+ pub(super) async fn owner_read(profile: &mut Profile, group: &str, bot: &str) -> Result<Value> {
+     let id = super::fixed::<16>(bot)?;
+-    let mut live = Live::open(profile, group).await?;
++    let mut live = {
++        let _phase = crate::diag::Phase::start("live.open");
++        Live::open(profile, group).await?
++    };
+     let (version, body) = live.rights(id).await?;
+     // The live role revision, so the desktop sees a concurrent edit
+     // before it saves.
+-    let now = live.snapshot().await?;
++    let now = {
++        let _phase = crate::diag::Phase::start("snapshot");
++        live.snapshot().await?
++    };
+     let roles_version = now.roles_version;
+     let mut read = super::personal_rights::project(group, bot, version, &body, &now.group_owner)?;
+     read["rolesVersion"] = serde_json::json!(roles_version);
+diff --git a/crates/mousse-spaces-client/src/groups/roles.rs b/crates/mousse-spaces-client/src/groups/roles.rs
+index f3684cf..4ff6726 100644
+--- a/crates/mousse-spaces-client/src/groups/roles.rs
++++ b/crates/mousse-spaces-client/src/groups/roles.rs
+@@ -290,7 +290,11 @@ pub(super) async fn read(profile: &mut Profile, input: &str) -> Result<Value> {
+     }
+     // The owner of a personal bot reads its sealed record; anyone else gets
+     // the server's projection, which never carries a personal bot's holders.
+-    if owns_personal(profile, &req.group_id, &req.bot_id).await? {
++    let owns = {
++        let _phase = crate::diag::Phase::start("owns_personal");
++        owns_personal(profile, &req.group_id, &req.bot_id).await?
++    };
++    if owns {
+         return super::personal_io::owner_read(profile, &req.group_id, &req.bot_id).await;
+     }
+     rights_of(profile, &req.group_id, &req.bot_id).await
+diff --git a/crates/mousse-spaces-client/src/lib.rs b/crates/mousse-spaces-client/src/lib.rs
+index 930013e..352e8a3 100644
+--- a/crates/mousse-spaces-client/src/lib.rs
++++ b/crates/mousse-spaces-client/src/lib.rs
+@@ -1,5 +1,6 @@
+ //! One ordered, enrolled profile. The host supplies its own Tokio runtime,
+ //! private root and signing handles. Dropping the profile releases the database.
++mod diag;
+ mod groups;
+ /// The permission methods this client implements at all (`permissionMethods`).
+ pub use groups::PERMISSION_METHODS;
