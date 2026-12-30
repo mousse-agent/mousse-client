@@ -878,10 +878,12 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
 
 /**
  * What is open in a turn, each section of it named by an item in it: the sections whose work is, the older answers that
- * show in full, and whether the oldest ones, behind one line, show their rows.
+ * show in full, the ones that show their row though they are among the oldest, and whether those, behind one line, all do.
  */
-interface Open { work: ReadonlySet<string>; answers: ReadonlySet<string>; oldest: boolean }
-const NONE: Open = { work: new Set(), answers: new Set(), oldest: false }
+interface Open { work: ReadonlySet<string>; answers: ReadonlySet<string>; rows: ReadonlySet<string>; oldest: boolean }
+const NONE: Open = { work: new Set(), answers: new Set(), rows: new Set(), oldest: false }
+/** What is open in the turn that has the item `of`: by its reader, and left so under them. */
+interface KeptOpen { of?: string; opened: Open; left: Open }
 const without = (ids: ReadonlySet<string>, section: ReadonlySet<string>): ReadonlySet<string> => new Set([...ids].filter((id) => !section.has(id)))
 /** What a reply says or shows the person, for the row of an older answer. */
 const isSaid = (item: ChatItem): boolean => item.role === 'assistant' && item.kind === 'message' && !item.error && (!!item.text.trim() || showsMore(item))
@@ -924,7 +926,7 @@ const TurnView = memo(function TurnView({
   /** The run at work in this turn. */
   running?: string
   /** What is open in the turn whose prompt the phone does not have yet. */
-  keptOpen: MutableRefObject<Open>
+  keptOpen: MutableRefObject<KeptOpen | undefined>
 }) {
   const partial = isPartial(turn)
   /** Whether the turn has lines to open its work from: not one that has no prompt at all. */
@@ -937,28 +939,26 @@ const TurnView = memo(function TurnView({
   // Where the run at work starts: what the turn said before it is finished.
   const liveAt = useMemo(() => (live ? runningFrom(flow, turn.user?.turnId, running, startedAt) : flow.length), [flow, live, running, startedAt, turn.user])
   // What the reader opened, and what a run that ended while they were away from the end would close under them (`left`):
-  // the work of that run, when they were in it, and the answers that showed in full before it. Those stay as they are,
-  // each row where it is, until the view is sent to the latest (`folds`) or the line is tapped.
+  // the work of that run, when they were in it, and the answers before it that showed, in full or as a row. Those stay as
+  // they are, each row where it is, until the view is sent to the latest (`folds`) or the line is tapped.
   const element = useRef<HTMLDivElement>(null)
-  const [opened, setOpened] = useState<Open>(() => {
-    const held = (ids: ReadonlySet<string>) => new Set([...ids].filter((id) => turn.replies.some((item) => item.id === id)))
-    return { work: held(keptOpen.current.work), answers: held(keptOpen.current.answers), oldest: keptOpen.current.oldest }
-  })
-  const [left, setLeft] = useState<{ folds: number; open: Open }>({ folds, open: NONE })
+  const [kept] = useState(() => (turn.replies.some((item) => item.id === keptOpen.current?.of) ? keptOpen.current : undefined))
+  const [opened, setOpened] = useState<Open>(kept?.opened ?? NONE)
+  const [left, setLeft] = useState<{ folds: number; open: Open }>({ folds, open: kept?.left ?? NONE })
   if (left.folds !== folds) setLeft({ folds, open: NONE })
-  const atWork = useRef<{ first?: string; last?: string; answers: string[] }>()
+  const atWork = useRef<{ first?: string; last?: string; answers: string[]; rows: string[] }>()
   const [was, setWas] = useState({ live, running })
   if (was.live !== live || was.running !== running) {
     setWas({ live, running })
     const ended = was.live && (!live || was.running !== undefined) ? atWork.current : undefined
     if (ended && readIn(element.current)) {
       const work = ended.first && ended.last && readIn(element.current, ended.first) ? [ended.last] : []
-      setLeft({ folds, open: { work: new Set([...left.open.work, ...work]), answers: new Set([...left.open.answers, ...ended.answers]), oldest: false } })
+      setLeft({ folds, open: { ...NONE, work: new Set([...left.open.work, ...work]), answers: new Set([...left.open.answers, ...ended.answers]), rows: new Set([...left.open.rows, ...ended.rows]) } })
     }
   }
-  const open = useMemo<Open>(() => ({ work: new Set([...opened.work, ...left.open.work]), answers: new Set([...opened.answers, ...left.open.answers]), oldest: opened.oldest }), [opened, left])
+  const open = useMemo<Open>(() => ({ work: new Set([...opened.work, ...left.open.work]), answers: new Set([...opened.answers, ...left.open.answers]), rows: left.open.rows, oldest: opened.oldest }), [opened, left])
   // The turn is drawn anew once the phone has its prompt.
-  useLayoutEffect(() => { if (partial) keptOpen.current = open }, [partial, open, keptOpen])
+  useLayoutEffect(() => { if (partial) keptOpen.current = { of: flow[0]?.id, opened, left: left.open } }, [partial, flow, opened, left, keptOpen])
   // A turn has a section per finished answer. Each ends on its answer: the work that led to it comes above it. A cut-off
   // one keeps its order. The run at work is the last section, open under a line of its own.
   const sections = useMemo<Array<TurnSection & { end?: ChatItem }>>(() => {
@@ -1034,8 +1034,9 @@ const TurnView = memo(function TurnView({
   // in full below them, and the answer before it stays so until it ends.
   const views = useMemo(() => {
     const finished = live ? parts.slice(0, -1) : parts
-    return lined ? answerViews(finished.map(({ said }) => said)) : finished.map(() => 'full' as const)
-  }, [parts, live, lined])
+    if (!lined) return finished.map(() => 'full' as const)
+    return answerViews(finished.map(({ said }) => said)).map((view, index) => (view === 'behind' && [...open.rows].some((id) => finished[index]!.items.has(id)) ? 'row' : view))
+  }, [parts, live, lined, open.rows])
   const behind = parts.filter((_part, index) => views[index] === 'behind')
   const inFull = (index: number) =>
     (views[index] ?? 'full') === 'full' ||
@@ -1043,7 +1044,8 @@ const TurnView = memo(function TurnView({
     // One cut off before it said anything has no title: it has its own line beside the rows of the others.
     (open.oldest && !parts[index]!.said.length)
   useLayoutEffect(() => {
-    atWork.current = live ? { first: flow[liveAt]?.id, last: flow.at(-1)?.id, answers: sections.slice(0, -1).flatMap(({ items }, index) => (inFull(index) && items.length ? [items[0]!.id] : [])) } : undefined
+    const shown = (full: boolean) => sections.slice(0, -1).flatMap(({ items }, index) => (items.length && inFull(index) === full && (full || views[index] === 'row') ? [items[0]!.id] : []))
+    atWork.current = live ? { first: flow[liveAt]?.id, last: flow.at(-1)?.id, answers: shown(true), rows: shown(false) } : undefined
   })
   const isOpen = ({ items }: { items: ReadonlySet<string> }) => [...open.work].some((id) => items.has(id))
   const openSection = (index: number, what: 'work' | 'answers') => {
@@ -1052,7 +1054,9 @@ const TurnView = memo(function TurnView({
   }
   const closeSection = (index: number, what: 'work' | 'answers') => {
     const others = (open: Open): Open => ({ ...open, [what]: without(open[what], parts[index]!.items) })
-    setLeft({ folds, open: others(left.open) })
+    // One of the oldest that a jump opened has its row then, with the line of the others closed.
+    const row = what === 'answers' && !open.oldest ? sections[index]!.items.slice(0, 1).map(({ id }) => id) : []
+    setLeft({ folds, open: { ...others(left.open), rows: new Set([...left.open.rows, ...row]) } })
     setOpened(others)
   }
   // An older answer is one row again, where the button that closed it was on screen: at its top, or at its end.
@@ -1436,7 +1440,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     const view = scroller.getBoundingClientRect()
     return turn.getBoundingClientRect().bottom > view.top && ((from && rowOf(turn, from)) || turn).getBoundingClientRect().top < view.bottom
   }, [])
-  const keptOpen = useRef<Open>(NONE)
+  const keptOpen = useRef<KeptOpen>()
   const [folds, setFolds] = useState(0)
   const keepMounted = useMemo(() => {
     const keep = new Set<number>()

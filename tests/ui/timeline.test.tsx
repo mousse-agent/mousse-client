@@ -864,6 +864,20 @@ describe('timeline', () => {
       expect(screen.getByText('Step 3.')).toBeInTheDocument()
       expect(screen.getAllByText(/npm test/)).toHaveLength(1)
       expect(titles()).toEqual(['Answer 2', 'Answer 4'])
+      // Closed again, the oldest one has its row too, and the line does not open for the others.
+      fireEvent.click(screen.getAllByRole('button', { name: 'Show less' })[0]!)
+      expect(screen.queryByText('Answer 1.')).not.toBeInTheDocument()
+      expect(titles()).toEqual(['Answer 1', 'Answer 2', 'Answer 4'])
+    })
+
+    it('opens the oldest answers of the turn it was tapped in only, when earlier messages come', () => {
+      const six = (name: string, from: number) => [1, 2, 3, 4, 5, 6].map((n) => inRun(`${name}${n}`, reply(`${name}${n}`, from + n * 10, `Answer ${name}${n}.`)))
+      const note: ChatItem = { id: 'local-earlier', role: 'system', text: '12 earlier messages', createdAt: at, status: 'done' }
+      const { rerender } = render(<Timeline items={[note, ...six('b', 1000)]} display={idle} active={false} />)
+      fireEvent.click(screen.getByRole('button', { name: /2 replies inside/ }))
+      expect(titles()).toEqual(['Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
+      rerender(<Timeline items={[items[0], ...six('a', 0), { ...items[0], id: 'next', createdAt: at + 900_000 }, ...six('b', 1000)]} display={idle} active={false} />)
+      expect(titles()).toEqual(['Answer a3', 'Answer a4', 'Answer a5', 'Answer b1', 'Answer b2', 'Answer b3', 'Answer b4', 'Answer b5'])
     })
 
     it('says which answer a restart cut off, when a later run went on', () => {

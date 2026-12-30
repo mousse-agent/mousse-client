@@ -1046,7 +1046,7 @@ const TITLE_MIN = 16
 
 /**
  * The title of an answer: its first sentence, with the next one when that says too little or only leads up to it ("Two
- * updates:"). An answer without words has the name of what it shows.
+ * updates:"). An answer without words has the name of what it shows, or its first line of code.
  */
 export function answerTitle(item: ChatItem): string {
   const blocks = proseBlocks(item.text)
@@ -1060,7 +1060,8 @@ export function answerTitle(item: ChatItem): string {
   if (title && blocks.length && (title.length < TITLE_MIN || title.endsWith(':'))) title += `${/[\p{L}\p{N})]$/u.test(title) ? ':' : ''} ${next()}`
   if (title) return cutCodePoints(title.replace(/(?<!\.)[.:]$/, ''), HEADLINE_MAX)
   const applet = item.parts?.find((part) => part.type === 'applet')
-  return (applet?.type === 'applet' && applet.applet.title) || item.handedFiles?.[0]?.name || replyPictures(item)[0]?.alt || 'Picture'
+  const code = () => item.text.split('\n').map((line) => line.trim()).find((line) => line && !/^(?:`{3,}|~{3,})/.test(line))
+  return (applet?.type === 'applet' && applet.applet.title) || item.handedFiles?.[0]?.name || replyPictures(item)[0]?.alt || (showsMore(item) ? 'Picture' : cutCodePoints(code() ?? 'Code', HEADLINE_MAX))
 }
 
 /** An answer of up to this many lines on a phone, of about this many letters, is a short one. */

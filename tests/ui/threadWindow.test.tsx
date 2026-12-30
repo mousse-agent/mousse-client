@@ -329,6 +329,42 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect([shows('c-says'), shows('d-says'), titles()]).toEqual([false, true, 3])
   })
 
+  const answer = (name: string, n: number): ChatItem => ({ id: `${name}-says`, role: 'assistant', kind: 'message', text: `This is answer ${name}.\n\n${'What was found, and what was done about it since.\n\n'.repeat(5)}`, createdAt: 700 + n * 100 + 50, status: 'done', turnId: name })
+  const answers = (names: string) => [...names].flatMap((name, n) => [run(name, 700 + n * 100)[0]!, answer(name, n)])
+  const older = () => [...host!.querySelectorAll('[data-testid="older-answer"]')].map((row) => row.textContent)
+
+  it('leaves the row of an answer under its reader when the next one makes it one of the oldest', async () => {
+    const { browser, scrollTo, scroller, show } = await open()
+    const four = [...held, ...answers('abcd')]
+    await show([...four, run('e', 1100)[0]!], at('e', 1100))
+    expect(older()).toEqual(['This is answer a', 'This is answer b', 'This is answer c'])
+    browser.sizes.set('d-says', 1200)
+    await scrollTo(scroller().scrollHeight - VIEW - 700)
+    browser.holds = false
+    await show([...held, ...answers('abcde')])
+    expect(older()).toEqual(['This is answer a', 'This is answer b', 'This is answer c'])
+    expect(shows('d-says')).toBe(true)
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect(older()).toEqual(['This is answer b', 'This is answer c', 'This is answer d'])
+    expect(shows('d-says')).toBe(false)
+  })
+
+  it('makes what it left open under the reader a row at the latest, also when the prompt came since', async () => {
+    const { browser, scrollTo, scroller, show } = await open()
+    const note: ChatItem = { id: 'local-earlier', role: 'system', text: 'Earlier messages', createdAt: 1, status: 'done' }
+    const partial = (names: string) => [note, ...answers(names).slice(1)]
+    await show([...partial('ab'), run('c', 900)[0]!], at('c', 900))
+    browser.sizes.set('b-says', 1200)
+    await scrollTo(scroller().scrollHeight - VIEW - 700)
+    browser.holds = false
+    await show(partial('abc'))
+    expect([shows('b-says'), older()]).toEqual([true, ['This is answer a']])
+    await show([...held, ...answers('abc')])
+    expect([shows('b-says'), older()]).toEqual([true, ['This is answer a']])
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect([shows('b-says'), older()]).toEqual([false, ['This is answer a', 'This is answer b']])
+  })
+
   it('reads on for a reader at the top while what comes is all behind the line of a finished turn', async () => {
     const { scrollTo, show, deliver } = await open()
     const note: ChatItem = { id: 'local-earlier', role: 'system', text: 'Earlier messages', createdAt: 1, status: 'done' }

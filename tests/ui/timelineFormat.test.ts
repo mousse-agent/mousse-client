@@ -208,6 +208,8 @@ describe('timeline format', () => {
       ['no code and no picture', '```sh\nnpm test\n```\n\n![Design](/tmp/a.png)\n\nThe three layouts are ready to compare.', 'The three layouts are ready to compare'],
       ['a link as its words', 'Merged [#12](https://example.com/12) and the page is live now.', 'Merged #12 and the page is live now'],
       ['the name of a picture without words', '![Checkout page](/tmp/a.png)', 'Checkout page'],
+      ['a picture without a name', '![](/tmp/a.png)', 'Picture'],
+      ['its first line of code, when it is all code', '```sh\nnpm test\nnpm run build\n```', 'npm test'],
     ])('names an answer by %s', (_name, text, title) => {
       expect(answerTitle(inRun('a', 'r', { text }))).toBe(title)
     })
