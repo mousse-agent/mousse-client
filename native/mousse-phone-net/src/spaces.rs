@@ -229,7 +229,7 @@ fn permission_methods() -> Vec<String> {
 /// The embedded client lifts its caps toward a server that echoed
 /// `unbounded-v1` or `long-body-v1`. The app lifts its own for a Group only
 /// with this name and that Group's watch saying which in `limits`. One name
-/// for both, as a desktop refuses a client that lists more than 128.
+/// covers both.
 pub(crate) const LIMITS: &str = "groups.limits";
 
 /// Names past the old limits (120 characters, 64 for a role): this process
