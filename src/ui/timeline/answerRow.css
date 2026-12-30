@@ -1,0 +1,54 @@
+/* An older answer of a turn as one row (AnswerRow.tsx): hairlines between the rows, and one under the last. */
+.m-tl-older {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 0;
+  border: 0;
+  border-block: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 15px;
+  line-height: 20px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Two rows share one hairline. */
+.m-tl-older + .m-tl-older { margin-top: calc(-1px - var(--m-tl-answer-gap)); }
+.m-tl-older:active { background: var(--ui-pressed); }
+.m-tl-older:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.m-tl-older > .mousse-icon { flex: none; color: color-mix(in srgb, var(--text-secondary) 80%, transparent); }
+.m-tl-older__body { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.m-tl-older__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; text-wrap: pretty; }
+.m-tl-older__end { margin-top: -6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.m-tl-older__pictures, .m-tl-older__named { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.m-tl-older__named { gap: 14px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.m-tl-older__name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.m-tl-older__name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-older__name > .mousse-icon { flex: none; }
+.m-tl-older__more { flex: none; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+/* One height for every picture, so the row keeps its own as they are read. */
+.m-tl-row-picture {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 64px;
+  min-width: 40px;
+  max-width: 104px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--ui-fill);
+  color: var(--text-secondary);
+}
+.m-tl-row-picture img { display: block; width: 100%; height: 100%; min-width: 0; object-fit: cover; object-position: top; }
+/* The whole answer, open in its row's place: its line closes it, and so does the button at its end. */
+.m-tl-work__close { display: inline-flex; align-items: center; justify-content: flex-end; width: 48px; height: 40px; margin: -12px 0 -12px auto; padding: 0; border: 0; background: none; color: inherit; -webkit-tap-highlight-color: transparent; }
+.m-tl-work__close:active { color: var(--text-primary); }
+.m-tl-work__close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+.m-tl-answer > .m-tl-older-less { align-self: flex-start; margin: -6px 0 2px; }
+/* The line of the oldest answers, over the line of one that is open. */
+.m-tl-work + .m-tl-work { margin-top: 8px; }

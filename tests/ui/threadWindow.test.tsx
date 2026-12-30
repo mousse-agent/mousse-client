@@ -304,6 +304,31 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect([shows('b0'), shows('b11'), shows('h11')]).toEqual([false, false, true])
   })
 
+  it('leaves an answer in full under its reader when the next one comes, and makes it a row once they go to the latest', async () => {
+    const { rowTop, browser, scrollTo, scroller, show } = await open()
+    const long = (id: string, runId: string, createdAt: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text: 'What was found, and what was done about it since.\n'.repeat(9), createdAt, status: 'done', turnId: runId })
+    const woken = run('c', 900)[0]!
+    const first = [...held, { ...turn(60)[0]!, turnId: 'a' }, long('a-says', 'a', 701), run('b', 800)[0]!, long('b-says', 'b', 801)]
+    const titles = () => host!.querySelectorAll('[data-testid="older-answer"]').length
+    browser.sizes.set('b-says', 1200)
+    await show(first)
+    expect([shows('a-says'), shows('b-says'), titles()]).toEqual([false, true, 1])
+    await show([...first, woken], at('c', 900))
+    await scrollTo(scroller().scrollHeight - VIEW - 700)
+    const reading = rowTop('b-says')
+    browser.holds = false
+    await show([...first, woken, long('c-says', 'c', 901)])
+    expect(rowTop('b-says')).toBe(reading)
+    expect([shows('b-says'), shows('c-says'), titles()]).toEqual([true, true, 1])
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect([shows('b-says'), shows('c-says'), titles()]).toEqual([false, true, 2])
+    // One who follows the end has the newest answer in full, and the one before it as a row, at once.
+    const again = run('d', 1000)[0]!
+    await show([...first, woken, long('c-says', 'c', 901), again], at('d', 1000))
+    await show([...first, woken, long('c-says', 'c', 901), again, long('d-says', 'd', 1001)])
+    expect([shows('c-says'), shows('d-says'), titles()]).toEqual([false, true, 3])
+  })
+
   it('reads on for a reader at the top while what comes is all behind the line of a finished turn', async () => {
     const { scrollTo, show, deliver } = await open()
     const note: ChatItem = { id: 'local-earlier', role: 'system', text: 'Earlier messages', createdAt: 1, status: 'done' }

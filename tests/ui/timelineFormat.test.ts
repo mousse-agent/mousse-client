@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem, ChatToolCall } from '../../src/connection/types'
 import {
+  answerTitle,
+  answerViews,
   describeTurnProgress,
   diffLines,
   diffStats,
@@ -163,10 +165,8 @@ describe('timeline format', () => {
 
     it.each<[string, ChatItem[], string[]]>([
       ['one run', runs(1), ['w0 r0']],
-      ['a line for each run that answered', runs(2), ['w0 r0', 'w1 r1']],
-      ['an older answer joins the next one in view', runs(6), ['w0 r0 w1 r1 w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
-      ['an older answer with a picture keeps its place', runs(6, (n) => (n ? {} : { text: '![Design](/tmp/a.png)' })), ['w0 r0', 'w1 r1 w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
-      ['a picture written as an example in code is only words', runs(6, (n) => (n ? {} : { text: 'Write `![Design](/tmp/a.png)`.' })), ['w0 r0 w1 r1 w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
+      ['one for each run that answered, however old', runs(6), ['w0 r0', 'w1 r1', 'w2 r2', 'w3 r3', 'w4 r4', 'w5 r5']],
+      ['a run that said nothing before the first answer is part of it', [work('quiet', 'q'), ...runs(1)], ['q w0 r0']],
       ['a run that says nothing stays with the answer before it', [...runs(1), work('quiet', 'q'), inRun('last', 'l')], ['w0 r0 q', 'l']],
       ['a steered message and the run it starts stay where they are', [...runs(1), steer, inRun('next', 'n')], ['w0 r0 s n']],
       ['items without their run', [work(undefined, 'w'), inRun(undefined, 'a'), inRun(undefined, 'b')], ['w a b']],
@@ -176,9 +176,46 @@ describe('timeline format', () => {
     })
 
     it('names a section by its answer, so one that is open stays open as the turn goes on', () => {
-      const named = (count: number) => turnSections(runs(count)).map(({ id }) => id)
-      expect(named(4)).toEqual(['', 'w1', 'w2', 'w3'])
-      expect(named(6)).toEqual(['w2', 'w3', 'w4', 'w5'])
+      expect(turnSections(runs(4)).map(({ id }) => id)).toEqual(['', 'w1', 'w2', 'w3'])
+    })
+
+    const long = 'One more thing that was found, and what was done about it.\n'.repeat(6)
+    const picture = 'Ready:\n\n![Design](/tmp/a.png)'
+    it.each<[string, Array<string | undefined>, string]>([
+      ['the last answer in full, and a row for each before it', [long, long, long], 'row row full'],
+      ['the oldest behind one line', [long, long, long, long, long, long], 'behind behind row row row full'],
+      ['an old one that shows a picture stays a row', [picture, long, long, long, long, long], 'row behind row row row full'],
+      ['a picture written as an example in code is only words', ['Write `![Design](/tmp/a.png)`.', long, long, long, long], 'behind row row row full'],
+      ['after a short last answer, the newest longer one in full too', [long, long, 'The checks passed.'], 'row full full'],
+      ['and what came after it', [long, long, 'The checks passed.', 'Nothing new.'], 'row full full full'],
+      ['a picture is more than a short answer', [long, picture, 'The checks passed.'], 'row full full'],
+      ['only short ones', ['One.', 'Two.', 'Three.'], 'row row full'],
+      ['a longer one too old to be in view', [long, 'One.', 'Two.', 'Three.', 'Four.'], 'behind row row row full'],
+      ['a part cut off before it said anything keeps its line', [long, undefined, long], 'row full full'],
+      ['one answer', [long], 'full'],
+    ])('shows %s', (_name, texts, views) => {
+      expect(answerViews(texts.map((text, n) => (text === undefined ? [] : [inRun('a', `r${n}`, { text })]))).join(' ')).toBe(views)
+    })
+
+    it.each<[string, string, string]>([
+      ['its first sentence', '**The total is fixed.** It stays above the button, also with the keyboard open.', 'The total is fixed'],
+      ['a question as it is', 'Should a gift card pay the whole order?\n\nOr only a part?', 'Should a gift card pay the whole order?'],
+      ['names with dots in them', 'I changed `config.ts` and v1.2 of the page, e.g. the header. Then more.', 'I changed config.ts and v1.2 of the page, e.g. the header'],
+      ['the next sentence, when the first says too little', 'Got it. The total stays at the bottom. More.', 'Got it. The total stays at the bottom'],
+      ['what a first line leads up to', 'Two updates:\n\n- **The export works in Safari now.** It failed.\n- The texts are half done.', 'Two updates: The export works in Safari now'],
+      ['a heading with what is under it', '## Result\n\nAll 12 tests pass.', 'Result: All 12 tests pass'],
+      ['a paragraph broken over lines', 'The review found two problems\nwith the second layout. One is serious.', 'The review found two problems with the second layout'],
+      ['no code and no picture', '```sh\nnpm test\n```\n\n![Design](/tmp/a.png)\n\nThe three layouts are ready to compare.', 'The three layouts are ready to compare'],
+      ['a link as its words', 'Merged [#12](https://example.com/12) and the page is live now.', 'Merged #12 and the page is live now'],
+      ['the name of a picture without words', '![Checkout page](/tmp/a.png)', 'Checkout page'],
+    ])('names an answer by %s', (_name, text, title) => {
+      expect(answerTitle(inRun('a', 'r', { text }))).toBe(title)
+    })
+
+    it('names an answer without words by its applet or file', () => {
+      const applet = { appletId: 'a', revisionId: 'r', title: 'Budget', description: '' }
+      expect(answerTitle(inRun('a', 'r', { text: '', parts: [{ type: 'applet', applet }] }))).toBe('Budget')
+      expect(answerTitle(inRun('a', 'r', { text: '', handedFiles: [{ id: 'f', name: 'plan.pdf', size: 1, type: 'pdf' }] }))).toBe('plan.pdf')
     })
 
     it('leaves out the time between two runs, and a compaction a person started later', () => {
