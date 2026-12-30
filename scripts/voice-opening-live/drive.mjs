@@ -37,7 +37,17 @@ const css = await probe(`(() => { const r = document.querySelector('[aria-label=
 const toScreen = (x, y) => ({ x: Math.round(button.x + (x - css.x) * css.dpr), y: Math.round(button.y + (y - css.y) * css.dpr) })
 log('calibration', JSON.stringify({ button: { x: button.x, y: button.y }, css }))
 await phone.shell(`input tap ${button.x} ${button.y}`)
-await phone.look('voice chat listens', 60_000, () => probe(`window.__probe.events.some((e) => e.ev === 'mic-open') && document.body.innerText.includes('Listening')`))
+// The first voice chat on a phone asks once how it goes on in other apps: answered as a person would.
+const listening = () => probe(`window.__probe.events.some((e) => e.ev === 'mic-open') && document.body.innerText.includes('Listening')`)
+await phone.look('voice chat listens', 90_000, async () => {
+  if (await listening()) return true
+  const ask = await phone.find('Notification only')
+  if (ask) {
+    log('first use: "Voice chat in other apps", answered Notification only')
+    await phone.shell(`input tap ${ask.x} ${ask.y}`)
+  }
+  return false
+}, 1000)
 await sleep(1500)
 
 async function turn(reply, { delay = 300, tap = false } = {}) {
