@@ -6,6 +6,7 @@ import type { PullRequestChange } from '../../src/github/changes'
 import type { PullRequestDetail } from '../../src/github/types'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeGitHub } from '../../src/ui/dev/fakeGitHub'
+import { draftOf, saveDraft } from '../../src/ui/github/drafts'
 import { GitHubText, RemarkPageContext } from '../../src/ui/github/GitHubText'
 import { forgetPages } from '../../src/ui/github/usePage'
 import { installMatchMedia, renderApp } from './helpers'
@@ -120,7 +121,7 @@ describe('a pull request’s page', () => {
     expect(review(2).tried).toBeUndefined()
   })
 
-  it('stays open while it sends, so nothing newer is written that the answer would clear', async () => {
+  it('stays open while it sends, and its answer clears only what was sent', async () => {
     await open()
     let arrive: () => void = () => undefined
     vi.spyOn(FakeGitHub.prototype, 'change').mockImplementationOnce(() => new Promise((resolve) => { arrive = () => resolve({} as never) }))
@@ -131,10 +132,14 @@ describe('a pull request’s page', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     fireEvent.click(document.querySelector('.m-sheet')!)
     expect(within(sheet()).getByRole('textbox')).toBeDisabled()
+    // Written elsewhere meanwhile, as after a link in the words was followed and the page opened again.
+    const place = 'node-studio/github.com/mousse-agent/mousse-client#412'
+    expect(draftOf(place, 'comment')?.text).toBe('On its way.')
+    saveDraft(place, 'comment', { text: 'Something newer' })
     arrive()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    press('Comment')
-    expect(within(sheet()).getByRole('textbox')).toHaveValue('')
+    press('Go on with your comment')
+    expect(within(sheet()).getByRole('textbox')).toHaveValue('Something newer')
     expect(within(sheet()).getByRole('button', { name: 'Close' })).toBeInTheDocument()
   })
 
@@ -166,6 +171,19 @@ describe('a pull request’s page', () => {
     press('Refresh', sheet())
     expect(await screen.findByText('The commits changed since you opened this')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Merge' })).toBeNull()
+    // Nor are the commits it doesn't have offered for reading, as a review would not be about them.
+    const listed = await github.commits('t-redesign')
+    const at = (sha: string) => ({ ...listed, commits: [{ ...listed.commits[0]!, sha: next.headSha, title: 'Come in later' }, ...listed.commits.map((commit, index) => (index ? commit : { ...commit, sha }))] })
+    const read = vi.spyOn(FakeGitHub.prototype, 'commits').mockResolvedValue(at(page.headSha))
+    fireEvent.click(screen.getByRole('tab', { name: /Commits/ }))
+    expect(await screen.findByRole('button', { name: new RegExp(listed.commits[0]!.title) })).toBeInTheDocument()
+    expect(screen.queryByText('Come in later')).toBeNull()
+    // Rewritten by a force push: none of them is the page's own.
+    fireEvent.click(screen.getByRole('tab', { name: /Overview/ }))
+    read.mockResolvedValue(at('e'.repeat(40)))
+    fireEvent.click(screen.getByRole('tab', { name: /Commits/ }))
+    expect(await screen.findByText('New commits came in since you opened this page.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /Overview/ }))
     press('Show')
     press('Merge')
     expect(await within(sheet()).findByText(/as one squashed commit/)).toBeInTheDocument()

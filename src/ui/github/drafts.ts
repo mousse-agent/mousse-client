@@ -77,6 +77,11 @@ export function saveDraft(page: string, place: string, draft: Draft | undefined)
   write(page, { drafts: { ...others, [place]: { text: draft.text, ...(send ? { send } : {}) } } })
 }
 
+/** These words arrived; others written there meanwhile stay. */
+export function dropSent(page: string, place: string, text: string): void {
+  if (draftOf(page, place)?.text === text) saveDraft(page, place, undefined)
+}
+
 export const reviewAttempt = (page: string): ReviewAttempt | undefined => read(page).review
 
 export const saveReviewAttempt = (page: string, review: ReviewAttempt | undefined): void => write(page, { review })
@@ -97,13 +102,11 @@ export function setViewed(page: string, path: string, version: string | undefine
 
 /** The phone changed hands on that computer: what the last person kept on its pages is not the next one's. */
 export function dropKept(nodeId: string): void {
-  const of = (page: string) => page.startsWith(`${nodeId}/`)
-  for (const page of [...pages.keys()]) if (of(page)) pages.delete(page)
+  for (const page of [...pages.keys()]) if (page.startsWith(`${nodeId}/`)) pages.delete(page)
   try {
     const store = globalThis.localStorage
-    const index = JSON.parse(store.getItem(`${PREFIX}pages`) ?? '[]') as string[]
-    for (const page of index.filter(of)) store.removeItem(PREFIX + page)
-    store.setItem(`${PREFIX}pages`, JSON.stringify(index.filter((page) => !of(page))))
+    // By what is stored: a full storage may have kept a page and not its place in the index.
+    for (const key of Array.from({ length: store.length }, (_, at) => store.key(at)!)) if (key.startsWith(`${PREFIX}${nodeId}/`)) store.removeItem(key)
   } catch {
     // Nothing is kept where storage can't be used.
   }

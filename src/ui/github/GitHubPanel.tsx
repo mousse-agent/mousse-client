@@ -19,7 +19,7 @@ import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { showToast } from '../toast/toastStore'
 import { Checks } from './Checks'
 import { ComposeSheet, MergeSheet, ReviewSheet, type Writing } from './Compose'
-import { draftOf, saveDraft, useKept } from './drafts'
+import { draftOf, dropSent, saveDraft, useKept } from './drafts'
 import { CommitsList, FilesList, FileView, useChangedFiles } from './Files'
 import { RemarkPageContext } from './GitHubText'
 import { Head, MergeStrip, PickerSheet, type Picker } from './Head'
@@ -174,7 +174,7 @@ function Page({ api, nodeId, threadId, bar, file, onFile, onBack, onAsked, read,
                   </>
                 ) : tab === 'files'
                   ? <FilesList page={pull} changed={changed} {...(commit ? { commit } : {})} onAllCommits={() => setCommit(undefined)} />
-                  : <CommitsList page={pull} onPick={(picked) => { setCommit(picked); pickTab('files') }} />}
+                  : <CommitsList page={pull} moved={newer !== undefined} onPick={(picked) => { setCommit(picked); pickTab('files') }} />}
               </div>
             </div>
             <div className="m-gh-dock">
@@ -251,7 +251,7 @@ function EditBody({ viewer: { page, actions }, busy, setBusy, onClose }: { viewe
     setError(undefined)
     try {
       await actions.change({ type: 'text', ...change }, { quiet: true })
-      saveDraft(actions.key, 'body', undefined)
+      dropSent(actions.key, 'body', body)
       onClose()
     } catch (failure) {
       setError(panelMessage(failure, 'It could not be saved.'))

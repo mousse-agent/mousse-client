@@ -54,6 +54,9 @@ export function useChangedFiles(api: GitHubApi, threadId: string, page: PullRequ
   return { ...(read?.key === key ? { files: read?.files, error: read?.error } : {}), reload }
 }
 
+/** Instead of code from newer commits, which a review or merge from this page would not be about. */
+const NewerCommits = ({ onShow }: { onShow(): void }) => <div className="m-files__state"><GitCommit size={28} aria-hidden="true" /><p>New commits came in since you opened this page.</p><Button onClick={onShow}>Show them</Button></div>
+
 /** Files drawn at first. */
 const FILES = 200
 
@@ -172,8 +175,7 @@ export function FileView({ page, path, line, changed, moved, commit, onBack, onF
   const step = (by: number) => { const next = files[index + by]; if (next) onFile(next.path) }
   const failed = error ?? changed.error
   let body
-  // The code of newer commits is not what a review or merge from this page would be about.
-  if (moved) body = <div className="m-files__state"><GitCommit size={28} aria-hidden="true" /><p>New commits came in since you opened this page.</p><Button onClick={actions.showNewer}>Show them</Button></div>
+  if (moved) body = <NewerCommits onShow={actions.showNewer} />
   else if (failed) body = <div className="m-files__state" role="alert"><GitCompare size={28} aria-hidden="true" /><p>{failed}</p><Button variant="ghost" onClick={() => (error ? setTries(tries + 1) : changed.reload())}>Try again</Button></div>
   else if (changed.files && !file) body = <div className="m-gh-file-body"><p className="m-gh-none">This file is not part of the change any more.</p>{threads.map((thread) => <ThreadView key={thread.key} thread={thread} />)}</div>
   else if (!content || !file) body = <div className="m-loading m-loading--late"><Spinner label="Reading the file" /></div>
@@ -382,7 +384,8 @@ function WaitingComment({ draft, old, onEdit, onDrop }: { draft: LineDraft; old?
   )
 }
 
-export function CommitsList({ page, onPick }: { page: PullRequestDetail; onPick(commit: PullRequestCommit): void }) {
+/** `moved`: the page is at an older commit than the newest. */
+export function CommitsList({ page, moved, onPick }: { page: PullRequestDetail; moved: boolean; onPick(commit: PullRequestCommit): void }) {
   const { api, threadId, actions } = useViewer()
   const [commits, setCommits] = useState<PullRequestCommit[]>()
   const [before, setBefore] = useState<string | null>(null)
@@ -404,10 +407,13 @@ export function CommitsList({ page, onPick }: { page: PullRequestDetail; onPick(
   }, [api, threadId, page.headSha])
   useEffect(() => { void read() }, [read])
   if (!commits) return error ? <div className="m-files__state" role="alert"><p>{error}</p><Button variant="ghost" onClick={() => void read()}>Try again</Button></div> : <div className="m-loading m-loading--late"><Spinner label="Reading the commits" /></div>
+  // Newest first: the ones before the page's own came after it was opened.
+  const own = commits.findIndex(({ sha }) => sha === page.headSha)
+  if (moved && own < 0) return <NewerCommits onShow={actions.showNewer} />
   return (
     <>
       <div className="m-gh-card m-gh-checks">
-        {commits.map((commit) => (
+        {commits.slice(Math.max(0, own)).map((commit) => (
           <button key={commit.sha} type="button" className="m-gh-check" onClick={() => onPick(commit)}>
             <span className="m-gh-check__name">{commit.title}<small><code>{commit.sha.slice(0, 7)}</code> {shownName(commit.author)} <Ago at={commit.committedAt} /></small></span>
             {commit.checks && <CheckIcon tone={commit.checks} />}

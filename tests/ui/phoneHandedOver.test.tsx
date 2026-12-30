@@ -110,6 +110,8 @@ it('drops what was written on that computer’s pull requests, sent or not; anot
     savePageDraft(page, 'comment', { text: 'Not for the next one' })
     saveReviewAttempt(page, { of: 'a review', send: { key: 'k' } })
   }
+  // As when storage filled up between a page and its index.
+  localStorage.removeItem('mousse.github.pages')
   await sameHolder()
   expect(pageDraft(mine, 'comment')?.text).toBe('Not for the next one')
   await handOver()

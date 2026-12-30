@@ -10,7 +10,7 @@ import { Check, CircleCheck, CircleX, Comment, Trash2 } from '../components/icon
 import { Button, IconButton, ListRow, Notice, Segmented, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { showToast } from '../toast/toastStore'
-import { draftOf, dropLineDrafts, reviewAttempt, saveDraft, saveReviewAttempt, useKept } from './drafts'
+import { draftOf, dropLineDrafts, dropSent, reviewAttempt, saveDraft, saveReviewAttempt, useKept } from './drafts'
 import { GitHubText } from './GitHubText'
 import type { PageActions } from './usePage'
 
@@ -46,7 +46,6 @@ function Words({ value, onChange, placeholder, label, disabled }: { value: strin
 
 export function ComposeSheet({ writing, pageKey, onClose }: { writing?: Writing; pageKey: string; onClose(): void }) {
   const [last, setLast] = useState(writing)
-  // It stays while it sends: the words on their way are cleared once they arrived, and must not be newer ones by then.
   const [busy, setBusy] = useState(false)
   if (writing && writing !== last) setLast(writing)
   return (
@@ -77,7 +76,7 @@ function ComposeBody({ writing, pageKey, busy, setBusy, onClose }: { writing: Wr
     setError(undefined)
     try {
       await writing.send(text, key)
-      saveDraft(pageKey, place, undefined)
+      dropSent(pageKey, place, text)
       onClose()
     } catch (failure) {
       setError(panelMessage(failure, 'It could not be sent. Your words are kept.'))
@@ -135,7 +134,7 @@ function ReviewBody({ page, actions, busy, setBusy, onClose, onOpenFile }: { pag
     setError(undefined)
     try {
       await actions.change({ type: 'review', verdict, body: text, head: page.headSha, comments: now.map(({ id: _id, head: _head, ...comment }) => comment), send: key }, { quiet: true })
-      saveDraft(actions.key, REVIEW, undefined)
+      dropSent(actions.key, REVIEW, text)
       saveReviewAttempt(actions.key, undefined)
       dropLineDrafts(actions.key, now.map(({ id }) => id))
       showToast({ message: verdict === 'approve' ? `Approved #${page.number}` : 'Review sent', tone: 'success' })
