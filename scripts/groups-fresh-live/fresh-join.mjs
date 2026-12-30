@@ -450,6 +450,41 @@ async function openGroupInfo() {
   }, 1500)
 }
 
+/**
+ * What the phone's own client says at this moment, asked of the app's plugin: its session (whether it is writable), and
+ * its raw answers to groups.features and groups.roles.list, or each one's refusal code. With the error text the screen
+ * shows. Never fails: it is evidence, also of a check that did.
+ */
+async function rolesEvidence() {
+  const seen = {}
+  try {
+    const page = await phone.page()
+    try {
+      Object.assign(seen, await page.evaluate(`(async () => {
+        const plugin = window.Capacitor?.Plugins?.MousseGroups
+        if (!plugin) return { problem: 'no MousseGroups plugin on the page' }
+        const out = {}
+        const session = await plugin.session().catch((error) => ({ code: String(error?.code ?? error?.message ?? error) }))
+        out.session = session && { sessionId: !!session.sessionId, writable: session.writable, code: session.code }
+        if (!session?.sessionId) return out
+        const ask = (method, input) => plugin.request({ sessionId: session.sessionId, method, input })
+          .then((answer) => ({ answer }), (error) => ({ code: String(error?.code ?? error?.message ?? error).slice(0, 200) }))
+        const listed = await ask('groups.list', {})
+        const group = (listed.answer?.groups ?? []).find((one) => one.name === ${JSON.stringify(GROUP)})
+        if (!group) return { ...out, list: listed.code ?? (listed.answer?.groups ?? []).map((one) => one.name) }
+        out.features = await ask('groups.features', { groupId: group.groupId })
+        out.roles = await ask('groups.roles.list', { groupId: group.groupId })
+        out.shown = [...document.querySelectorAll('[role=alert],[role=status]')].map((one) => one.textContent.trim()).filter(Boolean)
+        return out
+      })()`))
+    } finally { page.close() }
+  } catch (error) {
+    seen.problem = String(error.message ?? error).slice(0, 200)
+  }
+  seen.screen = (await phone.screen().catch(() => [])).map((node) => node.name).filter((name) => /Could not load|Reconnect|Try again/.test(name))
+  return seen
+}
+
 /** Group info's first read of the roles, as it settles: "Roles · 1" with @Bakers, or the error. Taps nothing. */
 async function firstRolesLoad(picture, about) {
   const settled = await phone.look('the roles in Group info settle', 45_000, async () => {
@@ -462,6 +497,8 @@ async function firstRolesLoad(picture, about) {
   } finally { page.close() }
   await sleep(600)
   await phone.picture(picture, about)
+  // Right away, while the screen is as it settled: what the phone's own client says, kept also when the check fails.
+  record(`[phone] noted with "${picture}": the phone's own client's session and raw answers to groups.features and groups.roles.list`, PHONE, true, await rolesEvidence())
   if (settled.failed) throw new Failed('Group info says "Could not load the roles." on its first load (no Try again was tapped)')
   if (settled.heading !== 'Roles · 1') throw new Failed(`Group info shows "${settled.heading}", not "Roles · 1"`)
   return { heading: settled.heading, bakers: settled.bakers, tryAgainTapped: false }
