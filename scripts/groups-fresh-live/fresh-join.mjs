@@ -433,7 +433,8 @@ async function rolesShown() {
   const names = (await phone.screen()).map((node) => node.name)
   return {
     heading: names.find((name) => /^Roles · \d+$/.test(name)),
-    bakers: names.some((name) => name === `@${ROLE}` || name.startsWith(`@${ROLE}`)),
+    // The role's row may come as one node "@Bakers" or as "@" then "Bakers".
+    bakers: names.some((name, at) => name.startsWith(`@${ROLE}`) || (name === '@' && names[at + 1] === ROLE)),
     failed: names.some((name) => name.includes('Could not load the roles')),
     open: names.includes('Group info'),
   }
@@ -487,10 +488,17 @@ async function rolesEvidence() {
 
 /** Group info's first read of the roles, as it settles: "Roles · 1" with @Bakers, or the error. Taps nothing. */
 async function firstRolesLoad(picture, about) {
-  const settled = await phone.look('the roles in Group info settle', 45_000, async () => {
-    const now = await rolesShown()
-    return now.failed || (now.heading && now.bakers) ? now : undefined
-  }, 500)
+  let settled
+  try {
+    settled = await phone.look('the roles in Group info settle', 45_000, async () => {
+      const now = await rolesShown()
+      return now.failed || (now.heading && now.bakers) ? now : undefined
+    }, 500)
+  } catch (error) {
+    // Not settled: what the phone's own client says is kept all the same.
+    record(`[phone] noted with "${picture}" (not settled): the phone's own client's session and raw answers to groups.features and groups.roles.list`, PHONE, true, await rolesEvidence())
+    throw error
+  }
   const page = await phone.page()
   try {
     await page.evaluate(`(document.querySelector('section[aria-label=Roles]') ?? [...document.querySelectorAll('[role=alert],p,div')].find((one) => one.textContent.includes('Could not load the roles')))?.scrollIntoView({ block: 'center' }), true`)
