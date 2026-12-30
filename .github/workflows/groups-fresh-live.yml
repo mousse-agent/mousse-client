@@ -9,7 +9,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-optin-live]
+    branches: [ci/groups-long-names-live]
 
 permissions:
   contents: read
