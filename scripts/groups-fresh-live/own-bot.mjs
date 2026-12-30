@@ -70,3 +70,17 @@ export async function saveAbout(ask, { groupId, botId, about = ABOUT_SAVED }) {
   })
   return { version: before.version, ...intact(await readOwn(ask, { groupId, botId }), about) }
 }
+
+/**
+ * Sets who holds `abilityId` to `to`, as another device of the owner would: the about and the skills sent exactly as
+ * read, so only that right changes. Gives the version it saved over.
+ */
+export async function setRight(ask, { groupId, botId, abilityId = 'answer', to }) {
+  const before = await readOwn(ask, { groupId, botId })
+  await call(ask, 'groups.rights.save', {
+    groupId, botId, opId: hex(16), expectedVersion: before.version, rolesVersion: before.rolesVersion,
+    about: before.about, skills: before.skills.filter((one) => one.on).map((one) => one.id),
+    abilities: before.abilities.map(({ abilityId: id, version, to: was }) => ({ abilityId: id, version, to: id === abilityId ? to : was })),
+  })
+  return { version: before.version }
+}

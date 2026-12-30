@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { joinLinkFacts } from './locator.mjs'
 import { gone, Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
-import { ABOUT_SAVED, addOwnBot, intact, readOwn, SKILLS } from './own-bot.mjs'
+import { ABOUT_SAVED, addOwnBot, intact, readOwn, setRight, SKILLS } from './own-bot.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
 if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
@@ -419,6 +419,8 @@ async function sheetOnPage() {
 
 /** The second device of Jo: a native client on the runner, with its own key, never the phone's. */
 const deviceFolder = join(out, 'jo-device')
+/** What Jo's other device says at hello: nothing more on main's client. */
+const DEVICE_HELLO = {}
 let device
 /** A step of the runner's native clients, kept apart from the phone's in the report. */
 const serverStep = (what, shownBy, act) => step(`[server] ${what}`, shownBy, act)
@@ -508,22 +510,64 @@ async function ownBot() {
     await phone.picture('02-names-notice', `The notice "${NOTICE}" under the items shown by ID`)
     return { skills, status: page.status }
   })
-  await phoneStep(`3. a description goes in, Save, and the sheet takes it`, SHOWN.app, async () => {
+  // 3. A change from Jo's other device while the phone's sheet is open, with an edit begun there: the phone shows the
+  // new right, and its save after that keeps it (no stale save that puts the old right back).
+  await phoneStep('3. a description is typed in the open sheet (not saved yet)', SHOWN.app, async () => {
     await pasteInto('For the Group to read', ABOUT_SAVED)
+  })
+  const mina = await serverStep('3. meanwhile Jo\'s other device changes the answer right to Mina, the about and skills as they were', SHOWN.client, async () => {
+    device = new NativeClient({ binary: resolve(clientBinary), folder: deviceFolder, ...DEVICE_HELLO })
+    await device.ready
+    const info = await device.request('groups.info', { groupId: deviceGroup.groupId })
+    const owner = (info.members ?? []).find((one) => one.name === 'Mina' || one.displayName === 'Mina')
+    if (!owner) throw new Failed(`no member Mina: ${JSON.stringify((info.members ?? []).map((one) => one.name ?? one.displayName))}`)
+    const saved = await setRight((op, input) => device.request(op, input), { groupId: deviceGroup.groupId, botId: bot.botId, to: [{ kind: 'person', memberId: owner.memberId }] })
+    await device.stop()
+    device = undefined
+    return { memberId: owner.memberId, savedOver: saved.version }
+  })
+  const seen = await phoneStep('3. the open sheet shows the new right (or says someone else changed it), and nothing old is saved', SHOWN.app, async () => {
+    const how = await phone.look('the sheet hears of the change', 60_000, async () => {
+      const names = (await phone.screen()).map((node) => node.name)
+      if (names.some((name) => name.includes('Someone else changed this'))) return 'overtaken'
+      if (names.includes('Mina') && !names.some((name) => /^Only me$/.test(name))) return 'shown'
+      return undefined
+    }, 1000)
+    await phone.picture('03a-changed-elsewhere', 'The open sheet after Jo\'s other device changed the right')
+    if (how === 'overtaken') {
+      await phone.tap('See the new version')
+      await phone.look('the new version shows Mina', 20_000, async () => (await phone.screen()).some((node) => node.name === 'Mina'))
+      await pasteInto('For the Group to read', ABOUT_SAVED)
+    }
+    return { how }
+  })
+  await phoneStep('3. Save of the description, and the sheet takes it', SHOWN.app, async () => {
     await phone.look('Save can be pressed', 20_000, () => phone.find('Save'))
     await saved('03-saved-description', 'The sheet after the description was saved')
   })
-  await phoneStep('3. closed and opened again, the sheet shows the description; only one right changes ("Only me" to Everyone), Save, and it takes it', SHOWN.app, async () => {
+  await phoneStep('3. the phone\'s own client reads the description, the skills as chosen, and the right still at Mina (not undone)', PHONE, async () => {
+    const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
+    const answer = read.abilities.find((one) => one.abilityId === 'answer')
+    const kept = JSON.stringify(answer?.to) === JSON.stringify([{ kind: 'person', memberId: mina.memberId }])
+    if (!kept) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}, not Mina alone: the phone's save undid the other device's change`)
+    return { version: read.version, ...intact(read, ABOUT_SAVED), answerTo: answer.to, sheet: seen.how }
+  })
+  await phoneStep('3. closed and opened again, the sheet shows the description; only one right changes (Mina to Everyone), Save, and it takes it', SHOWN.app, async () => {
     await reopenSheet()
     const value = await aboutOnScreen()
     if (value !== ABOUT_SAVED) throw new Failed(`the field holds ${JSON.stringify(value)}`)
-    await phone.tap(/^Only me$/)
+    // The answer row's holder under "Who can use it?", never a "Mina" elsewhere on screen.
+    const screen = await phone.screen()
+    const from = screen.findIndex((node) => node.name === 'Who can use it?')
+    const row = from < 0 ? undefined : screen.slice(from).find((node) => node.enabled && node.name === 'Mina')
+    if (!row) throw new Failed('no "Mina" under "Who can use it?"')
+    await phone.shell(`input tap ${row.x} ${row.y}`)
     await phone.tap(/^Everyone/)
     await phone.tap('Done')
     await phone.picture('04-right-changed', 'Only the right changed: Everyone in the Group')
     await saved('05-saved-right', 'The sheet after only the right was saved')
   })
-  await phoneStep('4. the phone\'s own client reads the description and the skill choices intact, and the right at Everyone', PHONE, async () => {
+  await phoneStep('4. after that rights-only save, the phone\'s own client reads the description and the skills byte for byte as before, and the right at Everyone', PHONE, async () => {
     const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
     const answer = read.abilities.find((one) => one.abilityId === 'answer')
     if (!answer?.to?.some((one) => one.kind === 'everyone')) throw new Failed(`answer is to ${JSON.stringify(answer?.to)}`)
