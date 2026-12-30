@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
+import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadView } from '../../src/ui/screens/ThreadView'
 import { SavedThreadPreview } from '../../src/ui/screens/SavedThreadPreview'
@@ -111,6 +112,26 @@ describe('following the end of a thread', () => {
     expect(jumpShown()).toBe(false)
     view.height += 200
     resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('stays while something at the end is unfolded, and follows the end again once it is folded', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    const reading = scroller.scrollTop
+    act(() => { transcript.dispatchEvent(new CustomEvent(FOLD_OPEN_EVENT, { bubbles: true })) })
+    view.height = 3216
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(reading)
+    expect(jumpShown()).toBe(true)
+    view.height = 3000
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(reading)
+    expect(jumpShown()).toBe(false)
+    view.height = 3400
+    act(() => resized(transcript))
     expect(scroller.scrollTop).toBe(end())
   })
 

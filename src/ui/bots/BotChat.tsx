@@ -6,7 +6,7 @@
 // and pill composer.
 import { botPageNeeds } from '../components/needsYou'
 import { noteSentTo } from '../share/shareShortcuts'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import {
   botFileRefusal,
   BotReactionUncertainError,
@@ -106,7 +106,7 @@ import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
 import { formatWorkedFor } from '../timeline/format'
-import { firstRow } from '../lib/readingPlace'
+import { firstRow, OpeningContext, useOpening } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { useTopRoom } from '../hooks/useTopRoom'
 import { BotSteps } from './BotSteps'
@@ -988,6 +988,11 @@ const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.len
 
 const rowIn = (scroller: Element, id: string) => scroller.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
 const NO_OPEN_RUNS: ReadonlySet<string> = new Set()
+
+/** The chat's first rows, shown once the height of a new applet at the end is known, or after a moment (`useOpening`). */
+function OpeningRows({ content, children }: { content: RefObject<HTMLElement>; children: ReactNode }) {
+  return <OpeningContext.Provider value={useOpening(content)}>{children}</OpeningContext.Provider>
+}
 
 /** The chat of one bot on its computer (one per mount: its key is the bot). `bot` follows the computer's lists. */
 export function BotChat({
@@ -2023,7 +2028,7 @@ export function BotChat({
                   {bot.description && <p>{bot.description}</p>}
                 </div>
               )}
-              {shown.map((row, index) => {
+              {shown.length > 0 && <OpeningRows content={transcript}>{shown.map((row, index) => {
                 const place = places[index]!
                 const day = place.day && <DayLine day={place.day} />
                 if (row.kind === 'system') {
@@ -2131,7 +2136,7 @@ export function BotChat({
                           onDelete={waitsForLink(message.id) ? () => deleteSend(message.id.slice('pending:'.length)) : undefined} />}
                   </Fragment>
                 )
-              })}
+              })}</OpeningRows>}
               {working && <TypingBubble bot={bot} offline={offline} status={asking ? asking[0]!.toUpperCase() + asking.slice(1) : turnStatus} starts={typingStarts} />}
               {bot.state === 'paused' && (
                 <p className="bot-paused-line" role="status">

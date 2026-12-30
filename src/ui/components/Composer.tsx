@@ -207,6 +207,8 @@ export interface ComposerProps {
   onSteer?(text: string): Promise<boolean> | boolean
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
+  /** `/compact [focus]`: summarizes the thread's context now. False when it did not start: the words come back. */
+  onCompact?(focus: string): Promise<boolean>
   /**
    * Where send puts a message while a reply runs: Queue or Steer, the app's choice in Settings. A hardware keyboard's
    * Ctrl+Enter (Cmd+Enter) sends the other way. Without it a message written during a run is queued.
@@ -304,6 +306,8 @@ function fitField(element: HTMLTextAreaElement): void {
 }
 /** Commands the phone runs itself, or that only make sense on the desktop. */
 const DESKTOP_ONLY_COMMANDS = new Set(['usage'])
+/** The computer names it for its own composer only; the phone runs it by the computer's call. */
+const COMPACT_COMMAND: ComposerCommand = { name: 'compact', description: 'Summarize the context now', argsHint: '[focus]' }
 
 interface ParsedCommand { name: string; args: string }
 
@@ -324,7 +328,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, onCompact, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -746,8 +750,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }, [])
 
   const commands = useMemo(
-    () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
-    [slashCommands, controls?.commands],
+    () => slashCommands ?? [...(controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name)), ...(onCompact ? [COMPACT_COMMAND] : [])],
+    [slashCommands, controls?.commands, !!onCompact],
   )
   const skills = controls?.skills ?? []
   const shownCaret = Math.min(caret, text.length)
@@ -824,6 +828,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // Without a running turn the guidance is an ordinary message, as on the desktop.
         if (!active || !onSteer) return (await onSend(command.args, extras())) === true
         return onSteer(command.args)
+      case 'compact':
+        if (!onCompact) return false
+        if (!(await onCompact(command.args)) && !latestText.current) setText(`/compact ${command.args}`.trim())
+        return true
       default:
         return false
     }

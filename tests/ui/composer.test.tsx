@@ -911,6 +911,29 @@ describe('composer controls', () => {
     }
   })
 
+  it('compacts with /compact and a focus instead of sending it, and gives the words back when the computer refuses', async () => {
+    const compact = vi.fn(async (_threadId: string, _focus?: string): Promise<void> => undefined)
+    const session = FakeSession.prototype as { compact?: typeof compact }
+    session.compact = compact
+    try {
+      await open('t-voices')
+      type('/comp')
+      expect(await screen.findByText('Summarize the context now')).toBeInTheDocument()
+      type('/compact the test names')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(compact).toHaveBeenCalledWith('t-voices', 'the test names'))
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+      expect(screen.queryByText('/compact the test names')).not.toBeInTheDocument()
+      compact.mockRejectedValueOnce(new Error('Wait for the turn to finish before compacting.'))
+      type('/compact')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      expect(await screen.findByText('Wait for the turn to finish before compacting.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('/compact')
+    } finally {
+      delete session.compact
+    }
+  })
+
   it('stops a turn with /stop', async () => {
     await open('t-voices', { tickMs: 200 })
     type('Long job')
