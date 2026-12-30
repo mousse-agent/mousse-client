@@ -1,17 +1,18 @@
 import { useRef, useState } from 'react'
 import { Sheet } from '../components/Sheet'
 import { Button } from '../components/primitives'
-import { channelName, validName, type ChannelInfo, type GroupInfo, type Input } from './contract'
+import { channelName, nameRule, validName, type ChannelInfo, type GroupInfo, type Input } from './contract'
 import { Roster, roster, totals } from './Roster'
 
 type Draft = Pick<Input<'groups.channels.create'>, 'name' | 'memberIds' | 'botIds'>
 
-export function ChannelEditor({ group, channel, save, busy, writable = true }: {
+export function ChannelEditor({ group, channel, save, busy, writable = true, longNames = false }: {
   group: GroupInfo
   channel?: ChannelInfo
   save(draft: Draft): void
   busy: boolean
   writable?: boolean
+  longNames?: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(channel?.name ?? '')
@@ -31,7 +32,7 @@ export function ChannelEditor({ group, channel, save, busy, writable = true }: {
   ]
 
   function submit(confirmed = false) {
-    const name = channelName(value, group.channels, channel?.channelId)
+    const name = channelName(value, group.channels, channel?.channelId, longNames)
     if (!name) {
       setInvalid(true)
       input.current?.focus()
@@ -49,7 +50,7 @@ export function ChannelEditor({ group, channel, save, busy, writable = true }: {
         <input ref={input} className="m-input" value={value} aria-invalid={invalid}
           onChange={event => { setInvalid(false); setValue(event.target.value) }} />
       </label>
-      {invalid && <p role="alert">{validName(value) ? 'Choose a different channel name.' : 'Use 1 to 120 characters without control characters.'}</p>}
+      {invalid && <p role="alert">{validName(value, longNames) ? 'Choose a different channel name.' : nameRule(longNames)}</p>}
       <p>Only selected people{inChannel.length > 0 && ' and bots'} can see this channel. New members can read earlier messages in this channel.</p>
       <Roster title="People" entries={people} selection={{ ids: members, set: setMembers }} />
       {channelBots.length > 0 && (

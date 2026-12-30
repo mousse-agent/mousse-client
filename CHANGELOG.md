@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
+- Group, channel and role names can be as long as you like on servers that take long names.
 - Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
 - Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
