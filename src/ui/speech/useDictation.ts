@@ -6,8 +6,6 @@ import { computerCannotDictate, downloadingText, firstDictationModel } from './f
 import { readAloud } from './readAloud'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
 
-import { DEFAULT_ENDPOINTER } from './voiceActivity'
-
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 /** Dictation runs only on a computer's speech model; the phone records and plays audio, nothing more. */
 export const NO_COMPUTER_MESSAGE = 'No computer is available for dictation.'
@@ -26,6 +24,8 @@ export const TIMESLICE_MS = 250
 export const RECORDING_TAIL_MS = 200
 /** Maximum post-stop tail when speech is still audible on the microphone meter. */
 export const MAX_RECORDING_TAIL_MS = 500
+/** The least loudness (0..1) that counts as speech still sounding. */
+const SPEECH_LEVEL = 0.1
 /** How often the post-stop tail re-checks whether speech is still sounding. */
 const TAIL_STEP_MS = 50
 /** Formats the computer decodes, in order of preference (Android WebView records WebM/Opus). */
@@ -435,7 +435,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         current.tailTimer = null
         if (current.discard || current.recorder.state !== 'recording') return
         const elapsed = Date.now() - started
-        const speaking = (current.meter?.loudness() ?? 0) >= DEFAULT_ENDPOINTER.speechLevel
+        const speaking = (current.meter?.loudness() ?? 0) >= SPEECH_LEVEL
         if (speaking && elapsed < MAX_RECORDING_TAIL_MS) {
           wait(Math.min(TAIL_STEP_MS, MAX_RECORDING_TAIL_MS - elapsed))
           return

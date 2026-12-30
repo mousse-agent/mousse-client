@@ -1,203 +1,260 @@
-// The microphone for Voice Mode: one stream held for the whole conversation, metered all the
-// time (for the wave, end of speech and barge-in), recording one utterance at a time to the computer.
-import { CHANGED_HANDS, SpeechError, handedOver, type ComputerSpeech, type SentWords, type SpeechRecording } from '../../connection/speech'
-import { meterStream, type AudioLevels } from './audioLevels'
-import { AUDIO_BITS_PER_SECOND, blobBytes, pickMimeType } from './useDictation'
+// The microphone for voice chat: open for the whole conversation, also while the computer writes the words down, thinks
+// and speaks. Every sound goes through the speech detector (speechModel, turnDetector), and only speech goes to the
+// computer, from a moment before its first sound on.
+import { CHANGED_HANDS, SpeechError, handedOver, type ComputerSpeech, type SpeechRecording } from '../../connection/speech'
+import { frameLevel, meter, type AudioLevels } from './audioLevels'
+import { SPEECH_FRAME_SAMPLES, SPEECH_SAMPLE_RATE, loadSpeechModel } from './speechModel'
+import { TurnDetector } from './turnDetector'
+import { playWaitingSound } from './waitingSound'
+
+/** Something the person says, from its first sound to the pause after it. */
+export interface Utterance {
+  /** The words so far. */
+  readonly words: string
+  /** It began while a reply's voice played. */
+  readonly overReply: boolean
+  /** The whole text; to be asked once it ended. */
+  text(): Promise<string>
+  cancel(): void
+}
+
+export interface VoiceMicEvents {
+  /** The quiet that ends what was said, as set now. */
+  endOfTurnMs(): number
+  /** Whether a reply's voice plays now: only longer speech counts then, as its echo or a cough must not stop it. */
+  replyPlays(): boolean
+  /** The person speaks. */
+  onStart(said: Utterance): void
+  /** They said it. It comes without `onStart` for a sound so short that only its text tells whether it was a word. */
+  onEnd(said: Utterance): void
+  /** The computer wrote more words. */
+  onWords(): void
+  /** The microphone stopped by itself. */
+  onError(error: unknown): void
+}
 
 export interface VoiceMic {
-  /** Loudness of the microphone right now, 0..1; 0 while muted. */
-  loudness(): number
   /** Band levels for the wave. */
-  readonly levels: AudioLevels | null
-  /**
-   * Starts recording an utterance. The audio stays on the phone until `commit`, so silence that
-   * is thrown away never takes one of the computer's few places for a recording.
-   */
-  record(): void
-  /** Speech was heard: sends what was recorded so far, and the rest as it comes. */
-  commit(): void
-  /** True while an utterance is being recorded. */
-  readonly recording: boolean
-  /** Stops recording and hands over the utterance, once all of its sound is in: its `finish` gives the text. */
-  finish(): Promise<SpeechRecording | null>
-  /** Stops recording and throws the utterance away. */
-  discard(): void
-  /** Mutes the microphone: nothing is heard or recorded until unmuted. */
+  readonly levels: AudioLevels
+  /** A sound that may be a word has just begun: it is not known yet whether the person speaks. */
+  readonly maybeSpeech: boolean
+  /** Ends what is being said now, without waiting for the pause. */
+  cut(): void
+  /** Hears nothing until unmuted; what is being said is thrown away. */
   setMuted(muted: boolean): void
-  /** Releases the microphone. */
+  /** Makes the waiting sound until the returned stop is called. */
+  waitingSound(): () => void
+  /** Releases the microphone, and throws away what is being said. */
   close(): void
 }
 
-interface Take {
-  recorder: MediaRecorder
-  /** Recorded audio kept on the phone until the take is committed. */
-  held: Uint8Array[]
-  sent: SpeechRecording | null
-  chain: Promise<void>
-  discard: boolean
-  stopped: Promise<void>
-  /** Whose the phone was as the take began (`ComputerSpeech.handoverKey`); undefined when not known. */
-  key?: string
-  /** It became `changedHands`: voice chat says so even if nothing was recorded yet. */
-  changedHands?: boolean
-}
+/** Sound as `speech.listen` takes it from a computer's own microphone: nothing to unpack, so its words come sooner. */
+const PCM_TYPE = `audio/pcm;rate=${SPEECH_SAMPLE_RATE}`
 
-/** What a take held on the phone becomes once the phone changed hands: nothing of it goes, and it says why. */
-function changedHands(bytes: number): SpeechRecording {
-  return {
-    add: () => undefined,
-    get bytes() { return bytes },
-    finish: () => Promise.reject(new SpeechError('failed', CHANGED_HANDS, true)),
-    cancel: () => undefined,
-  }
-}
+const FRAME_MS = (1000 * SPEECH_FRAME_SAMPLES) / SPEECH_SAMPLE_RATE
+/** Kept from before the first sound, so its first syllable is whole. */
+const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
+/** Sound goes to the computer this many frames at a time. */
+const SEND_FRAMES = 4
+/**
+ * Speech that stops a reply's voice, as on the desktop (renderer/voice/voiceInput.ts): a quarter second of confident
+ * frames, with at most two borderline ones between them.
+ */
+const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
+const CONFIDENT = 0.5
+const BORDERLINE = 0.35
+/** And as loud as this (`frameLevel`): what echo cancellation leaves of the phone's own voice is speech too, but quieter. */
+const INTERRUPT_LEVEL = 0.35
 
-/** How long the audio meter may take to start before voice chat gives up. */
-const METER_START_MS = 1500
+/** How long the sound may take to start before voice chat gives up. */
+const START_MS = 1500
 
 /**
- * Voice chat's microphone. Echo cancellation stays on, so the phone's own voice does not cut a reply short;
- * noise suppression and gain control stay off, since on Android they swallow the start of a short word.
+ * Echo cancellation stays on, so the phone's own voice does not cut a reply short; noise suppression and gain control stay
+ * off, since on Android they swallow the start of a short word.
  */
 export const VOICE_AUDIO: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
 
-/** Recorded audio comes out this often: small pieces, so the end of a short turn goes out at once. */
-export const VOICE_TIMESLICE_MS = 250
-
-/**
- * Opens the microphone (on Android this asks for permission the first time). Throws the browser's
- * error. `onError` hears of a recorder that fails later, and `onWords` gets all the words so far of the utterance
- * being sent.
- */
-export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(error: unknown): void; onWords?(words: SentWords): void } = {}): Promise<VoiceMic> {
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO })
-  const release = () => { for (const track of stream.getTracks()) track.stop() }
-  // Voice chat hears the end of a turn through the meter: without a running one it would listen for ever.
-  const meter = meterStream(stream)
-  if (!meter || !(await meter.ready(METER_START_MS))) {
-    meter?.stop()
-    release()
-    throw new DOMException('The audio meter did not start', 'NotSupportedError')
-  }
-  const mimeType = pickMimeType()
-  let take: Take | null = null
-  /** Takes still stopping or draining: closing throws them away too. */
-  const live = new Set<Take>()
-  let muted = false
-  let closed = false
-
-  const stopTake = (current: Take) => {
-    if (current.recorder.state !== 'inactive') current.recorder.stop()
-  }
-
-  const drop = (current: Take) => {
-    current.discard = true
-    current.sent?.cancel()
-    stopTake(current)
-  }
-
-  const discard = () => {
-    const current = take
-    take = null
-    if (!current) return
-    drop(current)
-  }
-
-  const commit = (current: Take) => {
-    if (current.sent || current.discard) return
-    // The phone changed hands while this take was held here: what the one person said never goes as the other's.
-    if (handedOver(current.key, speech.handoverKey?.())) {
-      current.sent = changedHands(current.held.reduce((sum, bytes) => sum + bytes.length, 0))
-      current.changedHands = true
-      current.held = []
-      return
+const CAPTURE = `
+registerProcessor('voice-capture', class extends AudioWorkletProcessor {
+  frame = new Float32Array(${SPEECH_FRAME_SAMPLES})
+  filled = 0
+  process([[samples]]) {
+    for (let at = 0; samples && at < samples.length; at++) {
+      this.frame[this.filled++] = samples[at]
+      if (this.filled < this.frame.length) continue
+      this.port.postMessage(this.frame)
+      this.filled = 0
     }
+    return true
+  }
+})`
+
+function pcm(frames: readonly Float32Array[]): Uint8Array {
+  const view = new DataView(new ArrayBuffer(frames.length * SPEECH_FRAME_SAMPLES * 2))
+  let at = 0
+  for (const frame of frames) for (const sample of frame) view.setInt16((at++) * 2, Math.max(-1, Math.min(1, sample)) * 0x7fff, true)
+  return new Uint8Array(view.buffer)
+}
+
+/** Sound held here until it is known to be speech, then sent while it goes on. */
+class Said implements Utterance {
+  words = ''
+  /** The person was heard speaking (`onStart`). */
+  started = false
+  private frames: Float32Array[] = []
+  private recording: SpeechRecording | null = null
+  /** Whose the phone was as it began (`ComputerSpeech.handoverKey`). */
+  private readonly key: string | undefined
+
+  constructor(private readonly speech: ComputerSpeech, readonly overReply: boolean, private readonly onWords: () => void) {
+    this.key = speech.handoverKey?.()
+  }
+
+  add(frame: Float32Array): void {
+    this.frames.push(frame)
+    if (this.recording && this.frames.length >= SEND_FRAMES) this.flush()
+  }
+
+  /** It is speech: what was held goes to the computer, and the rest as it comes. */
+  send(): void {
+    // The phone changed hands while this was held here: what the one person said never goes as the other's.
+    if (this.recording || handedOver(this.key, this.speech.handoverKey?.())) return
     // Voice chat's own recording: a computer that takes it is told so (dictation's never is).
-    const sent = speech.startRecording(current.recorder.mimeType || mimeType || 'audio/webm', (words) => {
-      if (!current.discard) options.onWords?.(words)
+    this.recording = this.speech.startRecording(PCM_TYPE, ({ settled, open }) => {
+      this.words = settled + open
+      this.onWords()
     }, { voice: true })
-    current.sent = sent
-    for (const bytes of current.held) sent.add(bytes)
-    current.held = []
+    this.flush()
+  }
+
+  private flush(): void {
+    this.recording?.add(pcm(this.frames.splice(0)))
+  }
+
+  async text(): Promise<string> {
+    this.send()
+    if (!this.recording) throw new SpeechError('failed', CHANGED_HANDS, true)
+    this.flush()
+    return this.recording.finish()
+  }
+
+  cancel(): void {
+    this.recording?.cancel()
+  }
+}
+
+/** Opens the microphone (on Android this asks for permission the first time). Throws the browser's error. */
+export async function openVoiceMic(speech: ComputerSpeech, events: VoiceMicEvents): Promise<VoiceMic> {
+  if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO })
+  const [track] = stream.getTracks()
+  let context: AudioContext | undefined
+  const release = () => {
+    track.onended = null
+    track.stop()
+    void context?.close().catch(() => undefined)
+  }
+  try {
+    const model = await loadSpeechModel()
+    context = new AudioContext({ sampleRate: SPEECH_SAMPLE_RATE })
+    const url = URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' }))
+    await context.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url))
+    // Without a running one voice chat would listen for ever.
+    await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, START_MS))])
+    if (context.state !== 'running') throw new DOMException('The sound did not start', 'NotSupportedError')
+    const source = context.createMediaStreamSource(stream)
+    const capture = new AudioWorkletNode(context, 'voice-capture', { outputChannelCount: [1] })
+    // It writes nothing: the way out only keeps it running.
+    source.connect(capture).connect(context.destination)
+    const ears = listen(speech, events, (frame) => model.push(frame))
+    capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => ears.hear(data)
+    track.onended = () => events.onError(new DOMException('The microphone stopped', 'NotReadableError'))
+    const { levels } = meter(context, source)
+    const playing = context
+    return {
+      levels,
+      get maybeSpeech() { return ears.maybeSpeech },
+      cut: ears.cut,
+      setMuted: (muted) => {
+        track.enabled = !muted
+        ears.setMuted(muted)
+      },
+      waitingSound: () => playWaitingSound(playing),
+      close: () => {
+        capture.port.onmessage = null
+        ears.setMuted(true)
+        release()
+      },
+    }
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+/** Finds what the person says in the sound: frame after frame of it, each with how likely it is speech (`judge`). */
+export function listen(speech: ComputerSpeech, events: VoiceMicEvents, judge: (frame: Float32Array) => number) {
+  const detector = new TurnDetector(events.endOfTurnMs)
+  const preRoll: Float32Array[] = []
+  let said: Said | null = null
+  let muted = false
+  /** `said` is speech and not just a sound. */
+  let confirmed = false
+  /** Its confident frames in a row, and the borderline ones since the last. */
+  let confident = 0
+  let borderline = 0
+
+  const ended = () => {
+    const whole = said
+    said = null
+    // Too short to be more than a cough over a reply, which plays on.
+    if (whole && (whole.started || !whole.overReply)) events.onEnd(whole)
   }
 
   return {
-    loudness: () => (muted || closed ? 0 : meter.loudness()),
-    levels: meter.levels,
-    get recording() {
-      return take !== null
-    },
-    record() {
-      if (closed || take) return
-      const recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
-      let stopped!: () => void
-      const current: Take = {
-        recorder,
-        held: [],
-        sent: null,
-        chain: Promise.resolve(),
-        discard: false,
-        stopped: new Promise<void>((resolve) => { stopped = resolve }),
-        key: speech.handoverKey?.(),
+    get maybeSpeech() { return said !== null && !said.overReply && detector.mayBeWord() },
+    hear(frame: Float32Array): void {
+      if (muted) return
+      const likely = judge(frame)
+      const event = detector.push(likely)?.type
+      if (event === 'speech-started') {
+        said = new Said(speech, events.replyPlays(), events.onWords)
+        for (const before of preRoll.splice(0)) said.add(before)
+        confirmed = false
+        confident = 0
+        borderline = 0
       }
-      recorder.ondataavailable = (event) => {
-        if (!event.data || event.data.size === 0 || current.discard) return
-        const data = event.data
-        current.chain = current.chain.then(async () => {
-          if (current.discard) return
-          const bytes = await blobBytes(data)
-          if (current.discard) return
-          if (current.sent) current.sent.add(bytes)
-          else current.held.push(bytes)
-        })
+      if (!said) {
+        preRoll.push(frame)
+        if (preRoll.length > PRE_ROLL_FRAMES) preRoll.shift()
+        return
       }
-      recorder.onerror = (event) => {
-        current.discard = true
-        current.sent?.cancel()
-        stopped()
-        if (take === current) take = null
-        if (!closed) options.onError?.((event as { error?: unknown }).error ?? event)
+      said.add(frame)
+      if (likely >= CONFIDENT && (!said.overReply || frameLevel(frame) >= INTERRUPT_LEVEL)) {
+        confident++
+        borderline = 0
+      } else if (likely < BORDERLINE || ++borderline > 2) confident = 0
+      if (event === 'speech-confirmed') confirmed = true
+      if (event === 'noise-ended') said = null
+      else if (event === 'speech-ended') ended()
+      else if (!said.started && confirmed && (!said.overReply || confident >= INTERRUPT_FRAMES)) {
+        said.started = true
+        said.send()
+        events.onStart(said)
       }
-      recorder.onstop = () => stopped()
-      recorder.start(VOICE_TIMESLICE_MS)
-      take = current
-      live.add(current)
-      void current.stopped.then(() => current.chain).finally(() => live.delete(current))
     },
-    commit() {
-      if (take) commit(take)
+    cut(): void {
+      detector.reset()
+      ended()
     },
-    async finish() {
-      const current = take
-      take = null
-      if (!current) return null
-      stopTake(current)
-      await current.stopped
-      await current.chain
-      if (current.discard) return null
-      commit(current)
-      if (current.changedHands) return current.sent
-      if (!current.sent?.bytes) {
-        current.sent?.cancel()
-        return null
-      }
-      return current.sent
-    },
-    discard,
-    setMuted(value) {
+    setMuted(value: boolean): void {
+      if (muted === value) return
       muted = value
-      for (const track of stream.getTracks()) track.enabled = !value
-    },
-    close() {
-      if (closed) return
-      closed = true
-      discard()
-      for (const current of live) {
-        drop(current)
-      }
-      meter.stop()
-      release()
+      detector.reset()
+      preRoll.length = 0
+      said?.cancel()
+      said = null
     },
   }
 }
