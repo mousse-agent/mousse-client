@@ -672,6 +672,8 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     // The length limit falls inside the second message's quote: its words are no longer the ones at its place.
     const long = { ...second, text: `${'x'.repeat(32 * 1024 - first.text.length - '\n\n\n\n> retry'.length)}\n\n> retry the build` }
     expect(botRetryOf([first, long, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }])
+    // The computer sent the message without its end, where its quote was.
+    expect(botRetryOf([{ ...second, text: 'or this?\n\n… (the rest is on the computer)' }, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })).not.toHaveProperty('quotes')
 
     expect(parseBotCommand('/status')).toEqual({ kind: 'status' })
     expect(parseBotCommand('/clear')).toEqual({ kind: 'desktop_only', name: 'clear' })
