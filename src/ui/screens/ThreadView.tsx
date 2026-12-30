@@ -6,6 +6,7 @@ import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendM
 import type { OutboxItem } from '../../connection/outbox'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
+import { copyReferences } from '../lib/threadReference'
 import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useHeldFor } from '../hooks/useHeldFor'
@@ -466,7 +467,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <LinkPreviewsContext.Provider value={session?.linkPreviews}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
-      {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
+      {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} onCopyReference={() => void copyReferences([{ nodeId: session.nodeId, threadId }])} usage={usage} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"

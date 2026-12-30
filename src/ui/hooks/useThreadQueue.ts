@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
-import type { ChatImage, ChatItem, ComputerSession, QueuedMessage, SteerWaitRef } from '../../connection/types'
+import type { ChatImage, ChatItem, ComputerSession, QueuedMessage, SentTile, SteerWaitRef } from '../../connection/types'
 import { canReorderQueued, isSteerNotReady, isUncertain } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
@@ -29,13 +29,23 @@ export interface EnqueueOptions {
   key?: string
   /** The message's pictures, shown from this phone, also once the computer lists it. */
   images?: ChatImage[]
+  /** Its pictures, videos and files as they show while they go up (`QueueRow.tiles`). */
+  tiles?: readonly SentTile[]
+}
+
+/** A message the queue shows. */
+export interface QueueRow extends QueuedMessage {
+  /** Its files are still going up from this phone: it shows as a message on its way until the computer lists it. */
+  tiles?: readonly SentTile[]
+  /** The same tiles once the computer lists it: they show until what this phone kept of each file is found by its path. */
+  sent?: readonly SentTile[]
 }
 
 /** A message sent from here to the queue. */
 interface QueuedSend {
   key: string
   /** The message as the phone shows it until the computer lists it. */
-  item: QueuedMessage
+  item: QueueRow
   /** The computer has listed it: its item shows in place of this one, whatever the send still waits for. */
   listed?: boolean
   /** The send was answered, and the queue read after it. */
@@ -47,7 +57,7 @@ export interface ThreadQueue {
    * The messages waiting, in order; one still on its way to the computer shows last, busy. A message moved into the
    * running reply is not among them while the thread shows it there (`placeMessages`).
    */
-  items: QueuedMessage[]
+  items: QueueRow[]
   busyIds: ReadonlySet<string>
   /** Messages waiting to be moved into the reply once it has started its turn: they say "Will steer when the thread starts". */
   steersWaiting?: ReadonlySet<string>
@@ -118,15 +128,15 @@ export function editableWords(item: Pick<QueuedMessage, 'content' | 'images'>): 
 }
 
 /**
- * The queue as the computer lists it, with the pictures sent from here: it lists a message's pictures by name only. The
- * same list when none was.
+ * The queue as the computer lists it, with the pictures and files sent from here: it lists a message's pictures by name
+ * only, and its files by name and path. The same list when none was.
  */
-function withSentPictures(listed: QueuedMessage[], sends: readonly QueuedSend[]): QueuedMessage[] {
-  const pictures = new Map(sends.flatMap((send) => (send.item.images ? [[send.key, send.item.images] as const] : [])))
-  if (!pictures.size) return listed
+function withSentFiles(listed: QueuedMessage[], sends: readonly QueuedSend[]): QueueRow[] {
+  const attached = new Map(sends.flatMap(({ key, item }) => (item.images || item.tiles ? [[key, item] as const] : [])))
+  if (!attached.size) return listed
   return listed.map((item) => {
-    const images = item.clientRequestId ? pictures.get(item.clientRequestId) : undefined
-    return images ? { ...item, images } : item
+    const own = item.clientRequestId ? attached.get(item.clientRequestId) : undefined
+    return own ? { ...item, ...(own.images ? { images: own.images } : {}), ...(own.tiles ? { sent: own.tiles } : {}) } : item
   })
 }
 
@@ -268,9 +278,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }
 
-  const enqueue = async (text: string, work: () => Promise<unknown>, { handled, key = crypto.randomUUID(), images }: EnqueueOptions = {}) => {
+  const enqueue = async (text: string, work: () => Promise<unknown>, { handled, key = crypto.randomUUID(), images, tiles }: EnqueueOptions = {}) => {
     const asked = generation.current
-    const item: QueuedMessage = { id: `optimistic:${key}`, content: text, ...(images?.length ? { images } : {}), clientRequestId: key, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
+    const item: QueueRow = { id: `optimistic:${key}`, content: text, ...(images?.length ? { images } : {}), ...(tiles?.length ? { tiles } : {}), clientRequestId: key, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
     setSends((current) => [...current, { key, item }])
     try {
       return await run(work, handled, asked)
@@ -329,9 +339,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       .map((steer) => ({ ...steer, known: [...steer.known, ...used.filter((id) => !steer.known.includes(id))] })))
   }, [onTheWay, rows, active, dropSteer])
 
-  // A picture sent from here shows from here, in the queue and in the reply, and still does once the thread is left and
-  // opened again, or its copy names it only.
-  const waiting = useMemo(() => withSentPictures(listed, sends), [listed, sends])
+  // A picture or file sent from here shows from here, in the queue and in the reply, and a picture still does once the
+  // thread is left and opened again, or its copy names it only (a file is found by its path: `sentAttachments.ts`).
+  const waiting = useMemo(() => withSentFiles(listed, sends), [listed, sends])
   useEffect(() => {
     if (waiting !== listed) for (const item of waiting) keepSentPictures(session.nodeId, threadId, item.id, item.images)
   }, [waiting, listed, session, threadId])

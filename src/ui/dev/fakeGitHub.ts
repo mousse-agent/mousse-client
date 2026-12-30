@@ -1,0 +1,353 @@
+// Pull requests and an issue for the fake connection: the dev preview and UI tests show them without a desktop. People and
+// words are made up. A change sticks until the page is loaded again.
+import type { GitHubApi, GitHubPage, GitHubTarget } from '../../connection/github'
+import { isIssue } from '../../connection/github'
+import { NetError } from '../../net/errors'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../github/changes'
+import type { PullRequestCommit, PullRequestCommits, PullRequestFile, PullRequestFileContent, PullRequestFiles } from '../../github/files'
+import { withPullRequestAnswer } from '../../github/headerLogic'
+import type { IssueDetail, IssueLabel } from '../../github/issues'
+import type { PageActivity, RemarkCode, RemarkThread } from '../../github/remarks'
+import type { GitPullRequestLookup, PullRequestCheck, PullRequestCheckLog, PullRequestComment, PullRequestDetail, PullRequestMergeMethod, PullRequestReview } from '../../github/types'
+import { diffLines } from '../lib/lineDiff'
+
+const REPOSITORY = 'mousse-agent/mousse-client'
+const HOST = 'github.com'
+const VIEWER = 'lena-fischer'
+const AUTHOR = 'sam-okafor'
+const PULL = `https://${HOST}/${REPOSITORY}/pull/412`
+const HEAD = 'b41f7c20d9e84a5b8f0c6e2d7a913f45c8e06b12'
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+const HOUR = 60
+const DAY = 24 * HOUR
+
+const LABELS: IssueLabel[] = [
+  ['feature', 'a2eeef', 'Something new'], ['phone', '1d76db', 'The phone app'], ['bug', 'd73a4a', 'Something does not work'], ['needs design', 'fbca04', 'A person should look at how it feels'],
+  ['good first issue', '7057ff', 'Small, and well described'], ['performance', '0e8a16', 'Speed and memory'], ['android', '3ddc84', ''], ['ios', '6e7681', ''], ['documentation', '0075ca', 'Words for people'], ['breaking', 'b60205', 'Changes how something works now'],
+  ['blocked', 'e99695', 'Waits for something else'], ['release', 'c5def5', 'Goes in the next release'],
+].map(([name, color, description]) => ({ name: name!, color: color!, description: description! }))
+const PEOPLE = [AUTHOR, VIEWER, 'priya-nair', 'tomas-berg', 'jun-park', 'amara-diallo', 'noah-lindqvist', 'ines-moreau', 'kofi-mensah', 'yuki-tanaka', 'marek-novak', 'sofia-ricci']
+const label = (name: string) => LABELS.find((entry) => entry.name === name)!
+
+const SWIPE_BEFORE = `import { useEffect, useRef } from 'react'
+
+const OPEN_PX = 80
+
+/** A swipe right on the thread opens its page. */
+export function useSwipeOpen(root: RefObject<HTMLElement>, onOpen: () => void) {
+  const start = useRef<number>()
+  useEffect(() => {
+    const element = root.current
+    if (!element) return
+    const onStart = (event: TouchEvent) => { start.current = event.touches[0].clientX }
+    const onEnd = (event: TouchEvent) => {
+      const dx = event.changedTouches[0].clientX - (start.current ?? 0)
+      if (dx > OPEN_PX) onOpen()
+    }
+    element.addEventListener('touchstart', onStart)
+    element.addEventListener('touchend', onEnd)
+    return () => {
+      element.removeEventListener('touchstart', onStart)
+      element.removeEventListener('touchend', onEnd)
+    }
+  }, [root, onOpen])
+}
+
+/** Whether a touch began in something that scrolls sideways. */
+export function scrollsSideways(target: EventTarget | null): boolean {
+  let node = target instanceof Element ? target : null
+  while (node) {
+    if (node.scrollWidth > node.clientWidth + 1) return true
+    node = node.parentElement
+  }
+  return false
+}
+`
+const SWIPE_AFTER = SWIPE_BEFORE
+  .replace("import { useEffect, useRef } from 'react'", "import { useEffect, useRef, type RefObject } from 'react'\nimport { useMotionScale } from './useMotionScale'")
+  .replace('const OPEN_PX = 80\n', 'const OPEN_PX = 64\n/** Faster than this (px per ms), a shorter swipe opens too. */\nconst FLICK = 0.45\n')
+  .replace('  const start = useRef<number>()\n', '  const start = useRef<{ x: number; at: number }>()\n  const still = useMotionScale() === 0\n')
+  .replace('{ start.current = event.touches[0].clientX }', "{\n      if (scrollsSideways(event.target)) return\n      start.current = { x: event.touches[0].clientX, at: event.timeStamp }\n    }")
+  .replace("      const dx = event.changedTouches[0].clientX - (start.current ?? 0)\n      if (dx > OPEN_PX) onOpen()\n", "      if (!start.current) return\n      const dx = event.changedTouches[0].clientX - start.current.x\n      const speed = dx / (event.timeStamp - start.current.at)\n      start.current = undefined\n      if (dx > OPEN_PX || speed > FLICK) onOpen()\n")
+
+const source = (name: string, lines: number, changed: boolean) => Array.from({ length: lines }, (_, index) => (changed && index % 9 === 4 ? `export const ${name}${index} = read('${name}', ${index}) ?? fallback` : `export const ${name}${index} = read('${name}', ${index})`)).join('\n') + '\n'
+
+interface DemoFile { path: string; status?: PullRequestFile['status']; oldPath?: string; before: string | null; after: string | null; picture?: { before?: string; after: string } }
+const FILES: DemoFile[] = [
+  { path: 'CHANGELOG.md', before: '# Changelog\n\n## Unreleased\n\n- Groups show in every build.\n', after: '# Changelog\n\n## Unreleased\n\n- Swipe right in a thread to open its panels.\n- Groups show in every build.\n' },
+  { path: 'docs/media/panels.png', status: 'added', before: null, after: null, picture: { after: 'https://raw.githubusercontent.com/demo/panels.png' } },
+  { path: 'src/connection/threadPanels.ts', before: source('panel', 34, false), after: source('panel', 40, true) },
+  { path: 'src/ui/hooks/useMotionScale.ts', status: 'added', before: null, after: "import { useMediaQuery } from './useMediaQuery'\n\n/** 0 when the person asked for less motion. */\nexport const useMotionScale = () => (useMediaQuery('(prefers-reduced-motion: reduce)') ? 0 : 1)\n" },
+  { path: 'src/ui/hooks/useSwipeOpen.ts', before: SWIPE_BEFORE, after: SWIPE_AFTER },
+  { path: 'src/ui/screens/ThreadPanelViews.tsx', status: 'added', before: null, after: source('view', 48, false) },
+  { path: 'src/ui/screens/ThreadPanels.tsx', status: 'added', before: null, after: source('page', 62, false) },
+  { path: 'src/ui/screens/ThreadScreen.tsx', before: source('screen', 80, false), after: source('screen', 80, true) },
+  { path: 'src/ui/screens/ToolsMenu.tsx', status: 'deleted', before: source('menu', 21, false), after: null },
+  { path: 'src/ui/state/router.tsx', before: source('route', 30, false), after: source('route', 30, true) },
+  { path: 'src/ui/theme/app.css', before: '.m-page-layer {\n  position: absolute;\n  inset: 0;\n  z-index: 10;\n}\n', after: '.m-page-layer {\n  position: absolute;\n  inset: 0;\n  z-index: 20;\n  will-change: transform;\n}\n' },
+  { path: 'tests/ui/panels.test.tsx', status: 'renamed', oldPath: 'tests/ui/tools.test.tsx', before: source('test', 26, false), after: source('test', 30, true) },
+  { path: 'tests/ui/swipeOpen.test.tsx', status: 'added', before: null, after: source('swipe', 44, false) },
+]
+
+/** The parts GitHub's own diff would show of a file, with its size. */
+function listed({ path, status = 'modified', oldPath, before, after, picture }: DemoFile): PullRequestFile {
+  const parts = picture ? [] : diffLines(before ?? '', after ?? '') ?? []
+  const lines = parts.flatMap((part) => part.lines)
+  return {
+    path, status, ...(oldPath ? { oldPath } : {}), binary: picture !== undefined, version: `${path}@1`,
+    additions: lines.filter(({ kind }) => kind === '+').length, deletions: lines.filter(({ kind }) => kind === '-').length,
+    parts: parts.map((part) => [part.oldStart, part.lines.filter(({ kind }) => kind !== '+').length, part.newStart, part.lines.filter(({ kind }) => kind !== '-').length] as const),
+  }
+}
+const LISTED = FILES.map(listed)
+
+/** The code GitHub quotes over a thread: the diff up to its line. */
+function codeAt(path: string, line: number): RemarkCode {
+  const file = FILES.find((entry) => entry.path === path)!
+  const lines = (diffLines(file.before ?? '', file.after ?? '') ?? []).flatMap((part) => part.lines)
+  const end = lines.findIndex(({ newNo }) => newNo === line)
+  const shown = lines.slice(Math.max(0, end - 6), end + 1)
+  return { lines: shown.map(({ kind, text }) => `${kind}${text}`), oldStart: shown.find(({ oldNo }) => oldNo)?.oldNo ?? 1, newStart: shown.find(({ newNo }) => newNo)?.newNo ?? 1 }
+}
+
+const SWIPE = 'src/ui/hooks/useSwipeOpen.ts'
+let made = 0
+function comment(author: string, minutes: number, body: string, more: Partial<PullRequestComment> = {}): PullRequestComment {
+  const id = more.id ?? `c${++made}`
+  return {
+    author, body, id, authorAssociation: author === AUTHOR ? 'CONTRIBUTOR' : 'MEMBER', bodyTruncated: false, createdAt: ago(minutes), edited: false, url: `${PULL}#issuecomment-${id}`,
+    path: null, line: null, startLine: null, side: null, inReplyTo: null, ...more,
+  }
+}
+const onLine = (id: string, author: string, minutes: number, path: string, line: number, body: string, more: Partial<PullRequestComment> = {}) =>
+  comment(author, minutes, body, { id, path, line, side: 'RIGHT', code: codeAt(path, line), ...more })
+
+const PULL_COMMENTS = (): PullRequestComment[] => [
+  comment('tomas-berg', 2 * DAY, 'Does a swipe that starts on a wide table still scroll the table?'),
+  comment(AUTHOR, 2 * DAY - 40, 'It does now, the swipe leaves anything that scrolls sideways alone. Here is a table under the finger:\n\nhttps://github.com/user-attachments/assets/7d1f0a4c-7c2e-4a53-9a43-3f1f0f0a1c11'),
+  comment('review-helper[bot]', 2 * DAY - 60, '**Summary**\n\nThree files changed how a swipe is read. Nothing else stood out.'),
+  onLine('l1', 'tomas-berg', 26 * HOUR, SWIPE, 14, 'The start can come from a second finger. Read the touch that began the swipe instead?\n\n```suggestion\n      const touch = event.changedTouches[0]\n```'),
+  onLine('l2', AUTHOR, 25 * HOUR, SWIPE, 14, 'Good catch, I will take it.', { inReplyTo: 'l1' }),
+  onLine('l3', 'priya-nair', 24 * HOUR, 'src/ui/theme/app.css', 4, 'Is 20 still under the sheets?'),
+  onLine('l4', AUTHOR, 23 * HOUR, 'src/ui/theme/app.css', 4, 'Yes, sheets are at 40.', { inReplyTo: 'l3' }),
+  onLine('l5', 'tomas-berg', 26 * HOUR, 'src/ui/state/router.tsx', 14, 'This falls back without a word. Should it say why?', { line: null }),
+  comment('priya-nair', 5 * HOUR, 'Tried it on an older phone. It keeps up, and **Back** goes where I expect.'),
+  comment(VIEWER, 3 * HOUR, 'I will merge this once the tests pass.'),
+]
+const PULL_REVIEWS = (): PullRequestReview[] => [
+  { id: 'r1', author: 'tomas-berg', authorAssociation: 'MEMBER', state: 'changes_requested', body: 'The gesture feels right. One thing about the second finger before it goes in.', bodyTruncated: false, submittedAt: ago(26 * HOUR), outdated: false, edited: false, url: `${PULL}#pullrequestreview-1` },
+  { id: 'r2', author: 'priya-nair', authorAssociation: 'MEMBER', state: 'approved', body: 'Works well on my phone.', bodyTruncated: false, submittedAt: ago(5 * HOUR), outdated: false, edited: false, url: `${PULL}#pullrequestreview-2` },
+]
+const thread = (id: string, more: Partial<RemarkThread> = {}): RemarkThread => ({ id: `t-${id}`, reviewId: null, resolved: false, resolvedBy: null, outdated: false, canResolve: true, canReply: true, ...more })
+
+const COMMITS: Array<[string, string, number, PullRequestCommit['checks']]> = [
+  ['9c2e51a7f0', 'List the panels of a thread', 3 * DAY, 'passing'], ['41d7be02c8', 'Open them with a swipe right', 3 * DAY - 90, 'passing'], ['e85a30f194', 'Leave sideways scrolling alone', 2 * DAY - 50, 'failing'],
+  ['7f19c6d2b3', 'Take the old tools menu out', 25 * HOUR, 'passing'], [HEAD.slice(0, 10), 'Open on a short, fast swipe too', 4 * HOUR, 'failing'],
+]
+const shaOf = (short: string) => (HEAD.startsWith(short) ? HEAD : short.padEnd(40, '0'))
+
+const check = (name: string, state: PullRequestCheck['state'], minutes = 0): PullRequestCheck => ({
+  name, state, workflowName: 'CI', url: `${PULL}/checks`, job: `job-${name}`, run: 'run-1', ...(minutes ? { startedAt: ago(230), completedAt: ago(230 - minutes) } : {}),
+})
+const CHECKS = [check('unit tests', 'failing', 3), check('android build', 'pending'), check('typecheck', 'passing'), check('lint', 'passing'), check('web build', 'passing'), check('licences', 'passing'), check('ios build', 'skipped')]
+const countsOf = (checks: readonly PullRequestCheck[]) => {
+  const count = (state: PullRequestCheck['state']) => checks.filter((entry) => entry.state === state).length
+  return { passed: count('passing'), failed: count('failing'), pending: count('pending'), waiting: 0, total: checks.length }
+}
+
+const BODY = `Swipe right in a thread to open its panels: files, changes, terminal and the pull request, as they sit beside a thread on the computer.
+
+![The panels of a thread](https://user-images.githubusercontent.com/1/panels.gif)
+
+## What changed
+
+- [x] A swipe right opens the list, and **Back** closes it
+- [x] Anything that scrolls sideways keeps its own swipe
+- [ ] The same swipe in a bot's chat, in #418
+
+| Swipe | Before | After |
+| --- | --- | --- |
+| Slow, 64 px | nothing | opens |
+| Short and fast | nothing | opens |
+| On a wide table | opens | scrolls the table |
+
+> [!NOTE]
+> With reduced motion the page opens at once.
+
+<details><summary>How it was tested</summary>
+
+On two phones, with and without a keyboard open:
+
+\`\`\`sh
+npm test -- tests/ui/swipeOpen.test.tsx
+\`\`\`
+
+</details>
+
+Closes #398.`
+
+const pull = (): PullRequestDetail => ({
+  identity: { host: HOST, nameWithOwner: REPOSITORY, number: 412 }, number: 412, title: 'Thread panels on the phone', url: PULL, state: 'open', isDraft: false,
+  headRefName: 'thread-panels', baseRefName: 'main', headSha: HEAD, headRepository: REPOSITORY, baseRepository: REPOSITORY, isCrossRepository: false,
+  checks: 'failing', checkCounts: countsOf(CHECKS), checkRuns: CHECKS, body: BODY, author: AUTHOR, authorAssociation: 'CONTRIBUTOR', reviewDecision: 'changes_requested',
+  reviews: PULL_REVIEWS(), reviewRequests: ['jun-park'], assignees: [AUTHOR], labels: [label('feature'), label('phone'), label('needs design')],
+  additions: LISTED.reduce((sum, { additions }) => sum + additions, 0), deletions: LISTED.reduce((sum, { deletions }) => sum + deletions, 0), changedFiles: LISTED.length, commitCount: COMMITS.length,
+  closingIssues: [{ number: 398, url: `https://${HOST}/${REPOSITORY}/issues/398`, repository: REPOSITORY }], comments: PULL_COMMENTS(), commentsTruncated: false,
+  createdAt: ago(3 * DAY), updatedAt: ago(20), mergedAt: null, closedAt: null, mergeState: 'blocked',
+  activity: {
+    viewer: VIEWER, canWrite: true, behind: 2, waitingRuns: [], photos: {}, bots: ['review-helper'], eventsTruncated: false,
+    events: [
+      ...COMMITS.map(([sha, title, minutes]) => ({ id: `e-${sha}`, type: 'commit' as const, at: ago(minutes), actor: AUTHOR, sha: shaOf(sha), title })),
+      { id: 'e-l1', type: 'label', at: ago(3 * DAY - 100), actor: VIEWER, added: true, name: 'feature', color: 'a2eeef' }, { id: 'e-l2', type: 'label', at: ago(3 * DAY - 100), actor: VIEWER, added: true, name: 'phone', color: '1d76db' },
+      { id: 'e-r', type: 'state', at: ago(2 * DAY + 60), actor: AUTHOR, to: 'ready' },
+    ].sort((a, b) => a.at.localeCompare(b.at)) as PageActivity['events'],
+    threads: { l1: thread('l1', { reviewId: 'r1' }), l3: thread('l3', { resolved: true, resolvedBy: 'priya-nair' }), l5: thread('l5', { reviewId: 'r1', outdated: true }) },
+    reactions: { c1: [{ content: 'THUMBS_UP', count: 2, mine: false }], r2: [{ content: 'ROCKET', count: 3, mine: true }, { content: 'HEART', count: 1, mine: false }] },
+  },
+  imageProxies: { 'https://github.com/user-attachments/assets/7d1f0a4c-7c2e-4a53-9a43-3f1f0f0a1c11': 'https://private-user-images.githubusercontent.com/1/swipe.webm' },
+})
+
+/** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
+const linked = (): PullRequestDetail => {
+  const url = `https://${HOST}/mousse-agent/mousse/pull/2931`
+  const checks = [check('typecheck', 'passing'), check('test', 'passing')]
+  return {
+    ...pull(), identity: { host: HOST, nameWithOwner: 'mousse-agent/mousse', number: 2931 }, number: 2931, title: 'Open pull request links in the Pull request panel', url, state: 'merged',
+    headRefName: 'pr-links-in-panel', headRepository: 'mousse-agent/mousse', baseRepository: 'mousse-agent/mousse', checks: 'passing', checkCounts: countsOf(checks), checkRuns: checks,
+    body: 'A GitHub pull request link in a thread opens in the Pull request panel instead of the browser.', reviewDecision: 'approved', reviewRequests: [], labels: [label('feature')], comments: [], closingIssues: [],
+    reviews: [{ id: 'r3', author: 'priya-nair', authorAssociation: 'MEMBER', state: 'approved', body: 'Works on a thread of another computer too.', bodyTruncated: false, submittedAt: ago(9 * DAY), outdated: false, edited: false, url: `${url}#r3` }],
+    createdAt: ago(10 * DAY), mergedAt: ago(9 * DAY), mergeState: 'unknown',
+    activity: { viewer: VIEWER, canWrite: true, behind: null, waitingRuns: [], photos: {}, bots: [], events: [{ id: 'm1', type: 'state', at: ago(9 * DAY - 5), actor: VIEWER, to: 'merged' }], eventsTruncated: false, threads: {}, reactions: {} },
+  }
+}
+
+const issue = (): IssueDetail => {
+  const url = `https://${HOST}/${REPOSITORY}/issues/398`
+  return {
+    identity: { host: HOST, nameWithOwner: REPOSITORY, number: 398 }, number: 398, title: 'Reach a thread’s files and terminal without leaving it', url, state: 'open', stateReason: null, author: 'ines-moreau',
+    labels: [label('feature'), label('phone')], assignees: [AUTHOR], milestone: 'Phone 0.9', body: 'On the computer they sit beside the thread. On the phone I go back, find the project and lose my place.\n\nA swipe would do.',
+    comments: [comment(VIEWER, 6 * DAY, 'Agreed. A list of panels over the thread, so Back returns to where you were.', { url: `${url}#c1` })], pullRequests: [{ number: 412, url: PULL, repository: REPOSITORY }],
+    createdAt: ago(8 * DAY), updatedAt: ago(3 * DAY), closedAt: null,
+    activity: { viewer: VIEWER, canWrite: true, behind: null, waitingRuns: [], photos: {}, bots: [], events: [{ id: 'i1', type: 'label', at: ago(7 * DAY), actor: VIEWER, added: true, name: 'phone', color: '1d76db' }], eventsTruncated: false, threads: {}, reactions: {} },
+  }
+}
+
+const LOG = [
+  '> mousse-client@0.8.0 test', '> vitest run', '', ' ✓ tests/ui/router.test.tsx (14 tests) 212ms', ' ✓ tests/ui/panels.test.tsx (22 tests) 1840ms', ' ❯ tests/ui/swipeOpen.test.tsx (9 tests | 1 failed) 640ms',
+  '   × opens on a short, fast swipe', '     → expected "onOpen" to be called 1 times, but got 0 times', '', ' FAIL  tests/ui/swipeOpen.test.tsx > opens on a short, fast swipe', 'AssertionError: expected "onOpen" to be called 1 times, but got 0 times',
+  ' ❯ tests/ui/swipeOpen.test.tsx:88:20', '', ' Test Files  1 failed | 211 passed (212)', '      Tests  1 failed | 2318 passed (2319)',
+]
+
+/** A switch of the demo's address (demoRoutes.ts); off in tests. */
+const demoFlag = (name: string) => typeof location !== 'undefined' && new URLSearchParams(location.search).has(name)
+
+/** `?prReady`: everything passed and nothing is asked. */
+function ready(page: PullRequestDetail): PullRequestDetail {
+  const checkRuns = CHECKS.map((entry) => (entry.state === 'skipped' ? entry : check(entry.name, 'passing')))
+  return { ...page, checkRuns, checks: 'passing', checkCounts: countsOf(checkRuns), mergeState: 'clean', reviewDecision: 'approved', reviewRequests: [], reviews: page.reviews.slice(1), comments: page.comments.filter(({ path }) => path === null), activity: { ...page.activity!, behind: 0 } }
+}
+
+/** `?prBig`: far more of everything than fits a phone. */
+function big(page: PullRequestDetail): PullRequestDetail {
+  const checkRuns = [...Array.from({ length: 14 }, (_, index) => check(`shard ${index + 1} of 48`, 'failing', index + 1)), ...Array.from({ length: 34 }, (_, index) => check(`shard ${index + 15} of 48`, 'passing'))]
+  const talk = Array.from({ length: 120 }, (_, index) => comment(PEOPLE[index % PEOPLE.length]!, 3 * DAY - index * 30, `Note ${index + 1}. ${'It keeps up on this phone too. '.repeat((index % 5) + 1)}`))
+  return { ...page, checkRuns, checkCounts: countsOf(checkRuns), labels: LABELS, assignees: PEOPLE, reviewRequests: PEOPLE.slice(4), comments: [...talk, ...page.comments], changedFiles: LISTED.length * 24 }
+}
+
+export class FakeGitHub implements GitHubApi {
+  /** Every call, for tests. */
+  readonly calls: Array<{ method: string; threadId: string; change?: PullRequestChange }> = []
+  private readonly pages: GitHubPage[] = [demoFlag('prReady') ? ready(pull()) : demoFlag('prBig') ? big(pull()) : pull(), linked(), issue()]
+  private sent = 0
+
+  constructor(private readonly latencyMs = 0) {}
+
+  private async answer<T>(method: string, threadId: string, value: () => T, change?: PullRequestChange): Promise<T> {
+    this.calls.push({ method, threadId, ...(change ? { change } : {}) })
+    await new Promise((resolve) => setTimeout(resolve, this.latencyMs))
+    return value()
+  }
+
+  /** As the thread's computer: only what the thread links, or its own repository has. */
+  private page(threadId: string, { host, nameWithOwner, number }: GitHubTarget): GitHubPage {
+    const page = threadId === 't-redesign' && host === HOST ? this.pages.find((entry) => entry.number === number && entry.identity.nameWithOwner === nameWithOwner.toLowerCase()) : undefined
+    if (!page) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
+    return page
+  }
+
+  find(threadId: string): Promise<GitPullRequestLookup> {
+    return this.answer('find', threadId, () => (threadId === 't-redesign' ? { state: 'found', pullRequest: this.pages[0] as PullRequestDetail } : { state: 'none', isDefaultBranch: false }))
+  }
+
+  own(threadId: string): Promise<PullRequestDetail> {
+    return this.answer('own', threadId, () => this.pages[0] as PullRequestDetail)
+  }
+
+  read(threadId: string, target: GitHubTarget): Promise<GitHubPage> {
+    return this.answer('read', threadId, () => this.page(threadId, target))
+  }
+
+  choices(threadId: string, _target: GitHubTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> {
+    return this.answer('choices', threadId, () => ({ labels: what === 'labels' ? LABELS : [], people: what === 'people' ? PEOPLE : [], photos: {}, truncated: false, canChange: true }))
+  }
+
+  change(threadId: string, target: GitHubTarget, change: PullRequestChange): Promise<PullRequestChanged> {
+    return this.answer('change', threadId, () => {
+      const page = this.page(threadId, target)
+      const id = `s${++this.sent}`
+      const at = change.type === 'reply' ? page.comments.find((entry) => entry.id === change.to) : undefined
+      const added = change.type === 'comment' ? comment(VIEWER, 0, change.body, { id }) : change.type === 'reply' && at ? comment(VIEWER, 0, change.body, { id, path: at.path, line: at.line, side: at.side, inReplyTo: at.id }) : undefined
+      const text = change.type === 'text' ? { ...(change.title ? { title: change.title.to } : {}), ...(change.body ? { body: change.body.to } : {}) } : {}
+      const changed: PullRequestChanged = { ...text, ...(added ? { added } : {}) }
+      let next = withPullRequestAnswer(page, change, changed)
+      if (change.type === 'labels') next = { ...next, labels: next.labels.map((entry) => label(entry.name)) }
+      if (change.type === 'review' && !isIssue(next)) {
+        const comments = change.comments.map((entry, index) => comment(VIEWER, 0, entry.body, { id: `${id}-${index}`, path: entry.path, line: entry.line, startLine: entry.startLine ?? null, side: entry.side, code: codeAt(entry.path, entry.line) }))
+        const state = change.verdict === 'approve' ? 'approved' : change.verdict === 'request_changes' ? 'changes_requested' : 'commented'
+        next = {
+          ...next, comments: [...next.comments, ...comments],
+          reviews: [...next.reviews, { id, author: VIEWER, authorAssociation: 'MEMBER', state, body: change.body, bodyTruncated: false, submittedAt: ago(0), outdated: false, edited: false, url: next.url }],
+          activity: { ...next.activity!, threads: { ...next.activity!.threads, ...Object.fromEntries(comments.map((entry) => [entry.id, thread(entry.id, { reviewId: id })])) } },
+        }
+      }
+      this.pages[this.pages.indexOf(page)] = next
+      return changed
+    }, change)
+  }
+
+  mergeMethod(threadId: string, target: GitHubTarget): Promise<PullRequestMergeMethod | undefined> {
+    return this.answer('mergeMethod', threadId, () => (target.nameWithOwner === REPOSITORY ? 'squash' : undefined))
+  }
+
+  merge(threadId: string, target: GitHubTarget): Promise<void> {
+    return this.answer('merge', threadId, () => {
+      const page = this.page(threadId, target)
+      this.pages[this.pages.indexOf(page)] = { ...(page as PullRequestDetail), state: 'merged', mergedAt: ago(0) }
+    })
+  }
+
+  checkLog(threadId: string): Promise<PullRequestCheckLog> {
+    return this.answer('checkLog', threadId, () => ({ step: 'Run npm test', lines: LOG, truncated: true, none: null }))
+  }
+
+  files(threadId: string, _target: GitHubTarget, { commit }: { commit?: string } = {}): Promise<PullRequestFiles> {
+    return this.answer('files', threadId, () => ({ headSha: HEAD, files: commit ? LISTED.slice(3, 6) : demoFlag('prBig') ? Array.from({ length: 24 }, (_, copy) => LISTED.map((file) => ({ ...file, path: `packages/part-${copy + 1}/${file.path}` }))).flat() : LISTED, truncated: false }))
+  }
+
+  file(threadId: string, _target: GitHubTarget, { path }: { path: string }): Promise<PullRequestFileContent> {
+    return this.answer('file', threadId, () => {
+      const found = FILES.find((entry) => path.endsWith(entry.path))
+      if (!found) throw new NetError('not_found', 'This file is gone.')
+      const side = (text: string | null) => (text === null ? null : { content: text, size: text.length })
+      if (found.picture) return { original: null, modified: { binary: true, size: 48_000 }, images: { original: null, modified: found.picture.after } }
+      return { original: side(found.before), modified: side(found.after) }
+    })
+  }
+
+  commits(threadId: string): Promise<PullRequestCommits> {
+    return this.answer('commits', threadId, () => ({
+      commits: COMMITS.map(([sha, title, minutes, checks]) => ({ sha: shaOf(sha), title, body: title.startsWith('Leave') ? 'A wide table or a code block keeps its own swipe.' : '', author: AUTHOR, committedAt: ago(minutes), checks })).reverse(), total: COMMITS.length, before: null,
+    }))
+  }
+}

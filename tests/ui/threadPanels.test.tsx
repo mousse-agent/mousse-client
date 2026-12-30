@@ -4,7 +4,9 @@ import { Capacitor } from '@capacitor/core'
 import { NetError } from '../../src/net/errors'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { LiveBrowser } from '../../src/connection/threadPanels'
+import { FakeGitHub } from '../../src/ui/dev/fakeGitHub'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
+import { forgetPages } from '../../src/ui/github/usePage'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { PAGE_RESIZE_MS } from '../../src/ui/browser/BrowserView'
@@ -15,6 +17,7 @@ import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/li
 
 beforeEach(() => {
   installMatchMedia()
+  forgetPages()
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -50,7 +53,7 @@ function swipeRight(target: Element) {
 const message = () => screen.findByText(/Now add the split view for tablets/)
 /** Closes the page with its Back (from a panel, through the list of panels), and lets its slide out end. */
 function closePage() {
-  const toPanels = screen.queryByRole('button', { name: 'Back to panels' })
+  const toPanels = screen.queryByRole('button', { name: 'Back to panels' }) ?? document.querySelector<HTMLElement>('.thread-page-layer .m-topbar [aria-label="Back"]')
   if (toPanels) fireEvent.click(toPanels)
   fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
   const layer = document.querySelector('.thread-page-layer')
@@ -186,11 +189,10 @@ describe('a thread’s page', () => {
   it('shows the thread’s pull request with its checks and comments', async () => {
     renderApp({ signedIn: true, routes: pageAt('pullRequest') })
     expect(await screen.findByRole('heading', { level: 2, name: /Thread panels on the phone/ })).toBeInTheDocument()
+    expect(heading()).toBe('#412')
     expect(screen.getByText('Open')).toBeInTheDocument()
-    expect(screen.getByText('mousse/thread-panels → main')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Checks' })).getAllByRole('listitem')).toHaveLength(3)
-    expect(screen.getByText('Could this list be 48px rows?')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Checks' })).getByRole('button', { name: /unit tests.*failed after 3m 0s/ })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('I will merge this once the tests pass.')).toBeInTheDocument()
   })
 
   it('opens a pull request a link in the thread names in the Pull request panel, and Back returns to the thread', async () => {
@@ -198,12 +200,12 @@ describe('a thread’s page', () => {
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
     expect(await screen.findByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
-    expect(heading()).toBe('Pull request')
+    expect(heading()).toBe('#2931')
     expect(screen.getByText('mousse-agent/mousse')).toBeInTheDocument()
     expect(screen.getByText('Merged')).toBeInTheDocument()
     expect(screen.getByText('Works on a thread of another computer too.')).toBeInTheDocument()
     // Read by the thread's computer, not looked up as the thread's own branch's.
-    expect((connection as FakeMousseConnection).sessions.get('node-studio')!.panels.calls).toEqual([{ method: 'viewPullRequest', threadId: 't-redesign' }])
+    expect((connection as FakeMousseConnection).sessions.get('node-studio')!.github.calls).toEqual([{ method: 'read', threadId: 't-redesign' }])
     expect(browser).not.toHaveBeenCalled()
     closePage()
     expect(document.querySelector('.thread-page-layer')).toBeNull()
@@ -217,7 +219,7 @@ describe('a thread’s page', () => {
 
   it('on the phone, opens a linked pull request the computer can’t show in its browser, and leaves the thread on screen', async () => {
     const browser = vi.spyOn(window, 'open').mockReturnValue(null)
-    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(Object.assign(new Error('No message of that thread links this pull request.'), { code: 'pull_request_not_linked' }))
+    vi.spyOn(FakeGitHub.prototype, 'read').mockRejectedValueOnce(Object.assign(new Error('No message of that thread links this pull request.'), { code: 'pull_request_not_linked' }))
     renderApp({ signedIn: true, routes: THREAD })
     const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
     // The app's own browser opens a link without a tap just before it.
@@ -233,7 +235,7 @@ describe('a thread’s page', () => {
 
   it('on the phone, keeps a linked pull request’s panel with why when its browser does not open', async () => {
     vi.spyOn(window, 'open').mockImplementation(() => { throw new Error('No browser') })
-    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    vi.spyOn(FakeGitHub.prototype, 'read').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     renderApp({ signedIn: true, routes: THREAD })
     const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
@@ -241,7 +243,7 @@ describe('a thread’s page', () => {
     await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
     // The handover failed: the panel stays, with why and a way to try the browser again.
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
-    expect(heading()).toBe('Pull request')
+    expect(heading()).toBe('#2931')
     // Open in browser tries again, and the panel closes once the browser took it.
     vi.mocked(window.open).mockReturnValue(null)
     fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
@@ -250,7 +252,7 @@ describe('a thread’s page', () => {
   })
 
   it('on the phone, a browser that takes a linked pull request late closes no panel the person moved on to', async () => {
-    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    vi.spyOn(FakeGitHub.prototype, 'read').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     // While the browser opens, the person goes to the list of panels.
     vi.spyOn(window, 'open').mockImplementation(() => {
       fireEvent.click(screen.getByRole('button', { name: 'Switch panel' }))
@@ -281,25 +283,25 @@ describe('a thread’s page', () => {
 
   it('on the web, says why a linked pull request can’t show and opens it in the browser on a tap', async () => {
     const browser = vi.spyOn(window, 'open').mockReturnValue(null)
-    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    vi.spyOn(FakeGitHub.prototype, 'read').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
     // A tab opened long after the tap would meet the popup blocker: the panel stays, with why and a button.
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
-    expect(heading()).toBe('Pull request')
+    expect(heading()).toBe('#2931')
     expect(browser).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
     // Opened at the tap itself, so no popup blocker stops it. A web page can't tell whether the tab opened, so the panel
     // stays with why.
     expect(browser).toHaveBeenCalledWith('https://github.com/mousse-agent/mousse/pull/2931', '_blank', 'noopener,noreferrer')
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(heading()).toBe('Pull request')
+    expect(heading()).toBe('#2931')
     expect(screen.getByRole('alert')).toBeInTheDocument()
   })
 
   it('on the phone, hands a linked pull request to the browser on its own once per opening, even after the connection comes back', async () => {
     vi.spyOn(window, 'open').mockImplementation(() => { throw new Error('No browser') })
-    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValue(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    vi.spyOn(FakeGitHub.prototype, 'read').mockRejectedValue(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
@@ -307,38 +309,38 @@ describe('a thread’s page', () => {
     await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
     // Wait for a fresh panel read after automatic reconnect so the old alert cannot satisfy the test.
-    vi.mocked(FakeThreadPanels.prototype.viewPullRequest).mockClear()
+    vi.mocked(FakeGitHub.prototype.read).mockClear()
     act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
-    await waitFor(() => expect(FakeThreadPanels.prototype.viewPullRequest).toHaveBeenCalled(), { timeout: 3000 })
+    await waitFor(() => expect(FakeGitHub.prototype.read).toHaveBeenCalled(), { timeout: 3000 })
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
-    expect(heading()).toBe('Pull request')
+    expect(heading()).toBe('#2931')
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(window.open).toHaveBeenCalledTimes(1)
   })
 
-  it('reads a linked pull request afresh when its link is tapped again while the last page slides out', async () => {
+  it('reads a linked pull request again when its link is tapped again, and keeps what it had when that fails', async () => {
     vi.spyOn(window, 'open').mockReturnValue(null)
-    const view = vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest')
+    const view = vi.spyOn(FakeGitHub.prototype, 'read')
     renderApp({ signedIn: true, routes: THREAD })
     const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
     fireEvent.click(link)
     expect(await screen.findByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
     // Back to the list, Back to the thread, and the link again before the page's slide out ends: this opening's read
     // fails.
-    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(document.querySelector('.thread-page-layer .m-topbar [aria-label="Back"]')!)
     fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
     view.mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     fireEvent.click(link)
-    expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
-    expect(screen.queryByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeNull()
+    expect(await screen.findByText('No message of that thread links this pull request.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
     expect(view).toHaveBeenCalledTimes(2)
   })
 
   it('leaves the thread in reach when the connection drops while a linked pull request loads', async () => {
-    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockReturnValue(new Promise(() => undefined))
+    vi.spyOn(FakeGitHub.prototype, 'read').mockReturnValue(new Promise(() => undefined))
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
-    await screen.findByLabelText('Loading the pull request')
+    await screen.findByLabelText('Loading the page')
     act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
     // The page gives way to the thread's connection notice.
     const retry = await screen.findByRole('button', { name: 'Retry' })
@@ -364,7 +366,7 @@ describe('a thread’s page', () => {
   })
 
   it('says when the thread’s branch has no pull request', async () => {
-    vi.spyOn(FakeThreadPanels.prototype, 'pullRequest').mockResolvedValueOnce({ state: 'none' })
+    vi.spyOn(FakeGitHub.prototype, 'find').mockResolvedValueOnce({ state: 'none', isDefaultBranch: false })
     renderApp({ signedIn: true, routes: pageAt('pullRequest') })
     expect(await screen.findByText('This thread’s branch has no pull request.')).toBeInTheDocument()
   })

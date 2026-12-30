@@ -16,8 +16,9 @@ import { APPLET_STATE_LIMIT } from '../../connection/applets'
 import type { ChatApplet } from '../../connection/types'
 import { APPLET_APPEARANCE, APPLET_EVENT, appletDocument } from '../applets/appletDocument'
 import { readAppletAppearance } from '../applets/appearance'
-import { OpeningContext, wordsBelow } from '../lib/readingPlace'
+import { OpeningContext, staysAt, wordsBelow } from '../lib/readingPlace'
 import { scrollerOf } from '../lib/scrollerOf'
+import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 import { useTimelineActions } from './context'
 import { X } from './icons'
 
@@ -33,15 +34,37 @@ const START_MARGIN = '100% 0px'
 const STOP_MARGIN = '300% 0px'
 
 /**
- * Applets the person stopped in this app run, the state they saved, and the height each last asked for: all survive
- * the card re-rendering or scrolling away. A stopped applet starts again only on a tap.
+ * Applets the person stopped in this app run and the state they saved: both survive the card re-rendering or scrolling
+ * away. A stopped applet starts again only on a tap.
  */
 const stopped = new Set<string>()
 const savedStates = new Map<string, unknown>()
-const heights = new Map<string, number>()
 /** What each applet last added to the message being written. */
 const lastAdded = new Map<string, string>()
 const SAVED_STATES_MAX = 32
+/** The height each applet last asked for, kept across app starts: a chat opened on it again shows with it at once. */
+const HEIGHTS_KEY = 'mousse.applets.heights'
+const heights = new Map<string, number>(readHeights())
+/** Heights from an earlier app start: the applet can ask for another one now, as what it had saved is gone. */
+const earlier = new Set(heights.keys())
+
+function readHeights(): Array<[string, number]> {
+  try {
+    const kept: unknown = JSON.parse(globalThis.localStorage?.getItem(HEIGHTS_KEY) ?? '[]')
+    if (!Array.isArray(kept)) return []
+    return kept.flatMap((entry): Array<[string, number]> => (Array.isArray(entry) && typeof entry[0] === 'string' && Number.isFinite(entry[1]) ? [[entry[0], clampHeight(entry[1])]] : []))
+  } catch {
+    return []
+  }
+}
+
+function saveHeights(): void {
+  try {
+    globalThis.localStorage?.setItem(HEIGHTS_KEY, JSON.stringify([...heights]))
+  } catch {
+    // Storage full or unavailable: the height is asked for again at the next start.
+  }
+}
 
 function remember<T>(map: Map<string, T>, key: string, value: T): void {
   map.delete(key)
@@ -169,12 +192,22 @@ const PRESS_LASTS_MS = 5_000
  */
 function comesFromPress(event: MessageEvent, press: number, last: { press: number; at: number }): boolean {
   const another = press !== last.press
-  if (!('userActivation' in MessageEvent.prototype)) return another && (navigator.userActivation?.isActive ?? true)
-  const { userActivation } = event as MessageEvent & { userActivation?: UserActivation | null }
-  return userActivation?.isActive === true && (another || Date.now() - last.at >= PRESS_LASTS_MS)
+  if (!tellsPress()) return another && pressedLately(event)
+  return pressedLately(event) && (another || Date.now() - last.at >= PRESS_LASTS_MS)
 }
 
-const clampHeight = (height: number) => Math.min(APPLET_HEIGHT.max, Math.max(APPLET_HEIGHT.min, Math.round(height)))
+/** Whether the browser tells with a frame's event if that frame was pressed. */
+const tellsPress = () => 'userActivation' in MessageEvent.prototype
+
+/** Whether the person pressed in the frame that posted `event` just now; where the browser can't tell, in the app. */
+function pressedLately(event: MessageEvent): boolean {
+  if (!tellsPress()) return navigator.userActivation?.isActive ?? true
+  return (event as MessageEvent & { userActivation?: UserActivation | null }).userActivation?.isActive === true
+}
+
+function clampHeight(height: number): number {
+  return Math.min(APPLET_HEIGHT.max, Math.max(APPLET_HEIGHT.min, Math.round(height)))
+}
 
 interface FrameProps {
   applet: ChatApplet
@@ -213,7 +246,7 @@ function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameP
 
   useEffect(() => {
     // The first height it asks for applies at once; later ones settle first, so a burst moves the frame once.
-    let first = !heights.has(key)
+    let first = !heights.has(key) || earlier.has(key)
     let count = 0
     let handed = { press: 0, at: 0 }
     const reset = setInterval(() => (count = 0), 1_000)
@@ -233,13 +266,28 @@ function AppletFrame({ applet, source, sized, onSized, onError, onText }: FrameP
           clearTimeout(resize)
           if (first) {
             first = false
+            earlier.delete(key)
             // It just loaded: what the reader has on screen stays. Later it grows down from where it is, as the person
             // using it expects: what they tapped in it must not move.
             const putBack = frame.current ? wordsBelow(frame.current) : undefined
             flushSync(() => setHeight(next))
             putBack?.()
+            saveHeights()
             handlers.current.onSized?.()
-          } else resize = setTimeout(() => setHeight(next), 80)
+          } else {
+            const pressed = pressedLately(event)
+            resize = setTimeout(() => {
+              saveHeights()
+              if (!pressed) return setHeight(next)
+              // Changed by the person using it: what they tapped stays under their finger. A view that follows the end
+              // lets go when it grows, as for Show more; the browser may move the view to hold what is below it.
+              const box = frame.current!
+              if (next > parseFloat(box.style.height)) box.dispatchEvent(new CustomEvent(FOLD_OPEN_EVENT, { bubbles: true }))
+              const putBack = staysAt(box)
+              flushSync(() => setHeight(next))
+              putBack()
+            }, 80)
+          }
           return
         }
         case 'state':
@@ -368,7 +416,7 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   const waitFor = useContext(OpeningContext)
   const heightKnown = useRef<() => void>()
   useLayoutEffect(() => {
-    if (!on || !source || heights.has(key)) return
+    if (!on || !runnable || heights.has(key)) return
     heightKnown.current = waitFor(section.current!)
     if (heightKnown.current) setNear(true)
     // Only as it is first drawn.

@@ -46,6 +46,16 @@ it('keeps same-name Groups independent, navigates with arrows and restores focus
   expect(general).toHaveFocus()
 })
 
+it('shows a Group by its letter, and marks the channels with something unread', async () => {
+  mount()
+  const [group] = await screen.findAllByRole('region', { name: 'Atlas' })
+  expect(within(group).getByLabelText('Group info for Atlas').querySelector('.m-chat-avatar')).toHaveTextContent('A')
+  const rows = within(group).getAllByLabelText(/^Open #/)
+  const marked = rows.filter(row => row.hasAttribute('data-unread'))
+  expect(marked.length).toBeGreaterThan(0)
+  expect(marked).toEqual(rows.filter(row => within(row).queryByLabelText(/unread$/)))
+})
+
 // A fast list can otherwise starve even the test timeout if creation loops.
 function boundedAtlas(limit = 3) {
   const sample = atlasPreview()

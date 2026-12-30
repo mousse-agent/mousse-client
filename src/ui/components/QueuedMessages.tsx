@@ -3,10 +3,11 @@ import { canReorderQueued, isUncertain, type QueuedMessage } from '../../connect
 import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import { wordsBesideImages } from '../../connection/timelineItems'
 import { canEditQueued, editableWords, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
+import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Loader2, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
 import { PersonMarkdown } from '../timeline/PersonText'
 import { SentAttachments } from '../timeline/SentFiles'
+import { Outgoing } from '../timeline/OutgoingMessages'
 import { AgentMessageGroup, AgentMessageRow } from '../timeline/NoticeMessage'
 import { plainResultText } from '../timeline/format'
 
@@ -137,7 +138,8 @@ function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: Queued
  * place it will land, with its full text. The line under each bubble (always shown: a phone has no
  * hover) moves it up or down, sends it now, edits it in place or removes it; a long press opens the
  * same actions in a sheet. One quiet clock on the last line speaks for the group. What other agents sent waits above
- * them (`QueuedAgentMessages`).
+ * them (`QueuedAgentMessages`). One whose files are still going up from this phone is a message on its way (`Outgoing`),
+ * with its thumbnails and how far they are, until the computer lists it.
  */
 export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   const { busyIds, hold, editDraft } = queue
@@ -149,6 +151,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   if (queue.items.length === 0) return null
   const movable = items.filter((item) => !isOptimisticQueueItem(item) && canReorderQueued(item))
   const firstHeld = queue.items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending')?.id
+  const lastQueued = items.filter((item) => !item.tiles).at(-1)
   const menuIndex = menu ? movable.findIndex((item) => item.id === menu.id) : -1
   const openMenu = (item: QueuedMessage) => { if (!isOptimisticQueueItem(item) && editDraft?.itemId !== item.id) setMenu(item) }
   const sendLabelOf = (item: QueuedMessage) =>
@@ -163,15 +166,20 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   return (
     <section className="m-queued" aria-label="Queued messages">
       <QueuedAgentMessages items={fromAgents} queue={queue} sendLabel={sendLabelOf} state={items.length === 0 ? state : undefined} />
-      {items.map((item, index) => {
+      {items.map((item) => {
+        if (item.tiles)
+          return <Outgoing key={item.clientRequestId ?? item.id} inLine message={{ id: item.clientRequestId ?? item.id, text: item.content, tiles: item.tiles, createdAt: item.enqueuedAt, state: 'sending' }} />
         const optimistic = isOptimisticQueueItem(item)
         const busy = optimistic || busyIds.has(item.id)
-        const last = index === items.length - 1
+        const last = item === lastQueued
         const editing = editDraft?.itemId === item.id
-        // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
-        const { text: sent, files } = withoutAttachedFiles(item.agentWords ?? item.content)
+        // A message sent with files names them in an `[Attached files: …]` line: shown as the tiles it will have in the
+        // thread, not as text, and a picture it also names once.
+        const { text: words, files: named } = withoutAttachedFiles(item.agentWords ?? item.content)
         const images = item.images ?? []
-        const text = wordsBesideImages(sent, images)
+        const files = named.filter((file) => !images.some((image) => image.name === file.name))
+        const attached = images.length + files.length > 0
+        const text = wordsBesideImages(words, images)
         const at = movable.indexOf(item)
         const uncertain = isUncertain(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
@@ -191,7 +199,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             ) : (
               <>
                 <div
-                  className={`m-tl-user__bubble m-queued__bubble${images.length > 0 ? ' m-tl-user__bubble--attached' : ''}`}
+                  className={`m-tl-user__bubble m-queued__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}
                   onContextMenu={(event) => { event.preventDefault(); openMenu(item) }}
                   onPointerDown={(event) => {
                     if (event.pointerType === 'mouse') return
@@ -202,13 +210,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   onPointerCancel={() => clearTimeout(press.current)}
                   onPointerMove={() => clearTimeout(press.current)}
                 >
-                  {images.length > 0 && <SentAttachments messageId={item.id} queued images={images} files={[]} />}
-                  {text && (images.length > 0 ? <div className="m-tl-user__text"><PersonMarkdown text={text} /></div> : <PersonMarkdown text={text} />)}
-                  {files.length > 0 && (
-                    <span className="m-queued__files" aria-label={`${files.length} ${files.length === 1 ? 'file' : 'files'}`}>
-                      <Paperclip size={13} />{files.length}
-                    </span>
-                  )}
+                  {attached && <SentAttachments messageId={item.id} queued images={images} files={files} sent={item.sent} />}
+                  {text && (attached ? <div className="m-tl-user__text"><PersonMarkdown text={text} /></div> : <PersonMarkdown text={text} />)}
                 </div>
                 {uncertain && <p className="m-queued__note">May have been delivered</p>}
                 {last && item.heldAfterStop && <p className="m-queued__note">{HELD_AFTER_STOP_LABEL}</p>}

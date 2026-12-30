@@ -173,13 +173,13 @@ describe('staged image sends over an engine pairing', () => {
     session.close()
   })
 
-  it('reports a thread message’s bytes by its key while they go up, so the app keeps going in the background', async () => {
+  it.each(['send', 'enqueue'] as const)('reports the bytes of a thread message (%s) by its key while they go up, so the app keeps going in the background', async (way) => {
     const { subscribeUploads, uploadsNow } = await import('../../../src/connection/uploadProgress')
     const remote = owner()
     const { session } = open(remote.handler)
     const seen: Array<number | undefined> = []
     const off = subscribeUploads(() => seen.push(uploadsNow().get('msg-2')?.sent))
-    await session.send('t1', 'Look', { images: [IMAGE], clientRequestId: 'msg-2' })
+    await session[way]('t1', 'Look', { images: [IMAGE], clientRequestId: 'msg-2' })
     off()
     expect(seen[0]).toBe(0)
     expect(seen).toContain(stagedValueOf([IMAGE]).size)

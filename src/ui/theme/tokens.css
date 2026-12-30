@@ -146,6 +146,8 @@
   --hue-4: #f1b560;
   --hue-5: #7fa4f8;
   --hue-6: #f38aa0;
+  /* The letter on one of these colours. */
+  --chat-ink: #151319;
 }
 
 /* ---------- mousse/src/renderer/chat/components/agent-elements/agent-ui.css ---------- */
@@ -297,6 +299,7 @@ html[data-theme='light'] {
   --hue-4: #c07d14;
   --hue-5: #3f6edb;
   --hue-6: #d34f6c;
+  --chat-ink: #ffffff;
   --accent-text: color-mix(in srgb, var(--accent) 55%, #000000);
   --accent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-tint-strong: color-mix(in srgb, var(--accent) 26%, transparent);

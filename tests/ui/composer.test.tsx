@@ -7,7 +7,7 @@ import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { APPROVAL_SETTLE_MS } from '../../src/ui/timeline/ApprovalDock'
 import { NetError } from '../../src/net/errors'
-import { LinkDownError, SteerNotReadyError, type PendingQuestions } from '../../src/connection/types'
+import { LinkDownError, SteerNotReadyError, type ChatItem, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
 function openModelSheet() {
@@ -911,6 +911,79 @@ describe('composer controls', () => {
     }
   })
 
+  it('compacts with /compact and a focus instead of sending it, and gives the words back when the computer refuses', async () => {
+    const compact = vi.fn(async (_threadId: string, _focus?: string): Promise<void> => undefined)
+    const session = FakeSession.prototype as { compact?: typeof compact }
+    session.compact = compact
+    try {
+      await open('t-voices')
+      type('/comp')
+      expect(await screen.findByText('Summarize the context now')).toBeInTheDocument()
+      type('/compact the test names')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(compact).toHaveBeenCalledWith('t-voices', 'the test names'))
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+      expect(screen.queryByText('/compact the test names')).not.toBeInTheDocument()
+      compact.mockRejectedValueOnce(new Error('Wait for the turn to finish before compacting.'))
+      type('/compact')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      expect(await screen.findByText('Wait for the turn to finish before compacting.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('/compact')
+    } finally {
+      delete session.compact
+    }
+  })
+
+  it('gives /compact back when it fails late before it ran, and leaves it to its row once it ran', async () => {
+    let fail!: (cause: Error) => void
+    const proto = FakeSession.prototype as { compact?: () => Promise<void> }
+    proto.compact = () => new Promise<void>((_, reject) => { fail = reject })
+    try {
+      const { session } = await open('t-voices')
+      const compact = async () => {
+        type('/compact the test names')
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+      }
+      await compact()
+      await act(async () => fail(new NetError('peer_offline', 'The other computer stopped answering.')))
+      expect(await screen.findByText('The other computer stopped answering.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('/compact the test names')
+      await compact()
+      const fake = session() as unknown as { itemsFor(id: string): ChatItem[]; emit(id: string): void }
+      act(() => {
+        fake.itemsFor('t-voices').push({ id: 'compacting', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: Date.now(), status: 'streaming', compactionManual: true })
+        fake.emit('t-voices')
+      })
+      expect(await screen.findByText(/Compacting context/)).toBeInTheDocument()
+      await act(async () => fail(new NetError('peer_offline', 'The other computer stopped answering.')))
+      expect(screen.queryByText('The other computer stopped answering.')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+    } finally {
+      delete proto.compact
+    }
+  })
+
+  it.each([
+    ['puts a refused /compact in the thread’s draft', new NetError('thread_busy', 'Wait for the turn to finish before compacting.'), '/compact the test names'],
+    ['puts nothing in the draft for one that may have run', new NetError('peer_offline'), null],
+  ])('%s when the thread was left meanwhile', async (_, cause, draft) => {
+    let fail!: (cause: Error) => void
+    const proto = FakeSession.prototype as { compact?: () => Promise<void> }
+    proto.compact = () => new Promise<void>((_resolve, reject) => { fail = reject })
+    try {
+      await open('t-voices')
+      type('/compact the test names')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+      cleanup()
+      await act(async () => fail(cause))
+      expect(localStorage.getItem('mousse.composer.draft.node-studio.t-voices')).toBe(draft)
+    } finally {
+      delete proto.compact
+    }
+  })
+
   it('stops a turn with /stop', async () => {
     await open('t-voices', { tickMs: 200 })
     type('Long job')
@@ -1086,6 +1159,51 @@ describe('composer emoji, mentions and recents', () => {
     expect(input.value).toBe('Ask @Juno ')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect((connection as FakeMousseConnection).lastSession!.bots.sent.at(-1)).toMatchObject({ text: 'Ask [@Juno](mousse://bot/bot-release)' }))
+  })
+
+  describe('a thread’s link in the box', () => {
+    const LINK = 'mousse://thread/t-relay'
+    const box = () => screen.getByLabelText('Message') as HTMLTextAreaElement
+
+    it('shows the thread’s name and sends the link', async () => {
+      const { session } = await open()
+      type(`Continue ${LINK}`)
+      expect(box().value).toBe('Continue #Relay reconnect backoff ')
+      expect(document.querySelector('.m-composer__marks mark')).toHaveTextContent('#Relay reconnect backoff')
+      type('Continue #Relay reconnect backoff today')
+      const send = vi.spyOn(session(), 'send')
+      fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message|Steer message)$/ }))
+      await waitFor(() => expect(send).toHaveBeenCalled())
+      expect(send.mock.calls[0]![1]).toBe(`Continue ${LINK} today`)
+      expect(box().value).toBe('')
+    })
+
+    it('keeps the link in the draft and shows the name again', async () => {
+      await open()
+      type(`Continue ${LINK} today`)
+      await waitFor(() => expect(localStorage.getItem('mousse.composer.draft.node-studio.t-voices')).toBe(`Continue ${LINK} today`))
+      cleanup()
+      await open()
+      expect(box().value).toBe('Continue #Relay reconnect backoff today')
+    })
+
+    it('goes whole with one Backspace, and is copied as the link', async () => {
+      await open()
+      type(`Continue ${LINK} today`)
+      box().setSelectionRange(0, box().value.length)
+      const setData = vi.fn()
+      fireEvent.copy(box(), { clipboardData: { setData } })
+      expect(setData).toHaveBeenCalledWith('text/plain', `Continue ${LINK} today`)
+      type('Continue #Relay reconnect backof today')
+      expect(box().value).toBe('Continue  today')
+      expect(document.querySelector('.m-composer__marks')).toBeNull()
+    })
+
+    it('stays a link when no computer here lists the thread', async () => {
+      await open()
+      type('Continue mousse://thread/t-nowhere')
+      expect(box().value).toBe('Continue mousse://thread/t-nowhere')
+    })
   })
 
   it('leaves the list alone while an input method composes', async () => {

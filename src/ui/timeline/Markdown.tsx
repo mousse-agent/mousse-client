@@ -47,7 +47,7 @@ export function cellWidthClass(length: number): string | undefined {
 }
 
 /** A table that scrolls sideways when it is wider than the reply; the edge with more to see fades out. */
-function MarkdownTable({ children }: { children: ReactNode }) {
+export function MarkdownTable({ children }: { children: ReactNode }) {
   const wrap = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const box = wrap.current
@@ -162,7 +162,7 @@ function LocalLink({ href, title, children }: { href: string; title?: string; ch
  * A web link: opened by the view's `MarkdownWebLinkOpener` where it takes it, else in the phone's browser. A long press
  * opens its menu (Copy link, Open, Share: links/LinkMenu.tsx).
  */
-function WebLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+export function WebLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
   const opener = useContext(MarkdownWebLinkOpener)
   const open = () => {
     if (!opener?.(href)) void openLink(href)

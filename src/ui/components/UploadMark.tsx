@@ -1,15 +1,15 @@
 // The mark over a picture, video frame or file of a message that is still going up (bot chats and threads): the
 // message shows at once with its real thumbnails, dimmed a little, with a small ring and the percent while its files go
-// up, a clock while it waits for the computer, and Retry when it could not be sent. It sits inside the thumbnail's own
+// up ("Preparing…" while the phone still reads them), a clock while it waits, and Retry when it could not be sent. It sits inside the thumbnail's own
 // box, so the box keeps the size the sent message has and nothing moves when the computer's copy takes its place.
-import { useSyncExternalStore } from 'react'
-import { subscribeUploads, uploadPercent, uploadProgress } from '../../connection/uploadProgress'
+import { useRef, useSyncExternalStore } from 'react'
+import { subscribeUploads, uploadStep } from '../../connection/uploadProgress'
 import { Clock, RefreshCw } from './icons'
 import './uploadMark.css'
 
 export type UploadPhase =
-  /** Going up now; `percent` once the first part is known. */
-  | { kind: 'sending'; percent?: number }
+  /** Going up now; `percent` once the first part is known, `preparing` while the phone reads the files before it. */
+  | { kind: 'sending'; percent?: number; preparing?: true }
   /** Queued: the link is down or other messages go first. */
   | { kind: 'waiting' }
   /** Not sent: `onRetry` sends it again (same key, same files). */
@@ -17,9 +17,20 @@ export type UploadPhase =
   /** Just sent: the full ring fades out, and the picture stays as it is. */
   | { kind: 'done' }
 
-/** How much of the message the computer has acknowledged, once the first part arrives. */
-export function useUploadPercent(key: string | undefined): number | undefined {
-  return useSyncExternalStore(subscribeUploads, () => (key ? uploadPercent(uploadProgress(key)) : undefined))
+const SENDING: UploadPhase = { kind: 'sending' }
+
+/**
+ * How far the files of the message `key` have come, for its mark: `before` until its send starts. The last percent
+ * stays once the files are up, until the message's place is taken, and through a try again, which goes on from there.
+ */
+export function useUploadPhase(key: string | undefined, before: UploadPhase = SENDING): UploadPhase {
+  const step = useSyncExternalStore(subscribeUploads, () => (key ? uploadStep(key) : undefined))
+  const last = useRef<{ key?: string; percent?: number }>({})
+  if (last.current.key !== key) last.current = { key }
+  if (typeof step === 'number') last.current.percent = step
+  const { percent } = last.current
+  if (percent !== undefined) return { kind: 'sending', percent }
+  return step === 'preparing' ? { kind: 'sending', preparing: true } : before
 }
 
 const RADIUS = 13
@@ -69,7 +80,7 @@ export function UploadMark({ phase, name }: { phase: UploadPhase; name?: string 
         aria-label={`Sending${what}`}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuetext={underOne ? 'Less than 1%' : undefined}
+        aria-valuetext={underOne ? 'Less than 1%' : phase.preparing ? 'Preparing' : undefined}
         {...(percent !== undefined ? { 'aria-valuenow': percent } : {})}
       >
         <svg className={`m-upload__ring${percent === undefined ? ' is-unknown' : ''}`} viewBox="0 0 32 32" aria-hidden="true">
@@ -84,7 +95,9 @@ export function UploadMark({ phase, name }: { phase: UploadPhase; name?: string 
           />
         </svg>
       </span>
-      {percent !== undefined && <span className="m-upload__percent" aria-hidden="true">{underOne ? '<1' : percent}%</span>}
+      {percent !== undefined
+        ? <span className="m-upload__percent" aria-hidden="true">{underOne ? '<1' : percent}%</span>
+        : phase.preparing && <span className="m-upload__percent m-upload__preparing" aria-hidden="true">Preparing…</span>}
     </span>
   )
 }
