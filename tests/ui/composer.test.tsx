@@ -959,6 +959,19 @@ describe('composer controls', () => {
       await act(async () => fail(new NetError('peer_offline', 'The other computer stopped answering.')))
       expect(screen.queryByText('The other computer stopped answering.')).not.toBeInTheDocument()
       expect(screen.getByLabelText('Message')).toHaveValue('')
+      act(() => {
+        fake.itemsFor('t-voices').at(-1)!.status = 'done'
+        fake.emit('t-voices')
+      })
+      // An earlier compaction, read with older messages meanwhile, is not this one's row.
+      await compact()
+      act(() => {
+        fake.itemsFor('t-voices').unshift({ id: 'compacted-before', role: 'system', kind: 'compaction', text: 'Context compacted', createdAt: 1, status: 'done', compactionManual: true })
+        fake.emit('t-voices')
+      })
+      await act(async () => fail(new NetError('thread_busy', 'Wait for the turn to finish before compacting.')))
+      expect(screen.getByText('Wait for the turn to finish before compacting.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toHaveValue('/compact the test names')
     } finally {
       delete proto.compact
     }

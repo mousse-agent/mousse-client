@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
+import { PULLED_EVENT } from '../../src/ui/lib/touches'
 import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadView } from '../../src/ui/screens/ThreadView'
@@ -134,6 +135,27 @@ describe('following the end of a thread', () => {
     view.height = 3400
     act(() => resized(transcript))
     expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('leaves a reader who scrolls up with the finger on an applet, and only when that moved the view', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    act(() => resized(transcript))
+    const pulled = () => act(() => { transcript.dispatchEvent(new CustomEvent(PULLED_EVENT, { bubbles: true })) })
+    // The applet took the drag itself (a map, a slider), while the conversation grew below.
+    view.height = 3100
+    pulled()
+    expect(jumpShown()).toBe(false)
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(end())
+    scroller.scrollTop = end() - 40
+    pulled()
+    expect(jumpShown()).toBe(true)
+    const reading = scroller.scrollTop
+    view.height = 3400
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(reading)
   })
 
   it('does not follow the end again when the keyboard closes on a reader who moved up after an unfold', async () => {

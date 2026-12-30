@@ -329,6 +329,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - `/compact` in a thread summarizes its context now, as on the computer. Before, it was sent as a message.
 - A button in an applet at the end of a chat stays under your finger when the applet grows.
 - A bot chat that opens on an applet no longer jumps right after it shows.
+- Scroll up with your finger on an applet and the chat stays there. Before, the next words took you back to the end.
 
 ## 0.4.9-rc.2 (2026-12-13)
 
