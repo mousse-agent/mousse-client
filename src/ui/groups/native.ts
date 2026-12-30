@@ -71,8 +71,13 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
   const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
   const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
-  /** The latest time each Group was asked. An answer that a later one overtook offers nothing, and takes nothing back. */
+  /** The latest time each Group was asked. A failed answer that a later ask overtook takes nothing back. */
   const latest = new Map<string, number>()
+  /**
+   * The latest ask whose answer came. Several screens ask at once: each answer that comes first holds, as the one the
+   * screens were given, and one that comes after a later ask's answer offers no more than that answer did.
+   */
+  const answered = new Map<string, number>()
   async function features(groupId: string) {
     const channels = audienceV1 === true ? ['groups.audience' as const] : []
     // Without this call, the client has nothing to say of any other.
@@ -84,14 +89,22 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
     } catch (reason) {
-      if (latest.get(groupId) === turn) said.delete(groupId)
+      // The newest failed: an older answer that comes after it restores nothing.
+      if (latest.get(groupId) === turn) { said.delete(groupId); answered.set(groupId, turn) }
       throw reason
     }
     // What it offered before is no word of what it offers now.
     if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
     const works = privatelyOffered(asked, names, standing.watched(groupId))
-    const methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
-    if (latest.get(groupId) === turn) said.set(groupId, { at, methods: new Set(methods) })
+    let methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
+    if (turn > (answered.get(groupId) ?? 0)) {
+      answered.set(groupId, turn)
+      said.set(groupId, { at, methods: new Set(methods) })
+    } else {
+      const now = offered(groupId)
+      if (!now) throw { code: 'stale_revision' }
+      methods = [...now] as GroupPermissionMethod[]
+    }
     return [...new Set([...channels, ...methods])]
   }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
@@ -171,8 +184,11 @@ function liveWatches() {
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
-  /** What works there is asked anew, now that private conversations may, or may no longer. */
-  const changed = (groupId: string) => { bump(groupId); if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
+  /**
+   * What works there is asked anew, now that private conversations may, or may no longer. A build without them offers
+   * the same whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
+   */
+  const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
   const clear = () => { asked.clear(); up.clear(); lifted.clear(); signIns++ }
   return {
     clear,
