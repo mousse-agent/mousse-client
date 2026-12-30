@@ -86,6 +86,17 @@ const openOwner = async () => {
   return info
 }
 const stopOwner = async () => { await owner?.stop(); owner = undefined }
+/**
+ * The phone's own connections to the server: the client side of each, which on the runner belongs to the emulator's
+ * process (its user networking), never to a native client on the runner. `undefined` when the owners can't be read.
+ */
+const phoneConnections = async () => {
+  const { stdout } = await promisify(execFile)('ss', ['-Htnp', 'state', 'established', `( dport = :${server.port} )`])
+  const lines = stdout.split('\n').filter(Boolean)
+  if (lines.some((line) => !/users:\(\("/.test(line))) return undefined
+  const owners = lines.map((line) => line.match(/users:\(\("([^"]+)"/)?.[1] ?? '?')
+  return { phone: owners.filter((name) => /qemu/.test(name)).length, others: owners.filter((name) => !/qemu/.test(name)).length, owners: [...new Set(owners)] }
+}
 /** Connections the server has open now, counted on the runner. With the owner's client stopped, any is the phone's. */
 const connections = async () => {
   const { stdout } = await promisify(execFile)('ss', ['-Htn', 'state', 'established', `( sport = :${server.port} )`])
@@ -539,15 +550,27 @@ async function ownBot() {
   await serverStep('one Groups session holds one connection to the server: sampled for 10 s, with the runner\'s clients stopped', SHOWN.server, async () => {
     await stopOwner()
     if (device) { await device.stop(); device = undefined }
-    // A connection of a client just stopped can stay counted for a moment while it closes (run 52848465736: 2, 2, 2,
-    // then 1): the count settles first, then every sample of the next 10 s must be exactly 1.
+    // Counted by the client side's process when the runner can tell: only the emulator's, so a native client on the
+    // runner, also one just stopped, is never counted. Exactly 1 for 10 s.
+    // The emulator's process must be seen once; if it has another name here, every connection is counted instead.
+    const first = await phoneConnections()
+    if (first && first.phone > 0) {
+      const samples = []
+      for (let i = 0; i < 20; i++) { samples.push(await phoneConnections()); await sleep(500) }
+      const counts = samples.map((one) => one?.phone ?? -1)
+      if (counts.some((n) => n !== 1)) throw new Failed(`the phone's own connections were not exactly 1 throughout: ${JSON.stringify(counts)}`)
+      return { by: 'the emulator\'s own sockets', counts, othersOnTheRunner: samples.map((one) => one?.others ?? -1) }
+    }
+    // Otherwise every connection is counted. A connection of a client just stopped can stay counted for a moment
+    // while it closes (run 52848465736: 2, 2, 2, then 1): the count settles first, so its first samples may include
+    // the stopped device, then every sample of the next 10 s must be exactly 1.
     const settling = []
     for (let i = 0; i < 30 && (settling.length < 4 || settling.slice(-4).some((n) => n !== 1)); i++) { settling.push(await connections()); await sleep(500) }
     const counts = []
     for (let i = 0; i < 20; i++) { counts.push(await connections()); await sleep(500) }
     const most = Math.max(...counts)
     if (counts.some((n) => n !== 1)) throw new Failed(`not exactly 1 connection throughout: ${JSON.stringify(counts)} (while settling: ${JSON.stringify(settling)})`)
-    return { most, counts, settling }
+    return { by: 'every connection to the server (the first settling samples may include the stopped device)', most, counts, settling, socketOwners: first?.owners ?? 'not readable' }
   })
   await phoneStep(`2. with no computer in the run, the sheet of ${BOT} OPENS from the Group's info ("Your own bot", no "Could not load what this bot can do")`, SHOWN.app, async () => {
     await reopenSheet()
