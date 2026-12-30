@@ -411,6 +411,11 @@ async function sheetOnPage() {
   } finally { page.close() }
 }
 
+/** The second device of Jo: a native client on the runner, with its own key, never the phone's. */
+const deviceFolder = join(out, 'jo-device')
+let device
+/** A step of the runner's native clients, kept apart from the phone's in the report. */
+const serverStep = (what, shownBy, act) => step(`[server] ${what}`, shownBy, act)
 /** A step of the phone's own coverage (its embedded client and its screens), kept apart in the report. */
 const PHONE = 'Android app (its native plugin, over the debug socket)'
 const phoneStep = (what, shownBy, act) => step(`[phone] ${what}`, shownBy, act)
@@ -431,7 +436,52 @@ async function ownBot() {
     if (!general) throw new Failed('no #general on the phone')
     return { groupId: listed.groupId, channelId: general }
   })
-  const bot = await phoneStep(`1. the phone adds a personal bot of its own, "${BOT}", with five skills (three on)`, PHONE, () => addOwnBot(pluginAsk, { ...where, name: BOT }))
+  // 1. The bot is added by a computer of Jo's, as in the supported flow: the phone links a second device of its member
+  // (a fresh native client on the runner, with a key of its own made there), and that device adds it. The phone's own
+  // key never leaves its keystore, and the phone asks nothing it does not offer the app.
+  const me = await phoneStep('1. the phone lists its own devices: its Group and member, and no request yet', PHONE, async () => {
+    const listed = await pluginAsk('groups.devices', { action: 'list', groupId: where.groupId })
+    if (!/^[0-9a-f]{32}$/.test(listed?.group ?? '') || !/^[0-9a-f]{32}$/.test(listed?.memberId ?? '')) throw new Failed(`groups.devices list answered ${JSON.stringify(listed).slice(0, 300)}`)
+    return { group: listed.group, memberId: listed.memberId, devices: (listed.devices ?? []).length, requests: (listed.requests ?? []).length, ...(listed.server ? { server: listed.server } : {}) }
+  })
+  const asked = await serverStep('1. a fresh native client on the runner, with a key of its own, asks to be a device of Jo', SHOWN.client, async () => {
+    server.provision(deviceFolder, { groups: [] })
+    device = new NativeClient({ binary: resolve(clientBinary), folder: deviceFolder })
+    await device.ready
+    const operationId = opId()
+    const answer = await device.request('groups.devices', { action: 'add', operationId, group: me.group, memberId: me.memberId })
+    if (answer?.state !== 'pending' || !answer.requestId) throw new Failed(`groups.devices add answered ${JSON.stringify(answer).slice(0, 300)}`)
+    return { operationId, requestId: answer.requestId, comparison: answer.comparison }
+  })
+  await phoneStep('1. the phone sees that request with the same comparison and approves it', PHONE, async () => {
+    const listed = await until0(async () => {
+      const now = await pluginAsk('groups.devices', { action: 'list', groupId: where.groupId })
+      return (now.requests ?? []).some((one) => one.requestId === asked.requestId) ? now : 0
+    }, 30_000)
+    const request = (listed?.requests ?? []).find((one) => one.requestId === asked.requestId)
+    if (!request) throw new Failed(`the phone lists requests ${JSON.stringify(listed?.requests ?? [])}`)
+    if (request.comparison !== asked.comparison) throw new Failed(`comparison ${request.comparison} on the phone, ${asked.comparison} on the new device`)
+    const { revision } = await pluginAsk('groups.info', { groupId: where.groupId })
+    const approved = await pluginAsk('groups.devices', { action: 'approve', groupId: where.groupId, opId: opId(), expectedRevision: revision, requestId: asked.requestId })
+    return { deviceId: approved?.deviceId }
+  })
+  const deviceGroup = await serverStep('1. the new device finishes its add: it is now a device of Jo in the Group', SHOWN.client, async () => {
+    const answer = await until0(async () => {
+      const now = await device.request('groups.devices', { action: 'add', operationId: asked.operationId, group: me.group, memberId: me.memberId })
+      return now?.state === 'added' ? now : 0
+    }, 30_000)
+    if (answer?.state !== 'added') throw new Failed(`groups.devices add answered ${JSON.stringify(answer).slice(0, 300)}`)
+    const info = await device.request('groups.info', { groupId: answer.groupId })
+    const general = (info.channels ?? []).find((one) => one.isGeneral || one.name === 'general')?.channelId
+    if (!general) throw new Failed('no #general on the new device')
+    return { groupId: answer.groupId, channelId: general }
+  })
+  const bot = await serverStep(`1. the new device, as Jo's computer, adds "${BOT}" for Jo with five skills (three on)`, SHOWN.client, async () => {
+    const added = await addOwnBot((op, input) => device.request(op, input), { ...deviceGroup, name: BOT })
+    await device.stop()
+    device = undefined
+    return added
+  })
   await phoneStep('the phone\'s own client answers for it by ID alone: no names on its skills or abilities', PHONE, async () => {
     const read = await readOwn(pluginAsk, { groupId: where.groupId, botId: bot.botId })
     if (read.skills.some((one) => 'name' in one) || read.abilities.some((one) => 'name' in one)) throw new Failed(`the client named them: ${JSON.stringify({ skills: read.skills, abilities: read.abilities }).slice(0, 300)}`)
@@ -608,14 +658,18 @@ try {
   facts.crashes = await phone.crashes().catch(() => [])
   facts.othersWaitedFor = phone.waited ?? []
   await stopOwner().catch(() => {})
+  await device?.stop().catch(() => {})
   await server.stop().catch(() => {})
   facts.server = { address: server.address, fingerprint: server.key && server.fingerprint }
   writeFileSync(join(out, 'fresh-join.json'), JSON.stringify({ ...facts, pictures: phone.pictures }, null, 2))
   const lines = [`## fresh-join on the emulator (${facts.build})`, '', '| | Step | Shown by |', '| --- | --- | --- |',
-    ...facts.steps.filter((one) => !one.what.startsWith('[phone] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
-    '', '### PHONE coverage (mousse-client#541)', '', 'The app\'s own embedded client and its screens: the add, the ID-only answer, the bot sheet opening with no computer, its saves and the read-back from the phone. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here. Not covered: names merged from a real computer (no desktop in this run).', '',
+    ...facts.steps.filter((one) => !/^\[(phone|server)\] /.test(one.what)).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what}${one.ok ? '' : ': ' + String(one.detail).slice(0, 300)} | ${one.shownBy} |`),
+    '', '### PHONE coverage (mousse-client#541)', '', 'The app\'s own embedded client and its screens: listing and approving its second device, the ID-only answer, the bot sheet opening with no computer, its saves and the read-back from the phone. Server coverage (the stdio native client, step 0) is in the server job\'s report, not here. Not covered: names merged from a real computer (no desktop in this run).', '',
     '| | Step | Shown by |', '| --- | --- | --- |',
     ...facts.steps.filter((one) => one.what.startsWith('[phone] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what.slice(8)}${one.ok ? '' : ': ' + String(one.detail).slice(0, 600)} | ${one.shownBy} |`),
+    '', '### SERVER coverage in this run', '', 'The runner\'s native client linked as a second device of Jo (its own key, made on the runner) and adding the bot as Jo\'s computer would. Not the phone.', '',
+    '| | Step | Shown by |', '| --- | --- | --- |',
+    ...facts.steps.filter((one) => one.what.startsWith('[server] ')).map((one) => `| ${one.ok ? 'ok' : '**FAIL**'} | ${one.what.slice(9)}${one.ok ? '' : ': ' + String(one.detail).slice(0, 600)} | ${one.shownBy} |`),
     '', '**Simulated:**', ...facts.simulated.map((line) => `- ${line}`),
     ...(facts.othersWaitedFor.length ? ['', `Waited out (Wait) on the emulator: ${[...new Set(facts.othersWaitedFor)].join(', ')}.`] : []),
     ...(facts.losses.length ? ['', `Emulator lost ${facts.losses.length} time(s): ${facts.losses.map((one) => `attempt ${one.attempt}`).join(', ')}.`] : []),
