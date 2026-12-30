@@ -528,6 +528,10 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 /* Icons only: each action's name is its accessible name and its tooltip, and a held finger shows it (.m-select-bar__tip).
    An action shows only when it has threads to act on, so none is ever greyed out. */
 .m-select-bar__action { flex: none; width: 52px; height: 48px; padding: 0; }
+/* A narrow bar still holds all five beside × and the count (92px with the gaps). The width depends on the bar alone,
+   not on how many show, so the buttons keep their places when Mark read goes. */
+.m-select-bar__panel { container-type: inline-size; }
+@supports (width: 1cqi) { .m-select-bar__action { width: min(52px, (100cqi - 92px) / 5); } }
 .m-select-bar__action svg { color: var(--accent-text); }
 .m-select-bar__action:active,
 .m-select-bar__done:active { background-color: var(--ui-pressed); }

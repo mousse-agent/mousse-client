@@ -1,24 +1,26 @@
 // The Threads tab's selection mode and swipe to archive: pin or unpin, mark read and archive or unarchive several
-// threads at once, each on the computer that runs it. Archiving a working thread stops it, so it happens only after the
+// threads at once, each on the computer that runs it, or copy their references. Archiving a working thread stops it, so it happens only after the
 // person confirms it: for threads the list shows working, and for any thread the computer refuses because something is
 // left in it (`thread_busy`). The same question offers to hide them instead, which stops nothing. Only a confirmed
 // thread is sent with `force`. Pins and archives of a computer out of reach
 // wait on the phone (`threadChanges.ts`).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { appComputerPins } from '../../connection/computerProofPort'
 import type { ComputerView } from '../../connection/computerStore'
 import { OLDER_ARCHIVE, ThreadBusyError, type ArchiveBlocker, type ThreadActionSupport } from '../../connection/threadActions'
 import { isThreadUserHidden } from '../../connection/lists'
 import { limiter } from '../../connection/turns'
 import type { ComputerLists, ListThread, ThreadHide } from '../../connection/types'
-import { Archive, ArchiveRestore, MailOpen, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
+import { Archive, ArchiveRestore, Copy, MailOpen, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
 import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
 import { useBackLayer } from '../state/backLayers'
+import { copyText } from '../timeline/actions'
 import { useToastFloor } from '../toast/ToastHost'
-import { dismissToast } from '../toast/toastStore'
-import { archivePlan, batchTargets, outcomeText, pinPlan, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
+import { dismissToast, showToast } from '../toast/toastStore'
+import { archivePlan, batchTargets, outcomeText, pinPlan, referenceText, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
 import { withoutUnknownWork } from './model'
 import type { RowComputer } from './Sidebar'
 import { HideChoices, hideTail, type ThreadOptionsResult } from './ThreadOptionsSheet'
@@ -289,6 +291,15 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targets, marksSeen, run, report, stop, computer, menuOf])
 
+  const copyReferences = useCallback(async () => {
+    const pins = appComputerPins()
+    const text = referenceText(targets, (nodeId) => pins.computerOf(nodeId))
+    stop()
+    showToast(await copyText(text)
+      ? { key: 'copy', message: targets.length > 1 ? 'References copied' : 'Reference copied' }
+      : { key: 'copy', tone: 'error', message: 'Could not copy' })
+  }, [targets, stop])
+
   /** Hides threads that stay as they are otherwise (`hide` null shows them again); each shows at once and comes back if refused. */
   const hide = useCallback(async (list: BatchTarget[], how: ThreadHide | null) => {
     const outcome = await run(list, async (target) => {
@@ -357,6 +368,12 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
         {unread.length > 0 && (
           <BarButton name="Mark read" label={`Mark ${threadCount(unread.length)} read`} action={`read:${keysOf(unread)}`} onClick={() => void markRead()}>
             <MailOpen size={18} />
+          </BarButton>
+        )}
+        {/* Asks the computers nothing, so it is there for every picked thread: offline, working and archived ones too. */}
+        {targets.length > 0 && (
+          <BarButton name={targets.length > 1 ? 'Copy references' : 'Copy reference'} label={targets.length > 1 ? `Copy references to ${threadCount(targets.length)}` : 'Copy reference to 1 thread'} action={`copy:${keysOf(targets)}`} onClick={() => void copyReferences()}>
+            <Copy size={18} />
           </BarButton>
         )}
         {pinTargets.targets.length > 0 && (
