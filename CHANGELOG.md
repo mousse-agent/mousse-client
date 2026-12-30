@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A video, picture or file you send while a reply runs shows at once, with how far it has come, also when you come back.
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
 - In a Group whose server allows it, mention as many bots as you like in one message.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.

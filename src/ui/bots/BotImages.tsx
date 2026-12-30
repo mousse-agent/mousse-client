@@ -22,7 +22,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
 import { botFileInfo, botFileKind, currentBotFileInfo, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
-import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
+import { UploadMark, useUploadPhase, type UploadPhase } from '../components/UploadMark'
 import { durationText } from '../components/AttachmentTile'
 import { isVideoFile } from '../lib/pendingFiles'
 import { heldFileUrl, holdFileUrl, releaseFileUrl } from '../lib/fileUrls'
@@ -927,12 +927,12 @@ export function BotLocalImages({ files, state, uploadKey, onRetry }: {
   uploadKey?: string
   onRetry?: (key: string) => void
 }) {
-  const percent = useUploadPercent(state === 'sending' ? uploadKey : undefined)
+  const sending = useUploadPhase(state === 'sending' ? uploadKey : undefined)
   const media = files.filter(isLocalMediaFile)
   if (!media.length) return null
   const phase: UploadPhase = state === 'failed'
     ? { kind: 'failed', ...(onRetry && uploadKey ? { onRetry: () => onRetry(uploadKey) } : {}) }
-    : state === 'waiting' ? { kind: 'waiting' } : { kind: 'sending', ...(percent !== undefined ? { percent } : {}) }
+    : state === 'waiting' ? { kind: 'waiting' } : sending
   return (
     <div className="bot-images" data-count={Math.min(media.length, 4)}>
       {media.map((file, index) => <LocalMedia key={index} file={file} phase={phase} />)}

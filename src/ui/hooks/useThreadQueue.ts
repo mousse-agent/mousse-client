@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
-import type { ChatImage, ChatItem, ComputerSession, QueuedMessage, SteerWaitRef } from '../../connection/types'
+import type { ChatImage, ChatItem, ComputerSession, QueuedMessage, SentTile, SteerWaitRef } from '../../connection/types'
 import { canReorderQueued, isSteerNotReady, isUncertain } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
@@ -29,13 +29,21 @@ export interface EnqueueOptions {
   key?: string
   /** The message's pictures, shown from this phone, also once the computer lists it. */
   images?: ChatImage[]
+  /** Its pictures, videos and files as they show while they go up (`QueueRow.tiles`). */
+  tiles?: readonly SentTile[]
+}
+
+/** A message the queue shows. */
+export interface QueueRow extends QueuedMessage {
+  /** Its files are still going up from this phone: it shows as a message on its way until the computer lists it. */
+  tiles?: readonly SentTile[]
 }
 
 /** A message sent from here to the queue. */
 interface QueuedSend {
   key: string
   /** The message as the phone shows it until the computer lists it. */
-  item: QueuedMessage
+  item: QueueRow
   /** The computer has listed it: its item shows in place of this one, whatever the send still waits for. */
   listed?: boolean
   /** The send was answered, and the queue read after it. */
@@ -47,7 +55,7 @@ export interface ThreadQueue {
    * The messages waiting, in order; one still on its way to the computer shows last, busy. A message moved into the
    * running reply is not among them while the thread shows it there (`placeMessages`).
    */
-  items: QueuedMessage[]
+  items: QueueRow[]
   busyIds: ReadonlySet<string>
   /** Messages waiting to be moved into the reply once it has started its turn: they say "Will steer when the thread starts". */
   steersWaiting?: ReadonlySet<string>
@@ -268,9 +276,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }
 
-  const enqueue = async (text: string, work: () => Promise<unknown>, { handled, key = crypto.randomUUID(), images }: EnqueueOptions = {}) => {
+  const enqueue = async (text: string, work: () => Promise<unknown>, { handled, key = crypto.randomUUID(), images, tiles }: EnqueueOptions = {}) => {
     const asked = generation.current
-    const item: QueuedMessage = { id: `optimistic:${key}`, content: text, ...(images?.length ? { images } : {}), clientRequestId: key, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
+    const item: QueueRow = { id: `optimistic:${key}`, content: text, ...(images?.length ? { images } : {}), ...(tiles?.length ? { tiles } : {}), clientRequestId: key, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
     setSends((current) => [...current, { key, item }])
     try {
       return await run(work, handled, asked)
