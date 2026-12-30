@@ -56,6 +56,7 @@ import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_I
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { foldItems, toChatItem } from '../../connection/timelineItems'
+import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
@@ -622,14 +623,16 @@ export class FakeSession implements ComputerSession {
   }
 
   /** The computer's turn for a message it took: the message shows, then the reply streams. */
-  private beginTurn(threadId: string, text: string, options: SendOptions | undefined, runId: string): void {
+  private beginTurn(threadId: string, content: string, options: SendOptions | undefined, runId: string): void {
     // The person's turn lets go what a Stop held: it goes after this reply.
     const held = this.queues.get(threadId)
     if (held?.some((item) => item.heldAfterStop)) this.queues.set(threadId, held.map(({ heldAfterStop: _held, ...item }) => item))
     const now = Date.now()
     const list = this.itemsFor(threadId)
-    // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
-    const files = (options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))
+    // As the session shows it: pictures beside the text, and other files by the attached-files line, which a message
+    // from the queue already has.
+    const { text, files: named } = withoutAttachedFiles(content)
+    const files = [...named, ...(options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))]
     const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
