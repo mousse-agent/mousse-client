@@ -3,7 +3,7 @@ import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { joinNames } from './audience'
-import { validName, type GroupInfo, type GroupRole, type GroupRoles } from './contract'
+import { nameRule, ROLE_NAME_LIMIT, validName, type GroupInfo, type GroupRole, type GroupRoles } from './contract'
 import { goesOut, useChange } from './permissionCalls'
 import { Roster, roster } from './Roster'
 import type { Directory } from './useGroups'
@@ -24,9 +24,9 @@ export function Roles({ directory, group, roles, mark, accept, again }: {
         {roles.roles.length === 0 && <p>A role is a name for a few people, such as Design. Use it to say who may use a bot.</p>}
         {roles.roles.map(role => (roles.canEdit ? (
           <button key={role.roleId} type="button" className="mg-row" onClick={() => setEditing({ role, version })}>
-            <span className="mg-name">@{role.name}<small className="mg-plain">{names(role)}</small></span><ChevronRight size={18} aria-hidden />
+            <span className="mg-name"><span className="mg-name__text">@{role.name}</span><small className="mg-plain">{names(role)}</small></span><ChevronRight size={18} aria-hidden />
           </button>
-        ) : <div key={role.roleId} className="mg-row"><span className="mg-name">@{role.name}<small className="mg-plain">{names(role)}</small></span></div>))}
+        ) : <div key={role.roleId} className="mg-row"><span className="mg-name"><span className="mg-name__text">@{role.name}</span><small className="mg-plain">{names(role)}</small></span></div>))}
       </div>
       {roles.canEdit && <div className="mg-actions mg-after"><Button onClick={() => setEditing({ version })}>Add role</Button></div>}
       {editing && roles.canEdit && <RoleSheet directory={directory} group={group} roles={roles} role={editing.role} version={editing.version}
@@ -48,7 +48,8 @@ function RoleSheet({ directory, group, roles, role, version, mark, done, again, 
   const [name, setName] = useState(unsaved?.name ?? role?.name ?? '')
   const [memberIds, setMemberIds] = useState(unsaved?.memberIds ?? role?.memberIds ?? [])
   const [removing, setRemoving] = useState(held === 'remove')
-  const good = validName(name.replace(/^@/, ''))
+  const longNames = directory.session.longNames === true
+  const good = validName(name.replace(/^@/, ''), longNames, ROLE_NAME_LIMIT)
   // A change with no answer may have been made: then the newer version, and the name, are its own.
   const taken = !held && roles.roles.some(other => other.roleId !== role?.roleId && other.name.toLowerCase() === good?.toLowerCase())
   const stale = !held && roles.version !== expectedVersion
@@ -73,6 +74,7 @@ function RoleSheet({ directory, group, roles, role, version, mark, done, again, 
         <fieldset className="mg-lock" disabled={busy || !!held}>
           <Field label="Name"><input className="m-input" value={name} placeholder="Design" onChange={event => setName(event.target.value)} /></Field>
           {taken && <p role="alert">There is a role with that name.</p>}
+          {!good && name.trim() !== '' && name.trim() !== '@' && <p role="alert">{nameRule(longNames, ROLE_NAME_LIMIT)}</p>}
           <Roster title="People" entries={people} selection={{ ids: memberIds, set: setMemberIds }} />
           <p>For Group bots, a change here counts at once. For somebody’s own bot, a person you add waits for its owner’s yes.</p>
         </fieldset>

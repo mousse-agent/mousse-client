@@ -372,7 +372,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         </Sheet>
       )}
       {opened === 'join' && (
-        <JoinGroupSheet profileId={session.profileId} request={session.request} close={close}
+        <JoinGroupSheet profileId={session.profileId} request={session.request} longNames={session.longNames} close={close}
           joined={() => {
             close()
             directory.refresh()

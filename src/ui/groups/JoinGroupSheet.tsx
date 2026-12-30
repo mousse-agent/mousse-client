@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { AddThisPhone, savedPhoneAdd } from './AddThisPhone'
-import { operationId, validName, type Input, type JoinState, type Reply, type Request } from './contract'
+import { NAME_REFUSED, operationId, validName, type Input, type JoinState, type Reply, type Request } from './contract'
 import { LINK_FIELD } from './linkField'
 import { CHANGED, TrustServer } from './TrustServer'
 
@@ -52,10 +52,11 @@ const failures: Record<string, string> = {
   trust_failed: 'This phone doesn’t know this server, or its identity changed. Nothing was sent.',
   blocked_address: 'This server’s address leads somewhere this phone was not told to trust, so Mousse did not connect. Try another network, then check again.',
   unsupported: 'This phone cannot join that kind of Group yet.',
+  invalid_name: NAME_REFUSED,
 }
 
-export function JoinGroupSheet({ profileId, request, close, joined }: {
-  profileId: string; request: Request; close(): void; joined(groupId: string, channelId?: string): void
+export function JoinGroupSheet({ profileId, request, close, joined, longNames = false }: {
+  profileId: string; request: Request; close(): void; joined(groupId: string, channelId?: string): void; longNames?: boolean
 }) {
   const [attempt, setAttempt] = useState(() => saved(profileId))
   const [link, setLink] = useState(attempt?.locator ?? '')
@@ -137,7 +138,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   })
 
   function ask() {
-    const displayName = validName(name)
+    const displayName = validName(name, longNames)
     if (!displayName || !link.trim()) return
     const input = { operationId: attempt?.operationId ?? operationId(), locator: link.trim(), displayName }
     checked.current = true
@@ -217,7 +218,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
         <Field label="Your name in this Group">
           <input className="m-input" aria-label="Your name in this Group" value={name} onChange={e => setName(e.target.value)} />
         </Field>
-        <Button disabled={busy || !validName(name)} onClick={ask}>Ask to join</Button>
+        <Button disabled={busy || !validName(name, longNames)} onClick={ask}>Ask to join</Button>
       </>
     )
   }
