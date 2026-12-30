@@ -166,7 +166,9 @@ impl Place {
             Value::Object(marks.collect())
         };
         let mut input = json!({
-            "groupId": group, "channelIds": self.channels, "readSync": true, "resume": true,
+            // `limits`: the answer and the watch's events say what the server takes past the old caps. Only the
+            // client pinned with it takes the field: an older one refuses the whole watch.
+            "groupId": group, "channelIds": self.channels, "readSync": true, "resume": true, "limits": true,
             "cursors": text(&self.seen), "readMarks": text(&self.read),
         });
         if let Some(revision) = self.revision {
@@ -431,6 +433,7 @@ pub(crate) async fn keep<W, S, R>(
                         continue;
                     }
                     // The server changed what it takes during the watch: told at once, and only when it differs.
+                    // One that says no values takes back what was lifted, rather than keep a `true` from before.
                     if event["reason"] == "capabilities" {
                         place.limits = Limits::of(&event["limits"]);
                         if limits != Some(place.limits) {

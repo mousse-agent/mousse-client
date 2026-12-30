@@ -221,10 +221,12 @@ function liveWatches() {
           if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
           const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
-          // Each watch says it anew, and its server during it. A watch that ended said nothing of the next.
+          // Each watch says it anew, and its server during it. A watch that ended said nothing of the next, and a word
+          // with no values takes back what was lifted: a `true` from before never lets a send past an old cap.
           if (!up.has(groupId)) lifted.delete(groupId)
-          else if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '') && event.limits && typeof event.limits === 'object') {
-            lifted.set(groupId, { unbounded: event.limits.unbounded === true, longBody: event.limits.longBody === true })
+          else if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '')) {
+            const said = event.limits && typeof event.limits === 'object' ? event.limits : {}
+            lifted.set(groupId, { unbounded: said.unbounded === true, longBody: said.longBody === true })
           }
           change(event)
           if (began) changed(groupId)

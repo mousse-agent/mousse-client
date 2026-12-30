@@ -913,6 +913,28 @@ describe('past the old caps, where the Group takes more', () => {
     await waitFor(() => expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toHaveLength(text.length + 1))
   })
 
+  it('keeps a long message refused after a downgrade, and sends it once when the Group takes long ones again', async () => {
+    const long = { now: false }
+    const request = many(long)
+    const box = await screen.findByRole('textbox', { name: 'Message' })
+    const text = 'y'.repeat(20 * 1024)
+    fireEvent.change(box, { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
+    expect(sends(request)).toEqual([])
+    expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toHaveLength(text.length)
+    // The watch says so again: one tap sends it once, and the box empties.
+    long.now = true
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: `${text} ` } })
+    expect(screen.queryByText('Shorten your message to send it.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(sends(request)).toHaveLength(1))
+    expect(sends(request)[0].text.trim()).toHaveLength(text.length)
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe(''))
+    expect(sends(request)).toHaveLength(1)
+  })
+
   it('mentions up to 32 bots, also where the Group takes long messages, until more is proven', async () => {
     const request = many({ now: true })
     await pick(33)

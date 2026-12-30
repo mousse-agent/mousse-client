@@ -70,6 +70,8 @@ impl Node {
             return Err(failure("pass_required"));
         }
         assert_eq!((&input["groupId"], &input["readSync"]), (&json!(GROUP), &json!(true)));
+        // Every watch opts in to `limits`: the pinned client takes it.
+        assert_eq!(input["limits"], json!(true));
         let known = |key: &str, id: &str| -> Option<u64> { input[key][id].as_str()?.parse().ok() };
         if input["revision"].as_str().is_some_and(|r| r.parse::<u64>().unwrap() > self.revision) {
             return Err(failure("reset_required"));
@@ -820,6 +822,14 @@ async fn the_app_hears_what_the_server_takes_past_the_old_caps() {
     phone.node().push(capabilities(json!({})));
     settle().await;
     assert_eq!(phone.limits(), said(&[("capabilities", false, false)]));
+    // The shape the client sends, with no `limits` at all: a `true` from before is taken back too.
+    phone.node().push(capabilities(json!({"unbounded": true})));
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("capabilities", true, false)]));
+    phone.node().push(json!({"ev": "groups.changed", "groupId": GROUP, "reason": "capabilities"}));
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("capabilities", false, false)]));
+    assert_eq!(phone.connections(), 1);
     phone.node().limits = Some(json!({"unbounded": true}));
     phone.network.send_modify(|_| {});
     settle().await;
