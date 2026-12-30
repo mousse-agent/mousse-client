@@ -25,6 +25,9 @@ done
 timeout 20 "$adb" shell svc power stayon true
 timeout 20 "$adb" shell settings put system screen_off_timeout 2147483647
 timeout 20 "$adb" shell input keyevent 82
+# System error dialogs hidden: the launcher froze at boot and its dialog covered the app in several runs. Hangs are
+# still read from the log by phone.mjs (noOtherHangs): the app's own or an unknown app's fails the check.
+timeout 20 "$adb" shell settings put global hide_error_dialogs 1 > /dev/null 2>&1 || true
 if [ -n "$pin" ] && timeout 20 "$adb" shell locksettings get-disabled 2>/dev/null | grep -q false; then
   # Locked after the restart: unlocked with the PIN, as a person would.
   timeout 20 "$adb" shell input swipe 540 1800 540 600 300
