@@ -9,7 +9,7 @@ import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
 import { GroupSettings, type Write } from './GroupSettings'
-import { Roster, roster, Switch, totals } from './Roster'
+import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
@@ -298,7 +298,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     return (
       <>
         {lock(<div className="mg-hero">
-          <span className="mg-symbol" aria-hidden="true">{limited ? <Lock /> : '#'}</span>
+          {channel ? <span className="mg-symbol" aria-hidden="true">{limited ? <Lock /> : '#'}</span> : <Portrait name={group.name} />}
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
           {channel?.isGeneral && <p>Everyone in this Group</p>}

@@ -578,10 +578,12 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
  * paused. Uses the computer's voice; with none, a tap says so. `toolbar` styles it as
  * one of the timeline's message actions.
  */
-export function ReadAloudButton({ speechKey, text, toolbar = false, className, iconSize, onToggle }: {
+export function ReadAloudButton({ speechKey, text, toolbar = false, option = false, className, iconSize, onToggle }: {
   speechKey: string
   text: string
   toolbar?: boolean
+  /** An option row of a sheet, with its name. */
+  option?: boolean
   /** Styles it as another row's action (a bot reply's tools, the selection bar) instead. */
   className?: string
   iconSize?: number
@@ -595,12 +597,12 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, className, i
   const hint = state.hint?.key === speechKey ? state.hint.message : null
   const active = status !== 'idle'
   const label = active ? 'Stop reading' : 'Read aloud'
-  const size = iconSize ?? (toolbar ? 14 : 15)
+  const size = iconSize ?? (option ? 20 : toolbar ? 14 : 15)
   const icon = status === 'loading' ? <Loader2 size={size} className="m-speech-spin" /> : active ? <Stop size={size} /> : <VolumeHigh size={size} />
   const button = (
     <button
       type="button"
-      className={className ?? (toolbar ? 'm-tl-action' : 'm-read-aloud__button')}
+      className={className ?? (option ? 'm-option' : toolbar ? 'm-tl-action' : 'm-read-aloud__button')}
       aria-label={label}
       title={status === 'loading' ? 'Loading voice, tap to stop' : (!active && hint) || label}
       aria-busy={status === 'loading' || undefined}
@@ -613,11 +615,11 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, className, i
         onToggle?.()
       }}
     >
-      {icon}
+      {option ? <><span className="m-option__leading">{icon}</span><span className="m-option__body"><span className="m-option__title">{label}</span></span></> : icon}
       {hint && !active && <span className="m-sr-only" role="status">{hint}</span>}
     </button>
   )
-  if (toolbar || className) return button
+  if (toolbar || option || className) return button
   return <div className="m-read-aloud">{button}</div>
 }
 

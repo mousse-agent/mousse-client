@@ -29,7 +29,7 @@ import { ListRow } from './primitives'
 import { SkillSheet } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { appendSharedText, withAddedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
-import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
+import { draftWithQuotes, expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
 import { SECRET_NOT_SAVED, withoutSecret } from '../../connection/secretRequests'
@@ -192,10 +192,9 @@ export interface ComposerProps {
   draftOrigin?: string
   /**
    * Replaces the text, for example when a queued message is moved back for editing; `append` adds it after the text
-   * instead, once, or in the place of `last` while that is unchanged there. `asWords`: the text goes in as it is, its
-   * leading `> ` lines staying words rather than becoming quotes. `focus: false`: the keyboard stays as it is.
+   * instead, once, or in the place of `last` while that is unchanged there. `focus: false`: the keyboard stays as it is.
    */
-  prefill?: { text: string; key: number; append?: boolean; last?: string; asWords?: boolean; focus?: false }
+  prefill?: { text: string; key: number; append?: boolean; last?: string; focus?: false }
   controls?: ComposerControls
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
@@ -207,6 +206,8 @@ export interface ComposerProps {
   onSteer?(text: string): Promise<boolean> | boolean
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
+  /** `/compact [focus]`: summarizes the thread's context now. False when it did not start: the words come back. */
+  onCompact?(focus: string): Promise<boolean>
   /**
    * Where send puts a message while a reply runs: Queue or Steer, the app's choice in Settings. A hardware keyboard's
    * Ctrl+Enter (Cmd+Enter) sends the other way. Without it a message written during a run is queued.
@@ -228,12 +229,13 @@ export interface ComposerProps {
   taggableBots?: readonly TaggableBot[]
   /**
    * The picked bots go as ids beside the words, which stay as typed (a Group channel). Only a pick names a bot, never a
-   * name typed or pasted. `initial` and `onChange`: the picks of a draft its screen keeps itself.
+   * name typed or pasted. `initial` and `onChange`: the picks of a draft its screen keeps itself, by where they stand in
+   * that text (`onTextChange`), its quotes included.
    */
   botPicks?: { initial?: readonly BotToken[]; onChange(tokens: BotToken[]): void }
-  /** Without `draftKey`: the text the box opens with, for a draft its screen keeps itself. */
+  /** Without `draftKey`: the draft the box opens with, which its screen keeps itself. Quotes it starts with show above the box. */
   initialText?: string
-  /** The text as it changes, for a draft its screen keeps itself. */
+  /** The draft as it changes, for a screen that keeps it itself: its quotes, then the words (`draftWithQuotes`). */
   onTextChange?(text: string): void
   /**
    * Without `draftKey` (a Group channel's box): the computer dictation goes to now. Each recording keeps the computer it
@@ -304,6 +306,8 @@ function fitField(element: HTMLTextAreaElement): void {
 }
 /** Commands the phone runs itself, or that only make sense on the desktop. */
 const DESKTOP_ONLY_COMMANDS = new Set(['usage'])
+/** The computer names it for its own composer only; the phone runs it by the computer's call. */
+const COMPACT_COMMAND: ComposerCommand = { name: 'compact', description: 'Summarize the context now', argsHint: '[focus]' }
 
 interface ParsedCommand { name: string; args: string }
 
@@ -324,7 +328,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, onCompact, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -335,12 +339,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   pausedSaves.current = keepSaved
   // Opened while the draft's message is on its way, the box starts empty: the message comes back if it is not taken.
   const startEmpty = !!sending
-  const [text, setText] = useState(() => (draftKey ? (startEmpty ? '' : recoverUnsent(draftKey)) : (initialText ?? '')))
+  const [opening] = useState(() => (draftKey ? undefined : quotesOfMessage(initialText ?? '')))
+  const [text, setText] = useState(() => (draftKey ? (startEmpty ? '' : recoverUnsent(draftKey)) : opening!.text))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
   // kept with the draft, so a tag survives leaving the chat.
-  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey && !startEmpty ? loadBotTokens(draftKey, text) : remapBotTokens(text, text, botPicks?.initial ?? []) }))
+  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey && !startEmpty ? loadBotTokens(draftKey, text) : remapBotTokens(initialText ?? '', text, botPicks?.initial ?? []) }))
   // An input method is composing a word: its keys and the list's picks wait until it ends.
   const composing = useRef(false)
   const latestText = useRef(text)
@@ -476,7 +481,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const maxFileBytes = filesSupport?.maxBytes ?? THREAD_FILES_MAX_BYTES
   const finePointer = useFinePointer()
   // Reply quotes from text selected in the conversation (ComposerQuotes.tsx); they go out before the typed words.
-  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves, draftOrigin)
+  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves, draftOrigin, opening?.quotes)
   // The quotes are saved as they change, unless saves wait; once they no longer do, the box's are saved.
   useEffect(() => { if (draftKey && !keepSaved) saveDraftQuotes(draftKey, quotes, draftOrigin) }, [keepSaved])
   // What the box holds, for a message offered back between renders.
@@ -635,7 +640,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     void attachmentsSaved.current.then(() => forgetDraftOrigin(draftKey))
   }, [draftKey, draftOrigin, keepSaved, text, quotes.length, images.length, files, skill])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
-  useEffect(() => { onTextChange?.(text) }, [text])
+  useEffect(() => { onTextChange?.(draftWithQuotes(quotes, text)) }, [text, quotes])
   // Every edit moves the picked bots with their words, and drops one whose word was changed.
   useEffect(() => {
     if (botTokens.text !== text) setBotTokens({ text, tokens: remapBotTokens(botTokens.text, text, botTokens.tokens) })
@@ -643,7 +648,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   useEffect(() => {
     if (draftKey && !keepSaved && botTokens.text === text) saveBotTokens(draftKey, botTokens.tokens)
   }, [draftKey, text, botTokens, keepSaved])
-  useEffect(() => { if (botTokens.text === text) botPicks?.onChange(botTokens.tokens) }, [text, botTokens])
+  useEffect(() => { if (botTokens.text === text) botPicks?.onChange(remapBotTokens(text, draftWithQuotes(quotes, text), botTokens.tokens)) }, [text, botTokens, quotes])
 
   // Words added while someone types leave the caret between the same words.
   const typingAt = useRef<{ value: string; start: number; end: number } | null>(null)
@@ -670,15 +675,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       // The same words again change nothing, so nothing is drawn that would use it up.
       if (typing && withAddedText(box.value, prefill.text, prefill.last) !== box.value) typingAt.current = { value: box.value, start: box.selectionStart, end: box.selectionEnd }
       setText((text) => withAddedText(text, prefill.text, prefill.last))
-    } else if (prefill.asWords) {
-      setText(prefill.text)
-      setCaret(prefill.text.length)
-      requestAnimationFrame(() => field.current?.setSelectionRange(prefill.text.length, prefill.text.length))
     } else {
       // A message moved back for editing gets its reply quotes back as quotes.
       const parts = quotesOfMessage(prefill.text)
       setText(parts.text)
       setQuotes(parts.quotes)
+      setCaret(parts.text.length)
+      requestAnimationFrame(() => field.current?.setSelectionRange(parts.text.length, parts.text.length))
     }
     if (prefill.focus !== false) field.current?.focus()
   }, [prefill])
@@ -746,8 +749,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }, [])
 
   const commands = useMemo(
-    () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
-    [slashCommands, controls?.commands],
+    () => slashCommands ?? [...(controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name)), ...(onCompact ? [COMPACT_COMMAND] : [])],
+    [slashCommands, controls?.commands, !!onCompact],
   )
   const skills = controls?.skills ?? []
   const shownCaret = Math.min(caret, text.length)
@@ -824,6 +827,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // Without a running turn the guidance is an ordinary message, as on the desktop.
         if (!active || !onSteer) return (await onSend(command.args, extras())) === true
         return onSteer(command.args)
+      case 'compact':
+        if (!onCompact) return false
+        if (!(await onCompact(command.args)) && !latestText.current) setText(`/compact ${command.args}`.trim())
+        return true
       default:
         return false
     }
@@ -861,7 +868,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const draft = draftLink.dismissed ? withoutLinkPreviews(words) : words
     draftLink.sent()
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
-    sentQuotes.forEach(registerQuote)
+    // A Group's words are kept only with its messages: nothing of them stays here after signing out.
+    if (draftKey) sentQuotes.forEach(registerQuote)
     const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
     if (command) {
       rememberCommand(command.name)

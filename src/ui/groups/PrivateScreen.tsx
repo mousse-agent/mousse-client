@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Lock, UserPlus } from '../components/icons'
 import { Composer } from '../components/Composer'
 import { Button, IconButton, Notice } from '../components/primitives'
-import { MessageSelectionBar, MessageSelectionContext, useMessageSelection } from '../components/MessageSelection'
+import { HeldMessageActions, MessageSelectionContext, useMessageSelection } from '../components/MessageSelection'
 import { namedBots, type BotToken } from '../lib/composerText'
 import { AddPeopleSheet } from './AddPeopleSheet'
 import { replyQuote } from './replyQuote'
@@ -11,7 +11,7 @@ import { Sheet } from '../components/Sheet'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { ChannelPage } from './ChannelPage'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type Message, type PrivateConversation } from './contract'
-import { Branches, GroupMessages, senderName, UnderMessage } from './GroupMessages'
+import { Branches, GroupMessages, messageWords, senderName, UnderMessage } from './GroupMessages'
 import { joinHistory } from './history'
 import { mentionChoices } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
@@ -169,7 +169,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const selection = useMessageSelection(slot, eligible)
   const context = useMemo(() => ({ selection, eligible }), [selection, eligible])
   const picked = messages.filter(message => selection.ids.has(message.messageId)).map(message => ({ id: message.messageId, text: message.text }))
-  const quoteOf = (ids: readonly string[]) => messages.filter(message => ids.includes(message.messageId)).map(message => replyQuote(senderName(message, group), message.text)).join('')
+  const quoteOf = (ids: readonly string[]) => messages.filter(message => ids.includes(message.messageId)).map(message => replyQuote(senderName(message, group), messageWords(message))).join('')
   const first = messages[0]?.sequence
   const since = conversation?.readsFrom
   return (
@@ -181,7 +181,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
         <div className="mg-chat__timeline" ref={timeline}>
           {unsure ? <Notice tone="info">Can’t check who may read this right now.{(text || sendingOf(slot)) && ' What you wrote is saved.'}</Notice> : gone ? <NotAvailable /> : (
             <>
-              {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{about.text}</blockquote>}
+              {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{messageWords(about)}</blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
               {since && <p className="mg-since">{since.reason === 'added' ? 'You were added here. You read what came after that.' : 'You own the Group now. Earlier private messages aren’t shown to you.'}</p>}
               {first && /^[1-9]\d*$/.test(first) && BigInt(first) > 1n && !since && features.has('groups.private.history')
@@ -228,7 +228,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
           </div>
         )}
       </div>
-      <MessageSelectionBar selection={selection} picked={picked} {...(gone ? {} : { onBring: (ids: string[]) => setBringing(quoteOf(ids)) })} />
+      <HeldMessageActions within={timeline} selection={selection} picked={picked} {...(gone ? {} : { onBring: (ids: string[]) => setBringing(quoteOf(ids)) })} />
       </MessageSelectionContext.Provider>
       {page && bringing !== undefined && <BringSheet text={bringing.trimEnd()} place={`#${channel.name}`} onClose={() => setBringing(undefined)} bring={() => {
         setBringing(undefined)

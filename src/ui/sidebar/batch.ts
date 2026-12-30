@@ -1,6 +1,7 @@
 // Changes to several threads at once from the Threads tab's selection mode, across computers: what each of the
 // batch actions applies to. The actions themselves go to each thread's own computer (HomeScreen).
 import type { ComputerLists, ListThread, RunState } from '../../connection/types'
+import { threadLink } from '../lib/mousseLinks'
 import { splitKey } from './model'
 
 /** A picked thread, with the computer that runs it and its id there. */
@@ -51,6 +52,19 @@ export function unarchiveTargets(targets: readonly BatchTarget[]): BatchTarget[]
 /** Mark read: the picked threads that show Done, on computers that offer `threads.markSeen`. */
 export function unreadTargets(targets: readonly BatchTarget[], markSeen: (nodeId: string) => boolean): BatchTarget[] {
   return targets.filter((target) => target.state === 'completed' && markSeen(target.nodeId))
+}
+
+/**
+ * The picked threads' references, one link per line, as the desktop's Copy reference writes them:
+ * `mousse://thread/cmp_<computer>:<id>`, which means the same thread on every device. The id this phone pairs with a
+ * computer by means nothing elsewhere, so a thread whose computer has not proved its computer id is named by its own
+ * id alone, which opens in the chats of the computer that runs it.
+ */
+export function referenceText(targets: readonly BatchTarget[], computerId: (nodeId: string) => string | undefined): string {
+  return targets.flatMap((target) => {
+    const computer = computerId(target.nodeId)
+    return threadLink(computer ? `${computer}:${target.threadId}` : target.threadId)?.href ?? []
+  }).join('\n')
 }
 
 /** "1 thread", "3 threads". */

@@ -7,10 +7,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Group, channel and role names can be as long as you like on servers that take long names.
+- Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
+- Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
+- Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
 - In a Group whose server allows it, mention as many bots as you like in one message.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
+- Hold a thread in the list and tap the new copy button to copy its reference. Paste it in a chat to point an agent at it.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, and an answer before a restart stays in view.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - Scroll up in a Group chat to read all its older messages, page by page, not only the newest 240.
@@ -310,6 +314,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An applet that arrives while you watch a thread now runs, instead of stopping at once with an error.
 - Compacting a thread yourself no longer opens the turn before it again or adds to its "Worked for" time.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- `/compact` in a thread summarizes its context now, as on the computer. Before, it was sent as a message.
+- A button in an applet at the end of a chat stays under your finger when the applet grows.
+- A bot chat that opens on an applet no longer jumps right after it shows.
 
 ## 0.4.9-rc.2 (2026-12-13)
 
