@@ -13,9 +13,9 @@ import type { ComputerSession, LlmProviderOption, ThreadDetails } from '../../sr
 
 const model = (id: string, label: string, efforts: string[] = [], extra: Partial<LlmProviderOption['models'][number]> = {}) => ({ id, label, efforts, ...extra })
 
-function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
+function TitleBar({ session, threadId, onCopyReference = vi.fn() }: { session: ComputerSession; threadId: string; onCopyReference?: () => void }) {
   const settings = useThreadSettings(session, threadId)
-  return <ThreadTitleBar header={{ title: threadId }} scroller={{ current: null }} settings={settings} onFork={vi.fn()} wide={false} />
+  return <ThreadTitleBar header={{ title: threadId }} scroller={{ current: null }} settings={settings} onFork={vi.fn()} onCopyReference={onCopyReference} wide={false} />
 }
 
 async function studio() {
@@ -44,6 +44,19 @@ describe('composerSwitch', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
     })
+  })
+})
+
+describe('Copy reference', () => {
+  beforeEach(() => installMatchMedia())
+
+  it('is in the Thread sheet, which closes', async () => {
+    const copy = vi.fn()
+    render(<TitleBar session={await studio()} threadId="t-voices" onCopyReference={copy} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Thread settings: / }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reference' }))
+    expect(copy).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread' })).not.toBeInTheDocument())
   })
 })
 

@@ -17,6 +17,7 @@ import { botGroupTime } from './messageGroups'
 import { reminderAtText } from './reminderRows'
 import { guardTextCharacters } from './textGuard'
 import { collapseBotLimits } from '../lib/usageLimit'
+import { plainResultText } from '../timeline/format'
 
 /** How long a thread the bot started stays under "Recent" after it was last updated: six hours. */
 export const BOT_LAUNCHED_RECENT_MS = 6 * 60 * 60 * 1000
@@ -139,29 +140,35 @@ export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindow
   return merged
 }
 
-/** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it). */
-export interface BotExchangeSender { name: string; botId?: string }
+/** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread. */
+export interface BotExchangeSender { name: string; botId?: string; threadId?: string }
 
 /**
- * A run of messages the owner's other bots sent this bot, one after another (`botMessageFrom`), which the chat folds
+ * A run of messages the owner's other bots or agent threads sent this bot, one after another (`botMessageFrom`), which the chat folds
  * behind one quiet line ("Juno sent 2 messages") so they don't crowd out the owner's own conversation, as on the
  * computer. `id`: its first message's id; `start` and `end`: its rows (`end` exclusive); `ids`: its messages' ids;
  * `senders`: each sender once, in the order they first wrote.
  */
 export interface BotExchange { id: string; start: number; end: number; ids: string[]; senders: BotExchangeSender[] }
 
-/** The sender of a row another of the owner's bots sent this bot, else undefined. */
+/** A message an agent thread sent the bot, as the desktop knows it (`threadMessageRow`): its words, not the bot's. */
+const threadMessage = (message: BotChatMessage) => message.kind === 'text' && message.id.startsWith('bm_wake_threadmsg_')
+
+/** The sender of a row another of the owner's bots or an agent thread sent this bot, else undefined. */
 function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
   if (row.kind !== 'message' || row.message.author !== 'bot') return undefined
   const from = botMessageFrom(row.message)
-  return from ? { name: from.name, ...(from.botId ? { botId: from.botId } : {}) } : undefined
+  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
+  const thread = threadMessage(row.message) ? row.message.fromThread : undefined
+  return thread ? { name: thread.title?.trim() || 'A thread', threadId: thread.threadId } : undefined
 }
 
-/** One bot by its id when both rows keep it, else by the name each holds. */
-const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+/** One thread by its id; one bot by its id when both rows keep it, else by the name each holds. */
+const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.threadId || b.threadId ? a.threadId === b.threadId
+  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
 
 /**
- * The runs of other bots' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a
+ * The runs of other bots' and threads' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a
  * quiet line), and so does a new day (`days[i]`: the day line above row i, when it has one), so a day line never hides
  * inside a fold.
  */
@@ -182,6 +189,53 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
     runs.push(run)
   })
   return runs
+}
+
+/** The most a quiet line says before it opens into its message. */
+const QUIET_LINE_CHARS = 240
+
+/**
+ * The quiet line a message shows as, as on the computer (`quietLine` there): what the bot said of its own accord
+ * (`aside`), in words alone. One short paragraph is the line; more than that shows its opening line (`line`), which opens
+ * into the message. Undefined for every other message: an answer to the owner, one that asks or carries something (a
+ * card, a file, a picture), what a schedule or a reminder they set brought, an error, another bot's or thread's message.
+ */
+export function quietLine(row: BotChatRow): { line?: string } | undefined {
+  if (row.kind !== 'message' || !row.message.aside || row.message.author !== 'bot' || row.message.kind === 'error' || exchangeSender(row)) return undefined
+  const { message } = row
+  if (message.scheduled || message.systemLine || message.error || message.ask || message.action || message.question || message.reminder ||
+    message.cards?.length || message.applets?.length || message.attachments?.length) return undefined
+  const words = message.text.trim()
+  if (!words || /!\[[^\]]*\]\(/.test(words)) return undefined
+  return words.length <= QUIET_LINE_CHARS && !words.includes('\n') ? {} : { line: openingLine(message) }
+}
+
+/** A message's opening line, in plain words. */
+export function openingLine(message: Pick<BotChatMessage, 'text' | 'plainFrom'>): string {
+  const words = (message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom)).replace(/```[\s\S]*?(```|$)/g, '\n')
+  const line = [...(words.split('\n').map(plainResultText).find(Boolean) ?? 'An update')]
+  return line.length > QUIET_LINE_CHARS ? `${line.slice(0, QUIET_LINE_CHARS - 1).join('').trimEnd()}…` : line.join('')
+}
+
+/** One question the owner has not answered, as the list above the message box shows it (BotWaiting.tsx). */
+export interface WaitingItem {
+  /** Its message. */
+  id: string
+  words: string
+  questionId?: string
+  /** Its likeliest answer, to tap without opening it. */
+  answer?: string
+  /** It is not in the chat yet. */
+  listed: boolean
+}
+
+/** What waits for the owner, in the list's order: what the chat has asked before what it has not yet, the newest first. */
+export function waitingItems(open: readonly BotChatMessage[]): WaitingItem[] {
+  return [...open].sort((a, b) => Number(Boolean(a.waiting)) - Number(Boolean(b.waiting)) || b.seq - a.seq).map((message) => {
+    const { question } = message
+    const answer = question?.choices[0]?.label
+    return { id: message.id, words: question?.words ?? openingLine(message), ...(question ? { questionId: question.questionId } : {}), ...(answer ? { answer } : {}), listed: message.waiting === true }
+  })
 }
 
 /**
@@ -496,4 +550,17 @@ export function stickerOf(presence: BotPresence, chip: BotChip | undefined): Bot
   if (chip.icon === 'schedule') return 'schedule'
   if (chip.icon === 'memory') return 'memory'
   return 'working'
+}
+
+/** One voice chat's questions of the bot's own accord: those that waited `before` it, and the last one `said` in it. */
+export interface AskedAloud { before: ReadonlySet<string>; said?: string }
+
+/**
+ * Which of the messages that wait on the owner a voice chat says next: nobody reads a list while they talk. One at a
+ * time, the next once the last one said is answered (one still waiting never came into the chat: it is tried again);
+ * what waited before the voice chat stays on the list.
+ */
+export function nextAloud({ before, said }: AskedAloud, open: readonly BotChatMessage[]): string | undefined {
+  if (open.some((message) => message.id === said && !message.waiting)) return undefined
+  return open.find((message) => message.waiting && !before.has(message.id))?.id
 }

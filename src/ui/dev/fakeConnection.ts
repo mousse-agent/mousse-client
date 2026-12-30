@@ -58,6 +58,7 @@ import { NetError } from '../../net/errors'
 import { foldItems, toChatItem } from '../../connection/timelineItems'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
+import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
 import { fakeFolders } from './fakeFolders'
@@ -87,6 +88,8 @@ export interface FakeConnectionOptions {
   now?: number
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
   uploadMs?: number
+  /** How long the phone reads them before they go up, in ms (default 0), as it does a large video. */
+  prepareMs?: number
   /**
    * The computer keeps each message sent to a bot, but its answer never comes back: each send runs out of time after
    * 30 seconds, as from a computer too busy to answer.
@@ -570,8 +573,24 @@ export class FakeSession implements ComputerSession {
     }
   }
 
+  /** A message's pictures and files going up, reported by its key too, as the real session does (`RealComputerSession.chatExtras`). */
+  private async upload(options?: SendOptions): Promise<void> {
+    if ((!options?.images?.length && !options?.files?.length) || (!this.opts.uploadMs && !this.opts.prepareMs)) return
+    const key = options.clientRequestId
+    if (key) reportUpload(key, 0, 100)
+    try {
+      await sleep(this.opts.prepareMs)
+      await fakeUpload(this.opts.uploadMs, (sent, total) => {
+        if (key) reportUpload(key, sent, total)
+        options.onProgress?.(sent, total)
+      })
+    } finally {
+      if (key) endUpload(key)
+    }
+  }
+
   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {
-    if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
+    await this.upload(options)
     await sleep(this.opts.sendMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     if (options?.permissionMode) {
@@ -797,6 +816,7 @@ export class FakeSession implements ComputerSession {
   }
 
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<string> {
+    await this.upload(options)
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
@@ -1114,6 +1134,7 @@ export class FakeMousseConnection implements MousseConnection {
       latencyMs: options.latencyMs ?? 250,
       sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
+      prepareMs: options.prepareMs ?? 0,
       startMs: options.startMs ?? 0,
       steerReadMs: options.steerReadMs ?? 2_000,
       steerWaitsFor: options.steerWaitsFor ?? '',

@@ -260,6 +260,15 @@
   background: color-mix(in srgb, var(--danger, #e79090) 12%, transparent);
 }
 
+/* What the bot said of its own accord (`quietLine`): one quiet line of words; one that says more opens its message. */
+.bot-msg.is-quiet .bot-msg__text { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.bot-quiet-line { display: flex; margin: 0; }
+.bot-quiet-line > button { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; min-height: 36px; padding: 8px 0; border: 0; font: inherit; font-size: 14px; line-height: 20px; text-align: left; color: var(--text-secondary); background: none; cursor: pointer; }
+.bot-quiet-line > button[aria-expanded='true'] { color: var(--text-primary); }
+.bot-quiet-line > button[aria-expanded='true'] .bot-exchange-chevron { transform: rotate(90deg); }
+.bot-quiet-line > button > span { min-width: 0; overflow-wrap: anywhere; }
+.bot-quiet-line .bot-exchange-chevron { align-self: center; }
+
 /* A run of messages from the owner's other bots folds behind one quiet line (BotChat.tsx ExchangeLine), as on the
    computer. The whole row is the tap target (44px tall); the pill inside is what shows. */
 .bot-exchange-line { display: flex; justify-content: center; margin: 6px 0 0; }
@@ -745,6 +754,18 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 
 /* Composer pins, jump pill, error notice. */
 .bot-chat__composer { position: relative; }
+/* What the bot asked and is not answered (BotWaiting.tsx): one question and its likeliest answer, or the whole list. */
+.bot-waiting { border: 1px solid var(--ui-line-strong); border-radius: 16px; background: var(--surface-soft); overflow: hidden; }
+.bot-waiting__line { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 40px; padding: 0 12px 0 14px; font-size: 14px; font-weight: 600; color: var(--text-primary); text-align: left; }
+.bot-waiting__line > svg { color: var(--text-secondary); }
+.bot-waiting__rows { max-height: min(56vh, 480px); overflow-y: auto; border-top: 1px solid var(--ui-line-strong); }
+.bot-waiting__row { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 5px 6px 5px 14px; }
+.bot-waiting__row + .bot-waiting__row { border-top: 1px solid var(--ui-line-strong); }
+.bot-waiting__ask { flex: 1; min-width: 0; padding: 6px 0; font-size: 14px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; color: var(--text-primary); }
+.bot-waiting__answer { flex: none; max-width: 45%; min-height: 34px; padding: 6px 13px; border-radius: 11px; font-size: 13.5px; font-weight: 550; line-height: 1.25; color: var(--text-primary); background: var(--ui-fill); }
+.bot-waiting__answer:disabled { opacity: .5; }
+.bot-waiting__more { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 40px; min-height: 40px; justify-content: center; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+
 .bot-pins { display: flex; flex-direction: column; gap: 6px; }
 .bot-pinned { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 12px 6px 11px; border-radius: 12px; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-primary); background: var(--accent-tint); }
 .bot-pinned > svg { flex: none; color: var(--accent-text); }

@@ -132,6 +132,17 @@ export function threadOnComputer(computer: { node: string; name: string; compute
   return { route: { name: 'thread', nodeId: source.nodeId, threadId } }
 }
 
+/** The title of the thread `link` names, when one of this phone's computers lists it. */
+export function linkedThreadTitle(link: MousseLink, from: string | undefined, sources: readonly LinkSource[]): string | undefined {
+  const where = candidates(link, from, sources, holdsThread(link.id))
+  if (where === 'elsewhere') return undefined
+  for (const { lists } of where) {
+    const title = listedThread(lists, link.id)?.title || lists?.bots.flatMap((bot) => bot.threads ?? []).find((thread) => thread.threadId === link.id)?.title
+    if (title) return title
+  }
+  return undefined
+}
+
 export function linkTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
   return link.kind === 'thread' ? threadTarget(link, label, from, sources) : botTarget(link, label, from, sources)
 }
