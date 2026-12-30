@@ -25,10 +25,6 @@ done
 timeout 20 "$adb" shell svc power stayon true
 timeout 20 "$adb" shell settings put system screen_off_timeout 2147483647
 timeout 20 "$adb" shell input keyevent 82
-# The launcher takes no part in the check (the app is started by its package), yet on these runners it froze at boot
-# and its "isn't responding" dialog covered the app's screen in three runs in a row (52667449317 twice, 52682609148).
-# Disabled, it cannot; the app's own "isn't responding" still fails the check as a hang.
-timeout 20 "$adb" shell pm disable-user --user 0 com.google.android.apps.nexuslauncher > /dev/null 2>&1 || true
 if [ -n "$pin" ] && timeout 20 "$adb" shell locksettings get-disabled 2>/dev/null | grep -q false; then
   # Locked after the restart: unlocked with the PIN, as a person would.
   timeout 20 "$adb" shell input swipe 540 1800 540 600 300
