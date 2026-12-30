@@ -144,7 +144,8 @@ export class Server {
 
 /** The native client of mousse-spaces over its pipe (IPC v1, crates/mousse-spaces-client/README.md). */
 export class NativeClient {
-  constructor({ binary, folder }) {
+  /** `abilities`: what this host declares at hello (version 2), as a desktop whose readers take more does. */
+  constructor({ binary, folder, abilities }) {
     if (!existsSync(join(folder, 'profile.json'))) throw new Failed(`no profile for the native client in ${folder}`)
     this.child = spawn(binary, ['stdio'], { cwd: folder, env: {}, stdio: ['pipe', 'pipe', 'ignore'] })
     this.next = 0
@@ -161,7 +162,7 @@ export class NativeClient {
       }
     })
     this.child.stdin.on('error', () => {})
-    this.ready = this.ask('hello', { version: 2 })
+    this.ready = this.ask('hello', { version: 2, ...(abilities ? { abilities } : {}) })
   }
 
   /** One operation; a failure throws with the client's `code`. Never logs what it sent or got. */
