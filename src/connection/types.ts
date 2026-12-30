@@ -6,6 +6,7 @@ import type { ComputerBots, ListBot } from './bots'
 import type { FolderList } from './folders'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
+import type { GitHubApi } from './github'
 import type { ThreadPanelsApi } from './threadPanels'
 import type { QuickActionsApi } from './quickActions'
 import type { UsageLimitsApi } from './usageLimits'
@@ -962,8 +963,10 @@ export interface ComputerSession {
   readonly terminals?: ThreadTerminals
   /** The files of a thread's folder on this computer: list a folder, preview a file. */
   readonly files?: ThreadFiles
-  /** The reads behind a thread's Changes, Pull request and Browser panels. */
+  /** The reads behind a thread's Changes and Browser panels, and which panels the computer has. */
   readonly panels?: ThreadPanelsApi
+  /** Pull requests and issues of a thread, read and changed by the computer with its GitHub login. */
+  readonly github?: GitHubApi
   /** A project's quick actions, behind a thread's Actions panel. */
   readonly quickActions?: QuickActionsApi
   /** The computer's provider limits, read from the computer itself (`usage.limits`), with or without bots. */

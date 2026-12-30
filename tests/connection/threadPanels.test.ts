@@ -10,7 +10,7 @@ import { FULL } from '../access'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
-const ALL_ROWS = { 'review.files': 1, 'review.file': 1, 'pullRequests.get': 1, 'pullRequests.detail': 1, 'browser.view.get': 1, 'git.diffStats': 1 }
+const ALL_ROWS = { 'review.files': 1, 'review.file': 1, 'pullRequests.get': 1, 'pullRequests.detail': 1, 'pullRequests.change': 1, 'browser.view.get': 1 }
 
 function fakeLink(handlers: Record<string, Handler>) {
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
@@ -25,11 +25,9 @@ function fakeLink(handlers: Record<string, Handler>) {
   return { link, calls }
 }
 
-const PR = { number: 7, title: 'Panels', url: 'https://github.com/o/r/pull/7', state: 'open', isDraft: false, headRefName: 'feat', baseRefName: 'main', checks: 'failing', checkCounts: { passed: 1, failed: 1, pending: 0, waiting: 0, total: 2 } }
-
 describe('a thread’s panels', () => {
   it('offers a panel only when the computer lists its rows, asked once', async () => {
-    const { link, calls } = fakeLink({ 'net.info': () => ({ routed: { 'review.files': 1, 'review.file': 1, 'pullRequests.get': 1, 'pullRequests.detail': 1 } }) })
+    const { link, calls } = fakeLink({ 'net.info': () => ({ routed: { 'review.files': 1, 'review.file': 1, 'pullRequests.get': 1, 'pullRequests.detail': 1, 'pullRequests.change': 1 } }) })
     const panels = new SessionThreadPanels(link)
     expect([await panels.offer('browser'), await panels.offer('changes'), await panels.offer('pullRequest')]).toEqual([false, true, true])
     expect(calls.map((call) => call.method)).toEqual(['net.info'])
@@ -69,62 +67,6 @@ describe('a thread’s panels', () => {
     ])
   })
 
-  it('finds the thread’s pull request, reads it, and says when there is none', async () => {
-    const { link, calls } = fakeLink({
-      'net.info': () => ({ routed: ALL_ROWS }),
-      'routed.pullRequests.get': (params) => ({ lookup: params.threadId === 't1' ? { state: 'found', pullRequest: PR } : { state: 'none' } }),
-      'routed.pullRequests.detail': () => ({ detail: {
-        ...PR, body: 'Why', author: 'ann', reviewDecision: 'changes_requested',
-        reviews: [{ id: 'r', author: 'bo', state: 'changes_requested', body: 'Fix', submittedAt: '2026-12-01T00:00:00Z', url: 'u' }],
-        comments: [{ id: 'c', author: 'bo', body: 'Here', createdAt: '2026-12-01T00:00:00Z', url: 'u', path: 'a.ts', line: 3 }, { body: 'no id' }],
-        checkRuns: [{ name: 'test', state: 'failing', url: null, workflowName: 'CI' }],
-      } }),
-      'routed.git.diffStats': () => ({ stats: { additions: 5, deletions: 2, filesChanged: 1 } }),
-    })
-    const panels = new SessionThreadPanels(link)
-    const found = await panels.pullRequest('t1', true)
-    expect(found).toMatchObject({ state: 'found', pullRequest: { number: 7, state: 'open', checks: 'failing', checkCounts: { failed: 1, total: 2 } } })
-    expect(await panels.pullRequest('t2')).toEqual({ state: 'none' })
-    const detail = await panels.pullRequestDetail('t1', 7)
-    expect(detail).toMatchObject({ body: 'Why', author: 'ann', reviewDecision: 'changes_requested', checkRuns: [{ name: 'test', state: 'failing', workflowName: 'CI' }] })
-    expect(detail.comments).toEqual([{ id: 'c', author: 'bo', body: 'Here', createdAt: '2026-12-01T00:00:00Z', url: 'u', path: 'a.ts', line: 3 }])
-    expect(await panels.diffStats('t1')).toEqual({ additions: 5, deletions: 2, filesChanged: 1 })
-    expect(calls.find((call) => call.method === 'routed.pullRequests.get')?.params).toEqual({ threadId: 't1', force: true })
-    expect(calls.find((call) => call.method === 'routed.pullRequests.detail')?.params).toEqual({ threadId: 't1', number: 7 })
-  })
-
-  it('reads a pull request a message of the thread links, on the thread’s computer', async () => {
-    const { link, calls } = fakeLink({
-      'net.info': () => ({ routed: { ...ALL_ROWS, 'pullRequests.view': 1 } }),
-      'routed.pullRequests.view': (params) => {
-        if (params.number !== 7) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
-        return { detail: { ...PR, body: 'Why', author: 'ann', reviewDecision: 'approved', reviews: [], comments: [], checkRuns: [] } }
-      },
-    })
-    const panels = new SessionThreadPanels(link)
-    const pullRequest = { host: 'github.com', nameWithOwner: 'o/r', number: 7 }
-    expect(await panels.viewPullRequest('t1', pullRequest, true)).toMatchObject({ number: 7, title: 'Panels', body: 'Why', author: 'ann', reviewDecision: 'approved' })
-    expect(calls.find((call) => call.method === 'routed.pullRequests.view')?.params).toEqual({ threadId: 't1', host: 'github.com', nameWithOwner: 'o/r', number: 7, force: true })
-    await expect(panels.viewPullRequest('t1', { ...pullRequest, number: 8 })).rejects.toMatchObject({ code: 'pull_request_not_linked' })
-    expect(calls.filter((call) => call.method === 'routed.pullRequests.view').at(-1)?.params).toEqual({ threadId: 't1', host: 'github.com', nameWithOwner: 'o/r', number: 8 })
-  })
-
-  it('says a Mousse that can’t read a linked pull request needs an update, without asking it', async () => {
-    const { link, calls } = fakeLink({ 'net.info': () => ({ routed: ALL_ROWS }) })
-    const panels = new SessionThreadPanels(link)
-    const failure = await panels.viewPullRequest('t1', { host: 'github.com', nameWithOwner: 'o/r', number: 7 }).catch((error: unknown) => error)
-    expect(failure).toMatchObject({ code: 'upgrade_required' })
-    expect(panelMessage(failure, 'x')).toBe('Update Mousse on this computer to see this from the phone.')
-    expect(calls.some((call) => call.method === 'routed.pullRequests.view')).toBe(false)
-  })
-
-  it('leaves the change’s size out when the computer does not tell it or refuses it', async () => {
-    const without = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: { 'pullRequests.get': 1 } }) }).link)
-    expect(await without.diffStats('t1')).toBeUndefined()
-    const refused = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: ALL_ROWS }) }).link)
-    expect(await refused.diffStats('t1')).toBeUndefined()
-  })
-
   it('reads the thread’s browser and puts its problem in a plain line', async () => {
     const panels = new SessionThreadPanels(fakeLink({
       'routed.browser.view.get': () => ({ browser: {
@@ -141,9 +83,8 @@ describe('a thread’s panels', () => {
   })
 
   it('refuses an answer of the wrong shape and words failures plainly', async () => {
-    const panels = new SessionThreadPanels(fakeLink({ 'routed.review.files': () => ({ files: 'nope' }), 'routed.pullRequests.get': () => ({}) }).link)
+    const panels = new SessionThreadPanels(fakeLink({ 'routed.review.files': () => ({ files: 'nope' }) }).link)
     await expect(panels.changedFiles('t1', 'thread')).rejects.toMatchObject({ code: 'bad_request' })
-    await expect(panels.pullRequest('t1')).rejects.toMatchObject({ code: 'bad_request' })
     expect(panelMessage(new NetError('peer_offline'), 'x')).toBe('The computer didn’t answer.')
     expect(panelMessage(new NetError('internal', 'gh is not signed in'), 'x')).toBe('gh is not signed in')
     expect(panelMessage(new Error('boom'), 'Couldn’t read it.')).toBe('Couldn’t read it.')

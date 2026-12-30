@@ -63,6 +63,7 @@ import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
 import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
+import { FakeGitHub } from './fakeGitHub'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground, type FakeBlocker } from './fakeBackground'
@@ -374,6 +375,7 @@ export class FakeSession implements ComputerSession {
   readonly files: FakeFiles
   /** The threads' changes, pull request and browser. */
   readonly panels: FakeThreadPanels
+  readonly github: FakeGitHub
   /** The projects' quick actions: the phone app's project has one of each kind. */
   readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
@@ -420,6 +422,7 @@ export class FakeSession implements ComputerSession {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId), (threadId) => this.background.blockers(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
+    this.github = new FakeGitHub(opts.latencyMs)
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     if (opts.manyThreads && nodeId === 'node-studio') this.background.addLongListWork()

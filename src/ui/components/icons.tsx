@@ -116,6 +116,14 @@ import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon'
 import CpuIcon from '@hugeicons/core-free-icons/CpuIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
+import GitPullRequestDraftIcon from '@hugeicons/core-free-icons/GitPullRequestDraftIcon'
+import GitPullRequestClosedIcon from '@hugeicons/core-free-icons/GitPullRequestClosedIcon'
+import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon'
+import GitCommitIcon from '@hugeicons/core-free-icons/GitCommitIcon'
+import Tag01Icon from '@hugeicons/core-free-icons/Tag01Icon'
+import ArrowUpDownIcon from '@hugeicons/core-free-icons/ArrowUpDownIcon'
+import FilterHorizontalIcon from '@hugeicons/core-free-icons/FilterHorizontalIcon'
+import Comment01Icon from '@hugeicons/core-free-icons/Comment01Icon'
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
 import TextWrapIcon from '@hugeicons/core-free-icons/TextWrapIcon'
 import LeftToRightListNumberIcon from '@hugeicons/core-free-icons/LeftToRightListNumberIcon'
@@ -282,6 +290,14 @@ export const Eye = /* @__PURE__ */ createIcon('Eye', ViewIcon)
 export const EyeOff = /* @__PURE__ */ createIcon('EyeOff', ViewOffSlashIcon)
 export const FolderSearch = /* @__PURE__ */ createIcon('FolderSearch', FolderSearchIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
+export const GitPullRequestDraft = /* @__PURE__ */ createIcon('GitPullRequestDraft', GitPullRequestDraftIcon)
+export const GitPullRequestClosed = /* @__PURE__ */ createIcon('GitPullRequestClosed', GitPullRequestClosedIcon)
+export const GitMerge = /* @__PURE__ */ createIcon('GitMerge', GitMergeIcon)
+export const GitCommit = /* @__PURE__ */ createIcon('GitCommit', GitCommitIcon)
+export const Tag = /* @__PURE__ */ createIcon('Tag', Tag01Icon)
+export const ArrowUpDown = /* @__PURE__ */ createIcon('ArrowUpDown', ArrowUpDownIcon)
+export const Filter = /* @__PURE__ */ createIcon('Filter', FilterHorizontalIcon)
+export const Comment = /* @__PURE__ */ createIcon('Comment', Comment01Icon)
 export const GitCompare = /* @__PURE__ */ createIcon('GitCompare', GitCompareIcon)
 export const TextWrap = /* @__PURE__ */ createIcon('TextWrap', TextWrapIcon)
 export const LineNumbers = /* @__PURE__ */ createIcon('LineNumbers', LeftToRightListNumberIcon)
