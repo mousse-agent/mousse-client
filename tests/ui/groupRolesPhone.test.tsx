@@ -349,6 +349,24 @@ describe('what may go to the client', () => {
     expect(sent('groups.roles.list')).toEqual([])
   })
 
+  it('offers nothing on an older answer that comes after the newest ask failed', async () => {
+    const { request } = await session()
+    const answer = engine.answer
+    let go = () => {}, n = 0
+    engine.answer = (m, i) => {
+      if (m !== 'groups.features') return answer(m, i)
+      if (++n > 1) throw { code: 'forbidden' }
+      const said = answer(m, i)
+      return new Promise(resolve => { go = () => resolve(said) })
+    }
+    const older = request('groups.features', { groupId: 'club' })
+    await expect(request('groups.features', { groupId: 'club' })).rejects.toMatchObject({ code: 'forbidden' })
+    go()
+    await expect(older).rejects.toMatchObject({ code: 'stale_revision' })
+    await expect(roles(request)).rejects.toMatchObject({ code: 'not_available' })
+    expect(sent('groups.roles.list')).toEqual([])
+  })
+
   it('offers nothing once the newest ask failed, until the Group is asked again', async () => {
     const { request } = await session()
     await request('groups.features', { groupId: 'club' })
