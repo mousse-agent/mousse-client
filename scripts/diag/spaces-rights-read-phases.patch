@@ -175,3 +175,141 @@ index 930013e..352e8a3 100644
  mod groups;
  /// The permission methods this client implements at all (`permissionMethods`).
  pub use groups::PERMISSION_METHODS;
+diff --git a/crates/spaces-client/src/diag.rs b/crates/spaces-client/src/diag.rs
+new file mode 100644
+index 0000000..2baaced
+--- /dev/null
++++ b/crates/spaces-client/src/diag.rs
+@@ -0,0 +1,39 @@
++//! DIAGNOSTIC ONLY (mousse-client diag branch, never merged): how long each
++//! phase of a read took, written to Android's log as `MoussePerf` lines in a
++//! debug build. Phase names and milliseconds only: no keys, IDs or contents.
++use std::time::Instant;
++
++pub struct Phase(&'static str, Instant);
++
++impl Phase {
++    pub fn start(name: &'static str) -> Self {
++        write(&format!("spaces-diag {name} start"));
++        Self(name, Instant::now())
++    }
++}
++
++impl Drop for Phase {
++    // Also on an error return or a cancelled future: the line says which.
++    fn drop(&mut self) {
++        let ms = self.1.elapsed().as_millis();
++        let how = if std::thread::panicking() { "panicked" } else { "end" };
++        write(&format!("spaces-diag {} {how} {ms} ms", self.0));
++    }
++}
++
++#[cfg(all(target_os = "android", debug_assertions))]
++#[allow(unsafe_code)]
++fn write(line: &str) {
++    use std::ffi::CString;
++    unsafe extern "C" {
++        fn __android_log_write(priority: i32, tag: *const i8, text: *const i8) -> i32;
++    }
++    if let (Ok(tag), Ok(text)) = (CString::new("MoussePerf"), CString::new(line)) {
++        unsafe {
++            __android_log_write(4, tag.as_ptr().cast(), text.as_ptr().cast());
++        }
++    }
++}
++
++#[cfg(not(all(target_os = "android", debug_assertions)))]
++fn write(_: &str) {}
+diff --git a/crates/spaces-client/src/lib.rs b/crates/spaces-client/src/lib.rs
+index 8b050c4..65cfb83 100644
+--- a/crates/spaces-client/src/lib.rs
++++ b/crates/spaces-client/src/lib.rs
+@@ -1,6 +1,8 @@
+ //! Headless native client. Provision trust and scoped signing keys out of band.
+ //! Each connection is bound to one Group and one fresh authentication proof.
+ mod account;
++#[doc(hidden)]
++pub mod diag;
+ pub use account::{Redeemed, RevokeAnswer};
+ mod body;
+ pub use body::{is_long, LongDraft};
+diff --git a/crates/spaces-client/src/transport.rs b/crates/spaces-client/src/transport.rs
+index 5d8073a..9d1494e 100644
+--- a/crates/spaces-client/src/transport.rs
++++ b/crates/spaces-client/src/transport.rs
+@@ -310,13 +310,17 @@ async fn setup(
+     connector: TlsConnector,
+     pinned: Option<[u8; 32]>,
+ ) -> Result<Socket> {
++    let tcp_phase = crate::diag::Phase::start("conn.tcp");
+     let stream = TcpStream::connect(addr)
+         .await
+         .map_err(|_| Error::Transport)?;
++    drop(tcp_phase);
++    let tls_phase = crate::diag::Phase::start("conn.tls");
+     let tls = connector
+         .connect(name, stream)
+         .await
+         .map_err(|e| handshake_error(&e))?;
++    drop(tls_phase);
+     let der = tls
+         .get_ref()
+         .1
+@@ -337,9 +341,11 @@ async fn setup(
+         .max_frame_size(Some(FRAME))
+         .max_message_size(Some(FRAME))
+         .max_write_buffer_size(1024 * 1024);
++    let ws_phase = crate::diag::Phase::start("conn.ws");
+     let (socket, response) = client_async_with_config(request, tls, Some(config))
+         .await
+         .map_err(|_| Error::Transport)?;
++    drop(ws_phase);
+     if response
+         .headers()
+         .get("sec-websocket-protocol")
+@@ -626,7 +632,10 @@ impl Transport {
+         if let Some(names) = names {
+             hello.push((3, Array(names.iter().map(|n| Text((*n).into())).collect())));
+         }
+-        let response = t.exchange("hello", pack(hello), "challenge").await?;
++        let response = {
++            let _phase = crate::diag::Phase::start("conn.hello");
++            t.exchange("hello", pack(hello), "challenge").await?
++        };
+         Ok((t, response))
+     }
+ 
+@@ -655,7 +664,10 @@ impl Transport {
+         let order = names::order();
+         // Boxed: negotiating holds one connection while it opens the next,
+         // which would double this future on small debug-build stacks.
+-        let negotiated = Box::pin(names::negotiate(order, declare, hello)).await?;
++        let negotiated = {
++            let _phase = crate::diag::Phase::start("conn.negotiate");
++            Box::pin(names::negotiate(order, declare, hello)).await?
++        };
+         let (mut t, challenge, server_features) = negotiated.value;
+         let fell_back = declare && negotiated.sent.is_none();
+         // A name this client declares counts only if this hello carried it.
+@@ -701,8 +713,12 @@ impl Transport {
+         }
+         t.group = group;
+         let request = random()?;
+-        let body = proof(&login, &challenge, request)?;
++        let body = {
++            let _phase = crate::diag::Phase::start("conn.sign");
++            proof(&login, &challenge, request)?
++        };
+         t.named = account_login(&login);
++        let login_phase = crate::diag::Phase::start("conn.login");
+         t.write(login.request_kind(), request, body).await?;
+         let expected = if matches!(login, Login::Join { .. } | Login::ManagedJoin { .. }) {
+             "pending"
+@@ -710,6 +726,7 @@ impl Transport {
+             "ok"
+         };
+         let response = t.read(request, expected).await;
++        drop(login_phase);
+         t.named = false;
+         let response = response?;
+         // Only a fallback whose signed challenge and login both verified

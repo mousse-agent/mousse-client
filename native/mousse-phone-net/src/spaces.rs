@@ -94,15 +94,18 @@ impl SpaceSigner for Device {
             Purpose::Command => SpacesPurpose::Command,
             Purpose::Enroll => SpacesPurpose::Enroll,
         };
-        let der = self
-            .platform
-            .sign_der(
-                self.group.to_vec(),
-                self.public.as_bytes().to_vec(),
-                purpose,
-                record.as_bytes().to_vec(),
-            )
-            .map_err(|_| SignerError("signing failed".into()))?;
+        // DIAGNOSTIC ONLY (never merged): how long the platform Keystore takes, in a debug build.
+        #[cfg(debug_assertions)]
+        let started = std::time::Instant::now();
+        let signed = self.platform.sign_der(
+            self.group.to_vec(),
+            self.public.as_bytes().to_vec(),
+            purpose,
+            record.as_bytes().to_vec(),
+        );
+        #[cfg(debug_assertions)]
+        crate::perf::log(&format!("spaces-diag keystore.sign end {} ms", started.elapsed().as_millis()));
+        let der = signed.map_err(|_| SignerError("signing failed".into()))?;
         // The wire encoder verifies the result against the enrolled public key.
         RawSignature::from_der(&der).map_err(|_| SignerError("invalid signature".into()))
     }
