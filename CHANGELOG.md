@@ -15,7 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice Learning left the phone's Settings. Each computer has its own switch and model, so set it there, under Labs.
 - In a Group whose server allows it, mention as many bots as you like in one message.
 - A video, picture or file you send while a reply runs shows at once, with how far it has come, also when you come back.
-- A message waiting in the queue keeps the previews of its videos and files. Before, they shrank to a paperclip and a number.
+- A queued message keeps the previews of its videos and files. Before, they shrank to a paperclip and a number.
 - Voice chat lets you finish. Pause to think, or add something while it works, and all of it is heard.
 - While you wait for a reply, voice chat sounds three soft falling notes instead of saying "Hmm" and other phrases.
 - In voice chat, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
