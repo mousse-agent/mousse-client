@@ -36,6 +36,13 @@ export const EDGE_ZONE = 24
 /** Marks a part of a message row that keeps its own taps and presses while messages are selected (a reaction strip). */
 export const OWN_TAPS_ATTRIBUTE = 'data-own-taps'
 const ownsTaps = (target: EventTarget | null) => !!(target as Element | null)?.closest?.(`[${OWN_TAPS_ATTRIBUTE}]`)
+/** Marks a control that keeps only its tap: held, or pulled to the left, it is the message it belongs to. */
+export const PART_OF_MESSAGE_ATTRIBUTE = 'data-part-of-message'
+/** On a control that is no such part: a hold selects nothing and a pull to the left replies to nothing. */
+const ownsPress = (target: EventTarget | null) => {
+  const control = (target as Element | null)?.closest?.('button, a, input, textarea, select')
+  return !!control && !control.hasAttribute(PART_OF_MESSAGE_ATTRIBUTE)
+}
 
 export interface MessageSelection {
   /** Selected message ids. */
@@ -243,7 +250,7 @@ export function useMessageRow(id: string): MessageRowProps {
         start = undefined
         // Held on a control (Copy, Read aloud, a link): its own tap still works, and nothing is selected. A held web
         // link opens its own menu (links/LinkMenu.tsx).
-        if ((target as Element | null)?.closest?.('button, a, input, textarea, select')) return
+        if (ownsPress(target)) return
         swallowClick = true
         ignoreLiftedClick()
         window.getSelection()?.removeAllRanges()
@@ -253,7 +260,7 @@ export function useMessageRow(id: string): MessageRowProps {
       const current = latest.current.context
       swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE &&
         touch.clientX < (window.innerWidth || Infinity) - EDGE_ZONE && !ownsSidewaysDrag(target, element) &&
-        !(target as Element | null)?.closest?.('button, a, input, textarea, select')
+        !ownsPress(target)
       keepTouch(element, event, (later) => (later.type === 'touchmove' ? onMove(later) : later.type === 'touchend' ? onEnd(later) : reset()))
     }
     const onMove = (event: TouchEvent) => {

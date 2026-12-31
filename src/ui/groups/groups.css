@@ -187,21 +187,24 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg .m-sending-clock { color: var(--text-secondary); opacity: 1; }
 .mg-msg__bot { flex: none; padding: 0 5px; border-radius: 5px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--ui-hover); }
 .mg-msg__text { white-space: pre-wrap; }
+/* Android gives a touch to the nearest thing that answers one, which can be the replies line under the words. With an
+   :active of their own, whatever it says, the words keep the touch. */
+.mg-msg__text:active { cursor: auto; }
 /* What a message replies to: 28px to see, 44px to tap. */
 .mg-msg__reply { display: flex; margin-top: -5px; }
 .mg-msg .mg-msg__body .m-reply-chip,
 .mg-msg .mg-msg__body .m-sent-quote { border-block: 8px solid transparent; border-radius: 9px / 17px; background-clip: padding-box; }
 /* The replies to a message: the line under it that opens them, what a reply in the channel answers, and the lines between
-   rows. Slim to see, 44px to tap. */
+   rows. Slim to see, and as high to tap as there is room for: never over the words. */
 .mg-replies, .mg-reply-to { position: relative; display: flex; align-items: center; max-width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; text-align: left; color: var(--text-secondary); }
 .mg-replies { gap: 8px; min-height: 32px; margin-top: 2px; }
-.mg-replies::after { content: ''; position: absolute; inset: -6px -8px; border-radius: 12px; }
+.mg-replies::after { content: ''; position: absolute; inset: -2px -8px -6px; border-radius: 12px; }
 .mg-replies:active::after, .mg-reply-to:active::after { background: var(--ui-pressed); }
 .mg-replies__count { font-weight: 550; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 .mg-replies > strong { font-weight: 600; color: var(--text-primary); }
 .mg-replies__failed { color: var(--danger-text); }
 .mg-reply-to { gap: 6px; width: 100%; line-height: 20px; }
-.mg-reply-to::after { content: ''; position: absolute; inset: -12px -8px; border-radius: 12px; }
+.mg-reply-to::after { content: ''; position: absolute; inset: -12px -8px 0; border-radius: 12px; }
 :is(.mg-reply-to, .mg-strip > button) > strong { flex: none; max-width: 45%; font-weight: 550; }
 :is(.mg-reply-to, .mg-strip > button) > :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mg-reply-to > svg, .mg-replies > svg { flex: none; }

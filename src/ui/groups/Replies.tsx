@@ -2,6 +2,7 @@
 // what a list with new messages says of them. The replies themselves are a `ChatPane` on a page of their own.
 import { useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, Check, ChevronRight, Reply } from '../components/icons'
+import { PART_OF_MESSAGE_ATTRIBUTE } from '../components/MessageSelection'
 import { prefersReducedMotion } from '../lib/transitions'
 import type { ChannelMessage, GroupInfo, Message } from './contract'
 import type { ListState } from './channelHistory'
@@ -25,6 +26,9 @@ export function replyLabel(parent: Message | undefined, group: GroupInfo, channe
   return `Reply in #${channelName}`
 }
 
+/** Only a tap opens the replies. A hold on the line is one on the message. */
+const PART = { [PART_OF_MESSAGE_ATTRIBUTE]: '' }
+
 /** Under a message: who replied, how many replies there are and how many of them are new. One's own count from the moment they are sent. */
 export function RepliesLine({ replies, sending, failed, group, open }: {
   replies?: ChannelMessage['replies']
@@ -37,7 +41,7 @@ export function RepliesLine({ replies, sending, failed, group, open }: {
   const count = (replies?.count ?? 0) + sending, before = replies?.writers ?? [], me = group.myMemberId
   const writers = sending ? [{ memberId: me }, ...before.filter(one => one.botId || one.memberId !== me)] : before
   return (
-    <button type="button" className="mg-replies" aria-haspopup="dialog" onClick={open}>
+    <button type="button" className="mg-replies" aria-haspopup="dialog" onClick={open} {...PART}>
       {/* The newest is last, as the replies are. */}
       {writers.length > 0 && <Faces of={writers.slice(0, 3).reverse()} group={group} />}
       {count > 0 && <span className="mg-replies__count">{countReplies(count)}</span>}
@@ -51,7 +55,7 @@ export function RepliesLine({ replies, sending, failed, group, open }: {
 /** Over a reply that stands in the channel too: what it answers. It opens the replies. */
 export function ReplyTo({ parent, group, open }: { parent?: Message; group: GroupInfo; open(): void }) {
   return (
-    <button type="button" className="mg-reply-to" aria-haspopup="dialog" onClick={open}>
+    <button type="button" className="mg-reply-to" aria-haspopup="dialog" onClick={open} {...PART}>
       <Reply size={14} aria-label="In reply to" role="img" />
       {!parent ? <span>An older message that is no longer kept</span> : parent.removed ? <span>A removed message</span>
         : <><strong>{nameOrYou(parent, group)}</strong><span dir="auto">{groupLine(messageWords(parent))}</span></>}
