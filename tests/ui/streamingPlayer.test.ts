@@ -66,10 +66,11 @@ function fakeAudio() {
     const data = Array.from({ length: channels }, () => new Float32Array(frames))
     return { duration: frames / rate, length: frames, numberOfChannels: channels, sampleRate: rate, getChannelData: (c: number) => data[c]! } as unknown as AudioBuffer
   }
-  const focus = { held: null as ((held: boolean) => void) | null, taken: 0, released: 0 }
+  const focus = { held: null as ((held: boolean) => void) | null, refused: null as (() => void) | null, taken: 0, released: 0 }
   const audio: PlayerAudio = {
-    focus: (held) => {
+    focus: (held, refused) => {
       focus.held = held
+      focus.refused = refused ?? null
       focus.taken++
       return { release: () => { focus.released++ } }
     },
@@ -277,7 +278,8 @@ describe('the streaming player', () => {
     await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
     ctx.player.pause()
     ctx.player.resume()
-    expect(ctx.events.playing).toHaveBeenCalledTimes(2)
+    // Told again once the sound put back starts.
+    await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(2))
   })
 
   it('keeps the output awake with a sound too quiet to hear, looped', () => {
@@ -401,7 +403,7 @@ describe('the streaming player', () => {
       streaming.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
       await vi.waitFor(() => expect(events.playing).toHaveBeenCalledTimes(1))
       fake.advance(1)
-      expect(events.idle).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(events.idle).toHaveBeenCalledTimes(1))
       expect(events.done).not.toHaveBeenCalled()
       streaming.push({ index: 1, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 }, 450)
       await vi.waitFor(() => expect(events.playing).toHaveBeenCalledTimes(2))
@@ -512,5 +514,79 @@ describe('the streaming player', () => {
     expect(output.usable()).toBe(true)
     output.broken!()
     expect(output.usable()).toBe(false)
+  })
+
+  describe('from the second review of the draft', () => {
+    const element = (index: number) => ({ index, bytes: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg', rate: 1.5 })
+    const aborted = () => Object.assign(new Error('The play() request was interrupted by a call to pause().'), { name: 'AbortError' })
+
+    it('plays on, and tells playing, when a pause cut off an element starting and it resumed before the refusal came', async () => {
+      const ctx = player()
+      const answers: Array<{ ok(): void; no(error: Error): void }> = []
+      ctx.setPlay(() => new Promise((ok, no) => answers.push({ ok: () => ok(), no })))
+      ctx.player.push(element(0))
+      await vi.waitFor(() => expect(answers).toHaveLength(1))
+      ctx.player.pause()
+      ctx.player.resume()
+      expect(answers).toHaveLength(2)
+      answers[0]!.no(aborted())
+      answers[1]!.ok()
+      await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
+      expect(ctx.events.failed).not.toHaveBeenCalled()
+    })
+
+    it('tells playing on resume when the refusal of the cut-off start came first', async () => {
+      const ctx = player()
+      const answers: Array<{ ok(): void; no(error: Error): void }> = []
+      ctx.setPlay(() => new Promise((ok, no) => answers.push({ ok: () => ok(), no })))
+      ctx.player.push(element(0))
+      await vi.waitFor(() => expect(answers).toHaveLength(1))
+      ctx.player.pause()
+      answers[0]!.no(aborted())
+      await flush()
+      ctx.player.resume()
+      answers[1]!.ok()
+      await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
+      expect(ctx.events.failed).not.toHaveBeenCalled()
+    })
+
+    it('tells idle only after playing, however short the clip and long the way to the speaker', async () => {
+      const order: string[] = []
+      const fake = fakeAudio()
+      fake.ctx.outputLatency = 0.2
+      const streaming = new StreamingClipPlayer({ playing: () => order.push('playing'), idle: () => order.push('idle'), done: () => order.push('done') }, fake.audio)
+      vi.useFakeTimers()
+      try {
+        streaming.push({ index: 0, bytes: wav(RATE / 10), mimeType: 'audio/wav', rate: 1 })
+        fake.advance(fake.scheduled[0]!.start + 0.1)
+        vi.advanceTimersByTime(1000)
+        expect(order).toEqual(['playing', 'idle'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('counts what reached the speaker, gives the focus back and tells nothing more when stopped while the end plays out', async () => {
+      const ctx = player()
+      ctx.ctx.outputLatency = 0.2
+      ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      ctx.player.end()
+      const end = ctx.scheduled[0]!.start + 1
+      ctx.advance(end)
+      ctx.player.stop()
+      expect(ctx.player.played()[0]!.share).toBeCloseTo(0.8, 5)
+      expect(ctx.focus.released).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(ctx.events.done).not.toHaveBeenCalled()
+    })
+
+    it('plays on when the phone refuses the focus sound, and says later replies should not count on it', () => {
+      const ctx = player()
+      ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      ctx.focus.refused!()
+      expect(ctx.broken).toHaveBeenCalled()
+      expect(ctx.events.failed).not.toHaveBeenCalled()
+      expect(ctx.scheduled[0]!.stopped).toBe(false)
+    })
   })
 })

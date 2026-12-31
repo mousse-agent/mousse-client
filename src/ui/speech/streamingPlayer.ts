@@ -27,7 +27,7 @@ export interface PlayerAudio {
    * Takes the phone's audio focus while a reply plays (Web Audio holds none): `held` tells when a call or another app
    * takes it, and when it comes back. Without it the player never yields.
    */
-  focus?(held: (held: boolean) => void): { release(): void }
+  focus?(held: (held: boolean) => void, refused?: () => void): { release(): void }
   /** Web Audio could not be made, or never ran: the next player should not count on it. */
   broken?(): void
 }
@@ -154,6 +154,11 @@ export class StreamingClipPlayer {
   private sounded = false
   private idleSent = false
   private watchdog: ReturnType<typeof setTimeout> | null = null
+  /** `idle` and `done` wait for the speaker to play out what was scheduled. */
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private doneTimer: ReturnType<typeof setTimeout> | null = null
+  /** Each play() of an audio element; an answer to an older one changes nothing. */
+  private playAttempt = 0
 
   constructor(private readonly events: StreamingPlayerEvents, private readonly audio: PlayerAudio = webAudio()) {}
 
@@ -221,6 +226,10 @@ export class StreamingClipPlayer {
     // A clip waiting for its pause before an audio element starts it once the sound plays on again.
     if (this.elementTimer) clearTimeout(this.elementTimer)
     this.elementTimer = null
+    this.clearEndTimers()
+    // When sound starts again, `playing` is told again.
+    this.playingSent = false
+    this.playAttempt++
     this.elementClip?.element?.audio.pause()
     const ctx = this.ctx
     if (!ctx) return
@@ -251,8 +260,7 @@ export class StreamingClipPlayer {
   private playOn(): void {
     if (!this.paused || this.pausedByCaller || this.heldByPhone) return
     this.paused = false
-    const audio = this.elementClip?.element?.audio
-    if (audio) void audio.play().catch((error: unknown) => this.refused(error))
+    if (this.elementClip?.element) this.playAudio(this.elementClip)
     const held = this.held
     this.held = []
     if (held.length) {
@@ -266,8 +274,14 @@ export class StreamingClipPlayer {
       this.cursor = cursor
     }
     this.advance()
-    if (this.playingSent) this.events.playing()
     this.checkDone()
+  }
+
+  private clearEndTimers(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    if (this.doneTimer) clearTimeout(this.doneTimer)
+    this.idleTimer = null
+    this.doneTimer = null
   }
 
   stop(): void {
@@ -277,6 +291,7 @@ export class StreamingClipPlayer {
     if (this.playingTimer) clearTimeout(this.playingTimer)
     if (this.elementTimer) clearTimeout(this.elementTimer)
     if (this.watchdog) clearTimeout(this.watchdog)
+    this.clearEndTimers()
     for (const { source } of this.live) {
       source.onended = null
       try { source.stop() } catch { /* not started yet */ }
@@ -453,7 +468,7 @@ export class StreamingClipPlayer {
 
   /** Starts `buffer` from `offset` at `start`, on the context's clock. */
   private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number): void {
-    if (!this.focus && this.audio.focus) this.focus = this.audio.focus((held) => this.phoneHeld(held))
+    if (!this.focus && this.audio.focus) this.focus = this.audio.focus((held) => this.phoneHeld(held), () => this.focusRefused())
     const ctx = this.context()
     const now = ctx.currentTime
     const source = ctx.createBufferSource()
@@ -473,6 +488,8 @@ export class StreamingClipPlayer {
     this.cursor = span.end
     this.sounded = true
     this.idleSent = false
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
     if (!this.playingSent) {
       this.playingSent = true
       // Told when the sound begins, as an audio element tells it; only once the context really runs.
@@ -537,17 +554,35 @@ export class StreamingClipPlayer {
     element.audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
     this.sounded = true
     this.idleSent = false
-    element.audio.play().then(() => {
-      if (this.stopped || this.paused || this.elementClip !== clip || this.playingSent) return
-      this.playingSent = true
-      this.events.playing()
-    }, (error: unknown) => this.refused(error))
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+    this.playAudio(clip)
   }
 
-  /** play() refused: a pause meanwhile is not a failure. */
-  private refused(error: unknown): void {
-    if (this.paused && isAbort(error)) return
-    this.fail(error)
+  /** Plays `clip`'s element; `playing` is told once it plays. An answer to an earlier attempt (cut off by a pause) changes nothing. */
+  private playAudio(clip: Clip): void {
+    const audio = clip.element?.audio
+    if (!audio || this.paused) return
+    const attempt = ++this.playAttempt
+    audio.play().then(() => {
+      if (attempt !== this.playAttempt || this.stopped || this.paused || this.elementClip !== clip || this.playingSent) return
+      this.playingSent = true
+      this.events.playing()
+    }, (error: unknown) => {
+      if (attempt !== this.playAttempt || this.stopped) return
+      if (this.paused && isAbort(error)) return
+      this.fail(error)
+    })
+  }
+
+  /**
+   * The phone would not let the quiet focus sound play: this reply cannot yield to a call. It plays on, and the next turns
+   * play as ClipPlayer does, whose own audio elements hold the focus.
+   */
+  private focusRefused(): void {
+    if (this.stopped) return
+    console.warn('[voice] The phone refused the audio focus; later replies play in audio elements.')
+    this.audio.broken?.()
   }
 
   private releaseElement(): void {
@@ -570,22 +605,35 @@ export class StreamingClipPlayer {
   private checkDone(): void {
     if (this.stopped || this.paused || this.open || this.elementTimer || this.elementClip) return
     if (this.head < this.clips.length || this.live.size > 0 || this.held.length > 0) return
+    const tail = this.ctx ? outputLatency(this.ctx) * 1000 : 0
     if (!this.finished) {
-      if (!this.sounded || this.idleSent) return
-      this.idleSent = true
-      this.playingSent = false
-      this.events.idle?.()
+      if (!this.sounded || this.idleSent || this.idleTimer) return
+      // After `playing`, which is told once the sound reaches the speaker: `idle` waits as long, and never comes first.
+      const tellIdle = () => {
+        this.idleTimer = null
+        if (this.stopped || this.paused || this.live.size > 0 || this.elementClip || this.elementTimer) return
+        if (this.playingTimer) {
+          this.idleTimer = setTimeout(tellIdle, 20)
+          return
+        }
+        this.idleSent = true
+        this.playingSent = false
+        this.events.idle?.()
+      }
+      this.idleTimer = setTimeout(tellIdle, tail)
       return
     }
-    for (const clip of this.clips) if (clip.spans.length) clip.sound.share = 1
-    this.stopped = true
-    if (this.watchdog) clearTimeout(this.watchdog)
-    const tail = this.ctx ? outputLatency(this.ctx) * 1000 : 0
+    if (this.doneTimer) return
     const finish = () => {
+      this.doneTimer = null
+      if (this.stopped) return
+      for (const clip of this.clips) if (clip.spans.length) clip.sound.share = 1
+      this.stopped = true
+      if (this.watchdog) clearTimeout(this.watchdog)
       this.letGo()
       this.events.done()
     }
-    if (tail > 0) setTimeout(finish, tail)
+    if (tail > 0) this.doneTimer = setTimeout(finish, tail)
     else finish()
   }
 
@@ -722,7 +770,7 @@ function quietWav(): Uint8Array {
  * Holds the phone's audio focus as an audio element does, with a quiet sound looped in one: a call or another app that
  * takes the sound pauses it, and the phone plays it on when it gives the sound back (as it does ClipPlayer's elements).
  */
-export function audioFocus(held: (held: boolean) => void): { release(): void } {
+export function audioFocus(held: (held: boolean) => void, refused?: () => void): { release(): void } {
   const url = URL.createObjectURL(new Blob([quietWav() as Uint8Array<ArrayBuffer>], { type: 'audio/wav' }))
   const audio = new Audio()
   audio.loop = true
@@ -739,7 +787,11 @@ export function audioFocus(held: (held: boolean) => void): { release(): void } {
     lost = false
     held(false)
   }
-  void audio.play().catch(() => undefined)
+  void audio.play().catch((error: unknown) => {
+    if (released) return
+    console.warn('[voice] The phone refused the audio focus sound:', error)
+    refused?.()
+  })
   return {
     release: () => {
       if (released) return
