@@ -2,8 +2,8 @@
 //! come from trusted platform storage, never a WebView request.
 use crate::PhoneNetEngine;
 use mousse_spaces_client::{
-    Endpoint, Enrollment, Id, Operation, PrivateServer, Profile, PublicKey, Purpose, RawSignature,
-    SignerError, SpaceRecord, SpaceSigner,
+    Connections, Endpoint, Enrollment, Id, Operation, PrivateServer, Profile, PublicKey, Purpose,
+    RawSignature, SignerError, SpaceRecord, SpaceSigner,
 };
 use std::{
     collections::HashMap,
@@ -186,9 +186,20 @@ pub struct PhoneSpacesProfile {
     open: tokio::sync::watch::Sender<bool>,
     /// The phone is on another network.
     network: tokio::sync::watch::Sender<()>,
+    /// The connection kept for each Group between requests. See [`keep_anew`].
+    connections: Connections,
     /// Held while an event is told, and taken at shutdown: nothing is told after it.
     listener: RwLock<Option<Arc<dyn GroupsEvents>>>,
     closed: AtomicBool,
+}
+
+/// Closes the kept connections, and keeps new ones only while the app is in front. For after each change of that or of
+/// the network: one from another network would hold the next request up for seconds. It goes by what `open` says by then,
+/// so of two calls at once either may be last.
+fn keep_anew(connections: &Connections, open: &tokio::sync::watch::Sender<bool>) {
+    let open = open.borrow();
+    connections.keep(false);
+    connections.keep(*open);
 }
 
 /// How long a read may take, with the wait for its turn. The app gives up then too, and may ask anew: a read that went
@@ -398,6 +409,9 @@ impl PhoneSpacesProfile {
             }
         }
         declare_abilities(&mut profile);
+        // The app is not known to be in front yet.
+        let connections = profile.connections();
+        connections.keep(false);
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             profile: Turns::new(Some(profile)),
@@ -408,6 +422,7 @@ impl PhoneSpacesProfile {
             alive: tokio::sync::watch::Sender::new(()),
             open: tokio::sync::watch::Sender::new(false),
             network: tokio::sync::watch::Sender::new(()),
+            connections,
             listener: RwLock::new(None),
             closed: AtomicBool::new(false),
         }))
@@ -525,14 +540,16 @@ impl PhoneSpacesProfile {
         }
     }
 
-    /// Whether the app is in front. Watches are kept only then; it starts false.
+    /// Whether the app is in front. Watches and connections are kept only then; it starts false.
     pub fn set_foreground(&self, open: bool) {
         self.open.send_replace(open);
+        keep_anew(&self.connections, &self.open);
     }
 
-    /// The phone is on another network: each watch starts again.
+    /// The phone is on another network: each watch starts again, and each request on a new connection.
     pub fn network_changed(&self) {
         self.network.send_modify(|_| {});
+        keep_anew(&self.connections, &self.open);
     }
 
     /// Watch these channels of a Group on a private server until `unwatch` or
@@ -798,6 +815,8 @@ pub(crate) struct Hosted {
     session: String,
     generation: u64,
     profile: Arc<Turns<Profile>>,
+    /// As in [`PhoneSpacesProfile`].
+    connections: Connections,
     watches: Mutex<std::collections::HashMap<String, Watched>>,
     /// What the app has read: the newest message of each channel, by Group
     /// and channel, and the revision of each Group, under an empty channel.
@@ -1331,6 +1350,14 @@ impl PhoneNetEngine {
         }
     }
 
+    /// After each change of whether the app is in front, of the network, and of the session itself.
+    pub(crate) fn keep_hosted_anew(&self) {
+        let hosted = self.hosted.lock().ok().and_then(|slot| slot.clone());
+        if let Some(hosted) = hosted {
+            keep_anew(&hosted.connections, &self.app_foreground);
+        }
+    }
+
     fn hosted_snapshot(&self, session_id: &str) -> Result<Arc<Hosted>, SpacesError> {
         let slot = self.hosted.lock().map_err(|_| failure("unavailable"))?;
         let hosted = slot
@@ -1560,6 +1587,7 @@ impl PhoneNetEngine {
                 + 1;
             let discovery = Discovery::at(&root);
             let made = Arc::new(Hosted {
+                connections: profile.connections(),
                 profile: Arc::new(Turns::new(profile)),
                 link,
                 endpoint,
@@ -1572,6 +1600,7 @@ impl PhoneNetEngine {
                 alive: tokio::sync::watch::Sender::new(()),
             });
             *self.hosted.lock().map_err(|_| failure("unavailable"))? = Some(made.clone());
+            self.keep_hosted_anew();
             self.follow_hosted_discovery(&made);
             made
         } else {

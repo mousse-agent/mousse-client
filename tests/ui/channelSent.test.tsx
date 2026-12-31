@@ -45,7 +45,7 @@ function computer() {
       input, id: input.clientMessageId as string, ids: input.clientMessageIds as string[] | undefined,
       answer: (value: unknown) => act(async () => found!.resolve(value)),
       refuse: (code: string) => act(async () => found!.reject({ code })),
-      receipt: (n: number) => act(async () => found!.resolve({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId: `id${n}`, sequence: String(n) })),
+      receipt: (n: number, extra = {}) => act(async () => found!.resolve({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId: `id${n}`, sequence: String(n), ...extra })),
     }
   }
   return {
@@ -104,6 +104,24 @@ it('keeps a message whose request was lost, and Retry sends it under the same ID
   await (await c.next('groups.open')).answer(page([...range(1, 3), own(4)]))
   expect(shown()).toEqual(['id1', 'id2', 'id3', 'id4'])
   expect(retry()).toBeNull()
+})
+
+it('shows when a message was written until the server took it, then the server\'s time, which is saved', async () => {
+  const c = computer(), before = Date.now()
+  c.view()
+  await (await c.next('groups.open')).answer(page([{ ...message(1), committed: before - 3_600_000 }]))
+  const time = () => Date.parse(rows().at(-1)!.querySelector('time')!.dateTime)
+  const send = await c.write()
+  expect(clock()).toBeInTheDocument()
+  expect(time()).toBeGreaterThanOrEqual(before)
+  const committed = before + 120_000
+  expect(time()).toBeLessThan(committed)
+  await send.receipt(2, { committed })
+  expect(clock()).toBeNull()
+  expect(time()).toBe(committed)
+  await (await c.next('groups.open')).answer(page([message(1), { ...own(2), committed }]))
+  expect(time()).toBe(committed)
+  expect(c.saved()!.at(-1)!.committed).toBe(committed)
 })
 
 it('keeps the same words from another device apart, with and without its own on the page', async () => {

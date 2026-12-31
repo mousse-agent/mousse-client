@@ -121,14 +121,40 @@ describe('who can read a channel', () => {
     const { asked, update } = setup()
     await flush()
     await act(async () => asked[0]!.resolve(audience()))
+    // Not asked yet, so nothing says that it can't be checked.
     await update({ permissionsPending: new Set(['g1']) })
-    expect(screen.getByText(unknown)).toBeTruthy()
+    expect(screen.getByText('Checking who can read this…')).toBeTruthy()
     await update({ status: 'failed' })
     expect(screen.queryByText(/you and Sam/)).toBeNull()
+    expect(screen.getByText(unknown)).toBeTruthy()
     await update({ version: 2 })
     await flush()
     await act(async () => asked.at(-1)!.resolve(audience([me])))
     expect(screen.getByRole('button', { name: /Can read/ }).textContent).toContain('Can read: you, and people added later')
+  })
+
+  it('says that it can’t check only once that failed or the phone is offline, not while it was not asked', async () => {
+    const checking = 'Checking who can read this…'
+    const { asked, update } = setup()
+    // What works here is not known yet, then its own answer is on its way.
+    expect(asked).toHaveLength(0)
+    expect(await screen.findByText(checking)).toBeTruthy()
+    await flush()
+    expect(asked).toHaveLength(1)
+    expect(screen.getByText(checking)).toBeTruthy()
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    fireEvent(window, new Event('offline'))
+    expect(screen.getByText(unknown)).toBeTruthy()
+    online.mockRestore()
+    fireEvent(window, new Event('online'))
+    expect(screen.getByText(checking)).toBeTruthy()
+    await act(async () => asked[0]!.reject({ code: 'timeout' }))
+    expect(screen.getByText(unknown)).toBeTruthy()
+    await update({ version: 2 })
+    expect(screen.getByText(checking)).toBeTruthy()
+    await flush()
+    await act(async () => asked.at(-1)!.resolve(audience()))
+    expect(screen.getByRole('button', { name: /Can read/ }).textContent).toContain('you and Sam')
   })
 
   it('says when it checked where the Group does not tell of changes, and checks again on a tap', async () => {

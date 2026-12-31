@@ -869,9 +869,9 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     && !(messages?.length && counter(messages.at(copy ? -1 : 0)!.sequence) > counter(sequence))
   useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [messages, sent])
   const outgoing: Outgoing[] = [
-    ...sent.filter(waits).map(({ input, files, messageId, sequence }): Outgoing => ({ id: input.clientMessageId, messageId, text: input.text, mentions: input.mentions, files, state: 'sent', at: sequence })),
-    ...unsent.map(({ input, files, state, maybe, before }): Outgoing => ({
-      id: input.clientMessageId, text: input.text, mentions: input.mentions, files, state, maybe, at: before,
+    ...sent.filter(waits).map(({ input, files, since, messageId, sequence }): Outgoing => ({ id: input.clientMessageId, messageId, text: input.text, mentions: input.mentions, files, since, state: 'sent', at: sequence })),
+    ...unsent.map(({ input, files, since, state, maybe, before }): Outgoing => ({
+      id: input.clientMessageId, text: input.text, mentions: input.mentions, files, since, state, maybe, at: before,
       ...(files && state === 'sending' ? { stop: () => outbox.stop(slot, input.clientMessageId) } : {}),
     })),
   ]

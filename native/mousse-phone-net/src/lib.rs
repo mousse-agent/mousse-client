@@ -886,6 +886,7 @@ impl PhoneNetEngine {
 
     pub fn on_foreground(&self) -> Result<(), EngineError> {
         self.app_foreground.send_replace(true);
+        self.keep_hosted_anew();
         self.plus.set_foreground(true);
         Ok(self.sessions()?.set_foreground(true)?)
     }
@@ -893,6 +894,7 @@ impl PhoneNetEngine {
     /// Connections stay up for a grace period, so a quick return needs no handshake.
     pub fn on_background(&self) -> Result<(), EngineError> {
         self.app_foreground.send_replace(false);
+        self.keep_hosted_anew();
         self.plus.set_foreground(false);
         Ok(self.sessions()?.set_foreground(false)?)
     }
@@ -900,6 +902,7 @@ impl PhoneNetEngine {
     pub fn on_network_change(&self) {
         self.plus.nudge();
         self.network_changes.send_modify(|_| {});
+        self.keep_hosted_anew();
         if let Ok(sessions) = self.sessions() {
             sessions.network_changed();
         }

@@ -10,6 +10,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - Save or share a picture you opened in a Group, with the buttons under it.
+- Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
+- Messages in a Group show when they were sent, with a line for each day.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
 - Who can read a Group channel now shows in the channel's info, not over its chat.

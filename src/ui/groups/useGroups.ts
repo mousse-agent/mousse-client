@@ -424,6 +424,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // Quiet, or it would close what the person has open. `ended` and `resumed` are the live watch of a Group that
       // stopped, and why the list says so, or went on.
       if (event?.reason === 'resumed') toldGroupAnswered(event.groupId)
+      // It only starts again, as each time the app leaves: `resumed`, or why it could not, comes next and has all of it read.
+      if (event?.reason === 'ended' && event.error === 'restarting') return
       if (event?.reason && ['discovery', 'ended', 'resumed'].includes(event.reason)) return silentRefresh()
       if (event?.reason === 'connected') {
         if (listed?.current()) leaveThrough(listed.session)
