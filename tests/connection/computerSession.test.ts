@@ -536,6 +536,22 @@ describe('computer session', () => {
     routed.session.close()
   })
 
+  it('asks the computer to send again what it kept when the agent could not start, and words a refusal', async () => {
+    const { session, remote } = setup()
+    try {
+      const retried = session.retrySetup('t1')
+      const call = await remote.answer('orchestrator.retrySetup', { ok: true, queued: false })
+      expect(call.params).toEqual({ threadId: 't1' })
+      expect(call.idem).toBeTruthy()
+      await retried
+      const refused = expect(session.retrySetup('t1')).rejects.toThrow('This was already sent again.')
+      await remote.send({ t: 'rpc.result', id: (await remote.next()).id, error: { code: 'nothing_to_retry', message: 'Nothing to retry.' } })
+      await refused
+    } finally {
+      session.close()
+    }
+  })
+
   it('has no more to say of a drop that came with no words', () => {
     const { session, leaf } = setup()
     leaf.close(new NetError('peer_offline', undefined, { reason: 'offline' }))

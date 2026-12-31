@@ -49,6 +49,8 @@ export interface ThreadState {
    * fails. Undefined when this phone's connection has no way to ask.
    */
   pauseAction?: (action: 'resume' | 'cancel', runId: string) => Promise<void>
+  /** Sends again what the computer kept when the agent could not start; throws a message to show when it fails. */
+  retrySetup?: () => Promise<void>
   /** Shows the page of messages before the oldest one shown, when `display.earlier` is loadable. */
   loadEarlier?: () => Promise<void>
   /**
@@ -94,7 +96,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const [attempt, setAttempt] = useState(0)
   const [remoteActive, setRemoteActive] = useState(false)
   /** The message just sent, by its key, until the computer answers it with anything; `taken` once the computer accepted it. */
-  const [pending, setPending] = useState<{ key: string; taken?: true }>()
+  const [pending, setPending] = useState<{ key: string; taken?: true; runId?: string }>()
   const [sending, setSending] = useState(false)
   /** Messages on their way, by the thread they were sent to: another thread's never show here. */
   const [onTheWay, setOnTheWay] = useState<ReadonlyArray<SendOnTheWay & { threadId: string }>>([])
@@ -217,6 +219,13 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     if (landed.size || sendsOnTheWay.length !== onTheWay.length)
       setOnTheWay((current) => current.filter((entry) => entry.threadId === threadId && !landed.has(entry.key)))
   }, [items, onTheWay, sendsOnTheWay, threadId])
+  // Its run failed before the agent wrote anything: no reply comes, so nothing waits for one.
+  const failedToStart = pending?.runId !== undefined && pending.runId === display.failedRunId
+  useEffect(() => {
+    if (!failedToStart) return
+    setPending(undefined)
+    baseline.current = null
+  }, [failedToStart])
   const streaming = items.some((item) => item.status === 'streaming')
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
   const replying = !!pending?.taken || streaming || remoteActive || working
@@ -239,7 +248,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     const shown = plain ? { ...sendOnTheWay(key, trimmed, held.current.items), threadId } : undefined
     if (shown) setOnTheWay((current) => [...current, shown])
     const accepted = (receipt: SendReceipt) => {
-      setPending((current) => (current?.key === key ? { key, taken: true } : current))
+      setPending((current) => (current?.key === key ? { key, taken: true, ...(receipt.runId ? { runId: receipt.runId } : {}) } : current))
       options?.accepted?.(receipt)
     }
     try {
@@ -326,6 +335,13 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     if (shownThread.current === threadId) askActive(300)
   }, [session, threadId, connected, askActive])
 
+  const retrySetup = useCallback(async () => {
+    if (!session?.retrySetup) return
+    if (!connected) throw new LinkDownError()
+    await session.retrySetup(threadId)
+    if (shownThread.current === threadId) askActive(300)
+  }, [session, threadId, connected, askActive])
+
   const loadEarlier = useCallback((): Promise<void> => {
     if (!session?.loadEarlier) return Promise.resolve()
     if (earlierRead.current) return earlierRead.current
@@ -381,6 +397,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     stopAnswers,
     ...(session?.dismissQuestions ? { dismiss } : {}),
     ...(session?.resumePausedRun && session.cancelPausedRun ? { pauseAction } : {}),
+    ...(session?.retrySetup ? { retrySetup } : {}),
   }
 }
 
