@@ -320,7 +320,8 @@ final class MousseNetHost: @unchecked Sendable {
                 return try engine.hostedRequest(sessionId: text("sessionId"), method: text("method"), inputJson: text("inputJson"))
             case "hostedWatch":
                 let channels = (options["channelIds"] as? [String]) ?? []
-                return try engine.hostedWatch(sessionId: text("sessionId"), groupId: text("groupId"), channelIds: channels)
+                let places = (options["places"] as? [String: String]) ?? [:]
+                return try engine.hostedWatch(sessionId: text("sessionId"), groupId: text("groupId"), channelIds: channels, places: places)
             case "hostedUnwatch":
                 engine.hostedUnwatch(sessionId: text("sessionId"), groupId: text("groupId"))
                 return nil

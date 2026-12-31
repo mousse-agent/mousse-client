@@ -222,9 +222,11 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func watch(_ call: CAPPluginCall) {
         let given = call.getArray("channelIds") ?? []
         let channels = given.compactMap { $0 as? String }.filter { !$0.isEmpty }
+        // The channels whose messages the page keeps, each with the last place it has: empty where it has none.
+        let places = (call.getObject("places") ?? [:]).mapValues { $0 as? String ?? "" }
         onLive(call) { plugin, backend, groupId in
             guard !channels.isEmpty, channels.count == given.count else { throw MousseGroupsFailure(code: "invalid_request") }
-            try backend.watch(groupId, channels)
+            try backend.watch(groupId, channels, places)
             plugin.watched.insert(groupId)
         }
     }
@@ -532,9 +534,9 @@ final class MousseGroupsBackend {
     func listen(_ changed: @escaping (String) -> Void) { profile.setGroupsListener(listener: Changes(changed)) }
 
     /// Watches these channels until `unwatch`. Called again, it only changes them.
-    func watch(_ groupId: String, _ channelIds: [String]) throws {
+    func watch(_ groupId: String, _ channelIds: [String], _ places: [String: String]) throws {
         do {
-            _ = try profile.watch(groupId: groupId, channelIds: channelIds)
+            _ = try profile.watch(groupId: groupId, channelIds: channelIds, places: places)
         } catch SpacesError.Failed(let code) {
             throw MousseGroupsFailure(code: code)
         }
@@ -645,7 +647,7 @@ final class MousseGroupsBackend {
     static let opensLocal = false
     func permissionMethods() -> [String] { [] }
     func listen(_ changed: @escaping (String) -> Void) {}
-    func watch(_ groupId: String, _ channelIds: [String]) throws { throw MousseGroupsFailure(code: "unavailable") }
+    func watch(_ groupId: String, _ channelIds: [String], _ places: [String: String]) throws { throw MousseGroupsFailure(code: "unavailable") }
     func unwatch(_ groupId: String) {}
     func setForeground(_ open: Bool) {}
     func networkChanged() {}

@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use spaces_client::{Kept, SignIn, SigningIn};
 use spaces_store::Service;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -720,19 +721,14 @@ fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
     assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
 }
 
-/// The app's Groups listener: the reason of each event, for one Group. Not the word of reactions that comes with every
-/// watch that begins.
+/// The app's Groups listener: the reason of each event, for one Group.
 struct Heard(Arc<Mutex<Vec<String>>>);
 
 impl GroupsEvents for Heard {
     fn groups_changed(&self, event_json: String) {
         let event: Value = serde_json::from_str(&event_json).unwrap();
         assert_eq!(event["ev"], "groups.changed");
-        let reason = event["reason"].as_str().unwrap().to_owned();
-        if reason == "reaction" && event["messageId"].is_null() {
-            return;
-        }
-        self.0.lock().unwrap().push(reason);
+        self.0.lock().unwrap().push(event["reason"].as_str().unwrap().to_owned());
     }
 }
 
@@ -773,7 +769,7 @@ fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     texts(&phone, (&atlas, &a));
 
     // The app is not in front yet: no watch starts.
-    phone.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
+    phone.watch(atlas.clone(), vec![a.general.clone()], HashMap::new()).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(told(false), Vec::<String>::new());
     assert_eq!(private("groups.private.channels"), no_watch);
@@ -798,7 +794,7 @@ fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     let gap: Vec<String> = if gaps_told {
         vec!["ended".into(), "resumed".into()]
     } else {
-        vec![]
+        vec!["coverage".into()]
     };
     assert_eq!(told(true), gap);
 
@@ -814,7 +810,7 @@ fn a_private_chat_works_only_while_the_watch_of_its_group_is_up() {
     assert_eq!(private("groups.private.channels"), no_watch);
     // Watched again: a fresh watch, which tells `coverage` again.
     told(true);
-    phone.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
+    phone.watch(atlas.clone(), vec![a.general.clone()], HashMap::new()).unwrap();
     until(|| told(false) == ["coverage"]);
     assert_ne!(private("groups.private.channels"), no_watch);
     phone.shutdown().unwrap();
@@ -835,8 +831,8 @@ fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
         chat.phone.set_groups_listener(Box::new(Heard(log.clone())));
         chat.phone.set_foreground(true);
         let general = || vec![chat.server.general.clone()];
-        chat.phone.watch(chat.group.clone(), general()).unwrap();
-        chat.phone.watch(chat.group.clone(), general()).unwrap();
+        chat.phone.watch(chat.group.clone(), general(), HashMap::new()).unwrap();
+        chat.phone.watch(chat.group.clone(), general(), HashMap::new()).unwrap();
         chat.phone.network_changed();
     });
     assert_eq!(stalled.join().unwrap(), Err(failure("timeout")));
@@ -855,7 +851,7 @@ fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
     assert_eq!((told(), after.lock().unwrap().len()), (before, 0));
     let general = vec![chat.server.general.clone()];
     assert_eq!(
-        chat.phone.watch(chat.group.clone(), general),
+        chat.phone.watch(chat.group.clone(), general, HashMap::new()),
         Err(failure("closed"))
     );
 }
@@ -886,7 +882,7 @@ fn every_open_declares_before_the_watch_so_the_owners_only_device_lifts_both() {
         let said = Arc::new(Mutex::new(Vec::new()));
         phone.set_groups_listener(Box::new(Uncapped(said.clone())));
         phone.set_foreground(true);
-        phone.watch(atlas, vec![a.general.clone()]).unwrap();
+        phone.watch(atlas, vec![a.general.clone()], HashMap::new()).unwrap();
         until(|| !said.lock().unwrap().is_empty());
         let first = said.lock().unwrap()[0].clone();
         // Read once the watch is up: its first word is no "they do not".
@@ -927,22 +923,22 @@ fn joined(owner: &Arc<PhoneSpacesProfile>, a: &Private, root: &Folder, name: &st
     (phone, status["groupId"].as_str().unwrap().to_owned())
 }
 
-/// The app's Groups listener: every reaction told of, as its message and version.
-struct Reacted(Arc<Mutex<Vec<(String, String)>>>);
+/// The app's Groups listener: every event of `messages`, as it came.
+struct Messages(Arc<Mutex<Vec<Value>>>);
 
-impl GroupsEvents for Reacted {
+impl GroupsEvents for Messages {
     fn groups_changed(&self, event_json: String) {
         let event: Value = serde_json::from_str(&event_json).unwrap();
-        if let (Some("reaction"), Some(message)) = (event["reason"].as_str(), event["messageId"].as_str()) {
-            self.0.lock().unwrap().push((message.into(), event["version"].as_str().unwrap().into()));
+        if event["reason"] == "messages" {
+            self.0.lock().unwrap().push(event);
         }
     }
 }
 
-/// Two people's phones and a real server: one reacts, and the other's phone hears which message it was and reads who
-/// chose what.
+/// Two people's phones and a real server: what one does with a message reaches the other's phone with the message
+/// whole, and what was missed comes once the app is back.
 #[test]
-fn a_reaction_goes_from_one_person_to_another() {
+fn what_happens_to_a_message_goes_whole_from_one_person_to_another() {
     let Some(host) = own_address() else {
         eprintln!("skipped: this computer is on no network");
         return;
@@ -953,32 +949,62 @@ fn a_reaction_goes_from_one_person_to_another() {
     let mina = open(&home, a.server(), vec![], &[&a]).unwrap();
     let atlas = named(&listed(&mina), "Atlas");
     let (jo, there) = joined(&mina, &a, &away, "Jo");
+    let first = send(&mina, (&atlas, &a), "one", "Ship it?").unwrap()["messageId"].clone();
+    let page = |phone: &PhoneSpacesProfile, group: &str| {
+        ask(phone, "groups.open", json!({"groupId": group, "channelId": a.general})).unwrap()
+    };
+    let place = page(&mina, &atlas)["clock"].as_str().unwrap().to_owned();
+    assert!(!place.is_empty());
+
     let told = Arc::new(Mutex::new(Vec::new()));
-    mina.set_groups_listener(Box::new(Reacted(told.clone())));
+    // The message as it was told last, once `is` holds of it.
+    let last = |is: &dyn Fn(&Value) -> bool| -> Value {
+        let find = || told.lock().unwrap().last().map(|event: &Value| event["messages"].as_array().unwrap().last().unwrap().clone());
+        until(|| find().is_some_and(|message| is(&message)));
+        find().unwrap()
+    };
+    mina.set_groups_listener(Box::new(Messages(told.clone())));
     mina.set_foreground(true);
-    mina.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
-    let message = send(&mina, (&atlas, &a), "one", "Ship it?").unwrap()["messageId"].clone();
+    mina.watch(atlas.clone(), vec![a.general.clone()], HashMap::from([(a.general.clone(), String::new())])).unwrap();
     until(|| mina.watches.lock().unwrap().values().any(|watch| watch.up.is_up()));
 
-    let react = |phone: &PhoneSpacesProfile, group: &str, emoji: Value| {
-        ask(phone, "groups.react", json!({"groupId": group, "channelId": a.general, "messageId": message, "emoji": emoji})).unwrap()
-    };
-    let mine = react(&jo, &there, json!("🎉"));
-    assert_eq!(mine["reactions"][0]["emoji"], "🎉");
-    until(|| !told.lock().unwrap().is_empty());
-    assert_eq!(*told.lock().unwrap(), [(message.as_str().unwrap().to_owned(), mine["version"].as_str().unwrap().to_owned())]);
-
-    let read = |phone: &PhoneSpacesProfile, group: &str| {
-        let input = json!({"groupId": group, "channelId": a.general, "messageIds": [message]});
-        ask(phone, "groups.reactions", input).unwrap()["messages"][0]["reactions"].clone()
+    let does = |phone: &PhoneSpacesProfile, group: &str, method: &str, more: Value| {
+        let mut input = json!({"groupId": group, "channelId": a.general});
+        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ask(phone, method, input).unwrap()
     };
     let members = ask(&mina, "groups.info", json!({"groupId": atlas})).unwrap()["members"].clone();
     let id = |name: &str| members.as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()["memberId"].clone();
-    assert_eq!(read(&mina, &atlas), json!([{"emoji": "🎉", "memberIds": [id("Jo")]}]));
-    react(&mina, &atlas, json!("🎉"));
-    assert_eq!(read(&jo, &there)[0]["memberIds"].as_array().unwrap().len(), 2);
-    react(&jo, &there, Value::Null);
-    assert_eq!(read(&jo, &there), json!([{"emoji": "🎉", "memberIds": [id("Mina")]}]));
+    for emoji in ["🎉", "👍"] {
+        let done = does(&jo, &there, "groups.react", json!({"messageId": first, "emoji": emoji, "on": true}));
+        assert_eq!(done["message"]["messageId"], first);
+    }
+    let seen = last(&|message| message["reactions"].as_array().is_some_and(|all| all.len() == 2));
+    assert_eq!((&seen["text"], &seen["reactions"][1]["memberIds"]), (&json!("Ship it?"), &json!([id("Jo")])));
+
+    // A reply is a message of its own, and the one it answers says so.
+    let reply = does(&jo, &there, "groups.send", json!({"clientMessageId": "two", "text": "Yes", "mentions": [], "parentId": first}));
+    let seen = last(&|message| message["messageId"] == first && message["replies"]["count"] == json!(1));
+    assert_eq!(seen["replies"]["writers"], json!([{"memberId": id("Jo")}]));
+
+    // Away. Jo chooses other words, and then takes the reply back.
+    mina.set_foreground(false);
+    until(|| mina.watches.lock().unwrap().values().all(|watch| !watch.up.is_up()));
+    told.lock().unwrap().clear();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let edit = json!({"messageId": reply["messageId"], "opId": "e1".repeat(16), "createdAt": now, "text": "No", "mentions": [], "seen": "0"});
+    does(&jo, &there, "groups.messages.edit", edit);
+    let at = |phone: &PhoneSpacesProfile, group: &str| does(phone, group, "groups.messages.get", json!({"messageIds": [reply["messageId"]]}));
+    assert_eq!((&at(&mina, &atlas)["messages"][0]["text"], at(&mina, &atlas)["messages"][0]["edited"].is_null()), (&json!("No"), false));
+    does(&jo, &there, "groups.messages.remove", json!({"messageId": reply["messageId"], "opId": "e2".repeat(16), "createdAt": now}));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(told.lock().unwrap().len(), 0);
+    mina.set_foreground(true);
+    let gone = |event: &Value| {
+        let messages = event["messages"].as_array().unwrap();
+        messages.iter().any(|message| message["messageId"] == reply["messageId"] && !message["removed"].is_null() && message["text"] == json!(""))
+    };
+    until(|| told.lock().unwrap().iter().any(gone));
     jo.shutdown().unwrap();
     mina.shutdown().unwrap();
 }
@@ -1035,7 +1061,7 @@ fn a_file_goes_from_one_person_to_another() {
     let sent = ask(&jo, "groups.send", message.clone()).unwrap();
     assert_eq!(ask(&jo, "groups.send", message).unwrap()["messageId"], sent["messageId"]);
 
-    let page = ask(&mina, "groups.open", json!({"groupId": atlas, "channelId": a.general, "includeMeta": true})).unwrap();
+    let page = ask(&mina, "groups.open", json!({"groupId": atlas, "channelId": a.general})).unwrap();
     let last = page["messages"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["fallback"], true);
     assert_eq!(last["files"], json!([{"index": 0, "name": "boats.jpg", "type": "image/jpeg", "size": "300000", "sha256": sha256}]));

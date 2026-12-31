@@ -165,7 +165,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "hostedWatch" -> {
                 val array = options.optJSONArray("channelIds") ?: JSONArray()
                 val channels = (0 until array.length()).map { array.getString(it) }
-                engine.hostedWatch(text("sessionId"), text("groupId"), channels)
+                engine.hostedWatch(text("sessionId"), text("groupId"), channels, groupsPlaces(options.optJSONObject("places")))
             }
             "hostedUnwatch" -> {
                 engine.hostedUnwatch(text("sessionId"), text("groupId"))
