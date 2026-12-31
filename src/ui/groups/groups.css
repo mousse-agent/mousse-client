@@ -182,7 +182,8 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .mg-msg__by > time { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .mg-msg__by > .m-sending-clock { flex: none; align-self: center; }
-.mg-msg .m-sending-clock { color: var(--text-secondary); }
+/* Not half transparent, as elsewhere: a WebView can lose what it paints after that, and the message would show no words. */
+.mg-msg .m-sending-clock { color: var(--text-secondary); opacity: 1; }
 .mg-msg__bot { flex: none; padding: 0 5px; border-radius: 5px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--ui-hover); }
 .mg-msg__text { white-space: pre-wrap; }
 /* What a message replies to: 28px to see, 44px to tap. */
