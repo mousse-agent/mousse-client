@@ -120,8 +120,26 @@ export interface RecordingOptions {
   began?: Access
 }
 
+/**
+ * One piece of a clip as it arrives from the computer. A clip's pieces join, in order, into the clip's file; `last` marks
+ * the piece that completes it. The computer cuts a clip into pieces only to send it, at no sound boundary.
+ */
+export interface SpeechClipPart {
+  /** The clip this piece belongs to (`SpeechClip.index`). */
+  index: number
+  bytes: Uint8Array
+  last: boolean
+  mimeType: string
+  rate: number
+}
+
 export interface SpeakOptions {
   onClip: (clip: SpeechClip) => void
+  /**
+   * Each piece of a clip as it arrives, before `onClip` gives the whole clip, so playback can start sooner. Optional:
+   * a speech that has no pieces gives only `onClip`.
+   */
+  onClipPart?: (part: SpeechClipPart) => void
   signal?: AbortSignal
   /** One of `SPEECH_SPEEDS`. */
   speed?: number
@@ -541,12 +559,16 @@ export class LeafComputerSpeech implements ComputerSpeech {
         if (!isObject(data) || data.type !== 'audio' || typeof data.data !== 'string' || !Number.isSafeInteger(data.clip)) return
         const clip = data.clip as number
         const list = parts.get(clip) ?? []
-        list.push(base64ToBytes(data.data))
+        const bytes = base64ToBytes(data.data)
+        list.push(bytes)
         parts.set(clip, list)
-        if (data.last !== true) return
-        parts.delete(clip)
+        const last = data.last === true
         const rate = typeof data.rate === 'number' && data.rate > 0 && data.rate <= 4 ? data.rate : 1
-        options.onClip({ index: clip, bytes: joinBytes(list), mimeType: text(data.mimeType) || 'audio/wav', rate })
+        const mimeType = text(data.mimeType) || 'audio/wav'
+        options.onClipPart?.({ index: clip, bytes, last, mimeType, rate })
+        if (!last) return
+        parts.delete(clip)
+        options.onClip({ index: clip, bytes: joinBytes(list), mimeType, rate })
       },
     }).catch(unsupported)
     answer(value, 'speech.speak')
