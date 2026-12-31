@@ -405,13 +405,16 @@ export function botMessageWords(message: BotChatMessage): string {
 
 /**
  * The bot chat messages that can be selected, copied, shared and swiped: those shown as a message (not folded into a
- * system line), already sent, with words; and the expired reviews shown under their line.
+ * system line), already sent, with words; and the expired reviews shown under their line. Where the computer takes
+ * reactions (`reacts`), also the bot's messages without words (a picture alone), to react to.
  */
-export function selectableBotIds(rows: readonly BotChatRow[]): Set<string> {
+export function selectableBotIds(rows: readonly BotChatRow[], reacts = false): Set<string> {
   const ids = new Set<string>()
   for (const row of rows) {
     const messages = row.kind === 'message' ? [row.message] : row.expiredReviews ?? []
-    for (const message of messages) if (botMessageWords(message).trim()) ids.add(message.id)
+    for (const message of messages) {
+      if (botMessageWords(message).trim() || (reacts && row.kind === 'message' && message.author === 'bot' && !message.systemLine)) ids.add(message.id)
+    }
   }
   return ids
 }
@@ -1949,7 +1952,7 @@ export function BotChat({
     }
   }, [bots, bot.id, put, showMessage])
   const showQuote = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
-  const eligible = useMemo(() => selectableBotIds(rows), [rows])
+  const eligible = useMemo(() => selectableBotIds(rows, canReact), [rows, canReact])
   const selection = useMessageSelection(bot.id, eligible)
   const replyById = useCallback((id: string) => {
     const message = messages.find((candidate) => candidate.id === id)

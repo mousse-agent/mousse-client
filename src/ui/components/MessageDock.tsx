@@ -58,9 +58,16 @@ function DockBar({ label, onLeave, children }: { label: string; onLeave(): void;
     if (!area) return undefined
     // Its height without the bar, which is drawn under the box until the box makes way for it.
     const before = area.offsetHeight && area.offsetHeight - bar.current!.offsetHeight - (parseFloat(getComputedStyle(area).rowGap) || 0)
-    area.dataset.docked = ''
+    // A box that is being dictated into stays, with its time, Cancel and Done, and the bar is under it.
+    if (!area.querySelector('.m-composer__text[data-dictating]')) area.dataset.docked = ''
     keepInSight(area, area.offsetHeight - before)
-    const onBox = ({ target }: Event) => { if (target instanceof Element && area.contains(target) && target.closest('.m-composer-wrap')) onLeave() }
+    const onBox = (event: Event) => {
+      const { target } = event
+      if (!(target instanceof Element) || !area.contains(target) || !target.closest('.m-composer-wrap')) return
+      // All emoji, closed without a pick, only give the box back the focus it had: the bar stays.
+      if (event instanceof FocusEvent && event.relatedTarget instanceof Element && event.relatedTarget.closest('[role="dialog"]')) return
+      onLeave()
+    }
     // On the page, after the box took what was typed: drawn again before that, it would lose it.
     document.addEventListener('focusin', onBox)
     document.addEventListener('input', onBox)

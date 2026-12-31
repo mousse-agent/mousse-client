@@ -63,6 +63,7 @@ function ignoreLiftedClick(): void {
   const end = () => {
     document.removeEventListener('mousedown', ignore, true)
     document.removeEventListener('click', ignore, true)
+    document.removeEventListener('pointerdown', end, true)
     document.removeEventListener('touchstart', end, true)
   }
   const ignore = (event: MouseEvent) => {
@@ -74,6 +75,8 @@ function ignoreLiftedClick(): void {
   }
   document.addEventListener('mousedown', ignore, true)
   document.addEventListener('click', ignore, true)
+  // No pointer goes down for the lifted finger's own click, so one that does is a new touch, or a mouse.
+  document.addEventListener('pointerdown', end, { capture: true, passive: true })
   document.addEventListener('touchstart', end, { capture: true, passive: true })
 }
 

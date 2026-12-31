@@ -399,6 +399,13 @@ describe('message tools and the long-press reactions', () => {
     fireEvent.input(box, { target: { value: 'So' } })
     expect(strip()).toBeNull()
     expect(box.value).toBe('So')
+    // All emoji closed without a pick give the box its focus back, and the bar stays.
+    longPress(within(article('m1')).getByText('Hello'))
+    tap(within(strip()!).getByRole('button', { name: 'More reactions' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(strip()).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel selection' }))
     // Going to the box does too.
     box.blur()
     longPress(within(article('m1')).getByText('Hello'))

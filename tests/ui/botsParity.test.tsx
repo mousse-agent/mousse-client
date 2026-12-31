@@ -1393,13 +1393,16 @@ describe('BotChat selectable messages', () => {
   it('counts shown messages and expired reviews with words, not system lines', async () => {
     const { selectableBotIds } = await import('../../src/ui/bots/BotChat')
     const review = stubMessage({ id: 'r1', text: 'Send the report' })
-    const ids = selectableBotIds([
+    const rows: Parameters<typeof selectableBotIds>[0] = [
       { kind: 'message', message: stubMessage({ id: 'm1', text: 'Hi' }) },
       { kind: 'message', message: stubMessage({ id: 'm2', text: '  ' }) },
       { kind: 'system', id: 'm3', at: '2026-11-12T10:00:00.000Z', text: 'Expired · not sent', of: 'm3' },
       { kind: 'system', id: 'g1', at: '2026-11-12T10:00:00.000Z', text: '1 expired', expiredReviews: [review] },
-    ])
-    expect([...ids]).toEqual(['m1', 'r1'])
+      { kind: 'message', message: stubMessage({ id: 'o1', author: 'owner', text: '' }) },
+    ]
+    expect([...selectableBotIds(rows)]).toEqual(['m1', 'r1'])
+    // Where the bot's messages take a reaction, one without words (a picture alone) can be held for it.
+    expect([...selectableBotIds(rows, true)]).toEqual(['m1', 'm2', 'r1'])
   })
 })
 

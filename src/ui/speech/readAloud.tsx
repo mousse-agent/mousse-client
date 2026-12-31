@@ -597,7 +597,8 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, option = fal
 }) {
   const speech = useContext(SpeechContext)
   const state = useReadAloud()
-  if (state.blocked || !text.trim()) return null
+  // In the bar for a held message, what does nothing is not offered: no computer reads a thread's saved copy.
+  if (state.blocked || !text.trim() || (caption && !speech)) return null
   const status = state.activeKey === speechKey ? state.status : 'idle'
   const hint = state.hint?.key === speechKey ? state.hint.message : null
   const active = status !== 'idle'

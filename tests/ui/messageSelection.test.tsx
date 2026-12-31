@@ -121,6 +121,31 @@ describe('message selection', () => {
     expect(screen.getByText('2 selected')).toBeInTheDocument()
   })
 
+  it.each([
+    ['a tap', (target: Element) => { fireEvent.touchStart(target, { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] }); fireEvent.touchEnd(target, { touches: [], changedTouches: [{ identifier: 0 }] }) }],
+    ['a mouse', (target: Element) => { fireEvent.pointerDown(target); fireEvent.pointerUp(target) }],
+  ])('after a hold the browser sent no click for, as Android often does, the first press of %s on the bar counts', async (_what, press) => {
+    vi.useFakeTimers()
+    renderThread()
+    const target = row('a1').querySelector('.m-tl-assistant__text')!
+    fireEvent.touchStart(target, { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    fireEvent.touchEnd(target, { touches: [], changedTouches: [{ identifier: 0 }] })
+    vi.useRealTimers()
+    const copy = within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Copy' })
+    press(copy)
+    fireEvent.mouseDown(copy)
+    fireEvent.click(copy, { detail: 1 })
+    await waitFor(() => expect(written).toEqual(['Done.\n\nThe relay retries now.']))
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+  })
+
+  it('offers no Read aloud where no computer can read, as in a thread’s saved copy', () => {
+    renderThread()
+    fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
+    expect(within(screen.getByRole('toolbar', { name: 'Selected messages' })).queryByRole('button', { name: 'Read aloud' })).not.toBeInTheDocument()
+  })
+
   it('a press that moves is a scroll, not a selection', () => {
     vi.useFakeTimers()
     renderThread()

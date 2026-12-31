@@ -22,7 +22,7 @@ describe.skipIf(!ready)('the bar for a held message', () => {
   }, 60_000)
 
   async function open(query: string, width: number): Promise<Page> {
-    const page = await browser.newPage({ viewport: { width, height: 640 } })
+    const page = await browser.newPage({ viewport: { width, height: 640 }, reducedMotion: 'reduce' })
     await page.goto(new URL(`tests/fixtures/messageDock/index.html?${query}`, server.resolvedUrls!.local[0]).href)
     await page.getByRole('toolbar', { name: 'Selected messages' }).waitFor({ timeout: 60_000 })
     return page
@@ -52,6 +52,16 @@ describe.skipIf(!ready)('the bar for a held message', () => {
     const several = await open('count=12', width)
     expect(await measure(several)).toEqual({ cut: [], small: [], outside: 0, names: ['Copy', 'Share'], height: 64, box: '0' })
     await Promise.all([page, thread, several].map((each) => each.close()))
+  }, 90_000)
+
+  it('keeps clear of the phone’s own buttons with the box’s emoji open, and leaves a box that is dictated into in sight', async () => {
+    const [emoji, dictating] = await Promise.all([open('reacts&emoji', 360), open('dictating', 360)])
+    await emoji.addStyleTag({ content: ':root { --safe-bottom: 48px !important; }' })
+    await expect.poll(() => emoji.evaluate(() => innerHeight - document.querySelector('.m-message-dock')!.getBoundingClientRect().bottom)).toBe(48)
+    expect((await measure(dictating)).box).toBe('1')
+    const apart = await dictating.evaluate(() => document.querySelector('.m-message-dock')!.getBoundingClientRect().top - document.querySelector('.m-composer-wrap')!.getBoundingClientRect().bottom)
+    expect(apart).toBe(8)
+    await Promise.all([emoji.close(), dictating.close()])
   }, 90_000)
 
   it('keeps a message in sight that was just above the message box, and moves no other', async () => {
