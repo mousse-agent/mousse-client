@@ -454,8 +454,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
                         </IconButton>
                       </div>
                     ))}
-                    {!hosted && canCreate(group) && (
-                      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
+                    {!hosted && canCreate(group) && directory.canWrite() && (
+                      <button className="mg-link" onClick={() => show({ groupId, create: true })}>
                         <Plus size={16} />Add channel
                       </button>
                     )}

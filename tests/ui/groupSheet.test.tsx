@@ -162,6 +162,15 @@ it('keeps Channel info to its settings and members, with Manage access among the
   expect(screen.queryByRole('textbox')).toBeNull()
 })
 
+const ON_COMPUTER = 'You can change this Group on your computer.'
+it('does not send a member to a computer, who can change nothing there either', async () => {
+  const group = atlas()
+  const set = sheet({ ...group, role: 'member', members: group.members.map(one => ({ ...one, role: one.memberId === group.myMemberId ? 'member' : 'owner' })) })
+  await screen.findByRole('switch', { name: 'Members can invite people' })
+  set(false)
+  expect(screen.queryByText(ON_COMPUTER)).toBeNull()
+})
+
 function sheet(group: ReturnType<typeof atlas>, channel?: ChannelInfo) {
   if (channel && !channel.isGeneral) group.channels.push(channel)
   const request = vi.fn().mockResolvedValueOnce(group)
@@ -181,13 +190,15 @@ it('turns Group info actions and switches off while the profile cannot write, an
   const set = sheet(group)
   expect(await screen.findByRole('button', { name: 'Manage Group' })).toBeEnabled()
   set(false)
-  expect(screen.getByRole('button', { name: 'Manage Group' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Manage Group' })).toBeNull()
   expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeDisabled()
-  expect(screen.getByText('Reconnect to make changes.')).toBeInTheDocument()
+  expect(screen.getByText(ON_COMPUTER)).toBeInTheDocument()
+  // What the phone can do there stays.
+  expect(screen.getByRole('button', { name: 'Delete Group' })).toBeEnabled()
   set(true)
   expect(screen.getByRole('button', { name: 'Manage Group' })).toBeEnabled()
   expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeEnabled()
-  expect(screen.queryByText('Reconnect to make changes.')).toBeNull()
+  expect(screen.queryByText(ON_COMPUTER)).toBeNull()
 })
 
 it('turns Channel info actions and switches off while the profile cannot write, and back on after', async () => {
@@ -195,7 +206,7 @@ it('turns Channel info actions and switches off while the profile cannot write, 
   const set = sheet(group, design(group))
   expect(await screen.findByRole('button', { name: 'Manage access' })).toBeEnabled()
   set(false)
-  expect(screen.getByRole('button', { name: 'Manage access' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Manage access' })).toBeNull()
   expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeDisabled()
   expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
   set(true)

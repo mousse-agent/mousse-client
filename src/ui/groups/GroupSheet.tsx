@@ -320,8 +320,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
           {channel?.isGeneral && <p>Everyone in this Group</p>}
           <div className="mg-actions">
-            {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
-            {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
+            {!hosted && writable && !channel && !editing && <Button onClick={() => setEditing(true)}>Manage Group</Button>}
+            {limited && writable && channel.canManage && <Button onClick={() => setEditing(true)}>Manage access</Button>}
             {channel?.isGeneral && <Button onClick={() => show({ groupId })}>Group info</Button>}
           </div>
           {!channel && !editing && directory.session.manage && (
@@ -361,7 +361,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   return (
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
-        {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {/* No build of the phone changes these yet. A member can't on a computer either. */}
+        {!hosted && !writable && summary.role !== 'member' && <Notice tone="info">You can change this Group on your computer.</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
