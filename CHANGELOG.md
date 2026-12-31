@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
