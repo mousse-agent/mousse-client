@@ -15,6 +15,7 @@ import {
   type SpeakOptions,
   type SpeechChoice,
   type SpeechClip,
+  type SpeechClipPart,
   type SpeechKind,
   type SpeechOptions,
   type SentWords,
@@ -222,12 +223,17 @@ export class RoutedSpeech implements ComputerSpeech {
       played = true
       options.onClip(clip)
     }
+    // A piece already handed on may be playing: it counts as played too.
+    const onClipPart = options.onClipPart && ((part: SpeechClipPart) => {
+      played = true
+      options.onClipPart!(part)
+    })
     let used: ComputerSpeech | undefined
     const started = generation
     try {
       used = await this.target(options.signal)
       checkAbort(options.signal)
-      return await used.speak(markdown, { ...options, onClip })
+      return await used.speak(markdown, { ...options, onClip, ...(onClipPart ? { onClipPart } : {}) })
     } catch (error) {
       // Records the failure (and its skip window) first; clips already played are not read again elsewhere.
       if (!this.fallsBack(error, used, options.signal, started) || played) throw this.stands(error)

@@ -23,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When the agent can't start, the thread now says why and has a Retry button that sends your message again.
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.
+- Voice chat starts speaking a reply as its sound arrives, without waiting for each whole clip.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - In Groups, tap a picture, a name or a chip to see who it is. From there, write to a person or set up your bot.
