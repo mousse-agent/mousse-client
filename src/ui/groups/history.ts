@@ -25,13 +25,14 @@ const sequenced = (messages: readonly Message[]) => messages.every(m => /^\d+$/.
  * of the older run is at or below its `floor` (removed by retention) or past its head (a server restored from a backup)
  * is left out. `null` when messages between them are missing or the two disagree about a message, so a chat never
  * shows a hidden gap or another history. Every message of both stays: a chat shows as many as were read (the desktop
- * keeps its newest 240).
+ * keeps its newest 240). Only those saved before messages had a time go once a page has them, and are read again.
  */
 export function joinHistory(older: readonly Message[], newer: History): History | null {
   if (!sequenced(older) || !sequenced(newer.messages) || !/^\d+$/.test(newer.head)) return null
   const head = BigInt(newer.head)
   const floor = newer.floor && /^\d+$/.test(newer.floor) ? BigInt(newer.floor) : 0n
-  const kept = older.filter(m => BigInt(m.sequence) > floor && BigInt(m.sequence) <= head)
+  const timed = newer.messages.some(m => m.committed !== undefined)
+  const kept = older.filter(m => BigInt(m.sequence) > floor && BigInt(m.sequence) <= head && (!timed || m.committed !== undefined))
   const added = newer.messages
   const start = added[0] && BigInt(added[0].sequence)
   if (start !== undefined && kept.length) {

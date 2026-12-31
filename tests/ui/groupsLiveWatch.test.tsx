@@ -239,6 +239,20 @@ it('hands the phone each watch only after the one before it', async () => {
   expect(calls).toEqual(['unwatch', 'watch'])
 })
 
+it('reads nothing when a watch only starts again, as each time the app leaves the screen, and everything once it goes on', async () => {
+  const { list, tell } = await mount()
+  expect(list).toHaveBeenCalledTimes(1)
+  // Told while the page still counts as seen.
+  await tell({ reason: 'ended', error: 'restarting' })
+  expect(list).toHaveBeenCalledTimes(1)
+  await tell({ reason: 'resumed' })
+  expect(list).toHaveBeenCalledTimes(2)
+  // Or it could not start: that is read.
+  await tell({ reason: 'ended', error: 'restarting' })
+  await tell({ reason: 'ended', error: 'unavailable' })
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
 describe('a removal of this person or this device, heard by the Group page itself', () => {
   const refusal = 'This device is no longer allowed in this Group.'
   const page = async () => {

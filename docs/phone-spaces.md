@@ -56,6 +56,12 @@ changed while none ran. The open chat then reads `groups.reactions` for that
 message, or for those it shows again. A channel that opens asks for them once,
 after its messages.
 
+The embedded client keeps the connection of a request for the next one to the
+same Group, so only the first has to sign in. Each profile does so only while
+the app is in front: its kept connections close as the app leaves, and one in
+use closes after its answer. They also close when the phone changes networks,
+as the first request on one from before would wait 3 seconds to find it lost.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.
