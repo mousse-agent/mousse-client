@@ -434,6 +434,9 @@ export function liveResumeLine(messages: readonly BotChatMessage[], bot: Pick<Li
   return undefined
 }
 
+/** A usage limit's line for the chat's own turn: the paused line says it while the pause holds, and then the answer comes. */
+export const chatPauseLine = ({ error }: Pick<BotChatMessage, 'error'>): boolean => error?.chat === true && error.action?.kind === 'resume'
+
 export function stepText(chip: BotChip): string {
   const text = chip.text.charAt(0).toUpperCase() + chip.text.slice(1)
   return chip.highlight ? `${text}${chip.thread ? ': ' : ' · '}${chip.highlight}` : text

@@ -123,6 +123,7 @@ import {
   type WaitingItem,
   botExchanges,
   chatRows,
+  chatPauseLine,
   liveResumeLine,
   namesLine,
   plainCards,
@@ -1444,7 +1445,7 @@ export function BotChat({
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
 
   const { rows, marks } = useMemo(() => {
-    const shaped = chatRows(resumeOn ? collapseBotLimits(messages, resumeOn).filter((message) => message.id !== resumeOn) : messages, bot.name)
+    const shaped = chatRows((resumeOn ? collapseBotLimits(messages, resumeOn) : messages).filter((message) => message.id !== resumeOn && !chatPauseLine(message)), bot.name)
     return { rows: withNotes(shaped.rows, notes), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes])
 

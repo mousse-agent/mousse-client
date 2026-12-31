@@ -98,6 +98,21 @@ describe('what the bot is writing', () => {
   })
 })
 
+it.each([
+  ['its answer is all that is left of a message\'s', 'chat', []],
+  ['work\'s stays, as what happened', 'work', ['Paused until 14:00 (your Claude usage limit)']],
+])('a usage pause is said once, under the chat; when it ends, %s', (_, lane, left) => {
+  // As the computer sends it.
+  const line = said(3, 'bot', '', { kind: 'error', error: { text: 'Paused until 14:00 (your Claude usage limit)', lane, action: { kind: 'resume', label: 'Resume' } } as BotChatMessage['error'] })
+  const { row } = open([hello, asked, line, said(4, 'owner', 'And pack')], { ...idle, state: 'paused', stateText: 'Paused until 14:00' })
+  const lines = () => [...document.querySelectorAll('.bot-error')].map((each) => each.textContent)
+  expect(document.querySelector('.bot-paused-line')).toHaveTextContent('Paused until 14:00 (your Claude usage limit). Resume')
+  expect(lines()).toEqual([])
+  row(turning)
+  expect(document.querySelector('.bot-paused-line')).toBeNull()
+  expect(lines()).toEqual(left)
+})
+
 describe('Retry', () => {
   it.each([
     ['on the line of a failure', said(3, 'bot', '', { kind: 'error', error: { text: 'It failed.' } }), '.bot-error'],

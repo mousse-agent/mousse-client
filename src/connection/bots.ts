@@ -43,6 +43,8 @@ export interface BotLook {
 
 export interface BotError {
   text: string
+  /** The chat's own turn met it, not work or a scheduled run. */
+  chat?: true
   action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string }
 }
 
@@ -1446,7 +1448,7 @@ function botError(value: unknown): BotError | undefined {
   const action = isObject(value.action) && ACTION_KINDS.has(value.action.kind as string) && str(value.action.label)
     ? { kind: value.action.kind as NonNullable<BotError['action']>['kind'], label: value.action.label as string }
     : undefined
-  return { text: value.text as string, ...(action ? { action } : {}) }
+  return { text: value.text as string, ...(value.lane === 'chat' ? { chat: true as const } : {}), ...(action ? { action } : {}) }
 }
 
 export function parseChip(value: unknown): BotChip | undefined {
