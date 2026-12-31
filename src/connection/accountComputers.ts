@@ -91,16 +91,26 @@ export function saveAccountUrl(url: string, storage = defaultStorage()): void {
   }
 }
 
+export type ComputerSystem = 'mac' | 'windows' | 'linux'
+
+/** The operating system a platform text names (`macOS arm64`), or undefined for none or one not known here. */
+export function computerSystem(platform: string | undefined): ComputerSystem | undefined {
+  const text = platform?.trim().toLowerCase() ?? ''
+  if (text.startsWith('mac') || text.startsWith('darwin')) return 'mac'
+  if (text.startsWith('win')) return 'windows'
+  if (text.startsWith('linux')) return 'linux'
+  return undefined
+}
+
+const SYSTEM_NAMES: Record<ComputerSystem, string> = { mac: 'Mac', windows: 'Windows PC', linux: 'Linux computer' }
+
 /**
  * A name for an account computer that has given the account none, made from its platform (`macOS arm64`): `Mac`,
  * `Windows PC`, `Linux computer`, or `Computer`.
  */
 export function accountComputerName(device: Pick<AccountDevice, 'platform'>): string {
-  const platform = device.platform.trim().toLowerCase()
-  if (platform.startsWith('mac') || platform.startsWith('darwin')) return 'Mac'
-  if (platform.startsWith('win')) return 'Windows PC'
-  if (platform.startsWith('linux')) return 'Linux computer'
-  return 'Computer'
+  const system = computerSystem(device.platform)
+  return system ? SYSTEM_NAMES[system] : 'Computer'
 }
 
 /** A short device ID in groups of four (`1a2b 3c4d 5e6f 7a8b`), as easy to compare by eye. */

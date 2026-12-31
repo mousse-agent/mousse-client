@@ -53,6 +53,8 @@ import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon'
 import BubbleChatIcon from '@hugeicons/core-free-icons/BubbleChatIcon'
 import Cancel01Icon from '@hugeicons/core-free-icons/Cancel01Icon'
 import CheckmarkCircle02Icon from '@hugeicons/core-free-icons/CheckmarkCircle02Icon'
+import AppleIcon from '@hugeicons/core-free-icons/AppleIcon'
+import WindowsNewIcon from '@hugeicons/core-free-icons/WindowsNewIcon'
 import ComputerIcon from '@hugeicons/core-free-icons/ComputerIcon'
 import PaletteIcon from '@hugeicons/core-free-icons/PaletteIcon'
 import CrownIcon from '@hugeicons/core-free-icons/CrownIcon'
@@ -218,6 +220,9 @@ export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
 export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)
 export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleChatIcon)
 export const Monitor = /* @__PURE__ */ createIcon('Monitor', ComputerIcon)
+/** A computer that runs macOS, and one that runs Windows. Any other is a `Monitor`. */
+export const Apple = /* @__PURE__ */ createIcon('Apple', AppleIcon)
+export const Windows = /* @__PURE__ */ createIcon('Windows', WindowsNewIcon)
 export const Palette = /* @__PURE__ */ createIcon('Palette', PaletteIcon)
 export const Pin = /* @__PURE__ */ createIcon('Pin', PinIcon)
 export const PinOff = /* @__PURE__ */ createIcon('PinOff', PinOffIcon)

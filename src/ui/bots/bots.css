@@ -38,6 +38,9 @@
 /* Idle bots sleep (paused pose + floating z) at full colour, without the fade a paused bot has. */
 .bot-row-face.is-resting .bot-face[data-state='paused'][data-drawn] .bot-face-canvas,
 .bot-row-face.is-resting .bot-face[data-state='paused'] .bot-face-shot { opacity: 1; }
+/* A resting face's fade is a layer of its own: an older Android WebView (124) can paint only a sliver of the face in a
+ * row after a cold start, until something repaints it. */
+.bot-list-row .bot-face[data-state='paused'] .bot-face-layers { will-change: opacity; }
 .bot-row-dot {
   position: absolute;
   top: 0;
@@ -55,7 +58,15 @@
 .bot-row-state[data-tone='working'] { color: var(--accent-text); }
 .bot-row-state[data-tone='needs'] { color: var(--status-waiting, #e5a94c); }
 .bot-row-state[data-tone='idle'] { color: var(--ui-faint); }
-.bot-row-computer { color: var(--ui-faint); }
+/* The computer under the message, quieter than it: the message keeps the row's whole width. */
+.bot-list-row.has-computer { padding-top: 9px; padding-bottom: 9px; }
+.bot-list-row.has-computer .m-chat-row__text { gap: 1px; }
+.bot-row-computer { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; line-height: 16px; color: var(--ui-faint); }
+.bot-row-computer > .mousse-icon { flex: none; }
+.bot-row-computer__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-row-computer__offline { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-left: 3px; color: var(--status-waiting); }
+/* The amber is too pale for words this small on a light row. */
+html[data-theme='light'] .bot-row-computer__offline { color: color-mix(in srgb, var(--status-waiting) 72%, #000000); }
 .bot-unread {
   flex: none;
   min-width: 20px;
