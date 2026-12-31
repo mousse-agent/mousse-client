@@ -346,6 +346,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A button in an applet at the end of a chat stays under your finger when the applet grows.
 - A bot chat that opens on an applet no longer jumps right after it shows.
 - Scroll up with your finger on an applet and the chat stays there. Before, the next words took you back to the end.
+- A thread reference in the message box is now a chip with the thread's name, not plain text or a long link.
+- Copy reference now also opens from chats on your other computers. Update Mousse on the computer too.
 
 ## 0.5.3 (2026-12-30)
 
