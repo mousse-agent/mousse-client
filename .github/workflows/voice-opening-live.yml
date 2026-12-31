@@ -1,11 +1,10 @@
-# TEST ONLY, never merged: the verification of PR #553 (voice chat starts speaking a reply after its first few words)
-# on a GitHub-hosted Android emulator. It runs on a push to ci/voice-opening-live and on nothing else.
+# TEST ONLY, never merged: voice checks on a GitHub-hosted Android emulator, now the review of the streaming draft
+# (draft/voice-streaming-playback) against its base. It runs on a push to ci/voice-opening-live and on nothing else.
 #
-# Two debug APKs of the demo build (VITE_FAKE_CONNECTION=1), built here the same way:
-#   before: the PR's base, AFTER: the PR's head; each with the same test-only probe (scripts/voice-opening-live/
-#   hooks.patch, confined to src/ui/dev) that picks local models, gives fixed replies streamed a word every 50 ms, makes
-#   each speech request take 300 ms, plays a recorded question into a stand-in microphone and logs when the reply's text
-#   shows and when each clip of audio plays. No desktop app, server or Mousse Plus is used.
+# Two debug APKs of the demo build (VITE_FAKE_CONNECTION=1), built here the same way: before (BEFORE_SHA) and after
+# (AFTER_SHA), each with the same test-only probe (scripts/voice-opening-live/hooks.patch, confined to src/ui/dev). The
+# probe answers speech as a computer over a link would (pieces of each clip at a set speed), watches <audio> elements
+# and Web Audio from outside, and stands in for the microphone. No desktop app, server or Mousse Plus is used.
 name: Voice opening live (test only)
 
 on:
@@ -22,8 +21,8 @@ concurrency:
 
 env:
   RUST_VERSION: 1.99.0
-  BEFORE_SHA: 0c994c3544642adb51d534db8cd8a8c037c60401
-  AFTER_SHA: 001ef1c65a847f5d00fa5d206c78f36d5faa9a19
+  BEFORE_SHA: 7bfbe743d13353b978b3b84452c4a1b8b3adcc34
+  AFTER_SHA: f938b990e68ec65cd0939fd7e2d0c08c4fd473cf
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -85,7 +84,8 @@ jobs:
           git -C before rev-parse HEAD; git -C after rev-parse HEAD
           test "$(git -C before rev-parse HEAD)" = "$BEFORE_SHA"; test "$(git -C after rev-parse HEAD)" = "$AFTER_SHA"
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff.txt" || true
-          test "$(grep -v -E 'src/ui/speech/voiceMode.ts|tests/ui/voiceMode.test.ts|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
+          # The streaming draft's files (or, before it, the early opening's).
+          test "$(grep -v -E 'src/ui/speech/(voiceMode|streamingPlayer).ts|src/ui/speech/VoiceChat.tsx|src/connection/(speech|routedSpeech).ts|tests/ui/(voiceMode|streamingPlayer).test.ts|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
           for tree in before after; do git -C "$tree" apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/voice-opening-live/hooks.patch"; git -C "$tree" status --short; done
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff-probed.txt" || true
 
@@ -157,13 +157,15 @@ jobs:
             mkdir -p "x-$apk" && unzip -q -o $apk.apk 'assets/public/*' -d "x-$apk"
             # grep finds nothing in one of them by design: counted, not failed.
             probe=$( (grep -l -r 'voiceProbe' "x-$apk/assets/public" || true) | wc -l)
-            opening=$( (grep -l -r -F 'because|which|that)$' "x-$apk/assets/public" || true) | wc -l)
+            # The probe names onClipPart once in each build; the draft's speech and voice chat name it too.
+            opening=$( (grep -o -r -F 'onClipPart' "x-$apk/assets/public" || true) | wc -l)
             echo "$apk=$opening" >> openings.txt
-            echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; files with the early opening: $opening"
+            echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; onClipPart mentions: $opening"
             test "$probe" -gt 0
           done
-          grep -qx 'before=0' openings.txt || { echo "the base APK has the early opening"; exit 1; }
-          grep -q 'after=[1-9]' openings.txt || { echo "the head APK has no early opening"; exit 1; }
+          b=$(sed -n 's/^before=//p' openings.txt); a=$(sed -n 's/^after=//p' openings.txt)
+          echo "onClipPart mentions: before $b, after $a"
+          test "$a" -gt "$b" || { echo "the draft APK does not hand pieces to voice chat"; exit 1; }
           sha256sum before.apk after.apk > apks.sha256
           cp "$RUNNER_TEMP/tree-diff.txt" "$RUNNER_TEMP/tree-diff-probed.txt" .
           rm -rf x-before x-after x-*.list openings.txt
@@ -175,11 +177,15 @@ jobs:
           if-no-files-found: error
 
   emulator:
-    name: Before and after on the emulator
+    name: Base and draft on the emulator (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [onset, interact]
     needs: [plan, build]
     if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -230,42 +236,32 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r')" | tee "$RUNNER_TEMP/out/emulator.txt"
           timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
-      # Timed turns alternate base, head, base, head on one emulator, so a slow stretch of the runner hits both.
-      - name: Timed turns, base and head alternately
-        timeout-minutes: 24
+      # Streaming draft review: two emulators side by side, one for first sound and stalls, one for taps, a call and
+      # the screen off. Within each, base and draft take turns on one emulator.
+      - name: The probe's turns (${{ matrix.part }})
+        timeout-minutes: 36
         env:
-          REPS: '2'
+          REPS: '3'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          for pass in 1 2; do
-            for build in before after; do
-              timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
-              timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
-              node scripts/voice-opening-live/drive.mjs "$RUNNER_TEMP/out" "$build-p$pass" measure
+          install() { timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true; timeout 120 adb install -r "$RUNNER_TEMP/apks/$1.apk" > /dev/null; }
+          d=scripts/voice-opening-live/drive2.mjs
+          if [ "${{ matrix.part }}" = onset ]; then
+            for link in 2 8; do
+              install before; node $d "$RUNNER_TEMP/out" "before-$link" onset $link || echo "before-$link failed"
+              install after; node $d "$RUNNER_TEMP/out" "after-$link" onset $link || echo "after-$link failed"
+              node $d "$RUNNER_TEMP/out" "after-nofocus-$link" onset $link noFocus || echo "after-nofocus-$link failed"
             done
-          done
-      - name: Films and the provider voice
-        if: always()
-        timeout-minutes: 12
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          for build in before after; do
-            timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
-            timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
-            node scripts/voice-opening-live/drive.mjs "$RUNNER_TEMP/out" "$build" film || echo "film of $build failed"
-            node scripts/voice-opening-live/drive.mjs "$RUNNER_TEMP/out" "$build" provider || echo "provider run of $build failed"
-          done
-          cd "$RUNNER_TEMP/out"
-          for build in before after; do
-            [ -s "$build-film.mp4" ] || continue
-            ffmpeg -loglevel error -y -i "$build-film.mp4" -vf "fps=10,scale=360:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse" "$build-film.gif" || true
-          done
-          ls -la
+          else
+            for build in before after; do
+              install $build; node $d "$RUNNER_TEMP/out" "$build" interact || echo "$build interact failed"
+            done
+          fi
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: voice-opening-results
+          name: voice-streaming-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/out/
             ${{ runner.temp }}/emulator.log
