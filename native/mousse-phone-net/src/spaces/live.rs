@@ -1,8 +1,9 @@
 //! The live watch of one open Group. It never ends without a word: it goes on
 //! from the last place and revision it had, or tells the app why it cannot.
-//! Only a lost connection is tried again after a wait. In a Group with private
-//! chat, every gap, also one it starts again from at once, is told: `ended`,
-//! then `resumed`.
+//! Only a lost connection is tried again after a wait, and a server that needs
+//! an update: nothing else says when it has it. In a Group with private chat,
+//! every gap, also one it starts again from at once, is told: `ended`, then
+//! `resumed`.
 use super::SpacesError;
 use serde_json::{json, Value};
 use std::{
@@ -23,6 +24,8 @@ use tokio::{
 const TOGETHER: Duration = Duration::from_millis(100);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(30);
+/// An update of the Group's server takes its time.
+const LAST_WAIT_FOR_AN_UPDATE: Duration = Duration::from_secs(5 * 60);
 /// A connection that lasted this long was a good one: start anew at once.
 const GOOD: Duration = Duration::from_secs(10);
 
@@ -516,6 +519,7 @@ pub(crate) async fn keep<W, O, S, R>(
         // The first try after a loss is at once, and tells no more than that the
         // watch starts again. A refusal that follows a loss is news.
         let SpacesError::Failed { code } = error;
+        let update = code == "server_update_required";
         let news = if again {
             !wait.is_zero() && ended.as_deref().is_none_or(|ended| ended == RESTARTING)
         } else {
@@ -525,9 +529,10 @@ pub(crate) async fn keep<W, O, S, R>(
             tell(json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": code}));
             ended = Some(code);
         }
-        let delay = wait;
+        let last = if update { LAST_WAIT_FOR_AN_UPDATE } else { LAST_WAIT };
+        let delay = wait.min(last);
         let pause = async move {
-            if again {
+            if again || update {
                 sleep(delay).await;
             } else {
                 std::future::pending::<()>().await;
@@ -536,7 +541,7 @@ pub(crate) async fn keep<W, O, S, R>(
         let mut pause = pin!(pause);
         loop {
             tokio::select! {
-                () = &mut pause => wait = (wait * 2).clamp(FIRST_WAIT, LAST_WAIT),
+                () = &mut pause => wait = (wait * 2).clamp(FIRST_WAIT, last),
                 _ = signals.open.changed() => {}
                 _ = signals.network.changed(), if again => {}
                 _ = signals.word.changed() => {}

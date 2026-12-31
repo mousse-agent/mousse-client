@@ -5,6 +5,7 @@ import { FILE_METHODS, type GroupInfo } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { nativeGroups } from '../../src/ui/groups/native'
 import { useGroups } from '../../src/ui/groups/useGroups'
+import { wholePage } from './whole'
 
 // The app's own way to the phone's client, from the tap on a channel to all that shows in it: each thing is asked once,
 // also when the live watch of the Group comes up behind it.
@@ -38,7 +39,7 @@ beforeEach(() => {
   engine.answer = method => ({
     'groups.list': { groups: [group] }, 'groups.info': group, 'groups.features': { methods: works },
     'groups.channels.info': { ...group.channels[1]!, groupId: 'club', revision: group.revision, memberIds: ['jo', 'sam'], botIds: [], canManage: false, adminsOnly: false, muted: false },
-    'groups.open': { ...place, head: '1', messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: 'Hello Jo' }] },
+    'groups.open': wholePage({ ...place, messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: 'Hello Jo' }] }),
     'groups.audience': { ...place, revision: group.revision, open: false, bots: [], readers: group.members.map(({ memberId, name }) => ({ memberId, name, because: ['member'] })) },
     'groups.private.channels': { groupId: 'club', memberId: 'jo', ownerId: 'sam', channelIds: ['d'] }, 'groups.private.list': { conversations: [] },
     'groups.approvals.list': { cards: [], agreements: [] },
@@ -67,7 +68,7 @@ it('reads a channel once, also when its live watch comes up after it, and then o
   expect(new Set(engine.asked).size).toBe(engine.asked.length)
   engine.asked = []
   works = [...FILE_METHODS, ...PRIVATE, 'groups.approvals.list']
-  act(() => engine.hears({ groupId: 'club', reason: 'coverage', notLive: [] }))
+  act(() => engine.hears({ groupId: 'club', reason: 'coverage' }))
   // Nothing on screen goes for it.
   expect(plus()).toBeVisible()
   await settle()
@@ -80,7 +81,7 @@ it('reads the Group again when it changed before the live watch came up', async 
   await openDesign()
   engine.asked = []
   group = { ...group, revision: '9', members: [...group.members, { memberId: 'lee', name: 'Lee', role: 'member' }] }
-  await tell({ reason: 'coverage', notLive: [] })
+  await tell({ reason: 'coverage' })
   // The counts, which say that it changed. Then the list, and with it the channel.
   expect(engine.asked[0]).toBe('info')
   expect(engine.asked).toEqual(expect.arrayContaining(['list', 'open', 'channels.info']))
@@ -89,7 +90,7 @@ it('reads the Group again when it changed before the live watch came up', async 
 it('takes private writing away at once when the live watch ends, and asks again what works there', async () => {
   await openDesign()
   works = [...FILE_METHODS, ...PRIVATE]
-  await tell({ reason: 'coverage', notLive: [] })
+  await tell({ reason: 'coverage' })
   expect(screen.getByRole('button', { name: 'Write privately' })).toBeVisible()
   works = [...FILE_METHODS]
   engine.asked = []

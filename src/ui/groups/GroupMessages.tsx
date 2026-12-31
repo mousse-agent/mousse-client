@@ -3,7 +3,7 @@ import { SendingClock } from '../components/SendingClock'
 import { QuoteWordsContext, ReplyChip, ShowQuotedContext } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { DayLine } from '../bots/DayLine'
-import { botGroupTime, placeMessages } from '../bots/messageGroups'
+import { botFullTime, botGroupTime, placeMessages } from '../bots/messageGroups'
 import { leadingReply } from '../lib/composerQuotes'
 import { lightUp } from '../lib/lightUp'
 import { looseWords, ownWords, type QuoteRef } from '../lib/quoteMatch'
@@ -50,7 +50,7 @@ export type Outgoing = {
   why?: string
 }
 
-/** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
+/** The bot that wrote a message. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
 const mentionsOf = (message: Message) =>
   Array.isArray(message.mentions) ? message.mentions.filter((id): id is string => typeof id === 'string') : []
@@ -142,6 +142,13 @@ function NotSentLine({ of: { text, maybe, waiting, why }, writable, onRetry, onR
   )
 }
 
+/** Right after the words that were changed. */
+function Edited({ at }: { at?: number }) {
+  if (!at) return null
+  const when = new Date(at).toISOString()
+  return <> <time className="mg-msg__edited" dateTime={when} title={`Edited ${botFullTime(when)}`}>(edited)</time></>
+}
+
 type RowProps = { message: Message; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
 function MessageRow({ message, people, starts, under, branches, files, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
@@ -180,8 +187,14 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
         <Named text={words} ids={mentionsOf(message)} people={people}>
-          {words && <div className="mg-msg__text" dir="auto"><GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} /></div>}
+          {words && (
+            <div className={'mg-msg__text' + (message.edited ? ' is-edited' : '')} dir="auto">
+              <GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} />
+              <Edited at={message.edited} />
+            </div>
+          )}
         </Named>
+        {message.removed && <p className="mg-msg__removed" data-not-words>Message removed</p>}
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
         {files}
         <MarkLine message={message} people={people} />
@@ -282,7 +295,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : branches?.(message)}
               files={own ? !!own.files?.length && <SendingFiles files={own.files} onStop={own.stop} /> : files && filesOf(message).length > 0 && <MessageFiles message={message} files={files} />}
-              reactions={!own && reactions && <MessageReactions of={message.messageId} people={people} reactions={reactions} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
+              reactions={!own && reactions && <MessageReactions of={message} people={people} reactions={reactions} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
               outgoing={own}
               writable={writable}
               onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
@@ -293,7 +306,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
         )
       })}
     </ol>
-    {reactions && <ReactedSheet held={held} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
+    {reactions && <ReactedSheet held={held && { message: messages.find(message => message.messageId === held.messageId), emoji: held.emoji }} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
     </QuoteWordsContext.Provider>
     </ShowQuotedContext.Provider>
   )

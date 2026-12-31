@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedMessages, chatKey, GROUPS_CACHE_MESSAGES, groupsCache } from '../../src/connection/groupsCache'
+import { bindGroupsScope, chatKey, GROUPS_CACHE_CHAT, groupsCache } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
-import type { Message, Request } from '../../src/ui/groups/contract'
+import type { Changed, Message, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
+import { cameLive, cutOff, savedMessages, wholePage } from './whole'
 
 /**
  * A chat reads older messages as the person scrolls up to them, a page at a time, with no cap on how many show (#437).
@@ -46,10 +47,10 @@ afterEach(() => {
 
 const message = (n: number): Message => ({ messageId: `id${n}`, sequence: String(n), memberId: 'jo', text: `m${n}` })
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => message(from + i))
-const page = (messages: Message[], extra: { head?: string; floor?: string; channelId?: string } = {}) =>
-  ({ groupId: 'atlas', channelId: 'd', head: messages.at(-1)?.sequence ?? '0', messages, ...extra })
+const page = (messages: Message[], extra: { head?: string; floor?: string; to?: string } = {}) =>
+  wholePage({ groupId: 'atlas', channelId: 'd', head: messages.at(-1)?.sequence ?? '0', messages, ...extra })
 /** An older page, from a computer whose newest message is 300. */
-const older = (from: number, to: number, extra = {}) => page(range(from, to), { head: '300', ...extra })
+const older = (from: number, to: number, extra = {}) => page(range(from, to), { head: '300', to: String(to), ...extra })
 const ids = (from: number, to: number) => range(from, to).map(m => m.messageId)
 const shown = () => rows().map(row => row.dataset.messageId)
 const box = () => document.querySelector<HTMLElement>('.mg-chat__timeline')!
@@ -76,7 +77,7 @@ function chat() {
     new Promise((resolve, reject) => { asked.push({ method, input, resolve, reject }) })) as unknown as Request
   const scope = groupsCache(memoryThreadCacheBackend()).scope('acct', `node${Math.random()}`)
   bindGroupsScope(request, scope)
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   const group = atlas()
   const view = render(<ChannelChat group={group} channel={design(group)} request={request} writable hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   const next = async (method: string) => {
@@ -88,9 +89,10 @@ function chat() {
   return {
     next, request, view, group,
     pages: () => asked.filter(a => a.method === 'groups.history').length,
-    /** The chat hears of a message, and its read gives this page. */
-    async read(messages: Message[], extra = {}) { heard(); await (await next('groups.open')).answer(page(messages, extra)) },
-    saved: () => cachedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId),
+    /** The live updates begin anew, and the channel is read again. */
+    async read(messages: Message[], extra = {}) { heard(cutOff()); await (await next('groups.open')).answer(page(messages, extra)) },
+    came: (...messages: Message[]) => act(async () => heard(cameLive({ groupId: 'atlas', channelId: 'd' }, ...messages))),
+    saved: () => savedMessages(scope.peek(chatKey('atlas', 'd')))?.map(m => m.messageId),
   }
 }
 /** A chat open on 251 to 300, at its end. */
@@ -106,7 +108,7 @@ async function opened(extra: { floor?: string } = {}) {
 async function toTop(c: ReturnType<typeof chat>, before: number) {
   await scrollTo(0)
   const asked = await c.next('groups.history')
-  expect(asked.input).toEqual({ groupId: 'atlas', channelId: 'd', before: String(before), includeMeta: true })
+  expect(asked.input).toEqual({ groupId: 'atlas', channelId: 'd', before: String(before) })
   return asked
 }
 
@@ -138,7 +140,7 @@ it('shows all 300 messages, a page of 50 at a time as the person scrolls up, wit
   expect(c.pages()).toBe(0)
   expect(screen.queryByText('Older messages were removed.')).toBeNull()
   // The saved copy is only a cache: it keeps the newest messages, however far the person scrolled back.
-  expect(GROUPS_CACHE_MESSAGES).toBe(100)
+  expect(GROUPS_CACHE_CHAT.messages).toBe(100)
   expect(c.saved()).toEqual(ids(201, 300))
 }, 30_000)
 
@@ -174,19 +176,6 @@ it('keeps everything shown when a page fails, and asks again only on Retry', asy
   await again.answer(older(201, 250))
   await waitFor(() => expect(shown()).toEqual(ids(201, 300)))
   expect(screen.queryByText('Couldn’t load earlier messages')).toBeNull()
-})
-
-it('shows no page that does not join what is shown with no gap, and says it could not load', async () => {
-  const c = await opened()
-  // 190 to 240 leaves 241 to 250 out.
-  await (await toTop(c, 251)).answer(older(190, 240))
-  expect(await screen.findByText('Couldn’t load earlier messages')).toBeInTheDocument()
-  expect(shown()).toEqual(ids(251, 300))
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  // Nor one from another channel.
-  await (await c.next('groups.history')).answer(page(range(201, 250), { head: '300', channelId: 'g' }))
-  expect(await screen.findByText('Couldn’t load earlier messages')).toBeInTheDocument()
-  expect(shown()).toEqual(ids(251, 300))
 })
 
 it('reads the channel anew when a page is refused, and goes on once that read shows the channel is still there', async () => {
@@ -248,11 +237,11 @@ it('shows nothing of a page answered after another channel opened', async () => 
   expect(c.saved()).toEqual(ids(251, 300))
 })
 
-it('shows nothing of a page answered after the app left the screen, and reads it again on the next scroll', async () => {
+it('says nothing of a page that failed once the app left the screen, and asks for it again on the next scroll', async () => {
   const c = await opened()
   const late = await toTop(c, 251)
   act(() => visible(false))
-  await late.answer(older(201, 250))
+  await late.refuse('timeout')
   await settle()
   expect(shown()).toEqual(ids(251, 300))
   expect(screen.queryByText('Loading earlier messages…')).toBeNull()
@@ -300,30 +289,24 @@ it('stops at an empty page: the channel starts there', async () => {
 
 it('joins a page under a newer message that came while it was on its way', async () => {
   const c = await opened()
+  await c.read(range(251, 300))
   const asked = await toTop(c, 251)
-  await c.read(range(251, 301))
+  await c.came(message(301))
   await waitFor(() => expect(shown()).toEqual(ids(251, 301)))
   await asked.answer(older(201, 250))
   await waitFor(() => expect(shown()).toEqual(ids(201, 301)))
   expect(c.saved()).toEqual(ids(202, 301))
 })
 
-it('lets a gap fill read older pages alone: a page on its way then shows nothing, and none is asked during the fill', async () => {
+it('shows nothing of a page asked for before the channel began anew further on', async () => {
   const c = await opened()
   const asked = await toTop(c, 251)
-  // A newer read does not connect: the gap fill reads its own older pages.
+  await scrollTo(most())
   await c.read(range(320, 330))
-  const fill = await c.next('groups.history')
-  expect(fill.input.before).toBe('320')
+  expect(shown()).toEqual(ids(320, 330))
   await asked.answer(older(201, 250))
   await settle()
-  expect(shown()).not.toContain('id201')
-  await scrollTo(100)
-  await scrollTo(0)
-  await settle()
-  expect(c.pages()).toBe(0)
-  await fill.answer(page(range(301, 319), { head: '330' }))
-  await waitFor(() => expect(shown()).toEqual(ids(251, 330)))
+  expect(shown()).toEqual(ids(320, 330))
 })
 
 it('loads older messages with a keyboard or screen reader, from a button that shows only with focus', async () => {

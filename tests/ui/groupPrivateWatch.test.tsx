@@ -49,7 +49,7 @@ it('offers private conversations only once the watch of the Group is up, and say
   // Asking for a watch is no word that it is up.
   expect(session.listsPrivate!('club')).toBe(false)
   await expect(session.request('groups.private.list', dev)).rejects.toEqual(refused)
-  tell({ reason: 'coverage', notLive: [] })
+  tell({ reason: 'coverage' })
   // Not as a word that access may be gone: that would have all of it read a second time.
   expect(heard.map(event => event.reason)).toEqual(['coverage', 'watched'])
   expect(session.listsPrivate!('club')).toBe(true)
@@ -65,7 +65,7 @@ it.each([
 ])('asks for nothing private after %s', async (_, end) => {
   const at = await open()
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   await at.offers()
   await end(at)
   plugin.asked = []
@@ -77,7 +77,7 @@ it.each([
 it('shows nothing of an answer that comes after the watch was lost, and never says that a message did not go', async () => {
   const at = await open()
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   await at.offers()
   answers(method => { if (method === 'groups.private.list') at.tell({ reason: 'ended', error: 'unavailable' }) })
   await expect(at.session.request('groups.private.list', dev)).rejects.toEqual({ code: 'cannot_check' })
@@ -99,7 +99,7 @@ it.each([
 ])('takes back all it offered once %s, until the Group says it again', async (_, event) => {
   const at = await open()
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', watchId: 'w1', notLive: [] })
+  at.tell({ reason: 'coverage', watchId: 'w1' })
   await at.offers()
   answers(method => { if (method === 'groups.private.list') at.tell(event) })
   // Read before, answered after.
@@ -115,7 +115,7 @@ it.each([
 it('offers nothing on an answer about what works there that was asked for before the change', async () => {
   const at = await open()
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   answers(method => { if (method === 'groups.features') at.tell({ reason: 'permissions', what: 'rights' }) })
   await expect(at.offers()).rejects.toEqual({ code: 'stale_revision' })
   await expect(at.session.request('groups.private.list', dev)).rejects.toEqual(refused)
@@ -126,7 +126,7 @@ it.each([['a private server', false], ['Mousse Plus', true]])('sends a private m
   plugin.watchV1 = true
   const at = await open(undefined, linked)
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   await at.offers()
   let gone: object | null = null
   answers((method, input) => {
@@ -144,7 +144,7 @@ it.each([['a private server', false], ['Mousse Plus', true]])('sends a private m
 it('sends nothing once access changed while it was being checked', async () => {
   const at = await open()
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   await at.offers()
   answers(method => { if (method === 'groups.private.status') { at.tell({ reason: 'permissions', what: 'rights' }); return null } })
   plugin.asked = []
@@ -157,34 +157,34 @@ it('begins a spare watch only where no screen has one, and ends no other', async
   const { session, tell } = await open(undefined, false)
   const calls = () => plugin.watches.splice(0).map(call => (call as { channelIds?: string[] }).channelIds?.join() ?? 'end')
   calls()
-  await session.watch!('club', ['dev'], true)
+  await session.watch!('club', ['dev'], {}, true)
   expect(calls()).toEqual(['end', 'dev'])
   tell({ reason: 'coverage', notLive: [] })
   expect(session.listsPrivate!('club')).toBe(true)
   // It goes on, whoever asks for one more.
-  await session.watch!('club', ['dev'], true)
+  await session.watch!('club', ['dev'], {}, true)
   expect(calls()).toEqual([])
   // A chat opens: it is the chat's now.
   await session.watch!('club', ['dev', 'general'])
   await session.unwatch!('club', true)
-  await session.watch!('club', ['dev'], true)
+  await session.watch!('club', ['dev'], {}, true)
   expect(calls()).toEqual(['dev,general'])
   expect(session.listsPrivate!('club')).toBe(true)
   await session.unwatch!('club')
-  await session.watch!('club', ['dev'], true)
+  await session.watch!('club', ['dev'], {}, true)
   await session.unwatch!('club', true)
-  expect(calls()).toEqual(['end', 'end', 'dev', 'end'])
+  expect(calls()).toEqual(['end', 'dev', 'end'])
   // One that could not begin is begun again.
   vi.spyOn(plugin, 'watch').mockRejectedValueOnce({ code: 'closed' })
-  await expect(session.watch!('club', ['dev'], true)).rejects.toEqual({ code: 'closed' })
-  await session.watch!('club', ['dev'], true)
-  expect(calls()).toEqual(['end', 'end', 'dev'])
+  await expect(session.watch!('club', ['dev'], {}, true)).rejects.toEqual({ code: 'closed' })
+  await session.watch!('club', ['dev'], {}, true)
+  expect(calls()).toEqual(['dev'])
 })
 
 it('keeps the new watch when the end of the one before is told late', async () => {
   const at = await open()
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', watchId: 'w1', notLive: [] })
+  at.tell({ reason: 'coverage', watchId: 'w1' })
   at.tell({ reason: 'resumed', watchId: 'w2' })
   at.tell({ reason: 'ended', watchId: 'w1', error: 'unavailable' })
   expect(at.session.listsPrivate!('club')).toBe(true)
@@ -194,10 +194,10 @@ it('keeps the new watch when the end of the one before is told late', async () =
 
 it('hears of no other Group, and has no watch to trust in another sign-in', async () => {
   const at = await open()
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   expect(at.session.listsPrivate!('club')).toBe(false)
   await at.session.watch!('club', ['dev'])
-  at.tell({ reason: 'coverage', notLive: [] })
+  at.tell({ reason: 'coverage' })
   plugin.sessionId = 'other'
   await nativeGroups(true)!.session()
   expect(at.session.listsPrivate!('club')).toBe(false)
@@ -206,7 +206,7 @@ it('hears of no other Group, and has no watch to trust in another sign-in', asyn
 it('says nothing more in a build without private conversations', async () => {
   const { session, heard, tell } = await open(['groups.features'])
   await session.watch!('club', ['dev'])
-  tell({ reason: 'coverage', notLive: [] })
+  tell({ reason: 'coverage' })
   await session.unwatch!('club')
   expect(heard.map(event => event.reason)).toEqual(['coverage'])
 })
@@ -235,9 +235,9 @@ it('watches a Group on a private server, and offers them there only while that i
   await session.watch!('club', ['dev', 'ops'])
   const about = { sessionId: plugin.sessionId, groupId: 'club' }
   // What a page before may have left is ended first, and only then.
-  expect(plugin.watches).toEqual([about, { ...about, channelIds: ['dev'] }, { ...about, channelIds: ['dev', 'ops'] }])
+  expect(plugin.watches).toEqual([about, { ...about, channelIds: ['dev'], places: {} }, { ...about, channelIds: ['dev', 'ops'], places: {} }])
   expect((await session.request('groups.features', club)).methods).toEqual(['groups.audience'])
-  plugin.listeners['groups.changed']!({ ...club, reason: 'coverage', notLive: [] })
+  plugin.listeners['groups.changed']!({ ...club, reason: 'coverage', channels: [] })
   expect(heard.at(-1)).toEqual({ ...club, reason: 'watched' })
   expect((await session.request('groups.features', club)).methods).toContain('groups.private.open')
   // Another person signs in: what was up for the one before says nothing.

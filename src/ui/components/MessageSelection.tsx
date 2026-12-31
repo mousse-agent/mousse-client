@@ -23,7 +23,6 @@ import '../theme/quotes.css'
 import '../theme/selection.css'
 import { preselectWithHandles, wordAt, type Point } from '../lib/preselect'
 import { useBackLayer } from '../state/backLayers'
-import { toggled } from '../bots/reactionJournal'
 
 /** How long (ms) a finger rests on a message before it is selected. */
 export const LONG_PRESS_MS = 450
@@ -566,10 +565,10 @@ function HeldMessagePill({ selection, actions, within, onMore, reactions }: { se
   )
 }
 
-/** Reacting to a message, one emoji for each person: `mine` is the one they have on it, and `react` changes it. */
+/** Reacting to a message, with as many emoji as a person likes: `mine` are theirs on it, and `react` puts one there or takes it away. */
 export interface HeldReactions {
-  mine(id: string): string | undefined
-  react(id: string, emoji: string | null): void
+  mine(id: string): readonly string[]
+  react(id: string, emoji: string, on: boolean): void
 }
 
 /**
@@ -595,7 +594,7 @@ export function HeldMessageActions({ within, reactions, ...props }: MessageSelec
   if (open) held.current = { ...props, reactions, step }
   const about = held.current.picked[0]
   const reactTo = (id: string) => (emoji: string) => {
-    reactions?.react(id, toggled(reactions.mine(id), emoji))
+    reactions?.react(id, emoji, !reactions.mine(id).includes(emoji))
     selection.clear()
   }
   const offered = [...messageActions(props), ...(reactions ? [{ label: 'React', icon: Smile, run: () => setStep('react') }] : [])]

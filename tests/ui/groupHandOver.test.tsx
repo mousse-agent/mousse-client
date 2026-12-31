@@ -10,6 +10,7 @@ import { RouterProvider } from '../../src/ui/state/router'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { resetToasts } from '../../src/ui/toast/toastStore'
 import { atlas, design } from './atlas'
+import { wholePage } from './whole'
 
 /**
  * What leaves the app from a channel: a picture saved among the phone's own or shared, and a message shared with its
@@ -61,7 +62,7 @@ async function open(messages: { text: string; files?: { name: string; type: stri
     ...(files ? { files: files.map(({ name, type, bytes }, at) => ({ index: at, name, type, size: String(bytes.length), sha256: `${index}-${at}` })) } : {}),
   }))
   const request = (async (method: string, input: any) => {
-    if (method === 'groups.open') return { groupId: 'atlas', channelId: 'd', head: String(list.length), messages: list }
+    if (method === 'groups.open') return wholePage({ groupId: 'atlas', channelId: 'd', head: String(list.length), messages: list })
     if (method !== 'groups.files.read') throw { code: 'unavailable' }
     const { name, bytes } = messages[Number(input.messageId.slice(1)) - 1]!.files![input.index]!, from = Number(input.offset)
     reads(name)
@@ -162,6 +163,8 @@ function hold(element: Element) {
   vi.useRealTimers()
 }
 const row = (id: string) => document.querySelector(`[data-message-id="${id}"]`)!
+/** By name, from the drawer over what is held. */
+const share = async () => { await press('More'); await press('Share') }
 /** What the share sheet was given: words, and each file's bytes. */
 const given = () => phone.shared.map(({ text: words, files }) => ({ words, files: files?.map(file => phone.disk.get(file)) }))
 
@@ -169,7 +172,7 @@ it('shares a message’s words together with all its files', async () => {
   await open([{ text: 'The prices, and the boats', files: NOTES }])
   await screen.findByText('The prices, and the boats')
   hold(row('m1'))
-  await press('Share')
+  await share()
   await waitFor(() => expect(given()).toEqual([{ words: 'The prices, and the boats', files: [text(PRICES), text(BOATS)] }]))
   expect(phone.shared[0]!.files!.map(file => file.split('/').at(-1))).toEqual(['Prices.pdf', 'boats.png'])
 })
@@ -178,10 +181,10 @@ it('shares only the files of a message without words, however many', async () =>
   await open([{ text: '', files: NOTES }, { text: '', files: [NOTES[0]!] }])
   await screen.findByLabelText('Open boats.png')
   hold(row('m1'))
-  await press('Share')
+  await share()
   await waitFor(() => expect(given()).toEqual([{ words: undefined, files: [text(PRICES), text(BOATS)] }]))
   hold(row('m2'))
-  await press('Share')
+  await share()
   await waitFor(() => expect(given().at(-1)).toEqual({ words: undefined, files: [text(PRICES)] }))
 })
 
@@ -197,14 +200,14 @@ it('shares several messages with the files of each, in their order', async () =>
 })
 
 it('shares only words with no files picked', async () => {
-  const share = vi.fn(async () => {})
-  Object.defineProperty(navigator, 'share', { configurable: true, value: share })
+  const shared = vi.fn(async () => {})
+  Object.defineProperty(navigator, 'share', { configurable: true, value: shared })
   try {
     await open([{ text: 'First', files: [NOTES[1]!] }, { text: 'Last' }])
     await screen.findByText('Last')
     hold(row('m2'))
-    await press('Share')
-    await waitFor(() => expect(share).toHaveBeenCalledWith({ text: 'Last' }))
+    await share()
+    await waitFor(() => expect(shared).toHaveBeenCalledWith({ text: 'Last' }))
     expect(phone.shared).toEqual([])
   } finally { delete (navigator as { share?: unknown }).share }
 })
@@ -214,7 +217,7 @@ it('says that it could not share when a file no longer comes, and shares nothing
   await open([{ text: 'The prices, and the boats', files: NOTES }])
   await screen.findByText('The prices, and the boats')
   hold(row('m1'))
-  await press('Share')
+  await share()
   expect(await screen.findByText('Could not share')).toBeInTheDocument()
   expect(phone.shared).toEqual([])
 })

@@ -1,17 +1,18 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
-import type { Request } from '../../src/ui/groups/contract'
+import type { Changed, Request } from '../../src/ui/groups/contract'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { resetToasts } from '../../src/ui/toast/toastStore'
 import { atlas, design } from './atlas'
+import { cutOff, wholePage } from './whole'
 
 vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
 
 const page = (messages: { messageId: string; sequence: string; memberId: string; text: string }[], head = '2') =>
-  ({ groupId: 'atlas', channelId: 'd', head, messages })
+  wholePage({ groupId: 'atlas', channelId: 'd', head, messages })
 
 function open(request: ReturnType<typeof vi.fn>, writable = true, adminsOnly = false, role: 'owner' | 'member' = 'owner') {
   const group = { ...atlas(), role }
@@ -26,7 +27,7 @@ it('shows the history with member names', async () => {
   open(request)
   expect(await screen.findByText('Hi')).toBeInTheDocument()
   expect(screen.getByText('Jo')).toBeInTheDocument()
-  expect(request).toHaveBeenCalledWith('groups.open', { groupId: 'atlas', channelId: 'd', includeMeta: true })
+  expect(request).toHaveBeenCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
 })
 
 it('retries a failed send with the same client message ID and text', async () => {
@@ -46,7 +47,7 @@ it('retries a failed send with the same client message ID and text', async () =>
   fireEvent.click(retry)
   await waitFor(() => expect(request.mock.calls[2]).toEqual(first))
   expect(await screen.findByText('Ship it', { selector: '.mg-msg__text' })).toBeInTheDocument()
-  expect(request).toHaveBeenLastCalledWith('groups.open', { groupId: 'atlas', channelId: 'd', includeMeta: true })
+  expect(request).toHaveBeenLastCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
 })
 
 it('does not let members post in an admins-only channel or anyone post while offline', async () => {
@@ -173,7 +174,7 @@ it('removes the kept text only when the person asks', async () => {
 })
 
 it('keeps a send that fails after a refusal with its text and a warning, and never sends it again by itself', async () => {
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   let fail!: (reason: unknown) => void
   const request = vi.fn((method: string) => method === 'groups.send'
     ? new Promise((_, reject) => { fail = reject })
@@ -183,7 +184,7 @@ it('keeps a send that fails after a refusal with its text and a warning, and nev
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'on its way' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  heard()
+  heard(cutOff())
   expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
   await act(async () => fail({ code: 'timeout' }))
   expect(await screen.findByText(/This message may not have been sent/)).toBeInTheDocument()
@@ -201,12 +202,12 @@ it('finishes a send whose receipt comes after a refusal of an older read', async
     if (opens === 2) return new Promise((_, reject) => { refuseOld = reject })
     return Promise.resolve(page([]))
   })
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   const group = atlas()
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'hello' } })
-  heard()
+  heard(cutOff())
   await act(async () => {})
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await act(async () => answer(undefined))
@@ -238,12 +239,12 @@ it('keeps the text when a refusal lands after the chat closed, and shows it on r
   let refuse!: (reason: unknown) => void
   const request = vi.fn().mockResolvedValueOnce(page([]))
     .mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   const group = atlas()
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'closed meanwhile' } })
-  heard()
+  heard(cutOff())
   cleanup()
   await act(async () => refuse({ code: 'access_denied' }))
   request.mockRejectedValueOnce({ code: 'access_denied' })
@@ -253,15 +254,15 @@ it('keeps the text when a refusal lands after the chat closed, and shows it on r
 })
 
 it('does not bring back text the person removed when posting comes back', async () => {
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'access_denied' }).mockResolvedValue(page([]))
   const group = atlas()
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'removed by me' } })
-  await act(async () => heard())
+  await act(async () => heard(cutOff()))
   fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
-  await act(async () => heard())
+  await act(async () => heard(cutOff()))
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
 })
 
@@ -302,7 +303,7 @@ it('orders refusals across screens: one older than a read that answered keeps po
 })
 
 it('does not bring history back from a read that started before a refused send', async () => {
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   let late!: (page: unknown) => void
   let opens = 0
   const request = vi.fn((method: string) => {
@@ -314,7 +315,7 @@ it('does not bring history back from a read that started before a refused send',
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'refused' } })
-  heard()
+  heard(cutOff())
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await screen.findByText(/This message may not have been sent/)
   await act(async () => late(page([{ messageId: 'p', sequence: '1', memberId: 'jo', text: 'Private history' }])))
@@ -776,7 +777,7 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
   try {
     await reopened(slow)
     cleanup()
-    let told!: () => void
+    let told!: (event: Changed) => void
     const group = atlas()
     render(<ChannelChat group={group} channel={design(group)} request={slow.request as unknown as Request} hear={(_group, _channel, read) => { told = read; return () => {} }} writable />)
     await screen.findByText('Hello', { selector: '.mg-msg__text' })
@@ -801,14 +802,14 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
     // The server had it all the same. Read again, it comes above the one with Retry.
     slow.has('Hello')
     size.scrollHeight = 980
-    await act(async () => told())
+    await act(async () => told(cutOff()))
     expect(bubbles()).toEqual(['Hello', 'Hello'])
     expect(box.scrollTop).toBe(follows ? 780 : 100)
   } finally { vi.unstubAllGlobals() }
 })
 
 it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps the newest message in sight in a chat %s when a notice comes over the messages', async (_where, top, follows) => {
-  let told!: () => void
+  let told!: (event: Changed) => void
   const group = atlas(), request = vi.fn().mockResolvedValueOnce(page([{ messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Hello' }])).mockRejectedValue({ code: 'unavailable' })
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} hear={(_group, _channel, read) => { told = read; return () => {} }} writable />)
   await screen.findByText('Hello')
@@ -819,7 +820,7 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
     scrollTop: { get: () => at, set: (to: number) => { at = Math.min(to, box.scrollHeight - 300) } },
   })
   for (const to of [600, top]) { box.scrollTop = to; fireEvent.scroll(box) }
-  await act(async () => told())
+  await act(async () => told(cutOff()))
   await screen.findByText('Could not load messages.')
   expect(box.scrollTop).toBe(follows ? 710 : 100)
 })

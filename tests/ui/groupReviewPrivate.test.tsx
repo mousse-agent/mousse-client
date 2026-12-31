@@ -11,6 +11,7 @@ import { useGroups, type Directory } from '../../src/ui/groups/useGroups'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions } from './atlasPermissions'
 import { asked, atlasPrivate } from './atlasPrivate'
+import { cutOff } from './whole'
 
 // Each of these is a case an independent review found in private conversations.
 beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }) })
@@ -33,7 +34,7 @@ function setup(...without: GroupPermissionMethod[]) {
     return plain(method, input)
   }) as Request
   let version = 1
-  let heard: (() => void) | undefined
+  let heard: ((event: Changed) => void) | undefined
   const hear: Directory['hear'] = (_groupId, _channelId, tell) => { heard = tell; return () => {} }
   const element = () => <ChannelScreen directory={{
     session, sessionVersion: 1, signInCheck: 1, version, groups: [group as GroupSummary], status: 'ready',
@@ -42,7 +43,7 @@ function setup(...without: GroupPermissionMethod[]) {
   const sent = (method: Method) => calls.filter(call => call.method === method).map(call => call.input as Record<string, unknown>)
   return { ...sample, plain, by, missing, sent,
     /** The channel's chat reads its messages again, as when told of one. */
-    tell: () => act(async () => { heard!() }),
+    tell: () => act(async () => { heard!(cutOff()) }),
     open: () => { const view = render(element()); return { again: () => act(async () => { version++; view.rerender(element()) }) } } }
 }
 
@@ -180,7 +181,7 @@ describe('7: the message a private conversation is about', () => {
   /** Retention took everything up to d-7. */
   const retained = ({ by, plain }: ReturnType<typeof setup>) => by.set('groups.open', async input => {
     const page = await plain('groups.open', input)
-    return { ...page, floor: '7', messages: page.messages.filter(message => Number(message.sequence) > 7) }
+    return { ...page, floor: '7', from: '8', messages: page.messages.filter(message => Number(message.sequence) > 7) }
   })
 
   it('is not quoted once the channel no longer has it, also after its branch was shown', async () => {
@@ -215,7 +216,7 @@ describe('7: the message a private conversation is about', () => {
     await row()
     sample.by.set('groups.open', async input => {
       const page = await sample.plain('groups.open', input)
-      return { ...page, messages: page.messages.map(message => message.messageId === 'd-7' ? { ...message, text: 'Which one?' } : message) }
+      return { ...page, messages: page.messages.map(message => message.messageId === 'd-7' ? { ...message, clock: '99', text: 'Which one?' } : message) }
     })
     await sample.tell()
     await screen.findByText('Which one?')

@@ -7,7 +7,7 @@ import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import type { Message, Request, Send } from './contract'
 import { keepSent } from './groupFiles'
 import { arrived, bytesOf, letGoOfFiles, stopFiles, subscribeUploads, type Upload } from './groupUploads'
-import { codeOf, isSilence, noLongerRead } from './problems'
+import { codeOf, isSilence, needsUpdate, noLongerRead } from './problems'
 
 /** A message written here that its channel does not show yet. Tried again or given up, it is an object of its own. */
 export type Unsent = {
@@ -40,6 +40,8 @@ export const SILENT_MS = 5_000
 /** A piece of a file may take this long. */
 const SILENT_FILE_MS = 20_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
+/** For what waits for an update, which can take days. The Group's live updates end the pause as they start (`wake`). */
+const BEHIND_LONGEST_MS = 5 * 60_000
 /** What may pass by itself. */
 const PASSING = new Set(['unknown', 'offline', 'disconnected', 'timeout', 'busy', 'rate_limited', 'unavailable', 'uncertain', 'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid'])
 /** No answer, or one that says nothing: the message may have arrived. */
@@ -213,6 +215,14 @@ export function createGroupOutbox(port: {
             tries = 0
           }
           if (noLongerRead(code)) port.refused(slot)
+          if (needsUpdate(code) && port.allowed(slot)) {
+            heard()
+            rest()
+            await pause(Math.min(RETRY_MS.at(-1)! * 2 ** tries, BEHIND_LONGEST_MS))
+            if (!stands()) return
+            since = Date.now()
+            continue
+          }
           if (!PASSING.has(code) || !port.allowed(slot)) return fail(slot, one)
           if (isSilence(code) !== unheard) {
             unheard = !unheard

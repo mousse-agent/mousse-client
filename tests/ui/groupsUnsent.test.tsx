@@ -6,6 +6,7 @@ import type { ThreadCacheBackend, ThreadCacheRow } from '../../src/connection/th
 import { FILE_METHODS, type Changed, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
 import { atlas } from './atlas'
 import { fakeIndexedDb } from './fakeIndexedDb'
+import { wholePage } from './whole'
 
 const phone = vi.hoisted(() => ({
   secrets: new Map<string, string>(), /** Secure storage can't be read now. */ locked: false, source: undefined as unknown,
@@ -123,7 +124,7 @@ function world() {
     if (method === 'groups.open') {
       const messages = state.taken.filter(message => message.input.channelId === input.channelId).map(({ input: sent, ...message }) =>
         ({ ...message, ...(input.clientMessageIds?.includes(sent.clientMessageId) ? { clientMessageId: sent.clientMessageId } : {}) }))
-      return { groupId: 'atlas', channelId: input.channelId, head: String(state.taken.length), messages }
+      return wholePage({ groupId: 'atlas', channelId: input.channelId, head: String(state.taken.length), messages })
     }
     return { ...channel, groupId: found.groupId, revision: found.revision, memberIds: found.members.map(({ memberId }) => memberId), botIds: state.bots, canManage: false, adminsOnly: state.adminsOnly, muted: false }
   }
@@ -140,12 +141,12 @@ function world() {
       live = {}
       return {
         profileId: state.profile, sessionId: `s${state.session}`, writable: true, manage: true, chat: true, request, listsPrivate: () => live.up === true,
-        async watch(groupId, _, spare) {
+        async watch(groupId, _, _places, spare) {
           if (spare && live.for) return
           live.for = spare ? 'message' : 'screen'
           if (live.up || !state.watched) return
           live.up = true
-          tell({ groupId, reason: 'coverage', notLive: [] })
+          tell({ groupId, reason: 'coverage' })
           tell({ groupId, reason: 'watched' })
         },
         async unwatch(groupId, spare) {

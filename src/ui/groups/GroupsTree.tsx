@@ -19,7 +19,7 @@ import { useWaiting, WaitingList } from './Waiting'
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
 type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: string; botId?: string }
 import { Portrait } from './Roster'
-import { codeOf, isSilence, shortly, whyFailed } from './problems'
+import { codeOf, passes, shortly, whyFailed } from './problems'
 import { cachedGroups, GROUPS_LIST_KEY, groupsScopeOf } from '../../connection/groupsCache'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
@@ -198,8 +198,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
   const saved = cachedGroups(groupsScopeOf(session.request)?.peek(GROUPS_LIST_KEY))
-  /** A Group that gives no answer now lists no channels: it stays as it was last read, to read what is saved and to write. */
-  const lastRead = (group: GroupSummary) => (group.unreachable && isSilence(group.unreachable) && saved?.find(({ groupId }) => groupId === group.groupId)) || group
+  /** A Group that gives no answer now, or waits for an update, lists no channels: it stays as it was last read, to read what is saved and to write. */
+  const lastRead = (group: GroupSummary) => (group.unreachable && passes(group.unreachable) && saved?.find(({ groupId }) => groupId === group.groupId)) || group
   const keyOf = (group: GroupSummary) => navigationKey(session.profileId, lastRead(group))
   const choice = (group: GroupSummary) => choices.get(keyOf(group)) ?? remembered(keyOf(group))
   function remember(group: GroupSummary, update: Partial<Choice>) {
@@ -413,16 +413,16 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
           const { groupId, name: label, unreachable } = group
-          const problem = unreachable && shortly(unreachable)
+          const behind = directory.behind?.get(groupId), problem = unreachable ? shortly(unreachable) : behind && shortly(behind)
           const channels = visibleChannels(lastRead(group))
-          const closed = group.discovered || (!!problem && !channels.length)
+          const closed = group.discovered || (!!unreachable && !channels.length)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
             <WithPrivateUnread key={groupId} directory={directory} group={group} covered={covered}>{secret => (
             <section aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`}
+                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, ${unreachable ? 'not reachable right now: ' : ''}${problem}` : ''}`}
                   aria-describedby={closed || expanded ? undefined : `${unreadId}-${groupId}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} /><strong>{label}</strong>
                   {problem && <small className="mg-off">{problem}</small>}
