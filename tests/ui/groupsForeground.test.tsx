@@ -103,7 +103,7 @@ async function mount({ manage = false, direct = false } = {}) {
     return state.details ? state.details.then(details) : Promise.resolve(details())
   }) as unknown as Request
   const source: GroupsSource = {
-    session: async () => ({ ...await (sessions.shift() ?? state.signIn), writable: true, chat: true, manage, request, ...(direct ? {} : { watch, unwatch }) }),
+    session: async () => ({ ...await (sessions.shift() ?? state.signIn), writable: true, chat: true, manage, request, ...(direct ? {} : { watch, unwatch: async (groupId: string, by?: string) => { if (by !== 'list') await unwatch(groupId) } }) }),
     listen: async notify => { changed = notify; return () => {} },
   }
   vi.mocked(nativeGroups).mockReturnValue(source)

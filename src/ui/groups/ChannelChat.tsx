@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
-import { Button, Notice } from '../components/primitives'
+import { Button, LoadingEarlier, Notice } from '../components/primitives'
 import { Composer, type SendExtras, type SendResult } from '../components/Composer'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { flushSync } from 'react-dom'
@@ -19,7 +19,7 @@ import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './Priva
 import { draftBody, draftPicks, forgetDraftSync, useLockedDraft } from './privateDraftSync'
 import { lockOf, setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
-import { Check, Pencil, Trash2, Undo2 } from '../components/icons'
+import { ArrowDown, Check, Pencil, Trash2, Undo2 } from '../components/icons'
 import { HeldMessageActions, MessageSelectionContext, useMessageSelection, type HeldAction, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
@@ -508,7 +508,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   const { copy, answers } = state, { groupId } = group, { channelId } = channel
   const parentId = at?.messageId, list = parentId ?? MAIN_LIST, box = parentId === undefined ? slot : repliesBox(slot, parentId)
   const timeline = useRef<HTMLDivElement>(null)
-  const { selected, land, goToEnd, goTo, startAt, hold, keep, reading } = useKeptPlace(timeline, parentId)
+  const { selected, land, goToEnd, goTo, startAt, hold, keep, reading, away } = useKeptPlace(timeline, parentId)
   useEffect(() => history.show(list, { reading, hold, onTop }), [history, list, reading, hold])
   useLayoutEffect(keep, [state, reactions, chat.answers, keep])
   const shown = useMemo(() => {
@@ -777,7 +777,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   const removed = !at && !moreEarlier && copy?.floor !== undefined
   const earlierLine = !messages?.length || refused || (!moreEarlier && !removed && earlier === 'idle') ? null : (
     <div className="mg-earlier">
-      <span role="status">{earlier === 'loading' ? 'Loading earlier messages…' : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
+      <span role="status">{earlier === 'loading' ? <LoadingEarlier /> : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
       {earlier === 'failed' && <> · <button type="button" onClick={() => void history.earlier(list)}>Retry</button></>}
       {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={() => void history.earlier(list)}>Load earlier messages</button>}
     </div>
@@ -831,7 +831,14 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
           questions={questions} files={files} reactions={reactions} onReact={id => reactTo.current?.(id)} answers={at ? { ...chat.answers, brief: true } : chat.answers}
           writeAgain={message => (wasRemovedHere(message.messageId) && takes && canPost ? () => toBox(writeAgain(message.messageId, group)) : undefined)} />}
       </div>
-      {!refused && over?.(timeline)}
+      {!refused && (
+        <div className="mg-chat__float">
+          {over?.(timeline)}
+          {/* Away from the newest messages: one tap goes back to them, as in a bot's chat. Gone once there, and while
+              messages are selected: a tap outside them only lets go of them. */}
+          {away && !selection.selecting && !!messages?.length && <button type="button" onClick={goToEnd}><ArrowDown size={14} aria-hidden />Go to latest</button>}
+        </div>
+      )}
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
       {!refused && <div className="mg-chat__playing"><ReadAloudBar goTo={goToRead} /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}

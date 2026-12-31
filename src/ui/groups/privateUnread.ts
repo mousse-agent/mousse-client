@@ -30,6 +30,6 @@ export function usePrivateUnread(directory: Directory, { groupId: listed, discov
     // One whose readers are not confirmed says nothing yet.
     for (const one of conversations) if (one.groupId === groupId && one.unread > 0 && !one.audience.unconfirmed) counts.set(one.channelId, (counts.get(one.channelId) ?? 0) + one.unread)
     return counts
-  }, { ready })
+  }, { ready, of: groupId })
   return value ?? NONE
 }

@@ -4,11 +4,11 @@ import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech
 import { FakeVoiceMic } from './fakeMicrophone'
 import { frameLevel } from '../../src/ui/speech/audioLevels'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, speakableOpening, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
-import { SpeechError, type SentWords, type SpeechClip } from '../../src/connection/speech'
+import { SpeechError, type SentWords, type SpeechClip, type SpeechClipPart } from '../../src/connection/speech'
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
 import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
 import type { HeardPart } from '../../src/connection/heardReply'
-import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
+import { resetVoicePrefs, setVoiceValues } from '../../src/ui/lib/voicePrefs'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
@@ -167,7 +167,16 @@ function later() {
   return { promise, resolve }
 }
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean; pickedOffline?: boolean } = {}) {
+/** A player that starts clips from their pieces: what it got of each, in order. */
+class StreamingFakePlayer extends FakePlayer {
+  parts: Array<{ index: number; last: boolean; gapMs?: number }> = []
+  pushPart(part: SpeechClipPart, gapMs?: number) {
+    this.parts.push({ index: part.index, last: part.last, ...(gapMs === undefined ? {} : { gapMs }) })
+    if (gapMs !== undefined) this.push({ index: part.index, bytes: part.bytes, mimeType: part.mimeType, rate: part.rate }, gapMs)
+  }
+}
+
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean; pickedOffline?: boolean; streaming?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error | Promise<string>> = []
@@ -215,7 +224,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     speech: options.pickedOffline ? new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: speech }) : speech,
     openMic: async (events) => mic.open(speech, events),
     createPlayer: (events) => {
-      const player = new FakePlayer(events)
+      const player = options.streaming ? new StreamingFakePlayer(events) : new FakePlayer(events)
       player.lasting = !!options.lasting
       players.push(player)
       return player
@@ -617,8 +626,8 @@ describe('voice chat', () => {
       await vi.waitFor(() => expect(ctx.texts()).toHaveLength(3))
       expect(ctx.texts()).toEqual(['First of all,', 'the cache was stale.', 'Then I cleared it and ran the tests again.'])
       expect(ctx.texts().join(' ')).toBe(reply)
-      // A comma\'s short pause after the opening, as after any clause, then a sentence\'s.
-      expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.clause, PAUSE_MS.sentence])
+      // The rest of the sentence follows the opening at once, as on the desktop, then a sentence's pause.
+      expect(ctx.players[0]!.gaps).toEqual([0, 0, PAUSE_MS.sentence])
       expect(ctx.players).toHaveLength(1)
       ctx.voice.exit()
     })
@@ -681,7 +690,7 @@ describe('voice chat', () => {
 
     it('follows the voice chosen when the computer had none: not early with a provider\'s', async () => {
       const ctx = await start()
-      // The computer has no voice any more: the chooser opens, and a provider\'s is chosen.
+      // The computer has no voice any more: the chooser opens, and a provider's is chosen.
       ctx.reply('r1', 'First of all, the cache ', true)
       ctx.reads[0]!.fail(new SpeechError('no_model', 'Choose a voice.'))
       await vi.waitFor(() => expect(ctx.voice.get().chooser).toBe('readAloud'))
@@ -689,13 +698,27 @@ describe('voice chat', () => {
       // The opening asked for before is read with it.
       await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'First of all,']))
       ctx.reads[1]!.finish()
-      // A reply that comes now waits for its first sentence, as a provider\'s voice does.
+      // A reply that comes now waits for its first sentence, as a provider's voice does.
       await speakTurn(ctx)
       ctx.reply('r2', 'All right then, so the ', true)
       await pause(20)
       expect(ctx.texts()).toHaveLength(2)
       ctx.reply('r2', 'All right then, so the build passed. Next', true)
       await vi.waitFor(() => expect(ctx.texts().slice(2)).toEqual(['All right then, so the build passed.']))
+      ctx.voice.exit()
+    })
+
+    it('pauses less between pieces at a faster speed, as on the desktop', async () => {
+      setVoiceValues({ speed: 1.5 })
+      onTestFinished(() => { globalThis.localStorage?.clear(); resetVoicePrefs() })
+      const ctx = await start()
+      ctx.reply('r1', 'Done. Next one ', true)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual(['Done.']))
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', 'Done. Next one is here.', false)
+      await vi.waitFor(() => expect(ctx.texts()).toHaveLength(2))
+      ctx.reads[1]!.finish()
+      await vi.waitFor(() => expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.sentence / 1.5]))
       ctx.voice.exit()
     })
 
@@ -753,6 +776,81 @@ describe('voice chat', () => {
       await speakTurn(ctx)
       ctx.reply('r2', 'All right then, so the ', true)
       await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'All right then,']))
+      ctx.voice.exit()
+    })
+  })
+
+  describe('with a player that starts a clip from its first piece', () => {
+    /** Each read gives its clips in pieces, then each whole clip, as the computer's speech does. */
+    const start = async (options: Parameters<typeof setup>[0] = {}) => {
+      const ctx = setup({ streaming: true, settleMs: 60_000, ...options })
+      const reads: Array<{ text: string; give(clips: number, pieces: number, size?: number): void; finish(): void }> = []
+      ctx.speech.speak = vi.fn((text: string, options: { onClip: (clip: SpeechClip) => void; onClipPart?: (part: SpeechClipPart) => void; signal?: AbortSignal }) => new Promise<void>((resolve) => {
+        reads.push({
+          text,
+          // `pieces` 0: one piece of each clip comes, and never the rest.
+          give: (clips, pieces, size = 10) => {
+            for (let index = 0; index < clips; index++) {
+              if (pieces === 0) {
+                options.onClipPart?.({ index, bytes: new Uint8Array(size), last: false, mimeType: 'audio/wav', rate: 1 })
+                continue
+              }
+              for (let at = 0; at < pieces; at++) options.onClipPart?.({ index, bytes: new Uint8Array(10), last: at === pieces - 1, mimeType: 'audio/wav', rate: 1 })
+              options.onClip({ index, bytes: new Uint8Array(10 * pieces), mimeType: 'audio/wav', rate: 1 })
+            }
+          },
+          finish: resolve,
+        })
+      }))
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      return { ...ctx, reads }
+    }
+    const player = (ctx: { players: FakePlayer[] }) => ctx.players[0] as StreamingFakePlayer
+
+    it('hands each piece to the player once, with the pause on a clip\'s first piece, and counts each clip once', async () => {
+      const ctx = await start()
+      ctx.reply('r1', 'Sure thing. More', true)
+      await vi.waitFor(() => expect(ctx.reads).toHaveLength(1))
+      ctx.reads[0]!.give(2, 3)
+      expect(player(ctx).parts).toEqual([
+        { index: 0, last: false, gapMs: 0 }, { index: 0, last: false }, { index: 0, last: true },
+        { index: 1, last: false, gapMs: 0 }, { index: 1, last: false }, { index: 1, last: true },
+      ])
+      // The whole clips were not given again.
+      expect(player(ctx).clips).toHaveLength(2)
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', 'Sure thing. More of it.', false)
+      await vi.waitFor(() => expect(ctx.reads).toHaveLength(2))
+      ctx.reads[1]!.give(1, 2)
+      expect(player(ctx).parts.slice(6)).toEqual([{ index: 0, last: false, gapMs: PAUSE_MS.sentence }, { index: 0, last: true }])
+      ctx.voice.exit()
+    })
+
+    it('counts a clip cut off before its last piece came in what was heard of the reply', async () => {
+      const ctx = await start({ lasting: true })
+      const notes: HeardPart[][] = []
+      ctx.change({ noteHeard: async (parts) => { notes.push([...parts]) } })
+      ctx.reply('r1', 'One two three four. Five six', true)
+      await vi.waitFor(() => expect(ctx.reads).toHaveLength(1))
+      // The first piece of the clip only, 1.5 s of sound: the rest never comes.
+      ctx.reads[0]!.give(1, 0, 1500)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      player(ctx).heard = [0.5]
+      ctx.voice.interrupt()
+      expect(notes).toEqual([[{ cut: 'One two three four.', more: true }]])
+    })
+
+    it('gives the player nothing of a turn that was stopped, even when its pieces come late', async () => {
+      const ctx = await start()
+      ctx.reply('r1', 'Sure thing. More', true)
+      await vi.waitFor(() => expect(ctx.reads).toHaveLength(1))
+      ctx.reads[0]!.give(1, 1)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.voice.interrupt()
+      ctx.reads[0]!.give(2, 2)
+      expect(player(ctx).parts).toHaveLength(1)
+      expect(player(ctx).stopped).toBe(true)
       ctx.voice.exit()
     })
   })

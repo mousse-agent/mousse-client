@@ -443,7 +443,8 @@ describe('roles while the Group’s live watch comes up', () => {
   it('loads the roles read as the watch began, without a retry, and reads each once', async () => {
     const release = holdFirst('groups.roles.list')
     await info()
-    await waitFor(() => expect(sent('watch')).toHaveLength(1))
+    // The list's, and then the page's own.
+    await waitFor(() => expect(sent('watch')).toHaveLength(2))
     await waitFor(() => expect(sent('groups.roles.list')).toHaveLength(1))
     const features = sent('groups.features').length
     // A build without private conversations: nothing it was offered hangs on the watch.

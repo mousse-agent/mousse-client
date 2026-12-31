@@ -72,7 +72,7 @@ async function goPrivately(directory: Directory, slot: string) {
   // Nothing private goes without the Group's live watch. An open chat keeps one: with none, it is begun for this message.
   if (session.listsPrivate?.(groupId) === false) {
     if (!one.waits) return
-    session.watch?.(groupId, [channelId], {}, true).catch(() => {})
+    session.watch?.(groupId, [channelId], {}, 'waiting').catch(() => {})
     return askAgain(directory)
   }
   if (before?.busy) return
@@ -110,7 +110,7 @@ async function goPrivately(directory: Directory, slot: string) {
 }
 /** Ends the watch begun for the messages of a Group, once none waits there. */
 function letGo(session: Session, groupId: string) {
-  if (!allSendings().some(([slot, { waits }]) => waits && slot.startsWith(groupId + '/'))) void session.unwatch?.(groupId, true).catch(() => {})
+  if (!allSendings().some(([slot, { waits }]) => waits && slot.startsWith(groupId + '/'))) void session.unwatch?.(groupId, 'waiting').catch(() => {})
 }
 
 /** Reads the list again, behind what is on screen, until one comes: that one says what is next. */

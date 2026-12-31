@@ -106,6 +106,9 @@ h1, h2, h3, p { margin: 0; }
 /* Shown only when loading takes a moment: a saved thread opens without the spinner flashing. */
 .m-loading--late { animation: m-late 0s linear 250ms both; }
 @keyframes m-late { from { visibility: hidden; } }
+/* Older messages on their way: a small spinner that fades in, so a page that comes at once barely shows it. */
+.m-loading-earlier { display: inline-flex; vertical-align: middle; color: var(--text-secondary); animation: m-fade 600ms ease-out 120ms both; }
+@media (prefers-reduced-motion: reduce) { .m-loading-earlier { animation-duration: 0s; } }
 
 /* ---------- Top bar ---------- */
 .m-topbar {

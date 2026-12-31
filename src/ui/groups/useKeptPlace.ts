@@ -1,6 +1,6 @@
 // Where a channel's chat stands. At its end a chat follows new messages. Someone who scrolled up, or has messages selected,
 // keeps what they look at where it is: rows that come, go or change their height above it do not move it.
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { atEnd } from '../hooks/useFollowEnd'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 
@@ -24,8 +24,13 @@ function rowsFrom(box: HTMLElement, parentId?: string): { inView: Row[]; above: 
 export function useKeptPlace(timeline: RefObject<HTMLElement>, parentId?: string) {
   /** The messages selected now, set at each drawing. Someone who selects reads, also at the end. */
   const selected = useRef<readonly string[]>([])
-  // At the end, or never left it.
+  // At the end, or never left it. `away`: not, so Go to latest shows.
   const pinned = useRef(true)
+  const [away, setAway] = useState(false)
+  const pin = useCallback((at: boolean) => {
+    pinned.current = at
+    setAway(!at)
+  }, [])
   const scrolledTo = useRef(0)
   // Where what is looked at was, for the next drawing.
   const place = useRef<{ rows: Row[]; from: ScrollMark }>()
@@ -39,16 +44,21 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, parentId?: string
     box.scrollTop = box.scrollHeight
     scrolledTo.current = box.scrollTop
   }, [timeline])
-  /** Back to the end if the person did not leave it, after something changed its height. */
+  /**
+   * Back to the end if the person did not leave it, after something changed its height. A taller view (the keyboard
+   * closing) can bring the end into sight with no scroll to say so: that is the end too.
+   */
   const land = useCallback(() => {
+    const box = timeline.current
+    if (!pinned.current && box && atEnd(box)) pin(true)
     if (pinned.current) toEnd()
     return pinned.current
-  }, [toEnd])
+  }, [timeline, toEnd, pin])
   /** To the newest messages, as after a send of one's own. */
   const goToEnd = useCallback(() => {
-    pinned.current = true
+    pin(true)
     toEnd()
-  }, [toEnd])
+  }, [toEnd, pin])
   /** Shows a row. Whoever does not see the end with it does not follow the newest from there. */
   const goTo = useCallback((row: Element, block: ScrollLogicalPosition) => {
     const box = timeline.current
@@ -56,18 +66,18 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, parentId?: string
     letGo.current?.()
     row.scrollIntoView({ block })
     scrolledTo.current = box.scrollTop
-    pinned.current = atEnd(box)
-  }, [timeline])
+    pin(atEnd(box))
+  }, [timeline, pin])
   /** Someone at the end reads on from this row, when it is further up than fits. */
   const startAt = useCallback((row?: Element | null) => {
     if (row && pinned.current && row.getBoundingClientRect().top < timeline.current!.getBoundingClientRect().top) goTo(row, 'start')
   }, [timeline, goTo])
   const look = useCallback((box: HTMLElement) => {
     // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
-    if (atEnd(box)) pinned.current = true
-    else if (box.scrollTop < scrolledTo.current) pinned.current = false
+    if (atEnd(box)) pin(true)
+    else if (box.scrollTop < scrolledTo.current) pin(false)
     scrolledTo.current = box.scrollTop
-  }, [])
+  }, [pin])
   useEffect(() => {
     const box = timeline.current
     if (!box) return
@@ -95,14 +105,15 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, parentId?: string
     letGo.current?.()
     const row = was.rows.find(({ element }) => element.isConnected)
     if (!row) {
-      pinned.current = true
+      pin(true)
       return toEnd()
     }
     letGo.current = keepInPlace(box, row.element, row.top, row.element.closest('.mg-messages'), was.from)
     scrolledTo.current = box.scrollTop
-    // Selected at the end, with new messages below it now: they no longer look at the end.
-    if (!atEnd(box)) pinned.current = false
-  }, [timeline, land, toEnd])
+    // Selected at the end, with new messages below it now: they no longer look at the end. Rows that got shorter can
+    // bring the end into sight with no scroll: that is the end then.
+    pin(atEnd(box))
+  }, [timeline, land, toEnd, pin])
   /** The messages looked at by someone who does not follow the newest: the first one in view, and those selected. */
   const reading = useCallback((): readonly string[] => {
     const box = timeline.current
@@ -112,5 +123,5 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, parentId?: string
     return [...(first === undefined ? [] : [first]), ...selected.current]
   }, [timeline, look, parentId])
 
-  return { selected, land, goToEnd, goTo, startAt, hold, keep, reading }
+  return { selected, land, goToEnd, goTo, startAt, hold, keep, reading, away }
 }

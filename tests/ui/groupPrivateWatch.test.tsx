@@ -152,33 +152,85 @@ it('sends nothing once access changed while it was being checked', async () => {
   expect(plugin.asked).not.toContain('groups.private.send')
 })
 
-it('begins a spare watch only where no screen has one, and ends no other', async () => {
+const calls = () => plugin.watches.splice(0).map(call => (call as { channelIds?: string[] }).channelIds?.join() ?? 'end')
+
+it('begins a watch for a message that waits only where there is none, and ends no other', async () => {
   plugin.watchV1 = true
   const { session, tell } = await open(undefined, false)
-  const calls = () => plugin.watches.splice(0).map(call => (call as { channelIds?: string[] }).channelIds?.join() ?? 'end')
   calls()
-  await session.watch!('club', ['dev'], {}, true)
+  await session.watch!('club', ['dev'], {}, 'waiting')
   expect(calls()).toEqual(['end', 'dev'])
   tell({ reason: 'coverage' })
   expect(session.listsPrivate!('club')).toBe(true)
   // It goes on, whoever asks for one more.
-  await session.watch!('club', ['dev'], {}, true)
+  await session.watch!('club', ['dev'], {}, 'waiting')
   expect(calls()).toEqual([])
   // A chat opens: it is the chat's now.
   await session.watch!('club', ['dev', 'general'])
-  await session.unwatch!('club', true)
-  await session.watch!('club', ['dev'], {}, true)
+  await session.unwatch!('club', 'waiting')
+  await session.watch!('club', ['dev'], {}, 'waiting')
   expect(calls()).toEqual(['dev,general'])
   expect(session.listsPrivate!('club')).toBe(true)
   await session.unwatch!('club')
-  await session.watch!('club', ['dev'], {}, true)
-  await session.unwatch!('club', true)
+  await session.watch!('club', ['dev'], {}, 'waiting')
+  await session.unwatch!('club', 'waiting')
   expect(calls()).toEqual(['end', 'dev', 'end'])
   // One that could not begin is begun again.
   vi.spyOn(plugin, 'watch').mockRejectedValueOnce({ code: 'closed' })
-  await expect(session.watch!('club', ['dev'], {}, true)).rejects.toEqual({ code: 'closed' })
-  await session.watch!('club', ['dev'], {}, true)
+  await expect(session.watch!('club', ['dev'], {}, 'waiting')).rejects.toEqual({ code: 'closed' })
+  await session.watch!('club', ['dev'], {}, 'waiting')
   expect(calls()).toEqual(['dev'])
+})
+
+it('keeps one watch for the list and for a message that waits, until neither wants it', async () => {
+  plugin.watchV1 = true
+  const { session, tell } = await open(undefined, false)
+  calls()
+  await session.watch!('club', ['dev'], {}, 'list')
+  tell({ reason: 'coverage' })
+  await session.watch!('club', ['dev'], {}, 'waiting')
+  await session.unwatch!('club', 'waiting')
+  expect([calls(), session.listsPrivate!('club')]).toEqual([['end', 'dev'], true])
+  await session.unwatch!('club', 'list')
+  // The other way round: the message goes on once the list is left.
+  await session.watch!('club', ['dev'], {}, 'waiting')
+  await session.watch!('club', ['dev'], {}, 'list')
+  await session.unwatch!('club', 'list')
+  expect(calls()).toEqual(['end', 'dev'])
+  await session.unwatch!('club', 'waiting')
+  await session.unwatch!('club', 'waiting')
+  expect(calls()).toEqual(['end'])
+})
+
+it('begins none for a list that was left before its turn came', async () => {
+  plugin.watchV1 = true
+  const { session } = await open(undefined, false)
+  calls()
+  void session.watch!('club', ['dev'], {}, 'list')
+  await session.unwatch!('club', 'list')
+  expect(calls()).not.toContain('dev')
+})
+
+it('hands over from the list to a chat and back: the chat says from where it goes on, and what it asks at once holds', async () => {
+  plugin.watchV1 = true
+  const { session, heard, tell, offers } = await open(undefined, false)
+  await session.watch!('club', ['dev'], {}, 'list')
+  tell({ reason: 'coverage' })
+  heard.splice(0)
+  calls()
+  void session.unwatch!('club', 'list')
+  // Asked in the same moment, as a chat does while the list goes away.
+  expect(await offers()).toEqual(['groups.audience'])
+  await session.watch!('club', ['dev'], { dev: '7' })
+  expect(plugin.watches).toEqual([expect.not.objectContaining({ channelIds: ['dev'] }), expect.objectContaining({ channelIds: ['dev'], places: { dev: '7' } })])
+  // No word of it: that would have the whole list read before the chat shows.
+  expect(heard).toEqual([])
+  tell({ reason: 'coverage' })
+  calls()
+  void session.unwatch!('club')
+  await session.watch!('club', ['dev'], {}, 'list')
+  expect(calls()).toEqual(['end', 'dev'])
+  expect(heard.map(event => event.reason)).toEqual(['coverage', 'watched', 'permissions'])
 })
 
 it('keeps the new watch when the end of the one before is told late', async () => {

@@ -72,6 +72,29 @@ it('never shows the Groups of another sign-in, and forgets them', async () => {
   expect(names(asAlice.result.current)).toEqual([])
 })
 
+it('saves the numbers a live word brought, so one read elsewhere does not come back without a connection', async () => {
+  const me = `p${profile}`
+  const counting = (unread: number) => ({ ...group('g1'), channels: [{ ...group('g1').channels[0]!, unread }] })
+  let unread = 3
+  const { change } = phone(me, never, async () => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string) => method === 'groups.list' ? Promise.resolve({ groups: [counting(3)] })
+      : method === 'groups.info' ? Promise.resolve({ ...counting(unread), retentionDays: 30, members: [], bots: [] }) : never()) as Session['request'],
+  }))
+  const first = renderHook(() => useGroups(true))
+  const shown = (directory?: Directory) => directory?.groups[0]?.channels[0]?.unread
+  await waitFor(() => expect(first.result.current?.status).toBe('ready'))
+  expect(shown(first.result.current)).toBe(3)
+  unread = 0
+  await change({ groupId: 'g1', channelId: 'general', reason: 'read', place: '9.0', maxRead: '3' } as Changed)
+  await waitFor(() => expect(shown(first.result.current)).toBe(0))
+  first.unmount()
+  phone(me, never)
+  const again = renderHook(() => useGroups(true))
+  await waitFor(() => expect(names(again.result.current)).toEqual(['g1']))
+  expect(shown(again.result.current)).toBe(0)
+})
+
 it('forgets the saved Groups on sign-out', async () => {
   const me = `p${profile}`
   ;(await opened(me, [group('g1')])).unmount()

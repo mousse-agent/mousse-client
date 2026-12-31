@@ -359,9 +359,9 @@ it('disables open channel controls on disconnect, including dispatch before the 
   })
   expect(mute).toBeDisabled()
   expect(posting).toBeDisabled()
-  expect(screen.getByText('Manage access').closest('button')).toBeDisabled()
+  expect(screen.queryByText('Manage access')).toBeNull()
   expect(screen.getByText('Notes')).toBeInTheDocument()
-  expect(screen.getAllByText('Add channel')[0]).toBeDisabled()
+  expect(screen.queryByText('Add channel')).toBeNull()
   act(() => availability(true))
   expect(mute).not.toBeInTheDocument()
   const fresh = await screen.findByRole('switch', { name: 'Mute notifications' })
@@ -431,7 +431,7 @@ it('preserves an open Group but blocks both permission edits while offline', asy
     expect(control).toBeDisabled()
     fireEvent.click(control)
   }
-  expect(screen.getByText('Reconnect to make changes.')).toBeInTheDocument()
+  expect(screen.getByText('You can change this Group on your computer.')).toBeInTheDocument()
   expect(send).not.toHaveBeenCalledWith('groups.permissions', expect.anything())
 })
 
