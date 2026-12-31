@@ -1425,7 +1425,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/src/ui/speech/voiceMode.ts b/src/ui/speech/voiceMode.ts
-index e2eb54b2..b14cb4a8 100644
+index 1a483fcc..f6281d17 100644
 --- a/src/ui/speech/voiceMode.ts
 +++ b/src/ui/speech/voiceMode.ts
 @@ -166,6 +166,8 @@ export const QUIET_END_MS = 10 * 60_000
@@ -1437,7 +1437,7 @@ index e2eb54b2..b14cb4a8 100644
  
  /**
   * A reply not heard yet waits at most this long for a sound that may only be speech (a television, a voice in the room)
-@@ -484,6 +486,7 @@ export class VoiceModeController {
+@@ -489,6 +491,7 @@ export class VoiceModeController {
    private set(change: Partial<VoiceState>): void {
      // The quiet starts once a reply is over, however long it took.
      if (this.replying) this.activeAt = this.now()
@@ -1445,7 +1445,7 @@ index e2eb54b2..b14cb4a8 100644
      this.state = { ...this.state, ...change }
      // Nothing is heard while a model is chosen, nor once the agent closes voice chat.
      const deaf = this.state.muted || this.endAfterReply || this.state.chooser !== null
-@@ -510,6 +513,7 @@ export class VoiceModeController {
+@@ -515,6 +518,7 @@ export class VoiceModeController {
      const ready = turn !== null && turn.clips > 0 && !turn.played && (!turn.held || turn.sounding)
      const waits = (phase === 'transcribing' || phase === 'thinking') && !ready && !chooser && !this.conversation?.waiting &&
        !this.endAfterReply && this.processingCues
@@ -1453,7 +1453,7 @@ index e2eb54b2..b14cb4a8 100644
      if (waits) this.quietWait ??= this.mic?.waitingSound() ?? null
      else {
        this.quietWait?.()
-@@ -596,6 +600,7 @@ export class VoiceModeController {
+@@ -601,6 +605,7 @@ export class VoiceModeController {
          endOfTurnMs: () => voiceValues().endOfTurnMs ?? END_OF_TURN_MS,
          replyPlays: () => !!this.turn?.sounding && !this.turn.held,
          onStart: (utterance) => {
@@ -1461,15 +1461,15 @@ index e2eb54b2..b14cb4a8 100644
            this.speaking = this.hear(utterance, true)
            this.show()
          },
-@@ -755,6 +760,7 @@ export class VoiceModeController {
+@@ -760,6 +765,7 @@ export class VoiceModeController {
    private hold(): void {
      const { turn } = this
      if (!turn || turn.held) return
 +    probeMark('hold', { phase: this.state.phase, sounding: turn.sounding, played: turn.played, clips: turn.clips, maybeSpeech: !!this.mic?.maybeSpeech, speaking: this.speaking !== null })
      turn.held = true
      turn.heldAt = this.now()
-     turn.player?.pause()
-@@ -773,6 +779,7 @@ export class VoiceModeController {
+     turn.heldQuiet = !turn.sounding || turn.played
+@@ -779,6 +785,7 @@ export class VoiceModeController {
      const late = this.unsent.splice(0)
      for (const said of late) said.late = true
      for (const said of late) if (said.text !== null) this.decideLate(said)
@@ -1477,7 +1477,7 @@ index e2eb54b2..b14cb4a8 100644
      if (this.turn === turn && turn.held) this.unhold(turn)
      else this.show()
    }
-@@ -780,6 +787,7 @@ export class VoiceModeController {
+@@ -786,6 +793,7 @@ export class VoiceModeController {
    /** The person said it: once the computer has written it down, the words decide. */
    private async heard(utterance: Utterance): Promise<void> {
      // One too short to have shown is only a word if the computer finds one in it.
@@ -1485,7 +1485,7 @@ index e2eb54b2..b14cb4a8 100644
      const said = this.speaking ?? this.hear(utterance, false)
      const { session } = this
      this.saidAt = this.now()
-@@ -811,12 +819,16 @@ export class VoiceModeController {
+@@ -817,12 +825,16 @@ export class VoiceModeController {
     * over goes on.
     */
    private decide(): void {
@@ -1503,7 +1503,7 @@ index e2eb54b2..b14cb4a8 100644
      if (outcome === 'send') {
        // The words go as those of whoever held the phone when the first of them were said.
        this.spokenOver ??= turn
-@@ -829,6 +841,7 @@ export class VoiceModeController {
+@@ -835,6 +847,7 @@ export class VoiceModeController {
      if (turn && (outcome === 'resume' || !said.some(({ heardOver }) => sameReply(heardOver, turn)))) {
        // Noise plays the reply on; so does a stop said over an older reply, gone already. Already playing on when its words
        // came late: a pause for another reason (a call) is not this one's to end.
@@ -1511,7 +1511,7 @@ index e2eb54b2..b14cb4a8 100644
        if (turn.held) this.unhold(turn)
        else this.show()
      } else this.listen()
-@@ -854,6 +867,7 @@ export class VoiceModeController {
+@@ -860,6 +873,7 @@ export class VoiceModeController {
      const late = this.unsent.splice(0)
      for (const said of late) said.late = true
      for (const said of late) if (said.text !== null) this.decideLate(said)
@@ -1519,7 +1519,7 @@ index e2eb54b2..b14cb4a8 100644
      if (turn && this.turn === turn && turn.held) this.unhold(turn)
      else this.show()
    }
-@@ -866,6 +880,7 @@ export class VoiceModeController {
+@@ -872,6 +886,7 @@ export class VoiceModeController {
      // As `decide` would have: over a reply that spoke, by `bargeInOutcome`; otherwise only noise and an "okay" are nothing.
      const text = said.over === null ? said.text! : withoutEcho(said.text!, said.over)
      const outcome = said.over !== null ? bargeInOutcome(text) : (said.heardOver ? isListeningSound(text) : !text) ? 'resume' : 'send'
