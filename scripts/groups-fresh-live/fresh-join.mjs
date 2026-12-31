@@ -349,6 +349,8 @@ async function freshJoin(attempt) {
     }
     return { cantCheckWhoCanRead: { shownAtOpen, goneAfterMs } }
   })
+  // mousse-client#568: the pictures of where "Can read" shows, and nothing after them.
+  if (SHOTS) return shots()
   await step('the phone sends a message', SHOWN.app, async () => {
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
     await phone.shell(`input tap ${box.x} ${box.y}`)
@@ -376,6 +378,52 @@ async function freshJoin(attempt) {
     if (!Array.isArray(held) || held.length !== 1 || held[0].memberId !== jo.memberId) throw new Failed(`read ${JSON.stringify(held)}`)
   })
   await ownBot()
+}
+
+// ——— mousse-client#568: where the "Can read" line shows, before (main) and after (the pull request) ———
+const SHOTS = process.env.SHOTS
+const CAN_READ = /^(Can read|Could read at [^:]*): /
+/** `name` on screen, swiping the page up a little each few looks while it is not there yet. */
+async function findScrolling(what, name, ms = 40_000) {
+  let looks = 0
+  return phone.look(what, ms, async () => {
+    const node = await phone.find(name)
+    if (node) return node
+    if (++looks % 4 === 0) await phone.shell('input swipe 540 1700 540 1100 400')
+  }, 1000)
+}
+async function shots() {
+  if (SHOTS === 'before') {
+    await step('#568 before: #general shows the "Can read" line pinned over the chat', SHOWN.app, async () => {
+      const line = await phone.look('the "Can read" line', 40_000, () => phone.find(CAN_READ), 1000)
+      await sleep(1000)
+      await phone.picture('568-before-chat', 'main: #general with the "Can read" line pinned over the chat')
+      return { line: line.name, y: line.y }
+    })
+    return
+  }
+  await step('#568 after: #general shows no "Can read" line', SHOWN.app, async () => {
+    // Given the time the line took to show on main, and judged on the screen then.
+    await phone.look('the welcome in #general', 20_000, () => phone.says(WELCOME))
+    await sleep(10_000)
+    const nodes = await phone.picture('568-after-chat', 'PR head: #general with no "Can read" line over the chat')
+    const readers = nodes.filter((node) => /can read/i.test(node.name))
+    if (readers.length) throw new Failed(`shown: ${readers.map((node) => node.name).join(' | ')}`)
+  })
+  await step('#568 after: Channel info for #general shows the "Can read" card', SHOWN.app, async () => {
+    await phone.tap('Channel info for #general')
+    const card = await findScrolling('the "Can read" card in Channel info', CAN_READ)
+    await sleep(1000)
+    await phone.picture('568-after-channel-info', 'PR head: Channel info for #general with the "Can read" card')
+    return { card: card.name, y: card.y }
+  })
+  await step('#568 after: tapping the card opens "Who can read"', SHOWN.app, async () => {
+    await phone.tap(CAN_READ)
+    await phone.look('the "Who can read" sheet', 20_000, () => phone.find('Who can read'), 1000)
+    await sleep(1000)
+    const nodes = await phone.picture('568-after-who-can-read', 'PR head: the "Who can read" sheet, opened from the card')
+    return { says: nodes.filter((node) => /can read|People|Jo|Mina/.test(node.name)).map((node) => node.name).slice(0, 10) }
+  })
 }
 
 /**

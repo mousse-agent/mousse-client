@@ -1,3 +1,6 @@
+# mousse-client#568 pictures: where the "Can read" line shows, on main (before) and on the pull request's head (after),
+# each joined fresh to the same made-up Group on a real mousse-spaces server. Reuses the fresh-install harness below.
+#
 # The fresh-install check of mousse-client#502: the real Android app, fresh from install and never signed in to Mousse
 # Plus, joins a Group on a real server from open-source mousse-spaces by its link. A test branch only: it runs on a
 # push to ci/groups-539-check and on nothing else. Here, for mousse-client#539, the server job first has the native
@@ -11,7 +14,7 @@ name: Groups fresh-install check
 
 on:
   push:
-    branches: [ci/groups-539-check]
+    branches: [ci/groups-568-shots]
 
 permissions:
   contents: read
@@ -105,8 +108,16 @@ jobs:
 
   # Then the phone: the real debug APK of the head in target.env, on a GitHub-hosted emulator with a screen-lock PIN.
   phone:
-    name: fresh-join on the emulator
+    name: fresh-join on the emulator (${{ matrix.shots }})
     needs: server
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shots: before
+            target: target-before.env
+          - shots: after
+            target: target.env
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     defaults:
@@ -128,7 +139,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -a; . scripts/groups-fresh-live/target.env; set +a
+          set -a; . "scripts/groups-fresh-live/${{ matrix.target }}"; set +a
           { echo "PR=$PR"; echo "HEAD_SHA=$HEAD_SHA"; echo "RUN_ID=$RUN_ID"; } >> "$GITHUB_ENV"
           read -r run_head event status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none")] | @tsv')
           echo "run $RUN_ID: head $run_head, $event, $status, $conclusion"
@@ -211,6 +222,8 @@ jobs:
 
       - name: fresh-join
         timeout-minutes: 25
+        env:
+          SHOTS: ${{ matrix.shots }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
@@ -233,7 +246,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fresh-join
+          name: fresh-join-${{ matrix.shots }}
           # Pictures, the screen's text, the report and logs. The folders with the throwaway server's keys stay here.
           path: |
             ${{ runner.temp }}/phone/*.png
