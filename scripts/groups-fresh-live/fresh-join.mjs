@@ -392,12 +392,26 @@ async function findScrolling(what, name, ms = 40_000) {
     if (++looks % 4 === 0) await phone.shell('input swipe 540 1700 540 1100 400')
   }, 1000)
 }
+/**
+ * The emulator's screencap, and the page as the WebView itself draws it (DevTools, a debug build's). The screencap on this
+ * emulator's GPU mode can keep a stale band of an earlier frame at the bottom (seen in run 52859559992 too); the page's own
+ * picture has the same content, drawn fresh, without Android's status bar.
+ */
+async function shot(name, about) {
+  const nodes = await phone.picture(name, about)
+  const page = await phone.page()
+  try {
+    const { data } = await page.send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(join(out, `${name}-page.png`), Buffer.from(data, 'base64'))
+  } finally { page.close() }
+  return nodes
+}
 async function shots() {
   if (SHOTS === 'before') {
     await step('#568 before: #general shows the "Can read" line pinned over the chat', SHOWN.app, async () => {
       const line = await phone.look('the "Can read" line', 40_000, () => phone.find(CAN_READ), 1000)
       await sleep(1000)
-      await phone.picture('568-before-chat', 'main: #general with the "Can read" line pinned over the chat')
+      await shot('568-before-chat', 'main: #general with the "Can read" line pinned over the chat')
       return { line: line.name, y: line.y }
     })
     return
@@ -406,7 +420,7 @@ async function shots() {
     // Given the time the line took to show on main, and judged on the screen then.
     await phone.look('the welcome in #general', 20_000, () => phone.says(WELCOME))
     await sleep(10_000)
-    const nodes = await phone.picture('568-after-chat', 'PR head: #general with no "Can read" line over the chat')
+    const nodes = await shot('568-after-chat', 'PR head: #general with no "Can read" line over the chat')
     const readers = nodes.filter((node) => /can read/i.test(node.name))
     if (readers.length) throw new Failed(`shown: ${readers.map((node) => node.name).join(' | ')}`)
   })
@@ -414,14 +428,14 @@ async function shots() {
     await phone.tap('Channel info for #general')
     const card = await findScrolling('the "Can read" card in Channel info', CAN_READ)
     await sleep(1000)
-    await phone.picture('568-after-channel-info', 'PR head: Channel info for #general with the "Can read" card')
+    await shot('568-after-channel-info', 'PR head: Channel info for #general with the "Can read" card')
     return { card: card.name, y: card.y }
   })
   await step('#568 after: tapping the card opens "Who can read"', SHOWN.app, async () => {
     await phone.tap(CAN_READ)
     await phone.look('the "Who can read" sheet', 20_000, () => phone.find('Who can read'), 1000)
     await sleep(1000)
-    const nodes = await phone.picture('568-after-who-can-read', 'PR head: the "Who can read" sheet, opened from the card')
+    const nodes = await shot('568-after-who-can-read', 'PR head: the "Who can read" sheet, opened from the card')
     return { says: nodes.filter((node) => /can read|People|Jo|Mina/.test(node.name)).map((node) => node.name).slice(0, 10) }
   })
 }
