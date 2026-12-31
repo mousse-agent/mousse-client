@@ -158,13 +158,24 @@ export class RoutedSpeech implements ComputerSpeech {
   }
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
+    // Voice chat's waiting sound is the thread's computer's, whichever computer speaks: asked of it meanwhile.
+    const thread = this.opts.fallback
+    const cues = kind === 'readAloud' && thread ? thread.options('readAloud').then(({ processingCues }) => processingCues, () => undefined) : undefined
+    const { value, speech } = await this.optionsFrom(kind)
+    if (!cues || speech === thread) return value
+    const { processingCues: _theirs, ...rest } = value
+    const ours = await cues
+    return ours === undefined ? rest : { ...rest, processingCues: ours }
+  }
+
+  private async optionsFrom(kind: SpeechKind): Promise<{ value: SpeechOptions; speech: ComputerSpeech }> {
     const pinned = this.pinned
     const started = generation
     if (pinned) {
       try {
         const value = await pinned.options(kind)
         this.chooser[kind] = pinned
-        return value
+        return { value, speech: pinned }
       } catch (error) {
         // The waiting recording's computer cannot list models now: let the chooser route as usual.
         if (!shouldFallBack(error)) throw error
@@ -175,7 +186,7 @@ export class RoutedSpeech implements ComputerSpeech {
     }
     const { value, speech } = await this.run((target) => target.options(kind))
     this.chooser[kind] = speech
-    return value
+    return { value, speech }
   }
 
   /** Model ids belong to the computer that listed them: choosing goes there, with no other try. */
