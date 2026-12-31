@@ -14,7 +14,7 @@ import { promisify } from 'node:util'
 import { joinLinkFacts } from '../groups-fresh-live/locator.mjs'
 import { Phone, sleep } from '../groups-fresh-live/phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from '../groups-fresh-live/spaces.mjs'
-import { chatCheck } from './common.mjs'
+import { chatCheck, SYSTEM_THEME } from './common.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN, tag, expectJson] = process.argv.slice(2)
 if (!expectJson) throw new Failed('usage: groups.mjs <server> <client> <out> <apk> <pin> <tag> <expect json>')
@@ -165,7 +165,12 @@ try {
   await setup('the app is installed fresh and joins by the link (trust, PIN, name, approved)', async () => {
     await phone.freshInstall()
     await phone.run(['logcat', '-c'])
+    await phone.shell('cmd uimode night no')
     await phone.start()
+    await phone.look('the first screen', 60_000, () => phone.find('Join a Group with a link'))
+    const first = await phone.page()
+    try { await first.evaluate(`(${SYSTEM_THEME}, location.reload(), true)`) } finally { first.close() }
+    await sleep(3000)
     await phone.tap('Join a Group with a link', 60_000)
     await pasteInto('Invite link', locator)
     await phone.tap('Continue')

@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { Phone, sleep } from '../groups-fresh-live/phone.mjs'
-import { chatCheck } from './common.mjs'
+import { chatCheck, SYSTEM_THEME } from './common.mjs'
 
 const [outArg, apk, tag, expectJson] = process.argv.slice(2)
 if (!expectJson) throw new Error('usage: bots.mjs <out> <apk> <tag> <expect json>')
@@ -38,12 +38,13 @@ let failed
 try {
   await phone.freshInstall()
   await phone.run(['logcat', '-c'])
+  await phone.shell('cmd uimode night no')
   await phone.start()
   let page = await phone.page()
   await phone.look('the demo bot chat with the probe', 90_000, async () => {
     try {
       if (await page.evaluate('!!window.__olderProbe && document.readyState === "complete" && !!document.querySelector(".m-thread__scroll")')) return true
-      if (!(await page.evaluate('location.search')).includes('olderProbe')) await page.evaluate(`location.replace(${JSON.stringify(TARGET)})`)
+      if (!(await page.evaluate('location.search')).includes('olderProbe')) await page.evaluate(`(${SYSTEM_THEME}, location.replace(${JSON.stringify(TARGET)}), true)`)
       return false
     } catch { page.close(); page = await phone.page(); return false }
   }, 2000)

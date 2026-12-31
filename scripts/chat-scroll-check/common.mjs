@@ -10,6 +10,8 @@ import { sleep } from '../groups-fresh-live/phone.mjs'
 
 const exec = promisify(execFile)
 export const FAILED_WORDS = 'Couldn’t load earlier messages'
+/** The app's Appearance set to System (its default is its own dark theme), so the OS's light or dark mode decides. */
+export const SYSTEM_THEME = `localStorage.setItem('mousse.appearance', JSON.stringify({ theme: 'system', accentColor: '#a785c7' }))`
 
 /**
  * `kind`: 'groups' or 'bots'. `probe`: the page expression of the probe object ({ holdMs, failNext, log }).
@@ -52,7 +54,7 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
       spinner: spin ? { opacity: Number(getComputedStyle(spin).opacity), animation: getComputedStyle(spin).animationName + ' ' + getComputedStyle(spin).animationDuration + ' ' + getComputedStyle(spin).animationDelay, size: Math.round(spin.getBoundingClientRect().width) } : null,
       jump: jump && jr.width > 0 && jr.bottom > 0 && jr.top < innerHeight ? jump.textContent.trim() : null,
       asks: p ? p.log.length : null,
-      dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      dark: matchMedia('(prefers-color-scheme: dark)').matches, theme: document.documentElement.dataset.theme ?? null,
     }
   })()`)
   /** The topmost message fully in view: its number and where its top is, in CSS pixels. */
@@ -89,6 +91,14 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
       if ((await state()).asks > before) return i
     }
     return null
+  }
+  /** Swipes up until the view is at its very top (the loading line in sight), at most `max` swipes; gives the swipes. */
+  const toTop = async (max = 8) => {
+    for (let i = 0; i < max; i++) {
+      if ((await settle()) <= 2) return i
+      await swipe(); await sleep(300)
+    }
+    return (await settle()) <= 2 ? max : null
   }
   const film = {
     start() {
@@ -165,16 +175,16 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
       // 4. An older page held 4 s: the loading line, the reading place, one ask per page.
       await step(`${tag}: scrolled to the top, the older page loads with ${expect.spinner ? 'the spinner' : 'the words (before)'}, the place is kept, one ask`, async () => {
         await set('failNext', 0)
-        await set('holdMs', 4000)
+        await set('holdMs', 9000)
         film.start()
         await sleep(1500)
         const swipes = await swipeUntilAsk()
         const askedAt = (Date.now() - film.at) / 1000
         if (!swipes) throw new Error('no older page was asked in 80 swipes')
-        const asks = (await state()).asks
-        // Two more swipes while the page is on its way: no second ask.
-        await swipe(); await sleep(300); await swipe()
-        await settle()
+        const early = await state()
+        const asks = early.asks
+        // On to the very top while the page is on its way (more swipes, and no second ask), so the line is in sight.
+        const topSwipes = await toTop()
         const before = await anchor()
         const loading = await state()
         await shot('4-loading', expect.spinner ? 'An older page on its way: the small spinner above the messages' : 'An older page on its way: the words "Loading earlier messages…"')
@@ -191,7 +201,7 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
         const asked = entries.slice(asks - 1)
         const perPage = {}
         for (const one of entries) perPage[one.beforeSeq ?? one.before] = (perPage[one.beforeSeq ?? one.before] ?? 0) + 1
-        const result = { swipes, askedAtFilmS: Math.round(askedAt * 10) / 10, loading, anchor: before, anchorTopAfter: after, moved: before && after !== null ? Math.round((after - before.top) * 10) / 10 : null, done, asksSincePage: asked.length, perPage, cuts }
+        const result = { swipes, topSwipes, early, askedAtFilmS: Math.round(askedAt * 10) / 10, loading, anchor: before, anchorTopAfter: after, moved: before && after !== null ? Math.round((after - before.top) * 10) / 10 : null, done, asksSincePage: asked.length, perPage, cuts }
         facts.loading = result
         if (expect.spinner && !loading.spinner) throw new Error(`no spinner while the page was on its way: ${JSON.stringify(result)}`)
         if (!expect.spinner && loading.spinner) throw new Error(`a spinner in the before build: ${JSON.stringify(result)}`)
@@ -206,16 +216,18 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
         const swipes = await swipeUntilAsk()
         if (!swipes) throw new Error('no older page was asked in 80 swipes')
         await phone.look('the page failed', 15_000, async () => (await log()).at(-1)?.outcome.startsWith('failed') || undefined)
-        await sleep(900)
+        const asksAtFailure = (await log()).length
+        // On to the very top and on swiping there: a build that stops asking asks nothing more.
+        const topSwipes = await toTop()
+        for (let i = 0; i < 3; i++) { await swipe(); await sleep(600) }
+        await sleep(1600)
+        await settle()
+        const asksAfterSwipes = (await log()).length - asksAtFailure
         const failedState = await state()
-        const nodes = await shot('6-failed', 'An older page failed')
+        const nodes = await shot('6-failed', expect.failedLine ? 'An older page failed: "Couldn’t load earlier messages · Retry" at the top, and swiping asks nothing more' : 'An older page failed, then more swipes')
         const words = nodes.some((node) => node.name.includes(FAILED_WORDS))
         const retry = nodes.findLast((node) => node.enabled && node.name === 'Retry')
-        const asksAtFailure = (await log()).length
-        for (let i = 0; i < 4; i++) { await swipe(); await sleep(600) }
-        await sleep(1600)
-        const asksAfterSwipes = (await log()).length - asksAtFailure
-        const result = { swipes, failedState, failedWords: words, retry: !!retry, asksAfterFourMoreSwipes: asksAfterSwipes }
+        const result = { swipes, failedState, failedWords: words, retry: !!retry, topSwipes, asksAfterSwipesAtTop: asksAfterSwipes }
         if (expect.failedLine && (!words || !retry)) throw new Error(`no "${FAILED_WORDS} · Retry": ${JSON.stringify(result)}`)
         if (expect.stopsAsking && asksAfterSwipes !== 0) throw new Error(`scrolling asked ${asksAfterSwipes} more time(s) after the failure: ${JSON.stringify(result)}`)
         const retryNow = (await phone.screen()).findLast((node) => node.enabled && node.name === 'Retry')
@@ -237,11 +249,12 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
         await phone.shell('cmd uimode night yes')
         await sleep(2500)
         await set('failNext', 0)
-        await set('holdMs', 4000)
+        await set('holdMs', 9000)
         await swipe(600); await sleep(800)
         const darkUp = await state()
         const swipes = await swipeUntilAsk(40)
-        await sleep(1300)
+        await toTop()
+        await sleep(500)
         const s = await state()
         await shot('8-dark', 'Dark: an older page on its way, scrolled up')
         facts.dark = { darkUp, swipes, state: s }
