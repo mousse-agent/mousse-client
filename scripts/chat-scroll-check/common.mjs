@@ -220,6 +220,7 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
       // 5. An older page that fails: the line, no more asks on scrolling, Retry brings it.
       await step(`${tag}: an older page fails: ${expect.failedLine ? '"Couldn’t load earlier messages · Retry", no more asks until Retry, Retry loads it' : 'what the before build does'}`, async () => {
         await set('holdMs', 1500)
+        if (expect.failCode) await set('failCode', expect.failCode)
         await set('failNext', 1)
         const swipes = await swipeUntilAsk()
         if (!swipes) throw new Error('no older page was asked in 80 swipes')
@@ -252,6 +253,27 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
         facts.failure = result
         return result
       })
+      if (expect.unreachable) {
+        await step(`${tag}: an older page fails as unreachable (peer_offline): ${expect.unreachable === 'keepsPaging' ? 'no failure line, scrolling pages on' : 'what this build does'}`, async () => {
+          await set('holdMs', 1500)
+          await set('failCode', 'peer_offline')
+          await set('failNext', 1)
+          const swipes = await swipeUntilAsk()
+          if (!swipes) throw new Error('no older page was asked in 80 swipes')
+          await phone.look('the page failed', 15_000, async () => (await log()).at(-1)?.outcome.startsWith('failed') || undefined)
+          const asksAtFailure = (await log()).length
+          await toTop()
+          for (let i = 0; i < 3; i++) { await swipe(); await sleep(600) }
+          await sleep(2500)
+          await settle()
+          const after = await log()
+          const nodes = await shot('6b-unreachable', 'An older page failed as unreachable, then more swipes at the top')
+          const result = { swipes, failedWords: nodes.some((node) => node.name.includes(FAILED_WORDS)), retry: nodes.some((node) => node.enabled && node.name === 'Retry'), asksAfter: after.length - asksAtFailure, answeredAfter: after.slice(asksAtFailure).filter((one) => one.outcome === 'answered').length, state: await state() }
+          if (expect.unreachable === 'keepsPaging' && (result.failedWords || result.asksAfter < 1 || result.answeredAfter < 1)) throw new Error(`not paging on after an unreachable page: ${JSON.stringify(result)}`)
+          await phone.look('the page answered', 30_000, async () => (await log()).at(-1)?.outcome !== 'asked' || undefined).catch(() => {})
+          return result
+        })
+      }
       // 6. Dark: the same loading line and Go to latest, with the system in dark mode (noted, never failed).
       try {
         await phone.shell('cmd uimode night yes')

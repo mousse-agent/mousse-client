@@ -79,7 +79,7 @@ jobs:
         include:
           - { kind: groups, tag: groups-pr562, target: PR562, expect: '{"jump":false,"spinner":true,"failedLine":true,"stopsAsking":true}' }
           - { kind: groups, tag: groups-pr563, target: PR563, expect: '{"jump":true,"spinner":false,"failedLine":true,"stopsAsking":true}' }
-          - { kind: bots, tag: bots-pr562, target: PR562, expect: '{"jump":true,"spinner":true,"failedLine":true,"stopsAsking":true}' }
+          - { kind: bots, tag: bots-pr562, target: PR562, expect: '{"jump":true,"spinner":true,"failedLine":true,"stopsAsking":true,"failCode":"internal","unreachable":"keepsPaging"}' }
     defaults:
       run:
         shell: bash

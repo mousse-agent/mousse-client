@@ -2,13 +2,13 @@
 // merged. With `?olderProbe` in the address: Pip's demo chat (bot-inbox) has 150 more made-up messages before its own,
 // so it has older pages, and each older page (a `chat` with `beforeSeq`) goes through `olderGate`, which the check
 // drives from the page over the WebView's debug socket: `window.__olderProbe.holdMs` holds each older page that long,
-// and `failNext` fails that many of them (after the hold) as a computer that can't be reached would. Every ask is logged.
+// and `failNext` fails that many of them with the code `failCode` (default peer_offline) (after the hold) as a computer that can't be reached would. Every ask is logged.
 import type { BotChatMessage } from '../../connection/bots'
 import { NetError } from '../../net/errors'
 
-interface OlderProbe { holdMs: number; failNext: number; log: { t: number; beforeSeq: number; outcome: string; count?: number; done?: number }[] }
+interface OlderProbe { holdMs: number; failNext: number; failCode: string; log: { t: number; beforeSeq: number; outcome: string; count?: number; done?: number }[] }
 const on = typeof location !== 'undefined' && new URLSearchParams(location.search).has('olderProbe')
-const probe: OlderProbe = { holdMs: 0, failNext: 0, log: [] }
+const probe: OlderProbe = { holdMs: 0, failNext: 0, failCode: 'peer_offline', log: [] }
 if (on) (globalThis as unknown as { __olderProbe?: OlderProbe }).__olderProbe = probe
 
 const OLDER = 150
@@ -51,8 +51,8 @@ export async function olderGate(beforeSeq: number): Promise<void> {
   entry.done = Math.round(performance.now())
   if (probe.failNext > 0) {
     probe.failNext -= 1
-    entry.outcome = 'failed (made to fail by the check)'
-    throw new NetError('peer_offline', 'The computer can’t be reached.')
+    entry.outcome = `failed (made to fail by the check, ${probe.failCode})`
+    throw new NetError(probe.failCode, probe.failCode === 'peer_offline' ? 'The computer can’t be reached.' : 'Something went wrong.')
   }
   entry.outcome = 'answered'
 }
