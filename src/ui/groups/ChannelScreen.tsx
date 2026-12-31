@@ -249,9 +249,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     && data.group.revision === place?.revision && data.group.myMemberId === place.myMemberId
   // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
-  const features = useFeatures(directory, groupId, confirmed)
-  // What it last said, while it is asked again: the plus in the box does not come and go.
-  const takesFiles = useRef(false)
+  const features = useFeatures(directory, groupId, true)
+  // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
+  const takesFiles = useRef(FILE_METHODS.every(features.had))
   if (features.known) takesFiles.current = FILE_METHODS.every(features.has)
   const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
   const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId })

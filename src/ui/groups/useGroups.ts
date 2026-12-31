@@ -41,6 +41,8 @@ export type Directory = {
   permissionsPending?: ReadonlySet<string>
   /** Counts each word that something may wait for this person's yes, also while they are elsewhere: it marks nothing as read. */
   approvalsHeard?: number
+  /** Counts each live watch that came up. What changed just before it is told by nobody, and more may be offered since. */
+  watchesBegun?: number
   /** Counts each word that may have taken access away in some Group (`mayTakeAccess`): nothing read before it shows. */
   accessHeard?: number
   /** By Group: the channels whose messages do not show by themselves until its server is updated. */
@@ -180,6 +182,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     const revisions = new Map<string, bigint>()
     let sessionVersion = 0
     let signInCheck = 0
+    let watchesBegun = 0
     /** Counts each time what is on screen is about to be replaced, before React does it. */
     let screen = 0
     let stop: (() => void) | undefined
@@ -434,6 +437,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // What the Group's server, or the owner's devices, take changed: each is asked at each send or save, and nothing
       // shown goes.
       if (event?.reason === 'capabilities' || event?.reason === 'uncapped') return
+      if (event?.reason === 'watched') {
+        ++watchesBegun
+        return setDirectory(shown => shown && { ...shown, watchesBegun })
+      }
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
         if ((notLive.get(event.groupId) ?? []).join() !== left.join()) {
@@ -475,6 +482,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       function scopedSession(groups?: GroupSummary[]): Session {
         const ready = !!groups
         /**
+         * What works in a Group, for the screens that ask at once for this list: one ask, shared while it is on its way.
+         * Not one from before the Group's live watch came up, which may offer less.
+         */
+        const asking = new Map<string, Promise<Reply<'groups.features'>>>()
+        function features(input: Input<'groups.features'>) {
+          const key = JSON.stringify([input.groupId, sourceSession.listsPrivate?.(input.groupId)])
+          let answer = asking.get(key)
+          if (!answer) asking.set(key, answer = sourceSession.request('groups.features', input).finally(() => asking.delete(key)))
+          return answer
+        }
+        /**
          * Who may ask or read is decided by the client. Here only what is known to be out of date is held back: nothing
          * is asked of a Group whose change is not read yet, and an answer to an older list never shows. A change that
          * was made is made, whatever came meanwhile: its answer is given, unless somebody else signed in.
@@ -491,7 +509,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           if (method === 'groups.private.open' && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
           if (writes && !sourceSession.manage) return Promise.reject({ code: 'offline' })
           if (channelId !== undefined && !group?.channels.some(c => c.channelId === channelId)) return Promise.reject({ code: 'access_denied' })
-          return sourceSession.request(method, input).then(answer => {
+          const sent = method === 'groups.features' ? features(input as Input<'groups.features'>) as Promise<Reply<M>> : sourceSession.request(method, input)
+          return sent.then(answer => {
             if (writes) {
               if (!live || session?.sessionId !== sourceSession.sessionId) throw { code: 'closed' }
               return answer
@@ -521,7 +540,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const directory = {
         session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current, accessHeard,
         canWrite: () => false,
-        hear,
+        hear, watchesBegun,
         // Not for another sign-in than the one that read.
         recount: (groupId: string) => { if (live && session?.sessionId === sourceSession.sessionId) silentRefresh(groupId) },
         refresh: () => { if (current()) refresh() },
@@ -578,6 +597,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...directory, session: scopedSession(groups), canWrite, groups, notLive, status: 'ready',
           permissionsPending: new Set(permissionsPending.keys()), accessHeard,
           reread: () => { if (current()) silentRefresh() },
+          watchesBegun,
         }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = permissionsPending.size > 0

@@ -11,6 +11,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
+- Who can read a Group channel, and the plus for files, show much sooner after you open it.
+- Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".

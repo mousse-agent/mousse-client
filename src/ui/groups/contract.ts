@@ -183,6 +183,8 @@ export type Session = Availability & {
   reactions?: boolean
   /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
   asksOwner?: boolean
+  /** This build of the client says who can read a channel. That is no question for the Group: it does so in each. */
+  namesReaders?: boolean
   /**
    * This build of the client can list private conversations, and the live watch of this Group is up. Whether the Group
    * offers them is another question, for `groups.features`.
@@ -212,6 +214,7 @@ export type Changed = Group & {
   revision?: string
   unread?: number
   channelId?: string
+  /** `watched` is this app's own word: the live watch of the Group came up, and more may be offered there now. */
   reason?: string
   /** Permission events invalidate a view. They never carry the content of the change. */
   what?: GroupPermissionEvent['what']
