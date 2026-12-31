@@ -3,6 +3,7 @@
 import type { LiveChange } from '../net/live'
 import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, SteerWait, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
 import { sentByAgent } from './mousseNotices'
+import { splitQuoteNote } from './quoteSources'
 import { foldItems, imagesOf, pendingQuestionsOf, toChatItem } from './timelineItems'
 
 const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed', 'paused'])
@@ -134,9 +135,11 @@ export function queuedMessage(value: unknown): QueuedMessage | undefined {
   const at = typeof value.enqueuedAt === 'string' ? Date.parse(value.enqueuedAt) : NaN
   const sent = sentByAgent(value.content, value.origin)
   const images = imagesOf(value.images)
+  const { content, note } = splitQuoteNote(value.content)
   return {
     id: value.id,
-    content: value.content,
+    content,
+    ...(note ? { quoteNote: note } : {}),
     ...(sent?.origin ? { agent: sent.origin } : {}),
     ...(sent ? { agentWords: sent.words } : {}),
     ...(mode ? { mode } : {}),

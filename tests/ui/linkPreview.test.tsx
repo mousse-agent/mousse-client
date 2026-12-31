@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { quotePlaceOf } from '../../src/ui/lib/quotePlace'
 
 const copied = vi.fn(async (_text: string) => undefined)
 beforeAll(() => import('../../src/ui/bots/BotChat'))
@@ -43,7 +44,12 @@ it.each(places)('%s: a pasted reel shows above the text, then in the message ins
   const card = await link(/^Rain on the tin roof.*instagram\.com$/)
   // A tap opens the link as it was sent; its address is nowhere in the words.
   expect(card).toHaveAttribute('href', reel)
-  expect(await screen.findByText('Look at this')).toBeInTheDocument()
+  const words = await screen.findByText('Look at this')
+  // A quote's place in it is counted over its words, not the card's.
+  const range = document.createRange()
+  range.setStart(words.firstChild!, 8)
+  range.setEnd(words.firstChild!, 12)
+  expect(quotePlaceOf(range, 'this')).toEqual({ part: 0, start: 8, end: 12, before: 'Look at ', after: '' })
   expect(screen.queryByText(new RegExp(`${route.name}Paste1`))).not.toBeInTheDocument()
   // One question in all, about the reel alone: nothing else of the draft, nor its tracking tag.
   expect(asked()).toEqual([`https://www.instagram.com/reel/${route.name}Paste1/`])

@@ -7,7 +7,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 const TOP_BARS = '.m-topbar, .m-select-bar'
 const BOTTOM_BARS = '.m-thread__composer, .bot-chat__composer, .m-composer'
 /** Text in these is not the message's words (`data-not-words`: a sender's name, a chip, a screen reader's prefix). */
-const SKIP = 'button, time, [aria-hidden="true"], [data-not-words], .m-tl-toolbar, .m-tl-actions, input, textarea'
+export const SKIP = 'button, time, [aria-hidden="true"], [data-not-words], .m-tl-toolbar, .m-tl-actions, input, textarea'
 
 export interface VisibleBand {
   top: number
@@ -47,7 +47,7 @@ function textNodes(row: HTMLElement): Text[] {
 }
 
 /** Paragraph-like blocks that hold no other block: a sentence is matched across their bold, links and plain text. */
-const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dd, dt'
+export const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre, dd, dt'
 
 function blocks(row: HTMLElement, nodes: Text[]): Text[][] {
   const groups = new Map<Element, Text[]>()

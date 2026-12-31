@@ -26,6 +26,7 @@ import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareReques
 import { endUpload, reportUpload, startUpload } from './uploadProgress'
 import type { HandedFilePiece } from './handedFiles'
 import { pictureSizes, type PictureSizes } from './pictureSizes'
+import { sentQuoteSource, type SentQuoteSource } from './quoteSources'
 import { Gate, readInOrder, restOffsets } from './pagedRead'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
@@ -550,6 +551,8 @@ export interface BotChatMessage {
   /** The applets this message published; its text names them as plain lines after `plainFrom`. */
   applets?: BotAppletRef[]
   replyTo?: BotChatQuote
+  /** Where the quotes in its text were selected, when the app that sent it knew. */
+  quotes?: SentQuoteSource[]
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
 }
@@ -863,10 +866,14 @@ export interface BotSendOptions {
    * (`BOT_SPOKEN_SEND_VERSION`); an older one gets the message without it.
    */
   spoken?: boolean
+  /** Where its quotes were selected in the chat, for the bot (`SentQuoteSource`); an older computer gets it without. */
+  quotes?: readonly SentQuoteSource[]
 }
 
 /** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one refuses the key. */
 export const BOT_SPOKEN_SEND_VERSION = 5
+/** And from which it takes `quotes`. */
+export const BOT_QUOTES_SEND_VERSION = 7
 
 /** A bot's chat that is followed (`ComputerBots.follow`). */
 export interface FollowedBotChat {
@@ -1672,6 +1679,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   const cards = listOf(value.cards, parseCard)
   const error = botError(value.error)
   const reply = quote(value.replyTo)
+  const quotes = listOf(value.quotes, sentQuoteSource)
   const reminder = isObject(value.reminder)
     ? { ...(str(value.reminder.expiresAt) ? { expiresAt: value.reminder.expiresAt as string } : {}), ...(str(value.reminder.snoozedUntil) ? { snoozedUntil: value.reminder.snoozedUntil as string } : {}) }
     : undefined
@@ -1709,6 +1717,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(pictures ? { pictures } : {}),
     ...(applets.length ? { applets } : {}),
     ...(reply ? { replyTo: reply } : {}),
+    ...(quotes.length ? { quotes } : {}),
     ...(str(value.clientRequestId) ? { clientRequestId: value.clientRequestId as string } : {}),
   }
 }
@@ -2637,7 +2646,8 @@ export class SessionBots implements ComputerBots {
     try {
       if (files.length) startUpload(clientRequestId, total)
       const spoken = options.spoken && (await this.botVersion('bots.chat.send')) >= BOT_SPOKEN_SEND_VERSION
-      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(spoken ? { spoken: true } : {}) }
+      const quotes = options.quotes?.length && (await this.botVersion('bots.chat.send')) >= BOT_QUOTES_SEND_VERSION ? options.quotes : undefined
+      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(spoken ? { spoken: true } : {}), ...(quotes ? { quotes } : {}) }
       let value: unknown
       if (files.length && (await this.takesSends())) {
         value = await this.sendAsOne(params, files, (sent, all) => reportUpload(clientRequestId, sent, all))
@@ -2678,7 +2688,7 @@ export class SessionBots implements ComputerBots {
    * with the message it already took.
    */
   private async sendAsOne(
-    params: { botId: string; text: string; clientRequestId: string; replyTo?: string; spoken?: boolean },
+    params: { botId: string; text: string; clientRequestId: string; replyTo?: string; spoken?: boolean; quotes?: readonly SentQuoteSource[] },
     files: readonly BotOutgoingFile[],
     onProgress: (sent: number, total: number) => void,
   ): Promise<unknown> {

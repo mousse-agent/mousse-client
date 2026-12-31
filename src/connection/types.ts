@@ -626,6 +626,8 @@ export interface SendOptions {
    * computer already holds, and is never taken twice. A fresh one when absent.
    */
   clientRequestId?: string
+  /** Tells the agent where the message's quotes are from (`quoteSourcesNote`): sent after its words, shown nowhere. */
+  quoteNote?: string
   /** What its pictures and files show as here while the message waits for the computer; never sent. */
   tiles?: readonly SentTile[]
   /** On a routed link, wait until the computer admits the send so the outbox can retry a lost answer. */
@@ -687,6 +689,8 @@ export function refusesNotReady(code: unknown, text: unknown): boolean {
 export interface QueuedMessage {
   id: string
   content: string
+  /** What tells the agent where its quotes are from (`splitQuoteNote`), apart from the content: it never shows. */
+  quoteNote?: string
   mode?: ChatMode
   /** Its pictures, as the computer lists them: without their bytes (`queuedImage` reads one). */
   images?: ChatImage[]

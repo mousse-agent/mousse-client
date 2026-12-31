@@ -264,7 +264,7 @@ export class FakeBots implements ComputerBots {
   // Past the demo replies' messages (`?replies`), so a message sent now comes after them.
   private seq = replyDemoOn() ? 1000 : 100
   /** Every message sent, for tests. */
-  readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[]; spoken?: true }> = []
+  readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[]; spoken?: true; quotes?: BotSendOptions['quotes'] }> = []
   /** What voice chat told was not heard of a bot's replies, for tests. */
   readonly heardNotes: Array<{ botId: string; parts: readonly HeardPart[] }> = []
   /** Bots voice chat asked to get ready, in order. */
@@ -356,9 +356,9 @@ export class FakeBots implements ComputerBots {
     const names = files.map((file) => file.name || 'file')
     if (files.length && clientRequestId) await fakeUpload(this.uploadMs, (sent, total) => reportUpload(clientRequestId, sent, total))
     if (files.length && clientRequestId) endUpload(clientRequestId)
-    this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}), ...(names.length ? { files: names } : {}), ...(options.spoken ? { spoken: true as const } : {}) })
+    this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}), ...(names.length ? { files: names } : {}), ...(options.spoken ? { spoken: true as const } : {}), ...(options.quotes ? { quotes: options.quotes } : {}) })
     const quoted = replyTo ? entry.messages.find((message) => message.id === replyTo) : undefined
-    const message = this.push(entry, { author: 'owner', kind: 'text', text, chips: [], ...(names.length ? { attachments: names.map((name) => ({ name, ...(/\.(png|jpe?g|gif|webp)$/i.test(name) ? { image: true as const } : {}) })) } : {}), ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text.split('\n')[0] } } : {}), ...(clientRequestId ? { clientRequestId } : {}) })
+    const message = this.push(entry, { author: 'owner', kind: 'text', text, chips: [], ...(names.length ? { attachments: names.map((name) => ({ name, ...(/\.(png|jpe?g|gif|webp)$/i.test(name) ? { image: true as const } : {}) })) } : {}), ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text.split('\n')[0] } } : {}), ...(options.quotes ? { quotes: [...options.quotes] } : {}), ...(clientRequestId ? { clientRequestId } : {}) })
     entry.bot = { ...entry.bot, state: 'working', stateText: 'Working…', chat: { activationId: `chat-${this.seq}` }, activity: { icon: 'think', text: 'Thinking' }, status: 'Reading the last nightly build log for the failing test' }
     this.changed()
     setTimeout(() => {

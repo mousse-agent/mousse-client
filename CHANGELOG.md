@@ -217,6 +217,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bot chats keep messages on screen during reconnects and show recent messages right away when reopened.
 - Uploads show a moving ring while a file is prepared, then progress from the first part the computer gets.
 - Animations such as the upload ring and Working… no longer stutter while a large file goes up.
+- Quote the same words from two places and both stay, and your agent or bot now knows which place each came from.
 
 - The phone moves to the cheapest working route, from local Wi-Fi to relay.
 - Connection and speed lets you add, switch off, or remove routes and forget a computer.
