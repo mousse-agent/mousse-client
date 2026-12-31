@@ -82,15 +82,16 @@ const renderThread = (items: ChatItem[], value: ThreadPictureSource | undefined)
   )
 
 describe('a sent message with files', () => {
-  it('holds pictures, videos and files as one row of tiles in its bubble, its words under it, its references above', () => {
+  it('shows pictures, videos and files as one row of tiles over its bubble, which holds its words, its references above', () => {
     const { container } = renderThread([sent()], source())
     const row = container.querySelector('[data-item-id="u1"]')!
     const pills = row.querySelector('.m-tl-user__pills')!
-    const bubble = row.querySelector('.m-tl-user__bubble')!
-    expect(pills.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const message = row.querySelector('.m-tl-user__message')!
+    expect(pills.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(pills as HTMLElement).getByText('relay.ts')).toBeInTheDocument()
-    expect([...bubble.children].map((child) => child.className.split(' ')[0])).toEqual(['m-tile-row', 'm-tl-user__text'])
-    const tiles = within(bubble as HTMLElement).getByRole('region', { name: 'Attachments' })
+    expect([...message.children].map((child) => child.className.split(' ')[0])).toEqual(['m-tile-row', 'm-tl-user__bubble'])
+    expect(message.querySelector('.m-tl-user__bubble')).toHaveTextContent(/^Here’s the walkthrough and the files from today\.$/)
+    const tiles = within(message as HTMLElement).getByRole('region', { name: 'Attachments' })
     expect([...tiles.querySelectorAll('.m-tile')].map((tile) => tile.className)).toEqual([
       'm-tile m-tile--picture',
       'm-tile m-tile--picture',
@@ -241,10 +242,10 @@ describe('a sent message with files', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('shows a message with files and no words as a bubble of its tiles', () => {
+  it('shows a message with files and no words as its tiles alone, with no bubble', () => {
     const { container } = renderThread([sent({ text: '', images: [], references: [] })], source())
-    expect(container.querySelector('.m-tl-user__bubble .m-tile-row')).not.toBeNull()
-    expect(container.querySelector('.m-tl-user__text')).toBeNull()
+    expect(container.querySelector('.m-tl-user__message > .m-tile-row')).not.toBeNull()
+    expect(container.querySelector('.m-tl-user__bubble')).toBeNull()
     expect(sentFileFailureLine('gone', 'Studio Mac')).toBe('No longer on Studio Mac')
   })
 })
@@ -272,7 +273,7 @@ describe('queued messages with files', () => {
   const renderQueued = (item: QueueRow, value = source()) => {
     const at = (row: QueueRow) => <ThreadPicturesContext.Provider value={value}><QueuedMessages queue={queueOf(row)} /></ThreadPicturesContext.Provider>
     const view = render(at(item))
-    return { bubble: view.container.querySelector<HTMLElement>('.m-queued__bubble')!, show: (row: QueueRow) => view.rerender(at(row)) }
+    return { bubble: view.container.querySelector<HTMLElement>('.m-queued__message')!, show: (row: QueueRow) => view.rerender(at(row)) }
   }
 
   it('show the tiles they will have in the thread, their words without the files line', () => {

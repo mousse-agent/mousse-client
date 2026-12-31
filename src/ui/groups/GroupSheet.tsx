@@ -5,6 +5,8 @@ import { Sheet } from '../components/Sheet'
 import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter, mayPost } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
+import { useFeatures } from './permissionCalls'
+import { ReadersLine, useReaders } from './Readers'
 import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
@@ -12,7 +14,7 @@ import { useGroupCard } from './GroupCard'
 import { GroupSettings, type Write } from './GroupSettings'
 import { CardOf } from './GroupWho'
 import { canWritePrivately } from './PrivateBox'
-import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { GroupPeople, Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
@@ -75,6 +77,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const hosted = directory.session.creation?.port.kind === 'hosted'
   const writable = directory.canWrite()
   const [loaded, setData] = useState<Details>()
+  /** The revision a change saved here answered with: details older than it no longer say who can read. */
+  const [savedAt, setSavedAt] = useState<string>()
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failed, setError] = useState('')
@@ -137,6 +141,13 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // allows meanwhile (a role taken away applies at once).
   const behind = !!data && (data.group.revision !== summary.revision || data.group.myMemberId !== summary.myMemberId
     || data.group.role !== summary.role)
+  // Who can read a channel, said only of details just read against the list now shown, as its chat said it before,
+  // and not of details older than a change saved here, while the list is read again or that read fails.
+  const older = !!data && !!savedAt && /^\d+$/.test(data.group.revision) && BigInt(data.group.revision) < BigInt(savedAt)
+  const confirmed = directory.status === 'ready' && !!data?.channel && !behind && !older
+  // Where the phone's own client names a channel's readers, nothing is asked first.
+  const features = useFeatures(directory, channelId && !directory.session.namesReaders ? groupId : '', confirmed)
+  const readers = useReaders(directory, features, confirmed && channelId ? { groupId, channelId } : undefined, summary.myMemberId)
   const who = JSON.stringify([summary.myMemberId, summary.role])
   const whoNow = useRef(who)
   whoNow.current = who
@@ -250,6 +261,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           return failure({ code: 'access_denied' })
         }
         // Saved: back from the editor, and the list is read again behind what is on screen.
+        if ('revision' in result && typeof result.revision === 'string') setSavedAt(result.revision)
         setEditing(false)
         reloadNow.current({ groupId, channelId: saved ?? channelId }, undefined, true)
       } catch (reason) {
@@ -271,7 +283,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     void submit()
   }
 
-  const { cardOf, card } = useGroupCard({ directory, group: data?.group, message: (memberId, features) => {
+  // What works here, where it was asked for the readers already: a card does not ask again.
+  const { cardOf, card } = useGroupCard({ directory, features: features.known ? features : undefined, group: data?.group, message: (memberId, features) => {
     const { group, channel } = data!
     return channel && memberId !== group.myMemberId && canWritePrivately(features) && mayPost(group, channel) ? () => show({ groupId, channelId, person: memberId }) : undefined
   } })
@@ -340,6 +353,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
                   ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
                 }))} />
             </div>
+            {/* With the Group's people and bots, so its list of readers shows each bot's own face, as in the chat. */}
+            {readers && <div className="mg-card"><GroupPeople.Provider value={group}><ReadersLine shown={readers} place={summary.name} /></GroupPeople.Provider></div>}
             <Roster title="People" entries={people} />
             {bots.length > 0 && <Roster title="Bots" entries={bots} />}
             {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.{owners.length > 0 && ` ${joinNames(owners)} can read it too, as the owner${owners.length > 1 ? 's' : ''} of a bot here.`}</p>}

@@ -17,7 +17,7 @@ const FLING_SPEED = 0.5
 const FLING_MIN = 48
 
 /** What a touch on `target` must leave alone: fields, the composer, bars over the chat, and opted-out areas. */
-const IGNORE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], .m-composer, .bot-chat__composer, .bot-find-bar, .m-selection-bar, [role="dialog"], [data-no-page-swipe]'
+const IGNORE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], .m-composer, .bot-chat__composer, .bot-find-bar, .m-selection-bar, .m-message-dock, [role="dialog"], [data-no-page-swipe]'
 
 /** Whether a drag of `dx` px across a `width` px screen, ending at `speed` px/ms to the right, opens the page. */
 export function swipeOpens(dx: number, speed: number, width: number): boolean {

@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, expect, it, vi } from 'vitest'
 import { Named } from '../../src/ui/groups/GroupChip'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
+import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import { GroupMessages } from '../../src/ui/groups/GroupMessages'
 import { GroupMessageText } from '../../src/ui/groups/GroupMessageText'
 import { faceFromBotId, groupBotLook } from '../../src/ui/groups/groupLooks'
@@ -170,15 +171,17 @@ it('shows one bot with one face in every list of the Group, and people and roles
 it('has the bots of its Group among who can read a channel, and a private conversation', async () => {
   const { group, session } = atlasPrivate(atlasChat({ readers: 'told' }))
   group.bots.forEach((bot, i) => { bot.look = ['v1|teal|scarf|mousse|round|black', 'v1|orange|none|mouse|round|black'][i] })
-  render(<ChannelScreen directory={directoryOf(session, group)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />)
   const readers = async (page: string) => {
-    await screen.findByText('They look lovely.')
-    fireEvent.click(await within(screen.getByRole('dialog', { name: page })).findByRole('button', { name: /^Can read/ }))
+    fireEvent.click(await within(await screen.findByRole('dialog', { name: page })).findByRole('button', { name: /^Can read/ }))
     const sheet = await screen.findByRole('dialog', { name: 'Who can read' })
     return waitFor(() => { const shown = faces(sheet); expect(shown).not.toEqual([]); return shown })
   }
-  expect(await readers('#design')).toEqual(['teal scarf', 'orange none'])
-  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  // A channel's, in its info.
+  render(<GroupSheet directory={directoryOf(session, group)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} create={vi.fn()} />)
+  expect(await readers('Channel info')).toEqual(['teal scarf', 'orange none'])
+  cleanup()
+  render(<ChannelScreen directory={directoryOf(session, group)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />)
+  await screen.findByText('They look lovely.')
   fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
   await screen.findByRole('dialog', { name: 'Private conversation' })
   expect(await readers('Private conversation')).toEqual(['teal scarf'])

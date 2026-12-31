@@ -6,6 +6,10 @@ import { Capacitor } from '@capacitor/core'
 import { closeTopLayer, useBackLayer } from './backLayers'
 import { beginThreadOpen } from '../../perf/threadOpen'
 import type { GitHubTarget } from '../../connection/github'
+import type { SpeechKind } from '../../connection/speech'
+
+/** The pages of Settings. */
+export type SettingsPageName = 'account' | 'devices' | 'voice' | 'models' | 'about'
 
 /** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
 export type BotPageTab = 'now' | 'panels' | 'checklist' | 'models' | 'settings'
@@ -32,7 +36,11 @@ export type Route =
   | { name: 'bot'; nodeId: string; botId: string; panel?: BotPanel }
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
-  | { name: 'settings' }
+  /**
+   * Settings, or one of its pages. `voice` with a `nodeId` is that computer's own voice, `models` its models for
+   * listening or speaking (`kind`).
+   */
+  | { name: 'settings'; page?: SettingsPageName; nodeId?: string; kind?: SpeechKind }
   /** What is left of each provider login's limits (UsageScreen.tsx), from the home bar's gauge. */
   | { name: 'usage' }
   /** Every version's changes, newest first (Settings, About, and "See all changes" in What's new). */
@@ -49,7 +57,7 @@ export type Route =
   | { name: 'accountConnect'; identity: string; computerName: string }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */
   | { name: 'speed'; nodeId: string; computerName?: string }
-  /** Settings › Your reports: the problem reports filed from this phone, with Revoke. */
+  /** Settings › About › Your reports: the problem reports filed from this phone, with Revoke. */
   | { name: 'reports' }
 
 interface RouterValue {

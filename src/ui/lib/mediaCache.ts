@@ -4,7 +4,7 @@
 // file whose size changed on the computer is read again. In the app the bytes live in the app's cache folder
 // (@capacitor/filesystem); in a browser, as Blobs in IndexedDB. What is kept (names, sizes, when each was last used,
 // and small details such as a video's poster) is in IndexedDB on both. At most `MEDIA_CACHE_LIMIT` bytes: the files
-// used least recently go first. Settings › Storage clears it. Without IndexedDB nothing is kept and every file is read
+// used least recently go first. Settings (Media cache) clears it. Without IndexedDB nothing is kept and every file is read
 // as before.
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'

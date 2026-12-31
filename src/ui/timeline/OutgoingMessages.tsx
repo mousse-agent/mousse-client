@@ -4,6 +4,7 @@
 // place, and the upload's mark on each tile. One that was not sent stays with why, Retry and Delete, and never goes back
 // into the composer over what the person is writing.
 import { AttachmentTile } from '../components/AttachmentTile'
+import { SentTiles } from './SentFiles'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { UploadMark, useUploadPhase, type UploadPhase } from '../components/UploadMark'
 import { SendingClock } from '../components/SendingClock'
@@ -45,25 +46,29 @@ export function Outgoing({ scope, message, waiting, inLine, onDelete }: { scope?
   const attached = message.tiles.length > 0
   return (
     <div className="m-tl-user m-tl-outgoing" data-testid="outgoing-message" data-state={message.state} aria-busy={!failed || undefined}>
-      <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
+      <div className="m-tl-user__message">
         {attached && (
-          <div className="m-tile-row m-tl-user__tiles" role="region" aria-label={message.tiles.length === 1 ? 'Attachment' : 'Attachments'}>
+          <SentTiles count={message.tiles.length} picture={message.tiles[0]?.kind === 'picture'}>
             {message.tiles.map((tile, index) => (
               <span key={index} className="m-tl-tile-slot">
                 <AttachmentTile kind={tile.kind} name={tile.name} src={tile.src} durationMs={tile.durationMs} size={tile.size} />
                 <UploadMark phase={phase} name={tile.name} />
               </span>
             ))}
-          </div>
+          </SentTiles>
         )}
         {/* Words alone (a new thread's first message) are drawn as the computer's copy will be, so nothing changes when
             it takes their place. */}
-        {link.card}
-        {link.words && (
-          <div className="m-tl-user__text">
-            {attached
-              ? <FoldedText text={link.words} shape={PERSON_FOLD} renderTail={plainTail}>{link.words}</FoldedText>
-              : <FoldedText text={link.words} shape={PERSON_FOLD} renderTail={personTail}><PersonMarkdown text={link.words} /></FoldedText>}
+        {(link.card || link.words) && (
+          <div className="m-tl-user__bubble">
+            {link.card}
+            {link.words && (
+              <div className="m-tl-user__text">
+                {attached
+                  ? <FoldedText text={link.words} shape={PERSON_FOLD} renderTail={plainTail}>{link.words}</FoldedText>
+                  : <FoldedText text={link.words} shape={PERSON_FOLD} renderTail={personTail}><PersonMarkdown text={link.words} /></FoldedText>}
+              </div>
+            )}
           </div>
         )}
       </div>

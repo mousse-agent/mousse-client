@@ -79,12 +79,13 @@ import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceCha
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { leadingReply, quoteSource, quoteSourcesOf } from '../lib/composerQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
-import { lightUp } from '../lib/lightUp'
+import { bringInView, lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { ReadAloudBar, ReadAloudButton, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type AddToDraftOptions, type TimelineActions } from '../timeline/context'
-import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
+import { MessageDock, type OwnReaction } from '../components/MessageDock'
+import { MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { PersonMarkdown } from '../timeline/PersonText'
 import { FOLD_OPEN_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
@@ -95,7 +96,7 @@ import { BotFileAskReplies } from './BotFileAskReplies'
 import { BotServerAskReplies } from './BotServerAskReplies'
 import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
-import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
+import { BotReactButton, BotReactionBadge } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
 import { forgetSentBotFiles, keepSentBotFiles } from './saveBotFile'
 import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLinkOpen, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
@@ -155,7 +156,7 @@ import { botFindText, useBotChatFind } from './useBotChatFind'
 import { DayLine } from './DayLine'
 import './bots.css'
 import { Collapse } from '../components/Collapse'
-import { dismissToast, showToast } from '../toast/toastStore'
+import { dismissToast, PLAIN_TOAST_MS, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
 
 /**
@@ -404,13 +405,16 @@ export function botMessageWords(message: BotChatMessage): string {
 
 /**
  * The bot chat messages that can be selected, copied, shared and swiped: those shown as a message (not folded into a
- * system line), already sent, with words; and the expired reviews shown under their line.
+ * system line), already sent, with words; and the expired reviews shown under their line. Where the computer takes
+ * reactions (`reacts`), also the bot's messages without words (a picture alone), to react to.
  */
-export function selectableBotIds(rows: readonly BotChatRow[]): Set<string> {
+export function selectableBotIds(rows: readonly BotChatRow[], reacts = false): Set<string> {
   const ids = new Set<string>()
   for (const row of rows) {
     const messages = row.kind === 'message' ? [row.message] : row.expiredReviews ?? []
-    for (const message of messages) if (botMessageWords(message).trim()) ids.add(message.id)
+    for (const message of messages) {
+      if (botMessageWords(message).trim() || (reacts && row.kind === 'message' && message.author === 'bot' && !message.systemLine)) ids.add(message.id)
+    }
   }
   return ids
 }
@@ -533,13 +537,6 @@ const Message = memo(function Message({
   onReact,
 }: MessageProps) {
   const [stepsOpen, setStepsOpen] = useState(false)
-  const [picking, setPicking] = useState(false)
-  const reactButton = useRef<HTMLButtonElement>(null)
-  // Closing the picker (a pick, Escape) gives the focus back to "Add reaction".
-  const closePicker = useCallback(() => {
-    setPicking(false)
-    requestAnimationFrame(() => reactButton.current?.focus())
-  }, [])
   const cards = row.cards?.length ? row.cards : undefined
   const applets = row.applets?.length ? row.applets : undefined
   const message = useMemo(() => ({ ...row, text: shownText(row) }), [row])
@@ -552,7 +549,6 @@ const Message = memo(function Message({
   const sourceOf = (quote: number) => message.quotes?.find((source) => source.quote === quote)?.messageId
   const link = useLinkCard(message.author === 'owner' ? ownText : '')
   const selectable = useMessageRow(row.id)
-  const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
   // One preview per file: each place once, none the words already show, none an earlier message already shows.
   const kept = useMemo(() => shownFiles(files, message.text, bot.id), [files, message.text, bot.id])
@@ -667,12 +663,12 @@ const Message = memo(function Message({
           </div>
         )}
         {/* Shown only on focus (keyboard, screen reader) or a mouse's hover, over the message's top right corner; a
-            long press selects the message instead, and offers the reactions. */}
+            long press selects the message instead (MessageDock.tsx). */}
         {(onReply || react || speechText) && (
           <span className="bot-msg__tools">
             {speechText && <ReadAloudButton speechKey={botSpeechKey(message.id)} text={speechText} className="bot-reply-button" />}
             {copySource && <CopyTextButton text={copySource} />}
-            {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
+            {react && <BotReactButton id={row.id} />}
             {onReply && <ReplyButton onReply={() => onReply(row)} />}
             <SelectMessageButton id={row.id} className="bot-reply-button" />
           </span>
@@ -756,17 +752,6 @@ const Message = memo(function Message({
         {reaction && (
           <BotReactionBadge emoji={reaction} phase={reactionPhase} disabled={reactionPhase === 'sending'}
             {...(react ? { onRemove: () => react(null) } : {})} />
-        )}
-        {/* With this message alone selected (a long press), the quick reactions show under it, as in a messenger. */}
-        {react && (picking || endSelection) && (
-          <BotReactionPicker current={reaction} onReact={react} takeFocus={picking}
-            onClose={() => {
-              // A keyboard's focus in the closing strip goes back to Add reaction, not to the page; a finger's stays put.
-              const active = document.activeElement
-              const keyboard = active instanceof HTMLElement && !!active.closest('.bot-react-picker') && active.matches(':focus-visible')
-              if (picking || keyboard) closePicker()
-              endSelection?.()
-            }} />
         )}
         {saved && onOpenMemory && (
           <button
@@ -1263,8 +1248,10 @@ export function BotChat({
     if (bots.react && bots.canReact) void bots.canReact().then((value) => { if (live) setCanReact(value) }, () => undefined)
     return () => { live = false }
   }, [bots])
-  const react = useCallback(async (messageId: string, emoji: string | null) => {
+  const react = useCallback(async (messageId: string, emoji: string | null, undoing = false) => {
     if (!bots.react) return
+    const held = chatRef.current?.messages.find((message) => message.id === messageId)
+    const before = (held && reactionJournal.shown(bot.id, held)) ?? null
     if (!reactionJournal.begin(bot.id, messageId, emoji)) {
       // One already on its way for this message is answered first; otherwise too many wait.
       if (reactionJournal.get(bot.id, messageId)?.phase !== 'sending') botFailure('Too many reactions are waiting to be sent. Try again when the computer is back.')
@@ -1276,7 +1263,10 @@ export function BotChat({
       const message = await bots.react(botId, messageId, emoji)
       put([message])
       reactionJournal.settle(botId, messageId)
-      announce(message.reaction ? `Reacted ${message.reaction}` : 'Reaction removed')
+      const done = message.reaction ? `Reacted ${message.reaction}` : 'Reaction removed'
+      // The toast says it, with a way back from a slip of the thumb.
+      if (undoing) announce(done)
+      else showToast({ key: 'bot-reaction', message: done, durationMs: PLAIN_TOAST_MS, action: { label: 'Undo', run: () => { void react(messageId, before, true) } } })
     } catch (failure) {
       if (failure instanceof BotReactionUncertainError) {
         reactionJournal.lose(botId, messageId)
@@ -1337,7 +1327,7 @@ export function BotChat({
     if (!element) return false
     letGo.current?.()
     // At once, as in a thread: a long smooth scroll would sweep pages of messages past the reader first.
-    element.scrollIntoView?.({ block: 'center' })
+    bringInView(element, scroller.current)
     if (scroller.current) setFollowing(isAtEnd(scroller.current))
     lightUp(element)
     return true
@@ -1970,7 +1960,7 @@ export function BotChat({
     }
   }, [bots, bot.id, put, showMessage])
   const showQuote = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
-  const eligible = useMemo(() => selectableBotIds(rows), [rows])
+  const eligible = useMemo(() => selectableBotIds(rows, canReact), [rows, canReact])
   const selection = useMessageSelection(bot.id, eligible)
   const replyById = useCallback((id: string) => {
     const message = messages.find((candidate) => candidate.id === id)
@@ -1989,6 +1979,16 @@ export function BotChat({
     const text = botSpeechText(message)
     return text.trim() ? { speechKey: botSpeechKey(message.id), text } : undefined
   }, [messages])
+  const goToRead = (key: string) => {
+    const message = messages.find((candidate) => botSpeechKey(candidate.id) === key)
+    return message && (() => show(message.id))
+  }
+  /** The owner's reaction on a held message: the bot's own ones take one, as their Add reaction. */
+  const reactionOn = (picked: SelectedMessage): OwnReaction | undefined => {
+    const message = canReact ? messages.find((candidate) => candidate.id === picked.id) : undefined
+    if (!message || message.author !== 'bot' || message.systemLine) return undefined
+    return { mine: reactionJournal.shown(bot.id, message), react: (emoji) => { void react(message.id, emoji) } }
+  }
   const turnShown = row?.chat?.activationId
   const stop = useCallback(() => {
     void bots.stop(bot.id, turnShown).catch((failure) => botFailure(errorText(failure)))
@@ -2279,7 +2279,7 @@ export function BotChat({
                 <Button variant="ghost" onClick={() => followed.current?.retry()}>Retry</Button>
               </div>
             )}
-            <ReadAloudBar />
+            <ReadAloudBar goTo={goToRead} />
             <SelectionActions source={scroller} />
             {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
               key={bot.id}
@@ -2298,8 +2298,8 @@ export function BotChat({
               keyHint={keyHint}
               oneRow
             />}
+            <MessageDock selection={selection} picked={picked} onReply={(message) => replyById(message.id)} readAloud={readAloud} reactionOn={reactionOn} />
           </div>
-          <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} readAloud={readAloud} />
         </div>
       </MessageSelectionContext.Provider>
       </TimelineActionsContext.Provider>

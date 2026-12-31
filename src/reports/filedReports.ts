@@ -1,4 +1,4 @@
-// The reports filed from this phone: sending one through Mousse Plus, the list Settings › Your reports shows, and
+// The reports filed from this phone: sending one through Mousse Plus, the list Settings › About › Your reports shows, and
 // Revoke. The list (number, title, when) sits in the app's preferences; each report's revoke token sits apart in
 // secure storage, is read only to revoke, and never reaches the screen or a log. One entry and one token per filing,
 // under a local id: two filings that land on the same issue (one opened it, a later one added a +1) each keep their own
