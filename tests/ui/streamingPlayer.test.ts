@@ -62,7 +62,13 @@ function fakeAudio() {
     const data = Array.from({ length: channels }, () => new Float32Array(frames))
     return { duration: frames / rate, length: frames, numberOfChannels: channels, sampleRate: rate, getChannelData: (c: number) => data[c]! } as unknown as AudioBuffer
   }
+  const focus = { held: null as ((held: boolean) => void) | null, taken: 0, released: 0 }
   const audio: PlayerAudio = {
+    focus: (held) => {
+      focus.held = held
+      focus.taken++
+      return { release: () => { focus.released++ } }
+    },
     context: () => ctx as unknown as AudioContext,
     element: (clip) => {
       const element = { audio: { play: vi.fn(() => Promise.resolve()), pause: vi.fn(), onended: null as (() => void) | null, onerror: null as (() => void) | null, currentTime: 0, duration: 2 }, released: false, rate: clip.rate }
@@ -78,7 +84,7 @@ function fakeAudio() {
       entry.end()
     }
   }
-  return { ctx, audio, scheduled, elements, advance, setDecode: (fn: typeof decode) => { decode = fn } }
+  return { ctx, audio, scheduled, elements, advance, focus, setDecode: (fn: typeof decode) => { decode = fn } }
 }
 
 function player(fake = fakeAudio(), keep = false) {
@@ -307,5 +313,53 @@ describe('the streaming player', () => {
     // Half a second on the context's clock is 0.3 s out of the speaker.
     ctx.ctx.currentTime = ctx.scheduled[0]!.start + 0.5
     expect(ctx.player.played()[0]!.share).toBeCloseTo(0.3, 5)
+  })
+
+  it('takes the phone\'s audio focus once it sounds, holds for a call and plays on from the same sample after it', () => {
+    const ctx = player()
+    expect(ctx.focus.taken).toBe(0)
+    ctx.player.push({ index: 0, bytes: wav(RATE * 2), mimeType: 'audio/wav', rate: 1 })
+    expect(ctx.focus.taken).toBe(1)
+    const first = ctx.scheduled[0]!
+    ctx.ctx.currentTime = first.start + 0.5
+    ctx.focus.held!(true)
+    expect(first.stopped).toBe(true)
+    ctx.ctx.currentTime = 20
+    ctx.focus.held!(false)
+    expect(ctx.scheduled).toHaveLength(2)
+    expect(ctx.scheduled[1]!.offset).toBeCloseTo(0.5, 9)
+    expect(ctx.ctx.suspend).not.toHaveBeenCalled()
+  })
+
+  it('stays held while either voice chat or the phone holds it', () => {
+    const ctx = player()
+    ctx.player.push({ index: 0, bytes: wav(RATE * 2), mimeType: 'audio/wav', rate: 1 })
+    ctx.player.pause()
+    ctx.focus.held!(true)
+    // The call ends while voice chat still holds it: it waits for voice chat.
+    ctx.focus.held!(false)
+    expect(ctx.scheduled).toHaveLength(1)
+    ctx.focus.held!(true)
+    // Voice chat lets it go during the call: it waits for the call.
+    ctx.player.resume()
+    expect(ctx.scheduled).toHaveLength(1)
+    ctx.focus.held!(false)
+    expect(ctx.scheduled).toHaveLength(2)
+  })
+
+  it('gives the audio focus back when it stops and when it has played to its end', () => {
+    const stopped = player()
+    stopped.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+    stopped.player.stop()
+    expect(stopped.focus.released).toBe(1)
+    const ended = player()
+    ended.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+    ended.player.end()
+    ended.advance(5)
+    expect(ended.events.done).toHaveBeenCalled()
+    expect(ended.focus.released).toBe(1)
+    // A call after the end changes nothing.
+    ended.focus.held!(true)
+    expect(ended.scheduled).toHaveLength(1)
   })
 })

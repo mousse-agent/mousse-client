@@ -21,6 +21,11 @@ export interface PlayerAudio {
   keep?: boolean
   /** An audio element for a clip played at another rate. */
   element(clip: SpeechClip): { audio: HTMLAudioElement; release(): void }
+  /**
+   * Takes the phone's audio focus while a reply plays (Web Audio holds none): `held` tells when a call or another app
+   * takes it, and when it comes back. Without it the player never yields.
+   */
+  focus?(held: (held: boolean) => void): { release(): void }
 }
 
 /** Audio is scheduled this far ahead of now, so the first samples are not cut. */
@@ -125,7 +130,11 @@ export class StreamingClipPlayer {
   private playingTimer: ReturnType<typeof setTimeout> | null = null
   private finished = false
   private stopped = false
+  /** The sound is held: by `pause`, by the phone (a call), or both. */
   private paused = false
+  private pausedByCaller = false
+  private heldByPhone = false
+  private focus: { release(): void } | null = null
   /** The clip playing in an audio element, if one does. */
   private elementClip: Clip | null = null
 
@@ -168,7 +177,27 @@ export class StreamingClipPlayer {
    * when it wakes): what is scheduled is stopped, and kept to play on from the same sample.
    */
   pause(): void {
-    if (this.stopped || this.paused) return
+    if (this.stopped || this.pausedByCaller) return
+    this.pausedByCaller = true
+    this.hold()
+  }
+
+  resume(): void {
+    if (this.stopped || !this.pausedByCaller) return
+    this.pausedByCaller = false
+    this.playOn()
+  }
+
+  /** A call or another app took the phone's sound, or gave it back. */
+  private phoneHeld(held: boolean): void {
+    if (this.stopped || held === this.heldByPhone) return
+    this.heldByPhone = held
+    if (held) this.hold()
+    else this.playOn()
+  }
+
+  private hold(): void {
+    if (this.paused) return
     this.paused = true
     if (this.playingTimer) clearTimeout(this.playingTimer)
     this.playingTimer = null
@@ -199,8 +228,8 @@ export class StreamingClipPlayer {
     this.cursor = now
   }
 
-  resume(): void {
-    if (this.stopped || !this.paused) return
+  private playOn(): void {
+    if (!this.paused || this.pausedByCaller || this.heldByPhone) return
     this.paused = false
     const audio = this.elementClip?.element?.audio
     if (audio) void audio.play().catch((error: unknown) => this.fail(error))
@@ -238,6 +267,8 @@ export class StreamingClipPlayer {
 
   /** Done with the context: closed, or, when it outlives the player, left running for the next one. */
   private letGo(): void {
+    this.focus?.release()
+    this.focus = null
     const ctx = this.ctx
     this.ctx = null
     if (ctx && !this.audio.keep) void ctx.close().catch(() => undefined)
@@ -380,6 +411,7 @@ export class StreamingClipPlayer {
 
   /** Starts `buffer` from `offset` at `start`, on the context's clock. */
   private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number): void {
+    if (!this.focus && this.audio.focus) this.focus = this.audio.focus((held) => this.phoneHeld(held))
     const ctx = this.context()
     const now = ctx.currentTime
     const source = ctx.createBufferSource()
@@ -489,14 +521,22 @@ function outputLatency(ctx: AudioContext): number {
   return typeof latency === 'number' && latency > 0 ? latency : ctx.baseLatency > 0 ? ctx.baseLatency : 0
 }
 
+/** The computer's voices speak at 24 kHz. A context at that rate also joins pieces without a click on an output at
+ * 44.1 kHz, where one at the output's own rate clicks (measured in a browser on such an output; the emulator is 48 kHz). */
+const VOICE_RATE = 24_000
+
 function newContext(): AudioContext {
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-  return new Context({ latencyHint: 'interactive' })
+  try {
+    return new Context({ latencyHint: 'interactive', sampleRate: VOICE_RATE })
+  } catch {
+    return new Context({ latencyHint: 'interactive' })
+  }
 }
 
 /** The phone's own Web Audio, and audio elements as ClipPlayer makes them. */
 export function webAudio(): PlayerAudio {
-  return { context: newContext, element: audioElement }
+  return { context: newContext, element: audioElement, focus: audioFocus }
 }
 
 /**
@@ -519,6 +559,7 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void } {
     keep: true,
     context: open,
     element: audioElement,
+    focus: audioFocus,
     warm: () => { open() },
     close: () => {
       const closing = ctx
@@ -548,6 +589,56 @@ export function keepAwake(ctx: AudioContext): AudioBufferSourceNode | null {
     return source
   } catch {
     return null
+  }
+}
+
+/** Half a second of a sound too quiet to hear (one step of 16-bit audio), as a WAV file. */
+function quietWav(): Uint8Array {
+  const rate = 8000
+  const frames = rate / 2
+  const bytes = new Uint8Array(44 + frames * 2)
+  const view = new DataView(bytes.buffer)
+  const ascii = (at: number, text: string) => { for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i) }
+  ascii(0, 'RIFF'); view.setUint32(4, 36 + frames * 2, true); ascii(8, 'WAVE'); ascii(12, 'fmt ')
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true)
+  ascii(36, 'data'); view.setUint32(40, frames * 2, true)
+  for (let i = 0; i < frames; i++) view.setInt16(44 + i * 2, i % 2 ? 1 : -1, true)
+  return bytes
+}
+
+/**
+ * Holds the phone's audio focus as an audio element does, with a quiet sound looped in one: a call or another app that
+ * takes the sound pauses it, and the phone plays it on when it gives the sound back (as it does ClipPlayer's elements).
+ */
+export function audioFocus(held: (held: boolean) => void): { release(): void } {
+  const url = URL.createObjectURL(new Blob([quietWav() as Uint8Array<ArrayBuffer>], { type: 'audio/wav' }))
+  const audio = new Audio()
+  audio.loop = true
+  audio.src = url
+  let released = false
+  let lost = false
+  audio.onpause = () => {
+    if (released || lost) return
+    lost = true
+    held(true)
+  }
+  audio.onplay = () => {
+    if (released || !lost) return
+    lost = false
+    held(false)
+  }
+  void audio.play().catch(() => undefined)
+  return {
+    release: () => {
+      if (released) return
+      released = true
+      audio.onpause = null
+      audio.onplay = null
+      audio.pause()
+      audio.removeAttribute('src')
+      URL.revokeObjectURL(url)
+    },
   }
 }
 
