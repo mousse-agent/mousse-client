@@ -265,7 +265,7 @@ describe('when what the Group can do changes', () => {
     await act(async () => { render(sample.element()) })
     await screen.findByText('They look lovely.')
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
-    expect(screen.getByText('Can’t check who can read this right now.')).toBeVisible()
+    expect(screen.getByText('Checking who can read this…')).toBeVisible()
   })
 })
 
