@@ -1261,6 +1261,34 @@ describe('BotChat asks for earlier messages', () => {
     expect(screen.queryByText('Loading earlier messages…')).not.toBeInTheDocument()
     fireEvent.scroll(view, { target: { scrollTop: 44 } })
     expect(await screen.findByText('Loading earlier messages…')).toBeInTheDocument()
+    expect(screen.getByText('Loading earlier messages…').closest('[role="status"]')).not.toBeNull()
+  })
+
+  it('asks once while a page is on its way, and after a failed page only Retry asks again', async () => {
+    let fail!: (reason: Error) => void
+    let older = 0
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => {
+      if (page?.beforeSeq === undefined) return Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Hello' })] })
+      older += 1
+      return older === 1 ? new Promise<never>((_resolve, reject) => { fail = reject }) : Promise.resolve({ messages: [stubMessage({ seq: 4, id: 'm4', text: 'Earlier' })] })
+    })
+    const { container } = render(<BotChat bot={stubBot()} bots={stubBots({ chat })} />)
+    await screen.findByText('Hello')
+    const view = container.querySelector('.m-thread__scroll')!
+    Object.defineProperties(view, { scrollHeight: { value: 574 }, clientHeight: { value: 500 } })
+    fireEvent.scroll(view, { target: { scrollTop: 44 } })
+    fireEvent.scroll(view, { target: { scrollTop: 30 } })
+    await screen.findByText('Loading earlier messages…')
+    expect(older).toBe(1)
+    await act(async () => fail(new Error('offline')))
+    expect(await screen.findByText(/Couldn’t load earlier messages/)).toBeInTheDocument()
+    fireEvent.scroll(view, { target: { scrollTop: 20 } })
+    fireEvent.scroll(view, { target: { scrollTop: 10 } })
+    expect(older).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Earlier')).toBeInTheDocument()
+    expect(older).toBe(2)
+    expect(screen.queryByText(/Couldn’t load earlier messages/)).not.toBeInTheDocument()
   })
 })
 
