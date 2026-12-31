@@ -98,6 +98,41 @@ describe('speech on the computer picked in Settings', () => {
       expect(new RoutedSpeech({ preferred: async () => fakeSpeech('B') }).threadProcessingCues()).toBeUndefined()
     })
 
+    it('asks the thread\'s computer once when speech falls back to it, so both agree whether its answer came or failed', async () => {
+      const offline = () => Promise.reject(new NetError('peer_offline'))
+      // Its answer: the switch for both.
+      const thread = withCues(fakeSpeech('A'), false)
+      const speech = new RoutedSpeech({ preferred: offline, fallback: thread })
+      const cues = speech.threadProcessingCues()
+      expect(await speech.options('readAloud')).toMatchObject({ voice: 'A', processingCues: false })
+      expect(await cues).toBe(false)
+      expect(thread.options).toHaveBeenCalledTimes(1)
+      // Its failure: for both, and the next ask goes to it anew.
+      const failing = withCues(fakeSpeech('A'), new NetError('disconnected'))
+      const failed = new RoutedSpeech({ preferred: offline, fallback: failing })
+      const unsaid = failed.threadProcessingCues()
+      await expect(failed.options('readAloud')).rejects.toThrow()
+      expect(await unsaid).toBeUndefined()
+      expect(failing.options).toHaveBeenCalledTimes(1)
+      failing.options.mockImplementation(async (kind) => ({ kind, selection: null, voice: 'A', providers: [], local: [], processingCues: false }))
+      expect(await failed.options('readAloud')).toMatchObject({ processingCues: false })
+      expect(failing.options).toHaveBeenCalledTimes(2)
+    })
+
+    it('shares no answer older than the wait for the picked computer, nor one already used', async () => {
+      let now = 0
+      const thread = withCues(fakeSpeech('A'), false)
+      const speech = new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: thread, connectMs: 1000, skipMs: 0, now: () => now })
+      await speech.threadProcessingCues()
+      now = 3001
+      await speech.options('readAloud')
+      expect(thread.options).toHaveBeenCalledTimes(2)
+      await speech.threadProcessingCues()
+      await speech.options('readAloud')
+      await speech.options('readAloud')
+      expect(thread.options).toHaveBeenCalledTimes(4)
+    })
+
     it('holds up no options while the thread\'s computer is slow to say', async () => {
       const thread = fakeSpeech('A')
       thread.options.mockImplementation(() => new Promise(() => undefined))

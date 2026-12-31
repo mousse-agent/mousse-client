@@ -27,6 +27,8 @@ import { isLinkDown } from './types'
 
 /** How long to wait for the picked computer's session before using the thread's computer. */
 export const PREFERRED_CONNECT_MS = 8_000
+/** How long after the picked computer stops being waited for read aloud options may still share voice chat's answer. */
+const SHARED_ANSWER_SLACK_MS = 2_000
 /** How long the picked computer is skipped after it failed. */
 export const PREFERRED_SKIP_MS = 30_000
 
@@ -78,6 +80,8 @@ export class RoutedSpeech implements ComputerSpeech {
   private skipGeneration = generation
   /** The computer whose models the chooser shows: choosing or downloading goes to it. */
   private chooser: Partial<Record<SpeechKind, ComputerSpeech>> = {}
+  /** The thread's computer's read aloud options `threadProcessingCues` asked for, for the next such ask until `until`. */
+  private threadReadAloud: { asked: Promise<SpeechOptions>; until: number } | undefined
   /** A recording refused for having no model waits on this computer: the chooser uses it until it is done. */
   pinned?: ComputerSpeech
 
@@ -163,7 +167,20 @@ export class RoutedSpeech implements ComputerSpeech {
 
   /** Voice chat's waiting sound is the thread's computer's, whichever computer speaks; unsaid when it does not say or cannot be asked. */
   threadProcessingCues(): Promise<boolean | undefined> | undefined {
-    return this.opts.fallback?.options('readAloud').then(({ processingCues }) => processingCues, () => undefined)
+    const thread = this.opts.fallback
+    if (!thread) return undefined
+    // Read aloud options the thread's computer is asked for next share this answer, so the two never disagree: while
+    // it is on its way, or once within the time speech waits for the picked computer before it goes there.
+    const asked = thread.options('readAloud')
+    this.threadReadAloud = { asked, until: this.now() + (this.opts.connectMs ?? PREFERRED_CONNECT_MS) + SHARED_ANSWER_SLACK_MS }
+    return asked.then(({ processingCues }) => processingCues, () => undefined)
+  }
+
+  /** `kind`'s options from `target`: the thread's computer's read aloud answer still on its way, when there is one. */
+  private optionsOf(target: ComputerSpeech, kind: SpeechKind): Promise<SpeechOptions> {
+    const shared = kind === 'readAloud' && target === this.opts.fallback ? this.threadReadAloud : undefined
+    if (shared) this.threadReadAloud = undefined
+    return shared && this.now() < shared.until ? shared.asked : target.options(kind)
   }
 
   private async optionsFrom(kind: SpeechKind): Promise<{ value: SpeechOptions; speech: ComputerSpeech }> {
@@ -171,7 +188,7 @@ export class RoutedSpeech implements ComputerSpeech {
     const started = generation
     if (pinned) {
       try {
-        const value = await pinned.options(kind)
+        const value = await this.optionsOf(pinned, kind)
         this.chooser[kind] = pinned
         return { value, speech: pinned }
       } catch (error) {
@@ -182,7 +199,7 @@ export class RoutedSpeech implements ComputerSpeech {
         if (this.pinned === pinned) this.pinned = undefined
       }
     }
-    const { value, speech } = await this.run((target) => target.options(kind))
+    const { value, speech } = await this.run((target) => this.optionsOf(target, kind))
     this.chooser[kind] = speech
     return { value, speech }
   }

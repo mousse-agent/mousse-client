@@ -15,6 +15,7 @@ import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { FakeConnection } from '../net/engine/harness'
 import { FULL } from '../access'
 import { NetError } from '../../src/net/errors'
+import { RoutedSpeech } from '../../src/connection/routedSpeech'
 
 it('maps a frame to loudness', () => {
   expect(frameLevel(new Float32Array(64))).toBe(0)
@@ -159,7 +160,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean; pickedOffline?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -203,7 +204,8 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     stop: vi.fn(),
   }
   voice = new VoiceModeController({
-    speech,
+    // Another computer picked for speech, offline: the thread's computer speaks for it.
+    speech: options.pickedOffline ? new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: speech }) : speech,
     openMic: async (events) => mic.open(speech, events),
     createPlayer: (events) => {
       const player = new FakePlayer(events)
@@ -1550,6 +1552,31 @@ describe('voice chat', () => {
       late(false)
       await speakTurn(ctx)
       expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+    })
+
+    it('asks the thread\'s computer once at the start when it speaks for a picked computer that is offline', async () => {
+      const ctx = setup({ pickedOffline: true })
+      ctx.speech.processingCues = false
+      const options = ctx.speech.options.bind(ctx.speech)
+      const asked: string[] = []
+      let fail = true
+      ctx.speech.options = async (kind) => {
+        asked.push(kind)
+        if (kind === 'readAloud' && fail) { fail = false; throw new NetError('disconnected') }
+        return options(kind)
+      }
+      // Its one answer fails: voice chat says so, and does not play on as if the computer had no switch.
+      await ctx.voice.start()
+      expect(ctx.voice.get().phase).toBe('error')
+      expect(asked.filter((kind) => kind === 'readAloud')).toHaveLength(1)
+      // Its one answer comes: the switch is off for the whole voice chat.
+      asked.length = 0
+      await ctx.voice.start()
+      expect(asked.filter((kind) => kind === 'readAloud')).toHaveLength(1)
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(false)
+      expect(ctx.mic.waits).toBe(0)
       ctx.voice.exit()
     })
 
