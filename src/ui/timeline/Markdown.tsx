@@ -394,31 +394,52 @@ export function shortenedText(input: string, limit = LONG_TEXT): string | undefi
 /**
  * Tokens for `source`. Cached texts and the first draw lex in place; after that, where a worker exists,
  * a changed text (a streaming reply's next tokens) lexes in the worker while the last tokens stay drawn.
+ * One lex runs at a time, and each one shows when it is done, even when newer text came meanwhile: that
+ * text is lexed next (only the newest), so a reply that grows faster than the worker reads still shows as
+ * it grows, never waiting for a pause in it.
  */
 function useTokens(source: string, keep: boolean): Token[] {
-  const [shown, setShown] = useState<{ source: string; tokens: Token[] } | undefined>(undefined)
+  /** `at`: which text, in the order they came, so a text read late never replaces a newer one. */
+  const [shown, setShown] = useState<{ source: string; tokens: Token[]; at: number } | undefined>(undefined)
   const cached = markdownTokens.get(source)
   const needsWork = !cached && shown !== undefined && shown.source !== source && typeof Worker !== 'undefined'
   // Lex in place when the worker cannot help: a cached text, the first draw, or no workers at all.
   const direct = useMemo(() => (needsWork ? undefined : cached ?? parseMarkdown(source, keep)), [needsWork, cached, source, keep])
+  /** The newest text, and whether a lex of an older one runs in the worker. */
+  const newest = useRef({ source, keep, at: 0, lexing: false, gone: false })
   useEffect(() => {
+    const state = newest.current
+    state.gone = false
+    return () => {
+      state.gone = true
+    }
+  }, [])
+  useEffect(() => {
+    const state = newest.current
+    if (state.source !== source) state.at += 1
+    Object.assign(state, { source, keep })
+    const show = (text: string, tokens: Token[], at: number) =>
+      setShown((current) => (current && current.at > at ? current : { source: text, tokens, at }))
     if (direct) {
-      if (shown?.source !== source) setShown({ source, tokens: direct })
+      if (shown?.source !== source) show(source, direct, state.at)
       return
     }
-    const request = lexInWorker(source)
-    let live = true
-    const done = (tokens: Token[] | undefined) => {
-      if (!live) return
-      const result = tokens ?? parseMarkdown(source, keep)
-      if (tokens && keep) markdownTokens.set(source, tokens)
-      setShown({ source, tokens: result })
+    // The lex that runs asks for the newest text once it is done.
+    if (state.lexing) return
+    const lex = (text: string, at: number, keepIt: boolean) => {
+      state.lexing = true
+      const done = (tokens: Token[] | undefined) => {
+        state.lexing = false
+        if (state.gone) return
+        if (tokens && keepIt) markdownTokens.set(text, tokens)
+        show(text, tokens ?? parseMarkdown(text, keepIt), at)
+        if (state.at !== at) lex(state.source, state.at, state.keep)
+      }
+      const request = lexInWorker(text)
+      if (request) void request.then(done, () => done(undefined))
+      else done(undefined)
     }
-    if (request) void request.then(done, () => done(undefined))
-    else done(undefined)
-    return () => {
-      live = false
-    }
+    lex(source, state.at, keep)
     // shown is read only to skip a needless update.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [direct, source, keep])
