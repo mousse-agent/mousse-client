@@ -9,7 +9,7 @@ import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
 import { GroupSettings, type Write } from './GroupSettings'
-import { GroupPeople, Portrait, Roster, roster, Switch, totals } from './Roster'
+import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
@@ -353,10 +353,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         )}
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
-          <GroupPeople.Provider value={data.group}><fieldset className="mg-stack" key={String(editing)}>
+          <fieldset className="mg-stack" key={String(editing)}>
             {contents(data)}
             {(editing || target.create) && lock(<Button variant="ghost" onClick={back}>Cancel</Button>)}
-          </fieldset></GroupPeople.Provider>
+          </fieldset>
         )}
       </div>
     </Sheet>

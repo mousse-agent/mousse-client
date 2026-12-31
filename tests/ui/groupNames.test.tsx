@@ -4,9 +4,11 @@
  * What goes wrong silently: a chip for somebody the message did not name, or for the wrong one of two; a sentence that
  * copies without its names; and one bot with two faces, on the phone and on the computer, or here and there on the phone.
  */
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Named } from '../../src/ui/groups/GroupChip'
+import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
+import { GroupMessages } from '../../src/ui/groups/GroupMessages'
 import { GroupMessageText } from '../../src/ui/groups/GroupMessageText'
 import { faceFromBotId, groupBotLook } from '../../src/ui/groups/groupLooks'
 import { mentionChoices } from '../../src/ui/groups/groupMentions'
@@ -14,6 +16,8 @@ import { ReaderList } from '../../src/ui/groups/Readers'
 import { GroupPeople, Roster, roster } from '../../src/ui/groups/Roster'
 import { RolesAndBots } from '../../src/ui/groups/RolesAndBots'
 import { atlas, design } from './atlas'
+import { atlasChat } from './atlasChat'
+import { atlasPrivate } from './atlasPrivate'
 import type { Directory } from '../../src/ui/groups/useGroups'
 
 /** In the Group: bots and people by ID, some with one name or with names that begin alike. */
@@ -67,6 +71,7 @@ it.each<[string, string[], string]>([
   ['```\n@tester\n```\n[@tester](https://a.example/@tester) https://a.example/?@tester', ['t'], '@tester@tester https://a.example/?@tester +tester'],
   ['[@tester](https://a.example/b_(c))', ['t'], '@tester +tester'],
   ['`@tester` is @tester', ['t'], '@tester is <tester>'],
+  ['[@tester](https://a.example) is @tester', ['t'], '@tester is <tester>'],
   // Gone from the Group: nothing says who it was.
   ['@old hello', ['0123456789abcdef'], '@old hello'],
   ['@tester hello', ['0123456789abcdef', 't'], '<tester> hello'],
@@ -124,6 +129,12 @@ it.each([
   expect(groupBotLook({ botId, look: 'v1|teal|scarf|mousse|round|black' })).toEqual({ colour: 'teal', accessory: 'scarf', kind: 'mousse', eyes: 'round', eyeColour: 'black' })
 })
 
+const faces = (place: HTMLElement) => [...place.querySelectorAll<HTMLElement>('.bot-face')].map(face => `${face.dataset.colour} ${face.dataset.accessory}`)
+const directoryOf = (session: object, group: object) => ({
+  session, sessionVersion: 1, signInCheck: 1, version: 1, groups: [group], status: 'ready',
+  current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+}) as unknown as Directory
+
 it('shows one bot with one face in every list of the Group, and people and roles without one', async () => {
   const group = atlas()
   group.bots = [{ ...group.bots[0]!, look: 'v1|teal|scarf|mousse|round|black' }, { ...group.bots[1]!, botId: '0102ffffffffffffffffffffffffffff' }]
@@ -132,28 +143,43 @@ it('shows one bot with one face in every list of the Group, and people and roles
   const audience = { version: 1, everyone: true, readers: readers as never, bots: group.bots.map(({ botId, name }) => ({ botId, name })), laterReadEarlier: true }
   const tagged = mentionChoices(group, { ...design(group), botIds: group.bots.map(bot => bot.botId) })
   const request = (method: string) => (method === 'groups.features' ? Promise.resolve({ methods: ['groups.rights.read'] }) : new Promise(() => {}))
-  const directory = {
-    session: { profileId: 'mina', sessionId: 's', writable: true, request }, sessionVersion: 1, signInCheck: 1, version: 1, groups: [group], status: 'ready',
-    current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
-  } as unknown as Directory
+  const directory = directoryOf({ profileId: 'mina', sessionId: 's', writable: true, request }, group)
   render(
     <GroupPeople.Provider value={group}>
       <Roster title="People" entries={people} />
       <Roster title="Bots" entries={bots} />
       <Roster title="Bots" entries={bots} selection={{ ids: [], set() {} }} />
       <section aria-label="Readers"><ReaderList audience={audience} /></section>
+      <section aria-label="Messages"><GroupMessages messages={group.bots.map(({ botId, ownerMemberId }, i) => ({ messageId: botId, sequence: `${i + 1}`, memberId: ownerMemberId, botId, text: 'Hi' }))} people={group} /></section>
       <section aria-label="Named with @">{tagged.map(one => <div key={one.id} className="mg-row">{one.face}</div>)}</section>
       <RolesAndBots directory={directory} group={group} />
     </GroupPeople.Provider>,
   )
   await screen.findByRole('region', { name: 'What bots can do' })
-  const faces = (place: HTMLElement) => [...place.querySelectorAll<HTMLElement>('.bot-face')].map(face => `${face.dataset.colour} ${face.dataset.accessory}`)
-  const lists = [...screen.getAllByRole('region', { name: 'Bots' }), screen.getByRole('region', { name: 'Named with @' }), screen.getByRole('region', { name: 'What bots can do' })]
-  expect(lists).toHaveLength(5)
+  const lists = [...screen.getAllByRole('region', { name: 'Bots' }), ...['Messages', 'Named with @'].map(name => screen.getByRole('region', { name })), screen.getByRole('region', { name: 'What bots can do' })]
+  expect(lists).toHaveLength(6)
   for (const list of lists) {
     expect(faces(list), list.getAttribute('aria-label')!).toEqual(['teal scarf', 'orange glasses'])
     expect(list.querySelector('.m-chat-avatar')).toBeNull()
   }
   for (const list of screen.getAllByRole('region', { name: 'People' })) expect(faces(list)).toEqual([])
   expect(within(screen.getAllByRole('region', { name: 'People' })[0]!).getByText('M')).toHaveClass('m-chat-avatar')
+})
+
+// Who can read is told without how a bot looks, and a private conversation is a page over its channel.
+it('has the bots of its Group among who can read a channel, and a private conversation', async () => {
+  const { group, session } = atlasPrivate(atlasChat({ readers: 'told' }))
+  group.bots.forEach((bot, i) => { bot.look = ['v1|teal|scarf|mousse|round|black', 'v1|orange|none|mouse|round|black'][i] })
+  render(<ChannelScreen directory={directoryOf(session, group)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />)
+  const readers = async (page: string) => {
+    await screen.findByText('They look lovely.')
+    fireEvent.click(await within(screen.getByRole('dialog', { name: page })).findByRole('button', { name: /^Can read/ }))
+    const sheet = await screen.findByRole('dialog', { name: 'Who can read' })
+    return waitFor(() => { const shown = faces(sheet); expect(shown).not.toEqual([]); return shown })
+  }
+  expect(await readers('#design')).toEqual(['teal scarf', 'orange none'])
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
+  await screen.findByRole('dialog', { name: 'Private conversation' })
+  expect(await readers('Private conversation')).toEqual(['teal scarf'])
 })

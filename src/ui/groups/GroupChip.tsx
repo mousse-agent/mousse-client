@@ -8,11 +8,10 @@ import { GroupBotFace, Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'members' | 'bots'>
 
-/** A person or bot that a message names, in its sentence. Nothing for one who is not in the Group any more. */
-export function GroupChip({ id, people }: { id: string; people: People }) {
+/** A person or bot of the Group that a message names, in its sentence. */
+function GroupChip({ id, people }: { id: string; people: People }) {
   const bot = people.bots.find(b => b.botId === id)
-  const name = (bot ?? people.members.find(m => m.memberId === id))?.name
-  if (name === undefined) return null
+  const { name } = bot ?? people.members.find(m => m.memberId === id)!
   const colour = bot ? BOT_COLOUR_HEX[groupBotLook(bot).colour] : `var(--hue-${chatColor(name) + 1})`
   return (
     <span className="mg-tag" style={{ '--tag-colour': colour } as CSSProperties}>
@@ -32,7 +31,10 @@ export function Names({ words }: { words: string }) {
   return <>{splitNames(words, named.names).map((piece, index) => (typeof piece === 'string' ? piece : <GroupChip key={index} id={piece.id} people={named.people} />))}</>
 }
 
-/** A message's words with whom it names. One whose name is not in them comes after them. */
+/**
+ * A message's words with whom it names. One whose name is not in them comes after them; one who is not in the Group any
+ * more has no chip.
+ */
 export function Named({ text, ids, people: { members, bots }, children }: { text: string; ids: readonly string[]; people: People; children: ReactNode }) {
   const key = ids.join()
   const named = useMemo(() => {
