@@ -108,9 +108,7 @@ export function NewReplies({ timeline, to, messages, open }: { timeline: RefObje
   // Of a message that is not read it is only known that there are some.
   const known = hidden.map(id => messages?.get(id)?.replies?.unread), count = known.reduce<number>((sum, unread) => sum + (unread ?? 0), 0)
   return (
-    <div className="mg-chat__float">
-      <button type="button" onClick={() => open(hidden[0]!)}><ArrowUp size={14} aria-hidden />{known.includes(undefined) ? 'New replies' : count === 1 ? '1 new reply' : `${count.toLocaleString()} new replies`}</button>
-    </div>
+    <button type="button" className="mg-new-replies" onClick={() => open(hidden[0]!)}><ArrowUp size={14} aria-hidden />{known.includes(undefined) ? 'New replies' : count === 1 ? '1 new reply' : `${count.toLocaleString()} new replies`}</button>
   )
 }
 

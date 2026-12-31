@@ -379,6 +379,41 @@ it('says over the box that there are new replies to messages out of sight, and o
   expect(screen.queryByRole('button', { name: 'New replies', hidden: true })).toBeNull()
 })
 
+it('goes to the newest from further up, in the channel beside what tells of new replies, and in the replies', async () => {
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private told: (changes: { target: Element; isIntersecting: boolean }[]) => void) {}
+    observe(target: Element) { this.told([{ target, isIntersecting: false }]) }
+    disconnect() {}
+  })
+  const chat = worldChat({ count: 1 })
+  says(chat, 'Jo', 'ask')
+  for (const text of ['r1', 'r2']) says(chat, 'Sam', text, { parentId: 'ask' })
+  await chat.open()
+  await chat.live()
+  const over = (page: ParentNode) => [...page.querySelectorAll('.mg-chat__float > button')].map(button => button.textContent)
+  /** The person scrolls to the end and then up. */
+  const scrollUp = (page: ParentNode) => {
+    const timeline = page.querySelector<HTMLElement>('.mg-chat__timeline')!
+    Object.defineProperty(timeline, 'scrollHeight', { configurable: true, value: 900 })
+    Object.defineProperty(timeline, 'clientHeight', { configurable: true, value: 300 })
+    for (const top of [600, 200]) { timeline.scrollTop = top; fireEvent.scroll(timeline) }
+    return timeline
+  }
+  expect(over(document)).toEqual(['2 new replies'])
+  const timeline = scrollUp(document)
+  expect(over(document)).toEqual(['2 new replies', 'Go to latest'])
+  fireEvent.click(screen.getByRole('button', { name: 'Go to latest' }))
+  expect(timeline.scrollTop).toBe(900)
+  expect(over(document)).toEqual(['2 new replies'])
+  await open(chat)
+  expect(over(page())).toEqual([])
+  const replies = scrollUp(page())
+  expect(over(page())).toEqual(['Go to latest'])
+  fireEvent.click(within(page()).getByRole('button', { name: 'Go to latest' }))
+  expect(replies.scrollTop).toBe(900)
+  expect(over(page())).toEqual([])
+})
+
 it('takes a removed reply away, and keeps the replies to a removed message', async () => {
   const chat = asked()
   await open(chat)

@@ -9,7 +9,7 @@ import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { OUTBOX_GIVE_UP_MS } from '../../connection/outbox'
-import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind, type SpeechSelection } from '../../connection/speech'
+import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechClipPart, type SpeechKind, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, isListeningSound, withoutEcho } from './bargeIn'
@@ -100,6 +100,11 @@ export interface VoicePlayer {
   stop(): void
   /** How much of each clip has played, in the order they were pushed; readable after `stop` too. */
   played?(): readonly ClipPlayed[]
+  /**
+   * A piece of a clip as it arrives (`SpeechClipPart`), for a player that starts a clip before it is whole: the first
+   * piece of a clip comes with the clip's `gapMs`. Such a player gets no `push` for a clip it had pieces of.
+   */
+  pushPart?(part: SpeechClipPart, gapMs?: number): void
 }
 
 export interface VoiceModeDeps {
@@ -1126,9 +1131,10 @@ export class VoiceModeController {
       const release = final || index < fresh.length - 1 ? { end: reply.text.length, pause: 'paragraph' as const } : speakableEnd(reply.text, before.length)
       const opening = !release && !before && this.openingEarly ? speakableOpening(reply.text) : null
       if (opening) {
-        // Its voice starts before the first sentence ends; the next piece goes on with that sentence.
+        // Its voice starts before the first sentence ends; the next piece goes on with that sentence at once, as on the
+        // desktop (an opening "continues").
         turn.taken.set(reply.id, reply.text.slice(0, opening.end))
-        this.take(turn, reply.id, { text: reply.text.slice(0, opening.end).trim(), pauseMs: opening.pause ? PAUSE_MS.clause : 0, clips: [], whole: false }, true)
+        this.take(turn, reply.id, { text: reply.text.slice(0, opening.end).trim(), pauseMs: 0, clips: [], whole: false }, true)
         return
       }
       if (!release || release.end <= before.length) return
@@ -1192,17 +1198,43 @@ export class VoiceModeController {
     const player = turn.player ?? this.replyPlayer(turn)
     turn.inFlight = true
     const { signal } = turn.controller
+    // A player that plays a clip as it arrives gets its pieces; the clip is counted from its first piece, so one cut off
+    // before its last piece still counts for what was heard of it.
+    const streamed = new Map<number, { at: number; bytes: number }>()
+    const toPlayer = (give: (gapMs: number) => void) => {
+      // The person may be about to speak: it is not started over their first word.
+      if ((!turn.sounding || turn.played) && this.mic?.maybeSpeech) this.hold()
+      turn.played = false
+      give(turn.gapMs)
+      turn.gapMs = 0
+      this.fillWait()
+    }
+    const pushPart = player.pushPart?.bind(player)
     this.deps.speech.speak(piece.text, {
       speed: voiceValues().speed,
+      ...(pushPart ? {
+        onClipPart: (part: SpeechClipPart) => {
+          if (this.turn !== turn) return
+          const counted = streamed.get(part.index)
+          if (counted) {
+            counted.bytes += part.bytes.length
+            return pushPart(part)
+          }
+          const entry = { at: turn.clips++, bytes: part.bytes.length }
+          streamed.set(part.index, entry)
+          piece.clips.push(entry)
+          toPlayer((gapMs) => pushPart(part, gapMs))
+        },
+      } : {}),
       onClip: (clip) => {
         if (this.turn !== turn) return
+        const counted = streamed.get(clip.index)
+        if (counted) {
+          counted.bytes = clip.bytes.length
+          return
+        }
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
-        // The person may be about to speak: it is not started over their first word.
-        if ((!turn.sounding || turn.played) && this.mic?.maybeSpeech) this.hold()
-        turn.played = false
-        player.push(clip, turn.gapMs)
-        turn.gapMs = 0
-        this.fillWait()
+        toPlayer((gapMs) => player.push(clip, gapMs))
       },
       signal,
     }).then(
@@ -1211,7 +1243,8 @@ export class VoiceModeController {
         turn.inFlight = false
         piece.whole = true
         // A piece that gave no audio leaves the pause before it in place.
-        turn.gapMs = Math.max(turn.gapMs, piece.pauseMs)
+        // A faster voice pauses less, as on the desktop.
+        turn.gapMs = Math.max(turn.gapMs, piece.pauseMs / Math.max(1, voiceValues().speed ?? 1))
         this.pump()
       },
       (cause: unknown) => {

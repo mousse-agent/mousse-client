@@ -214,10 +214,10 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-chat--replies > .mg-chat__timeline > :first-child { margin-top: 0; }
 .mg-chat--replies .mg-row-line.is-new { scroll-margin-top: 40px; }
 /* These lie over the messages; the gap each brings is taken back, so nothing moves as it comes. The end of the list
-   has room for what floats there: it never covers the newest message. */
+   has room for new replies, which can be told of there: they never cover the newest message. */
 .mg-chat > :is(.mg-chat__float, .mg-strip) { position: relative; z-index: 2; height: 0; }
 .mg-chat > .mg-chat__float { display: flex; align-items: flex-end; justify-content: center; gap: 8px; margin-top: -12px; }
-.mg-chat__timeline:has(+ .mg-chat__float) { padding-bottom: 44px; }
+.mg-chat__timeline:has(+ .mg-chat__float > .mg-new-replies) { padding-bottom: 44px; }
 .mg-chat__float > button {
   position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; margin-bottom: 8px; padding: 6px 14px 6px 12px; border: 1px solid var(--ui-line-strong); border-radius: 999px;
   background: var(--ui-raised); box-shadow: var(--ui-raised-shadow); color: var(--text-primary); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; animation: m-fade 160ms ease-out;
