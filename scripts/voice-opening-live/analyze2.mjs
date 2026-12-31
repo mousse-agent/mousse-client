@@ -69,6 +69,21 @@ export function turnsOf2(events) {
       gapsMs: [],
       clicks: slice.filter((e) => e.ev === 'tap-click').length,
       lateStarts: slice.filter((e) => e.ev === 'source-start' && e.when > 0 && e.when < e.currentTime - 0.001).length,
+      // Back-to-back seams: each source against where the one before really began (its `when`, or the clock reading at
+      // its start() when that was later) plus its length. Pauses of 150 ms or more are meant, and left out.
+      seamGapsMs: (() => {
+        const srcs = slice.filter((e) => e.ev === 'source-start')
+        const out = []
+        for (let i = 1; i < srcs.length; i++) {
+          const prev = srcs[i - 1]
+          const end = Math.max(prev.when, prev.currentTime) + prev.length - prev.offset
+          const gap = (srcs[i].when - end) * 1000
+          if (gap < 150 && gap > -300) out.push(Math.round(gap))
+        }
+        return out
+      })(),
+      // Silences of 3 ms to 150 ms the tap heard between sounds (meant pauses are longer).
+      tapShortGapsMs: slice.filter((e) => e.ev === 'tap-sound-on' && !e.first && e.quietMs < 150).map((e) => Math.round(e.quietMs)),
       // How far ahead of the context's clock the reply's first source was put (negative: in the past).
       firstLeadMs: (() => { const x = slice.find((e) => e.ev === 'source-start'); return x ? Math.round((x.when - x.currentTime) * 1000) : null })(),
       stalls: 0,
