@@ -1,0 +1,198 @@
+# TEST ONLY, never merged: did voice chat's wait for a reply's first sound get longer from 0.5.3 to 0.5.4-rc.4 (and main)?
+# A GitHub-hosted Android 15 emulator runs three debug APKs of the demo build (VITE_FAKE_CONNECTION=1), each with the same
+# test-only probe (scripts/voice-opening-live/hooks-053.patch for 0.5.3, hooks-rc4.patch for rc.4 and main; the voice
+# code differs, the probe in src/ui/dev is the same file). The probe gives fixed replies (the agent thinks 2 s, then a word
+# every 50 ms), makes each speech request take 300 ms and each transcription 500 ms, plays a recorded question and, for
+# some turns, noise into a stand-in microphone while the reply is awaited, and logs when the reply's text shows, when each
+# clip plays and when voice chat holds or releases a reply. Synthesis is a stand-in: no real voice is made.
+# Runs on a push to ci/voice-regression-live and on nothing else.
+name: Voice regression live (test only)
+
+on:
+  push:
+    branches: [ci/voice-regression-live]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: voice-regression-live-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.0
+  AVD: voice
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+
+jobs:
+  build:
+    name: Demo debug APK of ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: v053
+            sha: 8e036ca4a10f0f809789b45652013536f57de568
+            patch: hooks-053.patch
+          - name: rc4
+            sha: b647c3f926b9f1ed0f24bf29e677e751af120eff
+            patch: hooks-rc4.patch
+          - name: main
+            sha: dafdc3786475f384918ef77d910a81e658252932
+            patch: hooks-rc4.patch
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: tree
+          fetch-depth: 1
+          persist-credentials: false
+      - name: The probe, on the tree
+        run: |
+          test "$(git -C tree rev-parse HEAD)" = "${{ matrix.sha }}"
+          git -C tree apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/voice-opening-live/${{ matrix.patch }}"
+          git -C tree status --short
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tree/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: tree/android/**/*.gradle*
+      - name: Rust with the x86_64 Android target
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-linux-android
+          cd tree && rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tree/native/mousse-phone-net/target
+          key: voice-live-rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('tree/native/mousse-phone-net/Cargo.lock', 'tree/scripts/build-rust-android.sh', 'tree/scripts/prepare-spaces.mjs') }}
+      - name: The Rust library, debug, x86_64 only
+        timeout-minutes: 30
+        working-directory: tree
+        env:
+          ABIS: x86_64
+          CARGO_INCREMENTAL: '0'
+        run: bash scripts/build-rust-android.sh
+      - name: Demo web bundle, Android project and debug APK
+        timeout-minutes: 25
+        working-directory: tree
+        run: |
+          npm ci --no-audit --no-fund && VITE_FAKE_CONNECTION=1 npm run build && npx cap sync android
+          ( cd android && sh ./gradlew assembleDebug --no-daemon --stacktrace -q )
+          mkdir -p "$RUNNER_TEMP/apks"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/apks/${{ matrix.name }}.apk"
+          cd "$RUNNER_TEMP/apks"
+          mkdir x && unzip -q -o ${{ matrix.name }}.apk 'assets/public/*' -d x
+          probe=$( (grep -l -r '__probeMark' x/assets/public || true) | wc -l)
+          echo "${{ matrix.name }} (${{ matrix.sha }}): $(sha256sum ${{ matrix.name }}.apk | cut -d' ' -f1); files with the probe: $probe"
+          test "$probe" -gt 0
+          rm -rf x
+          sha256sum ${{ matrix.name }}.apk > ${{ matrix.name }}.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-apk-${{ matrix.name }}
+          path: ${{ runner.temp }}/apks/
+          retention-days: 7
+          if-no-files-found: error
+
+  emulator:
+    name: Three builds on one emulator
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voice-apk-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/apks
+      - name: The APKs are the ones the builds checked
+        run: |
+          cd "$RUNNER_TEMP/apks" && ls -la && cat *.sha256 && sha256sum -c *.sha256
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+          ls -l /dev/kvm
+      - name: The emulator, booted
+        timeout-minutes: 10
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          mkdir -p "$RUNNER_TEMP/out"
+          bash scripts/voice-opening-live/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/out/logcat.txt"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r')" | tee "$RUNNER_TEMP/out/emulator.txt"
+          timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
+      # Passes alternate the builds on one emulator, so a slow stretch of the runner hits each. Each pass is a fresh install.
+      - name: Timed turns, the builds alternately
+        timeout-minutes: 40
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          for run in v053-p1 rc4-p1 main-p1 v053-p2 rc4-p2; do
+            build=${run%-*}
+            [ -f "$RUNNER_TEMP/apks/$build.apk" ] || { echo "no APK for $build"; continue; }
+            timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
+            timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
+            timeout 600 node scripts/voice-opening-live/regress.mjs "$RUNNER_TEMP/out" "$run" || echo "::warning::$run failed"
+          done
+      - name: The table
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out" && ls *-turns.json && node "$GITHUB_WORKSPACE/scripts/voice-opening-live/regress-table.mjs" *-turns.json | tee table.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-regression-results
+          path: |
+            ${{ runner.temp }}/out/
+            ${{ runner.temp }}/emulator.log
+            ${{ runner.temp }}/apks/*.sha256
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Clean up
+        if: always()
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true
