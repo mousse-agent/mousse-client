@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Pictures you send in a thread are larger and stand above your message. Swipe sideways when there are several.
+- When the agent can't start, the thread now says why and has a Retry button that sends your message again.
+- A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
@@ -17,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
 - Who can read a Group channel, and the plus for files, show much sooner after you open it.
+- Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
 - Share on a message in a Group gives its photos and files together with its words.

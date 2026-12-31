@@ -124,6 +124,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Swift unit tests
+        run: swiftc -parse-as-library ios/App/App/MousseAnswer.swift ios/App/AppTests/MousseAnswerTests.swift -o "$RUNNER_TEMP/swift-tests" && "$RUNNER_TEMP/swift-tests"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

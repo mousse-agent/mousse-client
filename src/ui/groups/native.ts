@@ -309,13 +309,16 @@ export async function prepareGroups(): Promise<void> {
   for (const reset of [...resets]) reset()
 }
 
+/** The bridges carry objects only, and hand over the client's `null` as nothing at all. Here it is `null` again. */
+const answered = async <T>(answer: Promise<T>) => (await answer) ?? null as T
+
 const hosted: GroupsSource = {
   async session() {
     // Signed in to Plus: the phone's own profile is not offered.
     setPreparable(false)
     const { profileId, sessionId, pending, audienceV1, permissionMethods } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
-      return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
+      return answered(hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) }))
     }
     const { standing, session } = hostedWatches.of(sessionId, permissionMethods, {
       watch: async (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }),
@@ -383,7 +386,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
     let timer: number | undefined
     try {
       return await Promise.race([
-        plugin.request<T>({ sessionId, method, input }),
+        answered(plugin.request<T>({ sessionId, method, input })),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
           timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
@@ -407,7 +410,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       setPreparable(prepareV1 === true && !usable)
       if (!usable) return
       function send<T>(method: string, input: object) {
-        return plugin.request<T>({ sessionId, method, input })
+        return answered(plugin.request<T>({ sessionId, method, input }))
       }
       const port = {
         kind: 'private' as const,
