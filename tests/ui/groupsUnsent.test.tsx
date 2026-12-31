@@ -2,11 +2,26 @@
 // made-up server and the phone's storage stay, and each `start` loads the app anew: nothing of its memory is left.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { base64ToBytes } from '../../src/connection/speech'
+import type { ThreadCacheBackend, ThreadCacheRow } from '../../src/connection/threadCache'
 import { FILE_METHODS, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
 import { atlas } from './atlas'
 import { fakeIndexedDb } from './fakeIndexedDb'
 
-const phone = vi.hoisted(() => ({ secrets: new Map<string, string>(), /** Secure storage can't be read now. */ locked: false, source: undefined as unknown }))
+const phone = vi.hoisted(() => ({
+  secrets: new Map<string, string>(), /** Secure storage can't be read now. */ locked: false, source: undefined as unknown,
+  /** What the phone saved of the Groups themselves, when the test keeps that too. */
+  saved: undefined as Map<string, { row: ThreadCacheRow; data: string }> | undefined, /** It is read only after this. */ reading: undefined as Promise<void> | undefined,
+}))
+vi.mock('../../src/connection/threadCache', async original => ({
+  ...await original<typeof import('../../src/connection/threadCache')>(),
+  indexedDbThreadCacheBackend: (): ThreadCacheBackend | undefined => {
+    const { saved } = phone
+    return saved && {
+      rows: async () => [...saved.values()].map(({ row }) => row), get: async key => { await phone.reading; return saved.get(key)?.data },
+      put: async (row, data) => { saved.set(row.key, { row, data }) }, touch: async () => {}, delete: async keys => { for (const key of keys) saved.delete(key) },
+    }
+  },
+}))
 vi.mock('@aparajita/capacitor-secure-storage', () => ({
   SecureStorage: {
     getItem: async (key: string) => { if (phone.locked) throw new Error('locked'); return phone.secrets.get(key) ?? null },
@@ -160,6 +175,7 @@ beforeEach(() => {
   URL.revokeObjectURL = () => {}
   phone.secrets.clear()
   phone.locked = false
+  phone.saved = phone.reading = undefined
   server = world()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
@@ -390,6 +406,24 @@ describe('sent only where it was written', () => {
     delete server.state.groups[0]!.unreachable
     await app.listAgain()
     expect(server.state.taken.map(({ text }) => text)).toEqual(['Later'])
+  })
+
+  it.each(['before', 'after'])('has its Group and channels saved through starts without a connection, the first list there %s what was saved', async first => {
+    phone.saved = new Map()
+    await leave(['Later'])
+    server.state.groups[0]!.unreachable = 'unavailable'
+    let answer!: () => void
+    const waits = new Promise<void>(resolve => { answer = resolve })
+    if (first === 'before') phone.reading = waits
+    else server.next['groups.list'] = [usual => waits.then(usual)]
+    const app = await start()
+    if (first === 'after') expect(app.screen.getByLabelText('Open #plans')).toBeVisible()
+    await app.act(async () => answer())
+    await app.settle()
+    expect(app.screen.getByRole('button', { name: /Atlas, not reachable right now/ })).toBeVisible()
+    server.next['groups.list'] = [never]
+    expect((await start()).screen.getByLabelText('Open #plans')).toBeVisible()
+    expect(kept()).toHaveLength(1)
   })
 
   it.each([

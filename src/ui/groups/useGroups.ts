@@ -584,7 +584,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           else revisions.set(group.groupId, revision)
         }
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
-          saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
+          // A Group that gives no answer for now stays saved as it was last read. Without a connection the app would come
+          // back to no Groups at all, and close the channel that is open.
+          const silentNow = ({ unreachable }: GroupSummary) => !!unreachable && !isRefusal(unreachable)
+          const save = () => {
+            const before = cachedGroups(saved.peek(GROUPS_LIST_KEY))
+            const list = groups.map(group => (silentNow(group) && before?.find(({ groupId }) => groupId === group.groupId)) || group)
+            saved.write(GROUPS_LIST_KEY, savedList(list, Date.now()), since, under)
+          }
+          // After a restart that copy may still be on disk.
+          if (saved.peek(GROUPS_LIST_KEY) || !groups.some(silentNow)) save()
+          else void saved.read(GROUPS_LIST_KEY).then(save)
           // A Group or channel gone from the whole list takes its saved messages along. Checked when the set differs
           // from the last whole list, Groups that could not be reached included.
           const set = channelSet(groups)
