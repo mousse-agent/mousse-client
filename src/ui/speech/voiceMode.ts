@@ -716,11 +716,16 @@ export class VoiceModeController {
     return this.speaking !== null || this.unsent.length > 0
   }
 
-  /** Something the person says. A reply that speaks pauses, and one still to come waits, until the words decide. */
+  /**
+   * Something the person says. A reply that speaks pauses until the words decide. One still to come is not held back:
+   * a sound in the room while it is awaited (a television, other voices) would hold it for as long as the sound lasts
+   * and then for its words to be written down, seconds before a reply is heard. Words that turn out to be real still
+   * stop it and are sent (decide).
+   */
   private hear(utterance: Utterance, shown: boolean): Said {
     const { turn } = this
     const over = turn?.sounding && (utterance.overReply || turn.held) ? [...turn.taken.values()].join(' ') : null
-    this.hold()
+    if (turn?.sounding && !turn.played) this.hold()
     return { utterance, over, shown, mark: this.conversation?.mark?.(), text: null, heardOver: turn }
   }
 
@@ -1142,8 +1147,6 @@ export class VoiceModeController {
       onClip: (clip) => {
         if (this.turn !== turn) return
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
-        // The person may be about to speak: it is not started over their first word.
-        if ((!turn.sounding || turn.played) && this.mic?.maybeSpeech) this.hold()
         turn.played = false
         player.push(clip, turn.gapMs)
         turn.gapMs = 0
