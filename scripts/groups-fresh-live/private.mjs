@@ -72,3 +72,39 @@ export async function removeFromPrivate(owner, { groupId, conversationId, channe
   const answer = await owner.request('groups.private.people', { groupId, conversationId, memberIds: [], botIds: [], opId: opId(), audienceVersion: Number(row.audience.version) })
   return { readersBefore: before, unsealed: answer.unsealedDevices ?? [] }
 }
+
+/**
+ * Private conversations need a Group whose genesis chose local authority (mousse-spaces crates/mousse-spaces/src/local.rs):
+ * the native client sends one right after `groups.create` on a private server (crates/spaces-client/src/genesis.rs
+ * `new_record`). A Group made by the server's command line has no genesis, and private is refused there. So the server is
+ * started with a creator code (`serve-public ... @FILE`), and the owner's native client claims it and creates the Group.
+ * Call `useCreatorCode(server)` before `server.start()`, then `createAsCreator` after it.
+ */
+export function useCreatorCode(server) {
+  server.creator = '@' + server.file('creator.claim')
+}
+
+export async function createAsCreator(server, owner, { name, display }) {
+  const { readFileSync, existsSync } = await import('node:fs')
+  const file = server.file('creator.claim.code')
+  await until('the server writes its creator code', 20_000, () => existsSync(file) || undefined)
+  const [link, code] = readFileSync(file, 'utf8').trim().split('\n')
+  const { codeHandle } = await owner.request('groups.protect', { value: `${link} ${code}` })
+  const candidate = await owner.request('groups.connect', { intent: 'create', locator: 'server_link', codeHandle })
+  if (candidate.trust !== 'verified') throw new Failed(`the setup link is ${candidate.trust}`)
+  const confirmed = await owner.request('groups.confirm', { operationId: opId(), decision: 'connect', candidateId: candidate.candidateId })
+  if (confirmed.state !== 'ready') throw new Failed(`groups.confirm: ${confirmed.state} ${confirmed.errorCode ?? ''}`)
+  const op = opId()
+  let made = await owner.request('groups.create', { opId: op, target: { serverHandle: confirmed.serverHandle }, name, displayName: display })
+  for (let n = 0; made.state === 'pending' && n < 5; n++) { await sleep(1000); made = await owner.request('groups.create', { opId: op, target: { serverHandle: confirmed.serverHandle }, name, displayName: display }) }
+  if (made.state !== 'created') throw new Failed(`groups.create: ${made.state} ${made.errorCode ?? ''}`)
+  // The genesis goes out right after the create, else on the next groups.list.
+  await owner.request('groups.list', {})
+  return { groupId: made.groupId, general: made.channelId }
+}
+
+/** A live watch of the Group's channels: the native client offers private work only while one runs. */
+export async function watch(client, groupId) {
+  const info = await client.request('groups.info', { groupId })
+  return client.request('groups.watch', { groupId, channelIds: info.channels.map((one) => one.channelId) })
+}

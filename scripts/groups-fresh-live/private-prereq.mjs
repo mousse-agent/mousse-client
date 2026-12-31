@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { Failed, NativeClient, opId, privateAddress, Server, sleep, until } from './spaces.mjs'
-import { createPrivateUnder, removeFromPrivate, joinNative } from './private.mjs'
+import { createAsCreator, createPrivateUnder, joinNative, removeFromPrivate, useCreatorCode, watch } from './private.mjs'
 
 const [serverBinary, clientBinary, outArg] = process.argv.slice(2)
 const out = resolve(outArg)
@@ -31,23 +31,22 @@ const server = new Server({ binary: resolve(serverBinary), folder: join(out, 'se
 const group = { name: 'Harbour Bakery' }
 let owner, kit, failed
 try {
-  await step('server up with a Group', async () => {
+  await step('server up with a creator code', async () => {
     await server.prepare(privateAddress())
-    await server.keygen('mina.key')
-    Object.assign(group, await server.makeGroup({ name: group.name, owner: 'Mina', ownerKey: 'mina.key' }))
+    useCreatorCode(server)
     await server.start()
   })
   const hello = await step('owner native client opens; private ops offered', async () => {
-    server.provision(join(out, 'mina'), { groups: [group.group], keys: { [group.group]: 'mina.key' } })
+    server.provision(join(out, 'mina'), { groups: [] })
     owner = new NativeClient({ binary: resolve(clientBinary), folder: join(out, 'mina') })
     const said = await owner.ready
     const wanted = ['groups.private.channels', 'groups.private.start', 'groups.private.send', 'groups.private.people', 'groups.private.list', 'groups.channels.create']
     const missing = wanted.filter((op) => !said.capabilities?.includes(op))
     if (missing.length) throw new Failed(`not offered: ${missing.join(', ')}`)
-    const { groups = [] } = await owner.request('groups.list', {})
-    group.clientId = groups.find((one) => one.name === group.name)?.groupId
-    const info = await owner.request('groups.info', { groupId: group.clientId })
-    group.general = info.channels.find((one) => one.isGeneral || one.name === 'general')?.channelId
+    const made = await createAsCreator(server, owner, { name: group.name, display: 'Mina' })
+    group.clientId = made.groupId
+    group.general = made.general
+    await watch(owner, group.clientId)
     return { version: said.version, features: await owner.request('groups.features', { groupId: group.clientId }).catch((e) => e.code) }
   })
   const member = await step('a second native member (Kit) joins by a Join link and is let in', async () => {
@@ -57,6 +56,7 @@ try {
     return joinNative({ owner, member: kit, groupId: group.clientId, locator: answer.locator, name: 'Kit' })
   })
   await step('both announce their seal keys (groups.private.channels)', async () => {
+    await watch(kit, member.groupId)
     const a = await owner.request('groups.private.channels', { groupId: group.clientId })
     const b = await kit.request('groups.private.channels', { groupId: member.groupId })
     return { ownerChannels: a.channelIds.length, kitChannels: b.channelIds.length }

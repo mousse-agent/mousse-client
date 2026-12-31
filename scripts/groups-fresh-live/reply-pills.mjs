@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
-import { createPrivateUnder, removeFromPrivate } from './private.mjs'
+import { createAsCreator, createPrivateUnder, removeFromPrivate, useCreatorCode, watch } from './private.mjs'
 
 const exec = promisify(execFile)
 const [serverBinary, clientBinary, outArg, apk, PIN, SIDE] = process.argv.slice(2)
@@ -69,8 +69,6 @@ const group = { name: GROUP }
 let owner
 const ownerFolder = join(out, 'mina')
 const openOwner = async () => {
-  owner = new NativeClient({ binary: resolve(clientBinary), folder: ownerFolder })
-  await owner.ready
   const { groups = [] } = await owner.request('groups.list', {})
   const listed = groups.find((one) => one.name === GROUP)
   if (!listed || listed.unreachable) throw new Failed(`the native client lists ${JSON.stringify(groups.map((one) => one.name))}`)
@@ -256,6 +254,8 @@ async function joinGroup() {
     const ownerId = (await owner.request('groups.private.channels', { groupId: group.clientId })).memberId
     const { channelId } = await owner.request('groups.channels.create', { groupId: group.clientId, opId: opId(), expectedRevision: info.revision, name: 'deliveries', memberIds: [ownerId, jo.memberId], botIds: [] })
     group.deliveries = channelId
+    await owner.request('groups.unwatch', { groupId: group.clientId }).catch(() => {})
+    await watch(owner, group.clientId)
     return { jo: jo.memberId }
   })
 }
@@ -265,13 +265,16 @@ const transitions = (log, from) => log.filter(([t]) => t >= from).map(([t, n, ke
 
 let failed
 try {
-  await step('the server and its Group, the owner writes a welcome', async () => {
+  await step('the server; the owner\'s native client claims it with its creator code, makes the Group (local authority) and writes a welcome', async () => {
     await server.prepare(privateAddress())
-    await server.keygen('mina.key')
-    Object.assign(group, await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key' }))
+    useCreatorCode(server)
     await server.start()
-    server.provision(ownerFolder, { groups: [group.group], keys: { [group.group]: 'mina.key' } })
+    server.provision(ownerFolder, { groups: [] })
+    owner = new NativeClient({ binary: resolve(clientBinary), folder: ownerFolder })
+    await owner.ready
+    await createAsCreator(server, owner, { name: GROUP, display: 'Mina' })
     await openOwner()
+    await watch(owner, group.clientId)
     await post(group.general, WELCOME)
     return { address: server.address }
   })
