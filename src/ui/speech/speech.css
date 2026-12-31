@@ -19,9 +19,12 @@
 .m-composer__text { position: relative; flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .m-composer__text > * { grid-area: 1 / 1; }
 .m-composer__text > textarea { position: relative; width: 100%; }
-/* A thread's name in the text (`#Title`, for its link) has a tint under it: the same words, unseen, wrapped alike. */
-.m-composer__marks { position: absolute; inset: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; pointer-events: none; }
-.m-composer__marks > mark { border-radius: 4px; background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent); color: transparent; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+/* A thread's link in the text is a chip like the sent one (.m-link-chip): the same words, unseen, wrapped alike, with
+   the chip's shape and icon under them. Nothing here may take room the text box's own words don't. */
+.m-composer .m-composer__text > .m-composer__marks { position: absolute; inset: 0 -3px; padding-inline: 3px; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; pointer-events: none; }
+.m-composer__marks > mark { border-radius: 999px; background: var(--accent-tint); box-shadow: 0 0 0 2px var(--accent-tint); color: transparent; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.m-composer__marks > mark > span { position: relative; }
+.m-composer__marks svg { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); color: var(--accent-text); }
 /* The box keeps its place and focus underneath; the words' copy of the text is what shows. */
 .m-composer__text[data-dictating] > textarea { opacity: 0; }
 .m-dictation-text {

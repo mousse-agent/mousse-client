@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
-import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Plus, Smile, Sparkles, Stop, X } from './icons'
+import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, MessageSquare, Mic, Paperclip, Plus, Smile, Sparkles, Stop, X } from './icons'
 import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
@@ -10,7 +10,7 @@ import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, handoverOfComputer, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
-import { botMention, expandBotTokens, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, withoutCutThreads, withThreadLinks, type BotToken, type TaggableBot } from '../lib/composerText'
+import { botMention, caretOffChip, expandBotTokens, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, THREAD_CHIP_HEAD, visibleLength, withoutCutThreads, withThreadLinks, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
@@ -681,8 +681,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setCaret(now(was.start))
   }, [text])
 
-  // A thread's link (pasted, shared, or in a draft) reads as `#Its title`, as a picked bot reads as `@Name`; the message
-  // still carries the link. A Group's words go as they are written.
+  // A thread's link (pasted, shared, or in a draft) shows as a chip with its title, as a picked bot reads as `@Name`; the
+  // message still carries the link. A Group's words go as they are written.
   const threadTitle = useContext(LinksContext)?.threadTitle
   const linkOrigin = useContext(LinkOrigin)
   useLayoutEffect(() => {
@@ -1746,9 +1746,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const input = (
     <div className="m-composer__text" data-dictating={dictating || undefined}>
       {threads.length > 0 && !dictating && (
-        // The same words under the text box, unseen, with a tint where each thread's name stands.
+        // The same words under the text box, unseen, with the chip's shape and icon where each thread's name stands.
         <div ref={marks} className="m-composer__input m-composer__marks" aria-hidden="true">
-          {threads.map((token, index) => <Fragment key={token.start}>{text.slice(index ? threads[index - 1]!.end : 0, token.start)}<mark>{text.slice(token.start, token.end)}</mark></Fragment>)}
+          {threads.map((token, index) => <Fragment key={token.start}>{text.slice(index ? threads[index - 1]!.end : 0, token.start)}<mark><span>{THREAD_CHIP_HEAD}<MessageSquare size={14} /></span>{text.slice(token.start + THREAD_CHIP_HEAD.length, token.end)}</mark></Fragment>)}
           {text.slice(threads.at(-1)!.end)}
         </div>
       )}
@@ -1764,7 +1764,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // The words go where the text shows them: it takes no typing until they are in.
         readOnly={dictating}
         onChange={onType}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onSelect={(event) => {
+          const box = event.currentTarget
+          const off = composing.current || box.selectionStart !== box.selectionEnd ? undefined : caretOffChip(box.selectionStart, caret, tokens)
+          if (off !== undefined) box.setSelectionRange(off, off)
+          setCaret(off ?? box.selectionStart)
+        }}
         onCompositionStart={() => { composing.current = true }}
         onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
         onKeyDown={onKeyDown}
