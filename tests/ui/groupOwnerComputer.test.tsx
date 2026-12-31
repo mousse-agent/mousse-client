@@ -287,6 +287,16 @@ describe('Add your bot', () => {
     expect(studio.calls).toEqual([{ call: 'list', params: { memberId: 'jo' } }])
   })
 
+  it('stands under "Bots" while the Group has none to list', async () => {
+    const { info, group } = setup(), above = () => offered()?.closest('section')
+    const view = info()
+    await screen.findByRole('button', { name: 'Add your bot' })
+    expect([above()?.getAttribute('aria-label'), above()?.querySelector('h3')?.textContent]).toEqual(['What bots can do', 'What bots can do'])
+    group.bots = group.bots.map(bot => ({ ...bot, inactive: true }))
+    await view.again()
+    expect([above()?.getAttribute('aria-label'), above()?.querySelector('h3')?.textContent]).toEqual(['Bots', 'Bots'])
+  })
+
   it('is confirmed on the computer, and done only once that says so', async () => {
     const { begin, studio, reread, asked } = setup()
     await begin()

@@ -247,7 +247,7 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
   fresh?: { at: string; line: ReactNode }
   /** Over the words of a message: what it replies to, or where else it stands. */
   about?(message: Message): ReactNode
-  /** Under a message: its replies. */
+  /** Under a message: its replies. Undefined for one without. */
   replies?(message: Message): ReactNode
   people: People
   /** Messages written here, after the page's, until the page shows them. */
@@ -290,6 +290,8 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
   // stands alone, and so does a reply among the channel's own messages.
   const alone = (message: Message) => (parent ? message === top : !!message.parentId)
   const places = placeMessages(shown.map(({ message }) => ({ author: senderKey(message) + (alone(message) ? message.messageId : ''), at: sentAt(message) })))
+  /** Under it stands what others wrote, with their names and faces. Who wrote the next one shows again, or it reads as theirs. */
+  const hasOthers = ({ message, outgoing: own }: (typeof shown)[number]) => !own && !!(answers?.of(message) || replies?.(message))
   const keys = shown.map(({ message, outgoing: own }) => {
     const written = own?.id ?? writtenAs?.get(message.messageId)
     return written ? 'local:' + written : message.messageId
@@ -320,7 +322,7 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
               message={message}
               people={people}
               // A list can open at that line, with nothing above it: who wrote this shows again.
-              starts={starts || isFresh}
+              starts={starts || isFresh || hasOthers(shown[index - 1]!)}
               onWriteAgain={message.removed && writeAgain?.(message)}
               answer={!own && answers && <><AnswerMark message={message} people={people} answers={answers} /><ChosenAnswer message={message} people={people} files={files} answers={answers} /></>}
               about={about?.(message)}

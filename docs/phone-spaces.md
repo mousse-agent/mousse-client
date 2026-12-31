@@ -102,6 +102,8 @@ desktop:
 - A message with replies has a line under it: who replied last, how many there
   are and how many are new. Reply on a message, or a swipe, opens the same page
   with the box ready. A reply can't be replied to on its own.
+- On the phone, the message after one with that line, or with a chosen answer,
+  says again who wrote it: else it reads as if those who replied had.
 - The box says whom it answers. "Also in #channel" is off again after each
   send. The reply then stands in both lists, as the same message, and says in
   the channel what it answers.
@@ -161,9 +163,10 @@ the box, the list and a message name.
 ### Reactions
 
 A person can put several emoji on a message. A tap on one under it adds or takes
-back one's own, a hold names who reacted, "You" first, and the last button asks
-for another. After the last of an emoji went, what moved into its place takes no
-tap for 0.4 s. An emoji pops in and its number rolls only for a change that
+back one's own, and the last button asks for another. A hold names who reacted,
+each person once with all of theirs: "You", then those with the emoji held, which
+is their first. After the last of an emoji went, what moved into its place takes
+no tap for 0.4 s. An emoji pops in and its number rolls only for a change that
 comes while the message shows, and not with less motion asked for.
 
 ## Prepare the sources

@@ -97,6 +97,26 @@ it('says under a message how many replies it has and how many are new, and opens
   expect(within(page()).getByRole('separator')).toHaveTextContent('2 replies')
 })
 
+it('says again who wrote the message after one with replies, only in the channel, and no more once they are gone', async () => {
+  const chat = worldChat({ count: 4 }), named = (list: HTMLElement) => [...list.querySelectorAll('.mg-msg')].filter(one => one.querySelector('.mg-msg__name')).map(one => (one as HTMLElement).dataset.messageId)
+  await chat.open()
+  await chat.live()
+  expect(named(channel())).toEqual(['id1'])
+  await chat.does(() => { for (const text of ['r1', 'r2']) says(chat, 'Lee', text, { parentId: 'id2' }) })
+  expect(named(channel())).toEqual(['id1', 'id3'])
+  fireEvent.click(line('id2')!)
+  await chat.settle()
+  expect(named(page())).toEqual(['id2', 'r1'])
+  for (const messageId of ['r1', 'r2']) await chat.does(() => chat.world.by('Lee', chat.where, 'remove', { messageId }))
+  expect(named(channel())).toEqual(['id1'])
+  // One's own reply on its way has a line there too.
+  chat.held.add('groups.send')
+  type(box(), 'Mine')
+  send()
+  await chat.settle()
+  expect([line('id2')?.textContent, named(channel())]).toEqual([expect.stringMatching(/1 reply$/), ['id1', 'id3']])
+})
+
 it('says whom the box answers', async () => {
   const chat = asked()
   says(chat, 'Jo', 'mine')

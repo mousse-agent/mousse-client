@@ -147,7 +147,7 @@ export function MessageReactions({ of: message, people, reactions, onAdd, onHold
   )
 }
 
-/** Who reacted to a message, those with the emoji held first. */
+/** Who reacted to a message, each person once with all of theirs: this person, then those with the emoji held, which comes first. */
 export function ReactedSheet({ held, people, reactions, onClose }: { held?: { message?: Message; emoji: string }; people: People; reactions: RowReactions; onClose(): void }) {
   const shown = held?.message && reactions.of(held.message)
   const open = !!shown?.length
@@ -156,16 +156,17 @@ export function ReactedSheet({ held, people, reactions, onClose }: { held?: { me
   // What it shows stays while it slides away.
   const last = useRef<readonly Reaction[]>([]), first = held?.emoji
   if (open) last.current = [...shown].sort((a, b) => Number(b.emoji === first) - Number(a.emoji === first))
+  const theirs = new Map<string, string[]>()
+  for (const { emoji, memberIds } of last.current) for (const id of memberIds) theirs.set(id, [...theirs.get(id) ?? [], emoji])
   return (
     <Sheet open={open} title="Reactions" onClose={onClose} swipeToClose>
       <ul className="mg-reacted">
-        {last.current.flatMap(({ emoji, memberIds }) => meFirst(memberIds, people.myMemberId).map(id => (
-          <li key={id + emoji}>
+        {meFirst([...theirs.keys()], people.myMemberId).map(id => (
+          <li key={id}>
             <PersonFace id={id} name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
-            <span className="mg-name">{nameOf(id, people)}</span>
-            <span className="mg-reacted__emoji">{emoji}</span>
+            <div><span>{nameOf(id, people)}</span><span className="mg-reacted__emoji">{theirs.get(id)!.join(' ')}</span></div>
           </li>
-        )))}
+        ))}
       </ul>
     </Sheet>
   )

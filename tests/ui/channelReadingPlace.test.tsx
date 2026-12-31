@@ -7,7 +7,7 @@ vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
 
 /**
  * Where a person reads. What decides it: where they are (at the end, scrolled up, back at the end), what is selected, what
- * comes (a message, older ones, one above that changes its height), live updates that begin anew further on, and what is
+ * comes (a message, older ones, one above that changes its height, a name over the message itself), live updates that begin anew further on, and what is
  * gone for good (retention, a restored server, a refusal).
  */
 
@@ -21,14 +21,17 @@ const own = (name: string, of: PropertyDescriptor) => {
   return () => { if (before) Object.defineProperty(HTMLElement.prototype, name, before); else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name] }
 }
 let undo: (() => void)[] = []
+/** The heights of the line with who wrote a message, and of the one with its replies. Looked for only where a test has them: a long chat asks often. */
+let name = 0, replies = 0
 const isBox = (element: Element) => element.classList.contains('mg-chat__timeline')
 const rows = () => [...document.querySelectorAll<HTMLElement>('.mg-chat__timeline .mg-msg')]
-const tall = (row: HTMLElement) => LINE * (row.querySelector('.mg-msg__text')?.textContent?.split('\n').length ?? 1)
+const named = (row: HTMLElement) => (name && row.querySelector('.mg-msg__by') ? name : 0)
+const tall = (row: HTMLElement) => named(row) + LINE * (row.querySelector('.mg-msg__text')?.textContent?.split('\n').length ?? 1) + (replies && row.querySelector('.mg-replies') ? replies : 0)
 const height = (all = rows()) => all.reduce((sum, row) => sum + tall(row), 0)
 const topOf = (row: HTMLElement) => { const all = rows(); return height(all.slice(0, all.indexOf(row))) }
 const most = () => Math.max(0, height() - VIEW)
 beforeEach(() => {
-  at = 0
+  at = name = replies = 0
   undo = [
     own('scrollHeight', { get(this: HTMLElement) { return isBox(this) ? height() : 0 } }),
     own('clientHeight', { get(this: HTMLElement) { return isBox(this) ? VIEW : 0 } }),
@@ -36,7 +39,8 @@ beforeEach(() => {
     own('getBoundingClientRect', { value(this: HTMLElement) {
       const row = this.closest<HTMLElement>('.mg-msg')
       if (!row || !row.closest('.mg-chat__timeline')) return new DOMRect(0, 0, 100, isBox(this) ? VIEW : 0)
-      return new DOMRect(0, topOf(row) - Math.min(at, most()), 100, tall(row))
+      const over = this === row ? 0 : named(row)
+      return new DOMRect(0, topOf(row) - Math.min(at, most()) + over, 100, tall(row) - over)
     } }),
   ]
   // Select text measures the words it starts with: they are where their row is.
@@ -87,6 +91,21 @@ it('moves nothing for a person who reads further up: not for a new message, nor 
   await c.does(() => c.world.by('Sam', c.where, 'remove', { messageId: 'id2' }))
   expect(shown()).not.toContain('id2')
   expect(place(7)).toBe(-30)
+})
+
+it.each(['words', 'picture'])('keeps %s where they are as the first reply to the message above, just out of sight, shows a name over them', async what => {
+  [name, replies] = [20, 30]
+  const c = worldChat({ count: 5 })
+  const picture = { text: '', fallback: true, files: [{ index: 0, name: 'a.png', type: 'image/png', size: '3', sha256: 'a'.repeat(64) }] }
+  c.world.say('Sam', c.where, { messageId: 'id6', ...(what === 'words' ? { text: 'm6' } : picture) })
+  await c.say(...numbers(7, 20))
+  await c.open()
+  await c.live()
+  const seen = () => rows()[5]!.querySelector(what === 'words' ? '.mg-msg__text' : '.mg-files')!.getBoundingClientRect().top
+  await scrollTo(290)
+  expect([seen(), named(rows()[5]!)]).toEqual([-20, 0])
+  await c.does(() => c.world.say('Lee', c.where, { text: 'Me too', parentId: 'id5' }))
+  expect([seen(), named(rows()[5]!), named(rows()[6]!)]).toEqual([-20, 20, 0])
 })
 
 it('keeps the end in sight as the newest message gets longer', async () => {

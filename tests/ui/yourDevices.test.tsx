@@ -8,14 +8,14 @@ import { atlas } from './atlas'
 
 afterEach(() => { cleanup(); forgetCommands() })
 
-it('lists hosted devices with short ID and optional date added, then revokes via frozen opId', async () => {
+it('lists this device first and the others by their ID, as the computer does, and revokes one via frozen opId', async () => {
   const group = atlas()
   const request = vi.fn()
     .mockResolvedValueOnce({
       groupId: group.groupId,
       devices: [
-        { deviceId: 'abcdef0123456789abcdef0123456789', current: true, revoked: false, addedAt: 1700000000 },
         { deviceId: '11223344556677889900aabbccddeeff', current: false, revoked: false },
+        { deviceId: 'abcdef0123456789abcdef0123456789', current: true, revoked: false, addedAt: 1700000000 },
         { deviceId: 'deadbeef000000000000000000000000', current: false, revoked: true },
       ],
     })
@@ -29,14 +29,11 @@ it('lists hosted devices with short ID and optional date added, then revokes via
     })
 
   render(<YourDevices profileId="p" group={group} request={request as unknown as Request} gone={vi.fn()} />)
-  expect(await screen.findByText('abcdef01')).toBeInTheDocument()
-  expect(screen.getByText(/\(this device\)/)).toBeInTheDocument()
-  expect(screen.getByText(/Added /)).toBeInTheDocument()
-  expect(screen.getByText('11223344')).toBeInTheDocument()
-  expect(screen.queryByText('deadbeef')).toBeNull()
+  await screen.findByText('Device 11223344')
+  expect([...document.querySelectorAll('.mg-row')].map(row => row.textContent)).toEqual([expect.stringMatching(/^This deviceAdded .*2023Revoke$/), 'Device 11223344Revoke'])
 
-  fireEvent.click(screen.getByRole('button', { name: 'Revoke 11223344' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke 11223344' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke device 11223344' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm: revoke device 11223344' }))
   const retry = await screen.findByRole('button', { name: 'Try again' })
   const revokeCall = request.mock.calls[1]
   expect(revokeCall[0]).toBe('groups.devices')
@@ -53,7 +50,7 @@ it('lists hosted devices with short ID and optional date added, then revokes via
     'groups.commands.status',
     { groupId: 'atlas', opId: revokeCall[1].opId },
   ]))
-  await waitFor(() => expect(screen.queryByText('11223344')).toBeNull())
+  await waitFor(() => expect(screen.queryByText('Device 11223344')).toBeNull())
 })
 
 const THIS = 'abcdef0123456789abcdef0123456789'
@@ -78,7 +75,7 @@ it('reads the list again after a failure that is not a refusal, and shows no wai
   const request = vi.fn().mockRejectedValueOnce({ code: 'timeout' }).mockResolvedValueOnce(list(group.groupId))
   render(<YourDevices profileId="p" group={group} request={request as unknown as Request} gone={vi.fn()} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Reload devices' }))
-  expect(await screen.findByText('11223344')).toBeInTheDocument()
+  expect(await screen.findByText('Device 11223344')).toBeInTheDocument()
   expect(screen.queryByText(/0123 4567/)).toBeNull()
   expect(screen.queryByRole('button', { name: /Approve|Add/ })).toBeNull()
 })
@@ -89,13 +86,13 @@ it('keeps no list that answers for another Group, or that comes after it closed'
   const request = vi.fn().mockResolvedValueOnce(list('elsewhere'))
   render(<YourDevices profileId="p" group={group} request={request as unknown as Request} gone={vi.fn()} />)
   await waitFor(() => expect(request).toHaveBeenCalledOnce())
-  expect(screen.queryByText('11223344')).toBeNull()
+  expect(screen.queryByText('Device 11223344')).toBeNull()
   cleanup()
   request.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
   render(<YourDevices profileId="p" group={group} request={request as unknown as Request} gone={vi.fn()} />)
   cleanup()
   await act(async () => answer(list(group.groupId)))
-  expect(screen.queryByText('11223344')).toBeNull()
+  expect(screen.queryByText('Device 11223344')).toBeNull()
 })
 
 it('says in plain words what removing this phone means, and lets the Group go once it is removed', async () => {
@@ -104,9 +101,9 @@ it('says in plain words what removing this phone means, and lets the Group go on
   const request = vi.fn().mockResolvedValueOnce(list(group.groupId))
     .mockResolvedValueOnce({ groupId: group.groupId, revision: '9007199254740994' })
   render(<YourDevices profileId="p" group={group} request={request as unknown as Request} gone={gone} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Revoke abcdef01' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke this device' }))
   expect(screen.getByText(/takes this phone out of the Group/)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke abcdef01' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm: revoke this device' }))
   await waitFor(() => expect(gone).toHaveBeenCalledOnce())
   expect(request.mock.calls[1]).toEqual(['groups.devices', {
     action: 'revoke', groupId: 'atlas', expectedRevision: group.revision, deviceId: THIS, opId: expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -121,11 +118,11 @@ it('asks nothing about another device it removes, and lets the Group go when Try
   const request = vi.fn().mockResolvedValueOnce(list(group.groupId)).mockRejectedValueOnce({ code: 'timeout' })
     .mockResolvedValueOnce({ state: 'committed', opId: 'x', result: { revision: '9007199254740994' } })
   render(<YourDevices profileId="p" group={group} request={request as unknown as Request} gone={gone} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Revoke 11223344' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke device 11223344' }))
   expect(screen.queryByText(/takes this phone out of the Group/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Revoke abcdef01' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke abcdef01' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke this device' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm: revoke this device' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(gone).toHaveBeenCalledOnce())
   expect(request.mock.calls[2]).toEqual(['groups.commands.status', { groupId: 'atlas', opId: request.mock.calls[1][1].opId }])
@@ -157,8 +154,8 @@ it('shows Your devices on Group info of a private Group too, and closes it once 
   }
   // A private Group: the session has no hosted port.
   const { show, refresh } = sheet(request)
-  fireEvent.click(await screen.findByRole('button', { name: 'Revoke abcdef01' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke abcdef01' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke this device' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm: revoke this device' }))
   await waitFor(() => expect(show).toHaveBeenCalledWith())
   expect(refresh).toHaveBeenCalled()
 })

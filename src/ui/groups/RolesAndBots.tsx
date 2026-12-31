@@ -22,16 +22,17 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
   const { computers, offered } = useGroupComputers({ groupId, memberId: group.myMemberId }, givesRoles)
   const canAdd = givesRoles && offered
   const sheets = features.has('groups.rights.read')
-  const bots = group.bots.filter(bot => !bot.inactive && bot.active !== false)
+  const bots = sheets ? group.bots.filter(bot => !bot.inactive && bot.active !== false) : []
+  const title = bots.length > 0 ? 'What bots can do' : 'Bots'
   return (
     <>
       {read.failed && !roles && <><Notice>Could not load the roles.</Notice><Button onClick={() => void read.again()}>Try again</Button></>}
       {roles && <Roles directory={directory} group={group} mark={read.mark} accept={read.accept} again={() => void read.again()}
         roles={{ ...roles, canEdit: roles.canEdit && features.has('groups.roles.save') && features.has('groups.roles.remove') }} />}
-      {(sheets && bots.length > 0 || canAdd) && (
-        <section aria-label="What bots can do">
-          <h3>What bots can do</h3>
-          {sheets && bots.length > 0 && <div className="mg-card">{bots.map(bot => (
+      {(bots.length > 0 || canAdd) && (
+        <section aria-label={title}>
+          <h3>{title}</h3>
+          {bots.length > 0 && <div className="mg-card">{bots.map(bot => (
             <button key={bot.botId} type="button" className="mg-row" onClick={() => setBotId(bot.botId)}>
               <GroupBotFace bot={bot} /><span className="mg-name">{bot.name}<small className="mg-plain">{group.members.find(m => m.memberId === bot.ownerMemberId)?.name}</small></span><ChevronRight size={18} aria-hidden />
             </button>

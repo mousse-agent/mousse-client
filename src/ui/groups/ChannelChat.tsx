@@ -441,7 +441,8 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     if (parentId) return undefined
     const replies = copy?.messages.get(messageId)?.replies, mine = unsent.filter(one => one.input.parentId === messageId), failed = mine.filter(one => one.state === 'failed').length
     const taken = sent.filter(one => one.input.parentId === messageId && waits(one) && BigInt(one.sequence) > BigInt(replies?.lastSequence ?? '0')).length
-    return <RepliesLine replies={replies} sending={taken + mine.length - failed} failed={failed} group={group} open={() => setAt({ messageId })} />
+    const sending = taken + mine.length - failed
+    return (replies?.count ?? 0) + sending + failed > 0 ? <RepliesLine replies={replies} sending={sending} failed={failed} group={group} open={() => setAt({ messageId })} /> : undefined
   }
 
   const toBox = (box: string) => setAt(box === slot ? undefined : { messageId: box.slice(slot.length + 1), write: '' })

@@ -8,13 +8,13 @@ import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 const LOCAL = 'local:'
 
 type Row = { id: string; element: Element; top: number }
-/** The rows from the first in view on, then those above it, nearest first. Placed by their words: a name can come or go above those. */
+/** The rows from the first in view on, then those above it, nearest first. Placed by their words, or what they have in place of them: a name can come or go above those. */
 function rowsFrom(box: HTMLElement, parentId?: string): { inView: Row[]; above: Row[] } {
   const all = [...box.querySelectorAll<HTMLElement>('[data-message-id]')].filter(({ dataset: { messageId } }) => messageId !== parentId && !messageId!.startsWith(LOCAL))
   const top = box.getBoundingClientRect().top
   const first = all.findIndex(row => row.getBoundingClientRect().bottom > top)
   const at = (row: HTMLElement): Row => {
-    const element = row.querySelector('.mg-msg__text') ?? row
+    const element = row.querySelector('.mg-msg__text') ?? row.querySelector('.mg-msg__body > :nth-child(2)') ?? row
     return { id: row.dataset.messageId!, element, top: element.getBoundingClientRect().top }
   }
   return first < 0 ? { inView: [], above: [] } : { inView: all.slice(first).map(at), above: all.slice(0, first).reverse().map(at) }
