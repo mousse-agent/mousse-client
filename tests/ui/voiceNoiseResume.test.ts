@@ -306,10 +306,11 @@ describe('a reply not heard yet waits for a sound no longer than it must (option
     ctx.change({ send })
     // Words over the reply wait to be written down while the late ones are refused: what reads it on is held for them.
     await soundOver(ctx, never())
-    first.resolve('Tell me more')
-    await advanceTo(Date.now() + 2000)
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    // A sound that may only be speech starts as the late words go out: what reads the reply on is held for the words
+    // still being written down, with that sound going on.
     ctx.mic.speak(96)
+    first.resolve('Tell me more')
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
     refuse(false)
     await vi.waitFor(() => expect(ctx.players).toHaveLength(2))
     const t0 = Date.now()
