@@ -35,7 +35,8 @@ export function useWaiting(directory: Directory, looking: boolean) {
   const read = useRead<Waiting>(directory, session.asksOwner ? 'waiting' : undefined, async () => {
     const none: Waiting = { offered: false, cards: [], agreements: [], groups: new Map() }
     for (const { groupId, unreachable, discovered, revision } of groups) {
-      if (unreachable || discovered || !settled(directory, groupId) || never.current.get(groupId) === `${accessHeard}:${revision}`) continue
+      // The client offers them only while the Group's live watch is up: there is nothing to ask without it.
+      if (unreachable || discovered || session.listsPrivate?.(groupId) === false || !settled(directory, groupId) || never.current.get(groupId) === `${accessHeard}:${revision}`) continue
       const methods = await session.request('groups.features', { groupId }).then(answer => answer.methods, (): GroupPermissionMethod[] | undefined => undefined)
       if (!methods?.includes('groups.approvals.list')) {
         if (methods) never.current.set(groupId, `${accessHeard}:${revision}`)

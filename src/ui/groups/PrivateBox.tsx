@@ -3,6 +3,7 @@ import { Lock, Unlock, X } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { isAudience, joinNames, readersWords } from './audience'
+import { useCannotCheck } from './Readers'
 import { operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type PrivateConversation } from './contract'
 import type { PrivateDraft } from './groupPrivateDrafts'
 import { channelBots } from './groupMentions'
@@ -25,6 +26,7 @@ const NEEDED = ['groups.private.preview', 'groups.private.start', 'groups.privat
 export const canWritePrivately = (features?: Features) => !!features && NEEDED.every(method => features.has(method))
 
 const CANT_CHECK = 'Can’t check who may read this right now. What you wrote is saved.'
+const CHECKING = 'Checking who can read this…'
 /**
  * Refused before anything went. Of any other code it is not known, also of `cannot_check`: that is said too of a message
  * that went and could not be confirmed after. Nor does a refusal say anything of an earlier try of the same message.
@@ -143,6 +145,8 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
     return answer
   })
   const audience = read.value
+  // Also once the Group said that it does not offer them now: then nobody will ask it.
+  const failed = useCannotCheck(directory, read), cannot = failed || (!!privacy?.features.known && !offered)
 
   async function start(next: PrivateSending) {
     const { groupId: _, ...answer } = { groupId, ...next.input }
@@ -155,9 +159,9 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
   /** What the box should say, or `true` when it was taken. */
   function send(typed: string, named: string[]): true | string {
     if (sending) return sending.state === 'sending' ? 'Your last private message is still on its way.' : 'Send or remove the message above first.'
-    if (!offered) return CANT_CHECK
+    if (cannot) return CANT_CHECK
     if (!chosen) return 'Choose a bot or a person first.'
-    if (!audience || read.loading) return CANT_CHECK
+    if (!offered || !audience || read.loading) return CHECKING
     setLock(slot)
     const draftId = takeDraft(slot)
     void start({ state: 'sending', audience, ...(draftId ? { draftId } : {}), input: {
@@ -194,7 +198,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
           <div className="mg-lock-bar__words">
             {quoted && <span className="mg-lock-bar__about" dir="auto">About “{quoted}”</span>}
             <span role="status">
-              {!chosen ? 'Choose a bot or a person.' : audience ? `Only ${readersWords(audience)} can read this.` : read.loading ? 'Checking who can read this…' : CANT_CHECK}
+              {!chosen ? 'Choose a bot or a person.' : audience ? `Only ${readersWords(audience)} can read this.` : cannot ? CANT_CHECK : CHECKING}
             </span>
           </div>
           <Button variant="ghost" onClick={() => setChoosing(true)}>{chosen ? 'Change' : 'Choose'}</Button>

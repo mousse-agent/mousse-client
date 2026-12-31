@@ -79,6 +79,8 @@ export class RoutedSpeech implements ComputerSpeech {
   private skipGeneration = generation
   /** The computer whose models the chooser shows: choosing or downloading goes to it. */
   private chooser: Partial<Record<SpeechKind, ComputerSpeech>> = {}
+  /** Options answers the thread's computer gave: their waiting sound switch is already its own. */
+  private readonly fromThread = new WeakSet<SpeechOptions>()
   /** A recording refused for having no model waits on this computer: the chooser uses it until it is done. */
   pinned?: ComputerSpeech
 
@@ -159,13 +161,29 @@ export class RoutedSpeech implements ComputerSpeech {
   }
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
+    return (await this.optionsFrom(kind)).value
+  }
+
+  /** Voice chat's waiting sound is the thread's computer's, whichever computer speaks; unsaid when it does not say or cannot be asked. */
+  threadProcessingCues(readAloud: SpeechOptions): Promise<boolean | undefined> | undefined {
+    const thread = this.opts.fallback
+    if (!thread || this.fromThread.has(readAloud)) return undefined
+    return thread.options('readAloud').then(({ processingCues }) => processingCues, () => undefined)
+  }
+
+  private served(value: SpeechOptions, speech: ComputerSpeech): { value: SpeechOptions; speech: ComputerSpeech } {
+    if (speech === this.opts.fallback) this.fromThread.add(value)
+    return { value, speech }
+  }
+
+  private async optionsFrom(kind: SpeechKind): Promise<{ value: SpeechOptions; speech: ComputerSpeech }> {
     const pinned = this.pinned
     const started = generation
     if (pinned) {
       try {
         const value = await pinned.options(kind)
         this.chooser[kind] = pinned
-        return value
+        return this.served(value, pinned)
       } catch (error) {
         // The waiting recording's computer cannot list models now: let the chooser route as usual.
         if (!shouldFallBack(error)) throw error
@@ -176,7 +194,7 @@ export class RoutedSpeech implements ComputerSpeech {
     }
     const { value, speech } = await this.run((target) => target.options(kind))
     this.chooser[kind] = speech
-    return value
+    return this.served(value, speech)
   }
 
   /** Model ids belong to the computer that listed them: choosing goes there, with no other try. */

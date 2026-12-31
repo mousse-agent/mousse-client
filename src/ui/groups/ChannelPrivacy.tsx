@@ -3,7 +3,7 @@ import { Lock } from '../components/icons'
 import { IconButton } from '../components/primitives'
 import type { ChannelInfo, GroupInfo, Message } from './contract'
 import { Branches, UnderMessage } from './GroupMessages'
-import { settled, type Features } from './permissionCalls'
+import { settled, UNKNOWN, type Features } from './permissionCalls'
 import type { Privacy } from './PrivateBox'
 import { ReplyBranch } from './ReplyBranch'
 import { canOpenPrivate, PrivateListSheet, PrivateScreen, usePrivateList, useRequests, watchDown } from './PrivateScreen'
@@ -18,12 +18,14 @@ export type ChatDoor = { current?: { ask(messageId: string, memberIds?: string[]
  * What a channel shows of private conversations and requests: only those the Group gave this person. Of any other there
  * is no row, no count and no gap.
  */
-export function useChannelPrivacy({ directory, features, group, channel, writable, first }: {
+export function useChannelPrivacy({ directory, features: offered, group, channel, writable, first }: {
   directory: Directory; features: Features; group?: GroupInfo; channel?: ChannelInfo; writable: boolean
   /** The private conversation to open at once, for something that waits in it. */
   first?: string
 }) {
   const groupId = group?.groupId ?? '', channelId = channel?.channelId ?? ''
+  // What works there can be known before the channel is: until then there is nothing to ask about.
+  const features = group && channel ? offered : UNKNOWN
   const [opened, setOpened] = useState<string>()
   const [listing, setListing] = useState(false)
   // One just started or answered may not be listed yet: that is no word that it is gone.
