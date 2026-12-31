@@ -1039,8 +1039,11 @@ export function BotChat({
   const behind = useHeldFor(live && !!chat && !chatLive, RECONNECTING_HINT_MS)
   const problem = live ? followedChat.problem : undefined
   const [loadingOlder, setLoadingOlder] = useState(false)
-  // An older page failed: scrolling up asks for none until Retry, or another read of one, brings a page.
+  // An older page failed: scrolling up asks for none until Retry, or another read of one, brings a page. A link that is
+  // down is the connection notice's to tell, not this. The chat coming back live, or other messages in front, start anew.
   const [olderFailed, setOlderFailed] = useState(false)
+  const oldestId = followedChat.messages?.[0]?.id
+  useEffect(() => { setOlderFailed(false) }, [chatLive, oldestId])
   const [pending, setPending] = useState<BotChatMessage[]>([])
   // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
   const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
@@ -1298,7 +1301,7 @@ export function BotChat({
       setOlderFailed(false)
       return more
     } catch (failure) {
-      setOlderFailed(true)
+      if (!isLinkDown(failure) && !isUnreachable(failure)) setOlderFailed(true)
       botFailure(errorText(failure))
       return false
     } finally {
