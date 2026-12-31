@@ -248,7 +248,8 @@ describe('when what the Group can do changes', () => {
     await act(async () => { render(sample.element()) })
     await screen.findByText('They look lovely.')
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
-    expect(screen.getByText('Can’t check who can read this right now.')).toBeVisible()
+    // Who can read it is said in the channel's info, not over its chat.
+    expect(screen.queryByText(/who can read this/)).toBeNull()
   })
 })
 
@@ -256,7 +257,8 @@ describe('what others see', () => {
   it('offers and shows nothing where the Group lacks any part of it', async () => {
     const { sent } = setup({ methods: ['groups.audience', 'groups.private.preview', 'groups.private.start'] })
     await screen.findByText('They look lovely.')
-    await screen.findByRole('button', { name: /^Can read/ })
+    // What works here is answered at once: let it land before looking for what it would offer.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
     expect(screen.queryByText('Private')).toBeNull()
     expect(sent('groups.private.list')).toEqual([])
