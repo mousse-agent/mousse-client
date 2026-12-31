@@ -1,12 +1,11 @@
-# mousse-client#564 timings: how long Group info, Channel info and #general take to become usable on main (before) and
-# on the pull request's head (after), on one GitHub-hosted emulator, against one real mousse-spaces server and one Group.
-# Both debug APKs that CI already built are installed in turn on the same booted emulator: each block uninstalls the
-# app, installs one APK fresh and joins the Group by link, exactly the same way for both. Blocks alternate
-# (before, after, before, after) so neither APK always runs on a warmer emulator.
+# Timings for mousse-client#564 (Group info, Channel info, #general) and #577 (#general after a real app restart), on one
+# GitHub-hosted emulator, against one real mousse-spaces server and one made-up Group. Three debug APKs that CI already
+# built (main, #564's head, #577's head; both heads on that main) are installed in turn on the same booted emulator: each
+# block uninstalls the app, installs one APK fresh and joins by link, the same way for all. Blocks alternate.
 #
 # Reuses the fresh-install harness of ci/groups-539-check (fresh-join.mjs, phone.mjs, spaces.mjs, emulator.sh) with
 # TIMING set. A test branch only: it runs on a push to ci/groups-564-timing and on nothing else. No APK is built here.
-name: Groups 564 timings (now #577)
+name: Groups 564 and 577 timings
 
 on:
   push:
@@ -33,7 +32,7 @@ jobs:
   phone:
     name: Group info and #general timings, before and after #564
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -54,8 +53,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for which in before after; do
-            file=scripts/groups-fresh-live/target.env; [ "$which" = before ] && file=scripts/groups-fresh-live/target-before.env
+          before=$(. scripts/groups-fresh-live/target-before.env; echo "$HEAD_SHA")
+          for which in before after564 after577; do
+            file=scripts/groups-fresh-live/target-$which.env
             ( set -a; . "$file"; set +a
               read -r run_head event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event] | @tsv')
               echo "$which: run $RUN_ID of $run_head ($event)"
@@ -78,11 +78,15 @@ jobs:
                 test -n "$merge" || { echo "no merge commit in the Android job's checkout log"; exit 1; }
                 git -c credential.helper= fetch -q --depth=1 origin "$HEAD_SHA" "$merge"
                 test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "$merge^{tree}")" || { echo "merge commit $merge's tree is not the head's"; exit 1; }
+                # And it merged the head into the "before" commit: its parents are those two.
+                parents=$(git cat-file -p "$merge" | awk '/^parent /{print $2}' | sort | tr '\n' ' ')
+                echo "$which: merge commit parents $parents"
+                [[ "$parents" == *"$HEAD_SHA"* && "$parents" == *"$before"* ]] || { echo "merge commit $merge is not the head merged into $before"; exit 1; }
                 echo "$which: the APK's merge commit $merge has the head's tree"
-                echo "AFTER_MERGE=$merge" >> "$GITHUB_ENV"
+                echo "$(echo "$which" | tr a-z A-Z)_MERGE=$merge" >> "$GITHUB_ENV"
               fi
               upper=$(echo "$which" | tr a-z A-Z)
-              { echo "${upper}_SHA=$HEAD_SHA"; echo "${upper}_RUN=$RUN_ID"; echo "PR=$PR"; } >> "$GITHUB_ENV"
+              { echo "${upper}_SHA=$HEAD_SHA"; echo "${upper}_RUN=$RUN_ID"; } >> "$GITHUB_ENV"
             )
           done
 
@@ -91,7 +95,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for which in before after; do
+          for which in before after564 after577; do
             upper=$(echo "$which" | tr a-z A-Z); run="${upper}_RUN"
             gh run download "${!run}" -R "$GITHUB_REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk-$which"
             apk="$RUNNER_TEMP/apk-$which/app-debug.apk"
@@ -161,12 +165,13 @@ jobs:
           echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
           nproc; free -m
 
-      - name: Timings, both APKs in turn on this emulator
-        timeout-minutes: 75
+      - name: Timings, the three APKs in turn on this emulator
+        timeout-minutes: 120
         env:
-          TIMING: '577'
-          BLOCKS: before,after,before,after
-          REPS: '4'
+          TIMING: '1'
+          # Alternating, so neither APK always runs on a warmer emulator. 3 measured rounds a block: n=6 per APK.
+          BLOCKS: before:564,after564:564,before:577,after577:577,before:564,after564:564,before:577,after577:577
+          REPS: '3'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
@@ -187,9 +192,42 @@ jobs:
               && ls -la "$gif" || echo "no GIF from $dir"
           done
 
+      # Each pull request's report with its own pictures and timings, in its own artifact named by its head.
+      - name: The two reports, each with its pictures and timings
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/phone" 2> /dev/null || exit 0
+          mkdir -p "$RUNNER_TEMP/out-564" "$RUNNER_TEMP/out-577"
+          [ -f report-564.md ] && cp report-564.md "$RUNNER_TEMP/out-564/report.md" && cp timing-564.json "$RUNNER_TEMP/out-564/timing.json"
+          [ -f report-577.md ] && cp report-577.md "$RUNNER_TEMP/out-577/report.md" && cp timing-577.json "$RUNNER_TEMP/out-577/timing.json"
+          cp before-group-info* before-general-open.png before-channel-info.png after564-* "$RUNNER_TEMP/out-564/" 2> /dev/null || true
+          cp before-restart-open.* after577-restart-open.* "$RUNNER_TEMP/out-577/" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP"/out-*/*.txt
+          ls -la "$RUNNER_TEMP"/out-*
+          { echo "SHORT564=${AFTER564_SHA:0:8}"; echo "SHORT577=${AFTER577_SHA:0:8}"; } >> "$GITHUB_ENV"
+
+      - name: Keep #564's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: groups-564-verification-${{ env.SHORT564 }}
+          path: ${{ runner.temp }}/out-564
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Keep #577's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: groups-577-verification-${{ env.SHORT577 }}
+          path: ${{ runner.temp }}/out-577
+          retention-days: 14
+          if-no-files-found: warn
+
       - name: Summary
         if: always()
         run: |
+          cat "$RUNNER_TEMP/phone/report-564.md" "$RUNNER_TEMP/phone/report-577.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           cat "$RUNNER_TEMP/phone/report.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || cat "$RUNNER_TEMP/phone/fresh-join.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no report" >> "$GITHUB_STEP_SUMMARY"
           timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/phone/logcat.txt" 2>/dev/null || true
           { sudo dmesg 2>/dev/null | tail -n 40; free -m; } > "$RUNNER_TEMP/phone/dmesg.txt" 2>&1 || true
@@ -198,11 +236,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: groups-564-timing
+          name: groups-timing-raw
           # The report, the before/after pictures, the screen's text and logs. The throwaway server's keys stay here.
           path: |
-            ${{ runner.temp }}/phone/report.md
-            ${{ runner.temp }}/phone/timing.json
+            ${{ runner.temp }}/phone/report*.md
+            ${{ runner.temp }}/phone/timing*.json
             ${{ runner.temp }}/phone/*.gif
             ${{ runner.temp }}/phone/*.png
             ${{ runner.temp }}/phone/*.txt
