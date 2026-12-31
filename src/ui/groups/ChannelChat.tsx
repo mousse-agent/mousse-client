@@ -1056,9 +1056,10 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
   const written = pending?.input.clientMessageId
   useLayoutEffect(() => { if (written) goToEnd() }, [written, goToEnd])
-  // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile.
+  // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile. So does what
+  // is newest when the notice over the messages comes or goes.
   const newestState = outgoing.at(-1)?.state
-  useLayoutEffect(() => { land() }, [newestState, land])
+  useLayoutEffect(() => { land() }, [newestState, loadFailed, land])
   // What is selected keeps the chat in place until that ends.
   selected.current = selection.textOf ? [selection.textOf] : [...selection.ids]
   const selecting = selection.selecting || !!selection.textOf

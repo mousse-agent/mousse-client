@@ -802,6 +802,23 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
   } finally { vi.unstubAllGlobals() }
 })
 
+it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps the newest message in sight in a chat %s when a notice comes over the messages', async (_where, top, follows) => {
+  let told!: () => void
+  const group = atlas(), request = vi.fn().mockResolvedValueOnce(page([{ messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Hello' }])).mockRejectedValue({ code: 'unavailable' })
+  render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} hear={(_group, _channel, read) => { told = read; return () => {} }} writable />)
+  await screen.findByText('Hello')
+  const box = document.querySelector<HTMLElement>('.mg-chat__timeline')!
+  let at = 0
+  Object.defineProperties(box, {
+    scrollHeight: { get: () => (screen.queryByText('Could not load messages.') ? 1010 : 900) }, clientHeight: { get: () => 300 },
+    scrollTop: { get: () => at, set: (to: number) => { at = Math.min(to, box.scrollHeight - 300) } },
+  })
+  for (const to of [600, top]) { box.scrollTop = to; fireEvent.scroll(box) }
+  await act(async () => told())
+  await screen.findByText('Could not load messages.')
+  expect(box.scrollTop).toBe(follows ? 710 : 100)
+})
+
 // Send tapped for a second message while the first is on its way or not sent. What the chat says of the first must go
 // with that state, or it contradicts what the chat shows next. Inputs: each end of the first, Remove, Retry, and a
 // warning about the second message itself, which stays.
