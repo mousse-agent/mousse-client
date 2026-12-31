@@ -43,7 +43,7 @@ export function regressRows(events) {
     }
     // 0.5.3's spoken cues ("Hmm.", "One moment."): the clip asked to play right after each `cue-play` mark.
     const cueAt = slice.filter((event) => event.ev === 'cue-play').map((event) => event.t)
-    const isCue = (clip) => cueAt.some((t) => clip.call !== undefined && clip.call >= t && clip.call - t < 100)
+    const isCue = (clip) => cueAt.some((t) => clip.call !== undefined && clip.call >= t && clip.call - t < 400)
     const heard = [...clips.values()].filter((clip) => clip.playing !== undefined && text && clip.playing >= text.t).sort((a, b) => a.playing - b.playing)
     const played = heard.filter((clip) => !isCue(clip))
     const sound = played[0]
