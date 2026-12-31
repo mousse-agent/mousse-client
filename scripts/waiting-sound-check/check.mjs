@@ -47,7 +47,12 @@ try {
     try {
       const result = await runCase(one, {
         page: () => page, reopen, expectKey,
-        tapVoiceChat: () => phone.tap('Voice chat'),
+        // The first voice chat asks once how it goes on in other apps (Android only): answered as a person would.
+        tapVoiceChat: async () => {
+          await phone.tap('Voice chat')
+          const sheet = await phone.look('the "Voice chat in other apps" sheet, if any', 5000, () => phone.find('Notification only')).catch(() => null)
+          if (sheet) { await phone.picture(`${tag}-${one.id}-other-apps`, 'The first voice chat asks how it goes on in other apps'); await phone.shell(`input tap ${sheet.x} ${sheet.y}`) }
+        },
         shot: (name, about) => phone.picture(`${tag}-${name}`, about),
       })
       results.push(result)
