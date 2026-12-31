@@ -1031,7 +1031,9 @@ async function timingBlock(which, block) {
     }
     const now = await owner.request('groups.info', { groupId: group.clientId })
     await stopOwner()
-    return { members: (now.members ?? []).length, channels: (now.channels ?? []).length }
+    timing.blocks.at(-1).members = (now.members ?? []).map((one) => one.name ?? one.displayName)
+    timing.blocks.at(-1).channels = (now.channels ?? []).length
+    return { members: timing.blocks.at(-1).members, channels: (now.channels ?? []).length }
   })
   await step(`#564 ${which} block ${block}: the app started anew, at the Groups list, the page probe in place`, SHOWN.app, async () => {
     await phone.close()
@@ -1059,16 +1061,34 @@ async function timingBlock(which, block) {
     if (round === 0 && first) await phone.picture(`${which}-channel-info`, `${which}: Channel info for #general, opened from the chat`)
     await phone.shell('input keyevent 4')
   }
-  await step(`#564 ${which} block ${block}: the app uninstalled, and Jo removed from the Group by the owner`, SHOWN.client, async () => {
+  // The runner's native client has no groups.moderate, so Jo leaves from the phone's own client (the app's Leave), and
+  // every block starts with the same Group. A PIN prompt from the OS, if any, is answered as a person would.
+  const left = await step(`#564 ${which} block ${block}: Jo leaves the Group from the phone's own client, then the app is uninstalled`, PHONE, async () => {
+    let said
+    try {
+      const { groups = [] } = await pluginAsk('groups.list', {})
+      const listed = groups.find((one) => one.name === GROUP)
+      if (!listed) throw new Failed('the phone lists no Group to leave')
+      const { revision } = await pluginAsk('groups.info', { groupId: listed.groupId })
+      let pin = false, settled = false
+      const leaving = pluginAsk('groups.leave', { groupId: listed.groupId, opId: opId(), expectedRevision: revision }).finally(() => { settled = true })
+      leaving.catch(() => {})
+      for (const end = Date.now() + 90_000; !settled && Date.now() < end; ) {
+        await sleep(1500)
+        if (!settled && await phone.says(PROMPT).catch(() => false)) { pin = true; await phone.shell(`input text ${PIN}`); await phone.shell('input keyevent 66') }
+      }
+      await leaving
+      said = { left: true, pin }
+    } catch (error) {
+      said = { left: false, why: String(error.message ?? error).slice(0, 200) }
+    }
     await phone.run(['uninstall', APP], { timeout: 60_000 })
     await openOwner()
-    const info = await owner.request('groups.info', { groupId: group.clientId })
-    const jo = await memberIdOf(info, NAME)
-    await owner.request('groups.moderate', { groupId: group.clientId, opId: opId(), expectedRevision: info.revision, action: 'member.remove', memberId: jo })
     const now = await owner.request('groups.info', { groupId: group.clientId })
     await stopOwner()
-    return { members: (now.members ?? []).map((one) => one.name ?? one.displayName) }
+    return { ...said, membersAfter: (now.members ?? []).map((one) => one.name ?? one.displayName) }
   })
+  timing.blocks.at(-1).left = left
 }
 
 /** The pictures of Group info opening: a frame while it still said "Loading…" (if one was caught) and once loaded. */
@@ -1132,7 +1152,8 @@ async function timingReport() {
     `2. Blocks in this order: ${BLOCKS.join(', ')}. Each block, the same for both APKs: the app is uninstalled, the block's APK installed fresh (a debug APK signed on another runner does not install over the other), started, and joined by a new link ("Check this server", "Trust this server" with the screen-lock PIN, "Ask to join" as Jo, approved by Mina). Mina adds Jo to #orders and #deliveries. The app is started anew at the Groups list.`,
     `3. Each block, one warm-up round (not counted; in the first block of each APK it is filmed for the GIF), then ${REPS} measured rounds. A round: tap "${INFO}" on the Groups list and measure, back; Mina writes "Live check #N ok" in #general from the runner, tap "${OPEN_GENERAL}" and measure; tap "${CHANNEL_INFO}" in that chat and measure, back.`,
     '4. Before each tap the page is left to settle: no Groups plugin call started or ended for 2 s and none waiting (at most 20 s).',
-    '5. At the end of each block the app is uninstalled and Mina removes Jo, so every block starts with the same Group: Mina, Kit, three channels.', '',
+    '5. At the end of each block Jo leaves the Group from the phone\'s own client (the call the app\'s Leave uses; the runner\'s native client cannot remove members), and the app is uninstalled, so every block starts with the same Group.', '',
+    `Members and channels each block measured: ${timing.blocks.map((one) => `block ${one.block} (${one.which}): ${one.members ? one.members.join(', ') : '?'}; ${one.channels ?? '?'} channels${one.left && !one.left.left ? ` (Jo could not leave: ${one.left.why})` : ''}`).join('; ')}.`, '',
     '### How each point was detected', '',
     '- All times are in the app page\'s own clock (performance.now), from the tap (the page\'s pointerdown for adb `input tap`) to the first animation frame in which the DOM shows the thing. Read through the WebView\'s DevTools socket (a debug build\'s). The tap target was found first with Android\'s accessibility tree (uiautomator), before the page settled.',
     '- Group info / Channel info "first usable": the sheet\'s hero (`.mg-hero`) is in the DOM and the sheet\'s own "Loading…" status is gone. "No Loading… left": no `role=status` element in the sheet starts with "Loading" (Group info\'s roles, devices and join requests load after it).',
