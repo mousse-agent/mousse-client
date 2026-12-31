@@ -10,6 +10,9 @@ import type { QuoteRef } from '../lib/quoteMatch'
  */
 export const ShowQuotedContext = createContext<((quote: QuoteRef) => void) | undefined>(undefined)
 
+/** How a view says a quote's words, such as without their marks. What a tap looks for stays the quote as it was sent. */
+export const QuoteWordsContext = createContext<(quote: string) => string>((quote) => quote)
+
 /** A quote's name for a screen reader: what it replies to, and what a tap does. */
 export function replyLabel(words: string): string {
   return `Replying to: ${words}${/[.!?…:]$/.test(words) ? '' : '.'} Show the quoted message`
@@ -26,21 +29,22 @@ function quoteRef(text: string, from: string | undefined, id = quoteSource(text)
  */
 export function SentQuotePill({ text, messageId, sourceId }: { text: string; messageId?: string; sourceId?: string }) {
   const show = useContext(ShowQuotedContext)
+  const words = useContext(QuoteWordsContext)(text)
   const content = (
     <>
       <Reply size={13} strokeWidth={2} className="m-sent-quote__mark" aria-hidden />
-      <span className="m-sent-quote__text">{text}</span>
+      <span className="m-sent-quote__text">{words}</span>
     </>
   )
   if (show) {
     return (
-      <button type="button" className="m-sent-quote" aria-label={replyLabel(text)} onClick={() => show(quoteRef(text, messageId, sourceId))}>
+      <button type="button" className="m-sent-quote" aria-label={replyLabel(words)} onClick={() => show(quoteRef(text, messageId, sourceId))}>
         {content}
       </button>
     )
   }
   return (
-    <span className="m-sent-quote" title={text}>
+    <span className="m-sent-quote" title={words}>
       <span className="m-sr-only">Replying to: </span>
       {content}
     </span>
@@ -53,7 +57,7 @@ export function SentQuotePill({ text, messageId, sourceId }: { text: string; mes
  */
 export function ReplyChip({ text, messageId, sourceId, className = '' }: { text: string; messageId?: string; sourceId?: string; className?: string }) {
   const show = useContext(ShowQuotedContext)
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = useContext(QuoteWordsContext)(text).replace(/\s+/g, ' ').trim()
   const content = (
     <>
       <Reply size={14} strokeWidth={2} className="m-reply-chip__mark" aria-hidden />

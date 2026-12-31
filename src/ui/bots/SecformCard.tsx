@@ -1,4 +1,4 @@
-// The form `/secform` opens in a bot's chat, ported from mousse/src/renderer/components/secrets/SecformCard.tsx: named
+// The form `/secform` opens in a bot's chat or a thread, ported from mousse/src/renderer/components/secrets/SecformCard.tsx: named
 // secret fields, when they expire, who may use them and whether each is used once. It sits above the composer, as the
 // desktop's sits in the dock above its composer.
 //
@@ -17,15 +17,18 @@ import {
   SecretShareUncertainError,
   newSecretShareRequestId,
   secretShareFits,
+  secretShareForm,
   withoutValues,
   type BotSecretShare,
   type SecformExpiry,
+  type SecretShareForm,
 } from '../../connection/botSecrets'
 import { Eye, EyeOff, Loader2, Lock, Monitor, Plus, X } from '../components/icons'
 import { Segmented } from '../components/primitives'
 import { holdPrivateScreen, onAppHidden, revealAllowed } from '../lib/privateScreen'
 import { PermissionSwitch } from './BotAboutSections'
 import { cleanSecretName, isKeyName, secformExpiryLabel, secretValueProblem, type SecformField } from './secform'
+import './bots.css'
 
 /** One press of Save securely: every time it is sent it is request `requestId`, so the computer keeps it once. */
 export interface SecformSubmission {
@@ -36,13 +39,14 @@ export interface SecformSubmission {
 /** A submission without its values: enough to ask the computer for its answer. */
 export interface SecformSent {
   requestId: string
+  form: SecretShareForm
 }
 
 export interface SecformCardProps {
   /** The fields `/secform` opened with (`parseSecform`). */
   fields: readonly SecformField[]
-  /** The bot the secrets are for: the only one who may use them. */
-  botName: string
+  /** Who may use the secrets: "Nova only", "This thread". */
+  usableBy: string
   /** The computer that keeps the secrets. */
   storedOn?: string
   /**
@@ -79,7 +83,7 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 
 const errorText = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'That did not work. Try again.')
 
-export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCancel }: SecformCardProps) {
+export function SecformCard({ fields, usableBy, storedOn, onSave, onCheck, onCancel }: SecformCardProps) {
   const nextKey = useRef(0)
   const makeRow = (field: SecformField): Row => ({ ...field, key: nextKey.current++, value: '', shown: false })
   const [rows, setRows] = useState<Row[]>(() => (fields.length ? fields : [BLANK]).map(makeRow))
@@ -195,7 +199,7 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCanc
     if (!secretShareFits(share)) return setError(SECRET_SHARE_TOO_LARGE)
     const submission: SecformSubmission = { requestId: newSecretShareRequestId(), share }
     hold(submission)
-    sent.current = { requestId: submission.requestId }
+    sent.current = { requestId: submission.requestId, form: secretShareForm(share) }
     // The boxes are emptied and masked before anything is sent: a stalled or refused send leaves nothing to read.
     setRows((current) => current.map((row, index) => ({ ...row, name: names[index]!, value: '', shown: false })))
     void send(submission)
@@ -330,7 +334,7 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCanc
         </div>
         <div className="bot-secform__option">
           <span>Who can use it</span>
-          <span className="bot-secform__who">{botName} only</span>
+          <span className="bot-secform__who">{usableBy}</span>
         </div>
         <div className="bot-secform__option">
           <span>

@@ -157,6 +157,26 @@ describe('who can read a channel', () => {
     expect(screen.getByRole('button', { name: /Can read/ }).textContent).toContain('you and Sam')
   })
 
+  it('asks a client that names the readers itself also while nobody knows what works in the Group', async () => {
+    const { asked, request, update } = setup({ code: 'timeout' })
+    await flush()
+    expect(asked).toHaveLength(0)
+    await update({ session: { profileId: 'me', sessionId: 's', writable: true, request, namesReaders: true, watch: async () => undefined } })
+    await flush()
+    await act(async () => asked[0]!.resolve(audience()))
+    expect(screen.getByText(/you and Sam/)).toBeTruthy()
+  })
+
+  it('keeps the names while the live watch comes up, and does not ask for them again', async () => {
+    const { asked, update } = setup()
+    await flush()
+    await act(async () => asked[0]!.resolve(audience()))
+    await update({ watchesBegun: 1 })
+    await flush()
+    expect(screen.getByText(/you and Sam/)).toBeTruthy()
+    expect(asked).toHaveLength(1)
+  })
+
   it('says when it checked where the Group does not tell of changes, and checks again on a tap', async () => {
     const { asked } = setup(undefined, false)
     await flush()

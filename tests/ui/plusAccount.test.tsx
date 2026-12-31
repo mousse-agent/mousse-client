@@ -16,6 +16,8 @@ import { pairLinks } from '../../src/ui/links/pairLinks'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
 vi.mock('@capacitor/browser', () => ({ Browser: browser }))
+const forgetUnsent = vi.hoisted(() => vi.fn())
+vi.mock('../../src/ui/groups/unsentStore', async original => ({ ...await original<typeof import('../../src/ui/groups/unsentStore')>(), forgetUnsent }))
 
 beforeEach(() => {
   installMatchMedia()
@@ -292,6 +294,26 @@ describe('the Plus status', () => {
     await act(async () => pending[1]({ state: 'unlinked', fetchedAt: 0 }))
     await act(async () => pending[0]({ state: 'connected', fetchedAt: 0 }))
     expect(screen.getByTestId('linked')).toHaveTextContent('false')
+  })
+
+  it('deletes the unsent Group messages on this phone after a sign-out or another account, not while Plus can’t be opened', async () => {
+    const url = 'https://plus.example.test', one: PlusStatus = { state: 'connected', url, linkedAccount: 'one', fetchedAt: 0 }
+    let status = one, refresh!: () => Promise<void>
+    function Probe() {
+      refresh = usePlus().refresh
+      return null
+    }
+    render(<PlusProvider api={{ ...createFakePlus({ linked: true }), status: async () => status }}><Probe /></PlusProvider>)
+    forgetUnsent.mockClear()
+    const becomes = async (next: PlusStatus) => {
+      status = next
+      await act(() => refresh())
+      return forgetUnsent.mock.calls.splice(0).flat()
+    }
+    expect(await becomes({ state: 'unlinked', fetchedAt: 0 })).toEqual([])
+    expect(await becomes(one)).toEqual([])
+    expect(await becomes({ ...one, linkedAccount: 'two' })).toEqual(['groups:hosted'])
+    expect(await becomes({ state: 'unlinked', url, fetchedAt: 0 })).toEqual(['groups:hosted'])
   })
 })
 

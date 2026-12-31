@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
-import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Plus, Smile, Sparkles, Stop, X } from './icons'
+import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, MessageSquare, Mic, Paperclip, Plus, Smile, Sparkles, Stop, X } from './icons'
 import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
@@ -10,15 +10,17 @@ import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, handoverOfComputer, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
-import { botMention, expandBotTokens, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, withoutCutThreads, withThreadLinks, type BotToken, type TaggableBot } from '../lib/composerText'
+import { botMention, caretOffChip, expandBotTokens, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, THREAD_CHIP_HEAD, visibleLength, withoutCutThreads, withThreadLinks, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
+import { openDraftFile } from '../lib/openDraftFile'
 import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib/pendingFiles'
 import { videoPreviewOf } from '../lib/videoPreview'
 import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { AttachmentTile } from './AttachmentTile'
+import { ImageGalleryContext, ImageLightbox, type GalleryImage } from '../timeline/ImageLightbox'
 import { useDraftLink } from '../links/LinkPreview'
 import { LinkOrigin, LinksContext } from '../links/MousseLinks'
 import { withoutLinkPreviews } from '../../connection/linkPreview'
@@ -219,8 +221,12 @@ export interface ComposerProps {
   onSteer?(text: string, extras?: Pick<SendExtras, 'quotes'>): Promise<boolean> | boolean
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
-  /** `/compact [focus]`: summarizes the thread's context now. False when it did not start: the words come back. */
-  onCompact?(focus: string): Promise<boolean>
+  /**
+   * The commands this screen runs itself (`threadCommands.ts`): none of them is ever sent as text. Each goes alone: a
+   * picture, file, quote or skill stays in the box. Answers `false` when it did not run, and the words come back; or a
+   * line to show in the box. `offered`: those the list above the box shows, all without it.
+   */
+  ownCommands?: { list: readonly ComposerCommand[]; offered?: readonly ComposerCommand[]; run(name: string, args: string): Promise<boolean | { note: string }> }
   /**
    * Where send puts a message while a reply runs: Queue or Steer, the app's choice in Settings. A hardware keyboard's
    * Ctrl+Enter (Cmd+Enter) sends the other way. Without it a message written during a run is queued.
@@ -319,14 +325,12 @@ function fitField(element: HTMLTextAreaElement): void {
   element.style.height = 'auto'
   element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
 }
-/** Commands the phone runs itself, or that only make sense on the desktop. */
-const DESKTOP_ONLY_COMMANDS = new Set(['usage'])
-/** The computer names it for its own composer only; the phone runs it by the computer's call. */
-const COMPACT_COMMAND: ComposerCommand = { name: 'compact', description: 'Summarize the context now', argsHint: '[focus]' }
+/** A command of the computer's that opens a screen: only a composer with its own (`ownCommands`) offers it. */
+const SCREEN_COMMAND = 'usage'
 
 interface ParsedCommand { name: string; args: string }
 
-function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand | undefined {
+function parseCommand(text: string, commands: readonly ComposerCommand[]): ParsedCommand | undefined {
   const match = /^\/([A-Za-z][\w-]*)(?:\s+([\s\S]*))?$/.exec(text.trim())
   if (!match) return undefined
   const typed = match[1].toLowerCase()
@@ -343,7 +347,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, onCompact, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -417,6 +421,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const emojiPanelId = useId()
   const wrap = useRef<HTMLDivElement>(null)
   const [images, setImages] = useState<PendingImage[]>([])
+  /** The picture of this message that is open large. */
+  const [viewing, setViewing] = useState<GalleryImage>()
   /** Picks of pictures still being read off the phone: Send waits for them. */
   const [readingPictures, setReadingPictures] = useState(0)
   const [files, setFiles] = useState<PendingFile[]>([])
@@ -681,8 +687,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setCaret(now(was.start))
   }, [text])
 
-  // A thread's link (pasted, shared, or in a draft) reads as `#Its title`, as a picked bot reads as `@Name`; the message
-  // still carries the link. A Group's words go as they are written.
+  // A thread's link (pasted, shared, or in a draft) shows as a chip with its title, as a picked bot reads as `@Name`; the
+  // message still carries the link. A Group's words go as they are written.
   const threadTitle = useContext(LinksContext)?.threadTitle
   const linkOrigin = useContext(LinkOrigin)
   useLayoutEffect(() => {
@@ -783,9 +789,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
   }, [])
 
+  const ownList = ownCommands?.list
+  const offered = ownCommands?.offered ?? ownList
   const commands = useMemo(
-    () => slashCommands ?? [...(controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name)), ...(onCompact ? [COMPACT_COMMAND] : [])],
-    [slashCommands, controls?.commands, !!onCompact],
+    () => slashCommands ?? [...(controls?.commands ?? []).filter(({ name }) => name !== SCREEN_COMMAND && !ownList?.some((own) => own.name === name)), ...(offered ?? [])],
+    [slashCommands, controls?.commands, ownList, offered],
   )
   const skills = controls?.skills ?? []
   const shownCaret = Math.min(caret, text.length)
@@ -845,7 +853,30 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return draftKey ? handoverOf(draftKey) : 0
   }
 
-  async function runCommand(command: ParsedCommand): Promise<boolean> {
+  /**
+   * Runs a command whose words (`written`: as they were in the box, and as its draft keeps them) left the box; false:
+   * they are a message instead.
+   */
+  async function runCommand(command: ParsedCommand, written: { text: string; tokens?: BotToken[]; kept: string } = { text: `/${command.name}`, kept: `/${command.name}` }): Promise<boolean> {
+    // It may close the box at once (`/usage`, `/new`), before the empty text is saved: its words would be back as the draft.
+    if (draftKey && !keepSaved) saveDraft(draftKey, '', draftOrigin)
+    if (ownCommands?.list.some((own) => own.name === command.name)) {
+      const since = handoverNow()
+      setNote((current) => (current === UNCERTAIN_NOTE ? current : undefined))
+      const ran = await ownCommands.run(command.name, command.args)
+      if (handoverNow() !== since) return true
+      if (ran) {
+        if (typeof ran === 'object') setNote(plainInfo(ran.note))
+        return true
+      }
+      // The box went meanwhile: they are its draft. Otherwise they come back unless new ones were written.
+      if (!here.current && draftKey) returnToComposer(draftKey, written.kept, false, draftOrigin)
+      else if (!latestText.current) {
+        setText(written.text)
+        setBotTokens({ text: written.text, tokens: written.tokens ?? [] })
+      }
+      return true
+    }
     switch (command.name) {
       case 'stop':
         onStop()
@@ -862,16 +893,6 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // Without a running turn the guidance is an ordinary message, as on the desktop.
         if (!active || !onSteer) return (await onSend(command.args, extras())) === true
         return onSteer(command.args)
-      case 'compact': {
-        if (!onCompact) return false
-        const since = handoverNow()
-        if (await onCompact(command.args) || handoverNow() !== since) return true
-        const words = `/compact ${command.args}`.trim()
-        // The box went meanwhile: they are its draft. Otherwise they come back unless new ones were written.
-        if (!here.current && draftKey) returnToComposer(draftKey, words, false, draftOrigin)
-        else if (!latestText.current) setText(words)
-        return true
-      }
       default:
         return false
     }
@@ -906,18 +927,20 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // The picked bots of this message: they go as tags, and come back with the text if the send fails.
     const sentTokens = tokens
     const keptWords = kept.text
-    const words = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
+    const expanded = sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed
+    const words = expandQuotes(sentQuotes, expanded)
     const draft = draftLink.dismissed ? withoutLinkPreviews(words) : words
     draftLink.sent()
     const told = quoteSourcesOf(sentQuotes).length ? { quotes: sentQuotes } : {}
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     // A Group's words are kept only with its messages: nothing of them stays here after signing out.
     if (draftKey) sentQuotes.forEach(registerQuote)
-    const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
+    const command = (ownList && parseCommand(expanded, ownList))
+      ?? (!slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined)
     if (command) {
       rememberCommand(command.name)
       setText('')
-      const handled = await runCommand(command)
+      const handled = await runCommand(command, { text: typed, tokens: sentTokens, kept: keptWords })
       // The phone changed hands meanwhile: the words were the last person's, sent by no one else.
       if (handled || handoverNow() !== since) return
     }
@@ -1204,11 +1227,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         if (commandQuery === undefined || !exact) { event.preventDefault(); pickSuggestion(suggestions[highlight]); return }
       }
     }
-    if (event.key === 'Backspace' && !text && (images.length || files.length || skill || quotes.length)) {
+    // Pictures and files stay: held down to empty the box, Backspace would take them with the words. Each has Remove.
+    if (event.key === 'Backspace' && !text && (skill || quotes.length)) {
       if (skill) setSkill(undefined)
-      else if (quotes.length) setQuotes((current) => current.slice(0, -1))
-      else if (files.length) removeFile(files[files.length - 1].id)
-      else setImages((current) => current.slice(0, -1))
+      else setQuotes((current) => current.slice(0, -1))
       return
     }
     if (event.key === 'Enter' && !event.shiftKey && finePointer && !event.nativeEvent.isComposing) {
@@ -1700,7 +1722,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       )}
       {(images.length > 0 || files.length > 0 || readying.length > 0 || skill) && (
         // One row of 88 px tiles that scrolls sideways: a picture's thumbnail, a video's frame with its length, a file's
-        // icon and short name. Remove is the accent circle on each tile's corner. A picked skill is a chip before them.
+        // icon and short name. A tap opens one, and Remove is the accent circle on each tile's corner. A picked skill is
+        // a chip before them.
         <div className="m-composer__attachments" data-tiles={images.length + files.length + readying.length > 0 || undefined}>
           {skill && (
             <span className="m-attachment m-attachment--skill">
@@ -1710,10 +1733,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
             </span>
           )}
           {images.map((image) => (
-            <AttachmentTile key={image.id} kind="picture" name={image.name} src={image.preview} onRemove={() => setImages((current) => current.filter((entry) => entry.id !== image.id))} />
+            <AttachmentTile key={image.id} kind="picture" name={image.name} src={image.preview} onOpen={() => setViewing({ src: image.preview, name: image.name })} onRemove={() => setImages((current) => current.filter((entry) => entry.id !== image.id))} />
           ))}
           {files.map((file) => (
-            <AttachmentTile key={file.id} kind={file.kind} name={file.name} src={file.preview ?? file.poster} durationMs={file.durationMs} refused={!!file.refusal} onRemove={() => removeFile(file.id)} />
+            <AttachmentTile key={file.id} kind={file.kind} name={file.name} src={file.preview ?? file.poster} durationMs={file.durationMs} refused={!!file.refusal}
+              onOpen={() => (file.preview ? setViewing({ src: file.preview, name: file.name }) : void openDraftFile(file.name, file.file))} onRemove={() => removeFile(file.id)} />
           ))}
           {readying.map(({ id, item, read }) => (
             <span key={id} className="m-composer__readying" role="status" aria-label={`${item.name}: ${readyingText(read, item.size)}`}>
@@ -1746,9 +1770,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const input = (
     <div className="m-composer__text" data-dictating={dictating || undefined}>
       {threads.length > 0 && !dictating && (
-        // The same words under the text box, unseen, with a tint where each thread's name stands.
+        // The same words under the text box, unseen, with the chip's shape and icon where each thread's name stands.
         <div ref={marks} className="m-composer__input m-composer__marks" aria-hidden="true">
-          {threads.map((token, index) => <Fragment key={token.start}>{text.slice(index ? threads[index - 1]!.end : 0, token.start)}<mark>{text.slice(token.start, token.end)}</mark></Fragment>)}
+          {threads.map((token, index) => <Fragment key={token.start}>{text.slice(index ? threads[index - 1]!.end : 0, token.start)}<mark><span>{THREAD_CHIP_HEAD}<MessageSquare size={14} /></span>{text.slice(token.start + THREAD_CHIP_HEAD.length, token.end)}</mark></Fragment>)}
           {text.slice(threads.at(-1)!.end)}
         </div>
       )}
@@ -1764,7 +1788,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // The words go where the text shows them: it takes no typing until they are in.
         readOnly={dictating}
         onChange={onType}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onSelect={(event) => {
+          const box = event.currentTarget
+          const off = composing.current || box.selectionStart !== box.selectionEnd ? undefined : caretOffChip(box.selectionStart, caret, tokens)
+          if (off !== undefined) box.setSelectionRange(off, off)
+          setCaret(off ?? box.selectionStart)
+        }}
         onCompositionStart={() => { composing.current = true }}
         onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
         onKeyDown={onKeyDown}
@@ -1929,6 +1958,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           />
         )}
       </form>
+      {viewing && (
+        // The message's other pictures are a swipe away.
+        <ImageGalleryContext.Provider value={[...images.map((image) => ({ src: image.preview, name: image.name })), ...files.flatMap((file) => (file.preview ? [{ src: file.preview, name: file.name }] : []))]}>
+          <ImageLightbox src={viewing.src} name={viewing.name} onClose={() => setViewing(undefined)} />
+        </ImageGalleryContext.Provider>
+      )}
       {keyShape && (
         <div className="m-composer__note m-composer__note--info m-composer__key-hint" role="status" data-testid="key-hint">
           <Lock size={16} aria-hidden="true" />

@@ -258,3 +258,237 @@ describe('read aloud without a computer voice', () => {
     expect(speak).not.toHaveBeenCalled()
   })
 })
+
+describe('a voice chat reply paused for a long time (a noise the person made over it)', () => {
+  const clip = (index: number): SpeechClip => ({ index, bytes: new Uint8Array(4), mimeType: 'audio/wav', rate: 1 })
+
+  /**
+   * Audio elements as the phone's: play() settles on the next task, pause() rejects a play() still settling with
+   * AbortError on a later task, as browsers do; `log` has each play() by clip URL and where it started from.
+   */
+  function fakeAudio(options: { reject?: (audio: FakeAudio) => Error | null } = {}) {
+    let made = 0
+    URL.createObjectURL = vi.fn(() => `blob:clip-${++made}`)
+    URL.revokeObjectURL = vi.fn()
+    const log: string[] = []
+    const elements: FakeAudio[] = []
+    class FakeAudio {
+      src = ''
+      preload = ''
+      preservesPitch = false
+      playbackRate = 1
+      paused = true
+      ended = false
+      currentTime = 0
+      duration = 10
+      onended: ((event: Event) => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      onpause: ((event: Event) => void) | null = null
+      onplay: ((event: Event) => void) | null = null
+      private pending: Array<(error: Error) => void> = []
+      constructor() { elements.push(this) }
+      play(): Promise<void> {
+        log.push(`${this.src}@${this.currentTime}`)
+        const refused = options.reject?.(this) ?? null
+        return new Promise<void>((resolve, reject) => {
+          const fail = (error: Error) => reject(error)
+          this.pending.push(fail)
+          setTimeout(() => {
+            if (!this.pending.includes(fail)) return
+            this.pending = this.pending.filter((entry) => entry !== fail)
+            if (refused) return reject(refused)
+            this.paused = false
+            resolve()
+          }, 0)
+        })
+      }
+      pause(): void {
+        this.paused = true
+        const pending = this.pending.splice(0)
+        setTimeout(() => { for (const fail of pending) fail(new DOMException('interrupted by pause()', 'AbortError')) }, 0)
+      }
+      removeAttribute(name: string): void { if (name === 'src') this.src = '' }
+      /** The clip plays to its end. */
+      finish(): void {
+        this.currentTime = this.duration
+        this.paused = true
+        this.ended = true
+        this.onended?.(new Event('ended'))
+      }
+    }
+    vi.stubGlobal('Audio', FakeAudio)
+    vi.useFakeTimers()
+    const playing = () => elements.find((audio) => audio.src && !audio.paused)
+    // A play() started by a timer or a rejection settles a task later, which fake timers put 1 ms on: let those run.
+    const tick = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); for (let step = 0; step < 4; step++) await vi.advanceTimersByTimeAsync(1) }
+    return { log, elements, playing, tick }
+  }
+  type FakeAudio = ReturnType<typeof fakeAudio>['elements'][number]
+  const events = () => ({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() })
+
+  it('goes on with the same clip where it was paused, and every clip plays once, in order', async () => {
+    const { log, playing, tick } = fakeAudio()
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    player.push(clip(1))
+    player.end()
+    await tick()
+    expect(heard.playing).toHaveBeenCalledTimes(1)
+    const first = playing()!
+    first.currentTime = 3
+    player.pause()
+    await tick(15_000)
+    expect(playing()).toBeUndefined()
+    expect(heard.done).not.toHaveBeenCalled()
+    player.resume()
+    await tick()
+    expect(playing()).toBe(first)
+    expect(heard.playing).toHaveBeenCalledTimes(2)
+    first.finish()
+    await tick()
+    playing()!.finish()
+    await tick()
+    expect(log).toEqual(['blob:clip-1@0', 'blob:clip-1@3', 'blob:clip-2@0'])
+    expect(heard.done).toHaveBeenCalledTimes(1)
+    expect(heard.failed).not.toHaveBeenCalled()
+  })
+
+  it('paused in the pause between two pieces, plays the next piece once on resume', async () => {
+    const { log, playing, tick } = fakeAudio()
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    player.push(clip(1), 450)
+    player.push(clip(2))
+    player.end()
+    await tick()
+    playing()!.finish()
+    await tick(100)
+    player.pause()
+    await tick(20_000)
+    expect(log).toEqual(['blob:clip-1@0'])
+    player.resume()
+    await tick()
+    expect(log).toEqual(['blob:clip-1@0', 'blob:clip-2@0'])
+    playing()!.finish()
+    await tick()
+    playing()!.finish()
+    await tick()
+    expect(log).toEqual(['blob:clip-1@0', 'blob:clip-2@0', 'blob:clip-3@0'])
+    expect(heard.done).toHaveBeenCalledTimes(1)
+  })
+
+  it('paused before its first clip (the opening words and the next piece came meanwhile), plays each once on resume', async () => {
+    const { log, playing, tick } = fakeAudio()
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.pause()
+    player.push(clip(0))
+    player.push(clip(1), 200)
+    player.end()
+    await tick(12_000)
+    expect(log).toEqual([])
+    expect(heard.playing).not.toHaveBeenCalled()
+    expect(heard.done).not.toHaveBeenCalled()
+    player.resume()
+    await tick()
+    expect(heard.playing).toHaveBeenCalledTimes(1)
+    playing()!.finish()
+    await tick(200)
+    playing()!.finish()
+    await tick()
+    expect(log).toEqual(['blob:clip-1@0', 'blob:clip-2@0'])
+    expect(heard.done).toHaveBeenCalledTimes(1)
+  })
+
+  it('ended while paused with nothing left, says done only once resumed', async () => {
+    const { playing, tick } = fakeAudio()
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    await tick()
+    playing()!.finish()
+    await tick()
+    player.pause()
+    player.end()
+    expect(heard.done).not.toHaveBeenCalled()
+    player.resume()
+    expect(heard.done).toHaveBeenCalledTimes(1)
+  })
+
+  it('stopped while paused, plays nothing more: not on resume, not a clip that comes late', async () => {
+    const { log, playing, tick } = fakeAudio()
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    player.push(clip(1))
+    await tick()
+    player.pause()
+    player.stop()
+    player.resume()
+    player.push(clip(2))
+    player.end()
+    await tick(15_000)
+    expect(log).toEqual(['blob:clip-1@0'])
+    expect(playing()).toBeUndefined()
+    expect(heard.playing).toHaveBeenCalledTimes(1)
+    expect(heard.done).not.toHaveBeenCalled()
+    expect(heard.failed).not.toHaveBeenCalled()
+  })
+
+  it('stopped while its resumed clip’s play() settles, says nothing of it', async () => {
+    const { tick } = fakeAudio()
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    await tick()
+    player.pause()
+    await tick(10_000)
+    player.resume()
+    player.stop()
+    await tick()
+    expect(heard.playing).toHaveBeenCalledTimes(1)
+    expect(heard.failed).not.toHaveBeenCalled()
+    expect(heard.done).not.toHaveBeenCalled()
+  })
+
+  it('whose play() the phone refuses on resume, ends with failed (voice chat listens again) rather than hanging', async () => {
+    let refuse = false
+    const { tick } = fakeAudio({ reject: () => (refuse ? new DOMException('audio focus lost', 'NotAllowedError') : null) })
+    const heard = events()
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    player.push(clip(1))
+    await tick()
+    player.pause()
+    await tick(15_000)
+    refuse = true
+    player.resume()
+    await tick()
+    expect(heard.failed).toHaveBeenCalledTimes(1)
+    expect(heard.done).not.toHaveBeenCalled()
+  })
+
+  it('without a failed handler, skips a clip whose play() is refused on resume and still ends', async () => {
+    let refuse = false
+    const { log, playing, tick } = fakeAudio({ reject: () => (refuse ? new DOMException('audio focus lost', 'NotAllowedError') : null) })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const heard = { playing: vi.fn(), done: vi.fn() }
+    const player = new ClipPlayer(heard)
+    player.push(clip(0))
+    player.push(clip(1))
+    player.end()
+    await tick()
+    player.pause()
+    await tick(15_000)
+    refuse = true
+    player.resume()
+    refuse = false
+    await tick()
+    playing()!.finish()
+    await tick()
+    expect(log).toEqual(['blob:clip-1@0', 'blob:clip-1@0', 'blob:clip-2@0'])
+    expect(heard.done).toHaveBeenCalledTimes(1)
+  })
+})

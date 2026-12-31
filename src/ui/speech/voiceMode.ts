@@ -120,6 +120,10 @@ export interface VoiceModeDeps {
   lineWholeMs?: number
   /** Voice chat ends by itself after this long with nothing going on. */
   quietEndMs?: number
+  /** A reply held by a sound plays on this long after the sound ended, though its words are not written down yet. */
+  heldUndecidedMs?: number
+  /** A reply not heard yet waits at most this long for a sound that may only be speech (MAYBE_SPEECH_HOLD_MS). */
+  maybeSpeechHoldMs?: number
 }
 
 const NOTICE_VISIBLE_MS = 4000
@@ -155,6 +159,20 @@ export const END_OF_TURN_MS = 800
  * the microphone on. Muting it does not hold it open.
  */
 export const QUIET_END_MS = 10 * 60_000
+
+/**
+ * A reply paused by a sound waits at most this long after the sound for its words, then plays on from where it paused
+ * (as on the desktop, HELD_UNDECIDED_MS): the computer can take minutes to write them down, or never answer. Words that
+ * come later still stop the reply and are sent.
+ */
+export const HELD_UNDECIDED_MS = 10_000
+
+/**
+ * A reply not heard yet waits at most this long for a sound that may only be speech (a television, a voice in the room)
+ * and that has not shown to be the person speaking. Once the sound ends it waits no more: what was said decides alone
+ * once its words are written down (`decideLate`), and real words still stop the reply and are sent.
+ */
+export const MAYBE_SPEECH_HOLD_MS = 2_000
 
 /** How often voice chat looks whether something it waits for took too long. */
 const TICK_MS = 100
@@ -322,6 +340,20 @@ interface Said {
   mark: number | undefined
   /** The words, once they are all written down. */
   text: string | null
+  /** The reply there was as it was heard, which it holds until its words decide. */
+  heardOver: ReplyTurn | null
+  /** Its words were not written down in time (`unholdWhenLate`): they decide alone once they come. */
+  late?: boolean
+}
+
+/** The person asked the replies these words were heard over to stop. */
+function toldStop(said: readonly Said[]): void {
+  for (const { heardOver } of said) if (heardOver) (heardOver.origin ?? heardOver).toldStop = true
+}
+
+/** Whether two turns read the same reply, one of them in place of the other (`ReplyTurn.origin`). */
+function sameReply(one: ReplyTurn | null, other: ReplyTurn): boolean {
+  return !!one && (one.origin ?? one) === (other.origin ?? other)
 }
 
 /** The reply of one spoken turn, read aloud as it grows. */
@@ -342,6 +374,10 @@ interface ReplyTurn {
   waiting: boolean
   /** It plays on after the words said over it were refused. */
   resumed: boolean
+  /** The reply it plays on in place of (`playOn`): what was said over that one was said over this one. */
+  origin?: ReplyTurn
+  /** The person asked it to stop: it is never read on again (`playOn`). Kept on the first turn of the reply. */
+  toldStop?: boolean
   settle: ReturnType<typeof setTimeout> | null
   timeout: ReturnType<typeof setTimeout> | null
   /** The replies' text as it last changed, and the wait for more of it. */
@@ -368,6 +404,13 @@ interface ReplyTurn {
   played: boolean
   /** It waits, silent, until what the person says is decided. */
   held: boolean
+  /** When it was held (`this.now()`). */
+  heldAt?: number
+  /**
+   * It was not playing when held: nothing of it heard yet, or all of it so far heard and more to come. Taken when the
+   * hold starts, as a clip arriving meanwhile changes `played` (unholdNotHeardYet).
+   */
+  heldQuiet?: boolean
   controller: AbortController
 }
 
@@ -388,8 +431,12 @@ export class VoiceModeController {
   private conversation: VoiceConversation | null = null
   /** What the person says now. */
   private speaking: Said | null = null
+  /** When the person last stopped making a sound (`heard`). */
+  private saidAt = 0
   /** What they said and is not sent yet, in order. */
   private unsent: Said[] = []
+  /** Whether this voice chat's computer makes the waiting sound (its Settings switch); unknown from an older one. */
+  private computerCues: boolean | undefined
   /** Stops the waiting sound, while there is one. */
   private quietWait: (() => void) | null = null
   /** The first use's model download on the computer, while voice chat starts. */
@@ -467,7 +514,7 @@ export class VoiceModeController {
     // One the person speaks over goes on, or not, once their words decide.
     const ready = turn !== null && turn.clips > 0 && !turn.played && (!turn.held || turn.sounding)
     const waits = (phase === 'transcribing' || phase === 'thinking') && !ready && !chooser && !this.conversation?.waiting &&
-      !this.endAfterReply && (voiceValues().processingCues ?? true)
+      !this.endAfterReply && this.processingCues
     if (waits) this.quietWait ??= this.mic?.waitingSound() ?? null
     else {
       this.quietWait?.()
@@ -475,7 +522,12 @@ export class VoiceModeController {
     }
   }
 
-  /** A reply is being made or spoken, and does not wait for the person. */
+  /** The waiting sound: as the person asked by voice on this phone, else as on the computer, else on. */
+  private get processingCues(): boolean {
+    return voiceValues().processingCues ?? this.computerCues ?? true
+  }
+
+    /** A reply is being made or spoken, and does not wait for the person. */
   private get replying(): boolean {
     const { phase, chooser } = this.state
     return phase === 'speaking' || (phase === 'thinking' && !chooser && !this.conversation?.waiting)
@@ -508,11 +560,20 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    this.computerCues = undefined
     // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
     this.prepareRefused = false
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
+      // With another computer speaking, the switch is the thread's computer's: asked apart, and never waited for.
+      const threadCues = this.deps.speech.threadProcessingCues?.(readAloud)
+      this.computerCues = threadCues ? undefined : readAloud.processingCues
+      void threadCues?.then((cues) => {
+        if (id !== this.session) return
+        this.computerCues = cues
+        this.fillWait()
+      })
       // As on the desktop, a provider's voice waits for whole sentences, so it keeps its tone across them.
       this.openingEarly = readAloud.selection?.source !== 'provider'
       // The computer loads its models while the phone gets ready, so the first turn does not wait for them. After the
@@ -627,7 +688,8 @@ export class VoiceModeController {
       this.fillWait()
     }
     if (end) this.requestEnd()
-    const { speed, processingCues = true, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
+    const { speed, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
+    const { processingCues } = this
     await conversation.voiceAnswer(askId, { speed: speed ?? (await this.deps.speech.options('readAloud')).speed ?? 1, processingCues, endOfTurnMs })
   }
 
@@ -692,14 +754,33 @@ export class VoiceModeController {
     const { turn } = this
     const over = turn?.sounding && (utterance.overReply || turn.held) ? [...turn.taken.values()].join(' ') : null
     this.hold()
-    return { utterance, over, shown, mark: this.conversation?.mark?.(), text: null }
+    return { utterance, over, shown, mark: this.conversation?.mark?.(), text: null, heardOver: turn }
   }
 
   private hold(): void {
     const { turn } = this
     if (!turn || turn.held) return
     turn.held = true
+    turn.heldAt = this.now()
+    turn.heldQuiet = !turn.sounding || turn.played
     turn.player?.pause()
+  }
+
+  /**
+   * A reply not heard yet that a sound holds plays as soon as that sound ends, or after MAYBE_SPEECH_HOLD_MS of a sound
+   * that may only be speech, without waiting for its words to be written down. Never while the person is speaking: it
+   * does not start over them. What was said then decides alone once its words come (`decideLate`).
+   */
+  private unholdNotHeardYet(now: number): void {
+    const { turn } = this
+    if (!turn?.held || !turn.heldQuiet) return
+    if (this.speaking) return
+    if (this.mic?.maybeSpeech && now - (turn.heldAt ?? now) < (this.deps.maybeSpeechHoldMs ?? MAYBE_SPEECH_HOLD_MS)) return
+    const late = this.unsent.splice(0)
+    for (const said of late) said.late = true
+    for (const said of late) if (said.text !== null) this.decideLate(said)
+    if (this.turn === turn && turn.held) this.unhold(turn)
+    else this.show()
   }
 
   /** The person said it: once the computer has written it down, the words decide. */
@@ -707,9 +788,11 @@ export class VoiceModeController {
     // One too short to have shown is only a word if the computer finds one in it.
     const said = this.speaking ?? this.hear(utterance, false)
     const { session } = this
+    this.saidAt = this.now()
     this.speaking = null
     this.unsent.push(said)
     this.show()
+    this.unholdNotHeardYet(this.saidAt)
     let text = ''
     try {
       text = (await utterance.text()).trim()
@@ -725,7 +808,8 @@ export class VoiceModeController {
       else this.showNotice(finalRecordingError(cause) ? errorMessage(cause) : `Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
     }
     said.text = text
-    this.decide()
+    if (said.late) this.decideLate(said)
+    else this.decide()
   }
 
   /**
@@ -745,11 +829,61 @@ export class VoiceModeController {
       this.releaseWords()
       this.stopReplyVoice()
       void this.send(text, said[0].mark)
-    } else if (outcome === 'resume' && turn) {
-      turn.held = false
-      this.show()
-      turn.player?.resume()
+      return
+    }
+    if (outcome === 'stop') toldStop(said)
+    if (turn && (outcome === 'resume' || !said.some(({ heardOver }) => sameReply(heardOver, turn)))) {
+      // Noise plays the reply on; so does a stop said over an older reply, gone already. Already playing on when its words
+      // came late: a pause for another reason (a call) is not this one's to end.
+      if (turn.held) this.unhold(turn)
+      else this.show()
     } else this.listen()
+  }
+
+  /** The reply a sound paused plays on from where it paused. */
+  private unhold(turn: ReplyTurn): void {
+    turn.held = false
+    this.show()
+    turn.player?.resume()
+  }
+
+  /**
+   * Words not written down a while after the person's last sound no longer hold anything: a reply they held plays on from
+   * where it paused, and they decide alone once they come (`decideLate`). Never while the person may still be speaking.
+   */
+  private unholdWhenLate(now: number): void {
+    const { turn } = this
+    if (this.speaking || this.mic?.maybeSpeech) return
+    if (!turn?.held && !this.unsent.some(({ text }) => text === null)) return
+    if (now - this.saidAt < (this.deps.heldUndecidedMs ?? HELD_UNDECIDED_MS)) return
+    // Each thing said decides alone, now or once its words come: nothing waits for words that may never come.
+    const late = this.unsent.splice(0)
+    for (const said of late) said.late = true
+    for (const said of late) if (said.text !== null) this.decideLate(said)
+    if (turn && this.turn === turn && turn.held) this.unhold(turn)
+    else this.show()
+  }
+
+  /**
+   * Words that came after the cutoff. Real ones still stop the voice and are sent; a stop phrase alone stops the reply it
+   * was said over, never a later one; noise, or one stray word over a reply that spoke, changes nothing.
+   */
+  private decideLate(said: Said): void {
+    // As `decide` would have: over a reply that spoke, by `bargeInOutcome`; otherwise only noise and an "okay" are nothing.
+    const text = said.over === null ? said.text! : withoutEcho(said.text!, said.over)
+    const outcome = said.over !== null ? bargeInOutcome(text) : (said.heardOver ? isListeningSound(text) : !text) ? 'resume' : 'send'
+    if (outcome === 'resume') return this.show()
+    if (outcome === 'stop') {
+      toldStop([said])
+      if (this.turn && sameReply(said.heardOver, this.turn)) this.listen()
+      return
+    }
+    this.spokenOver ??= this.turn
+    this.releaseWords()
+    this.stopReplyVoice()
+    void this.send(text, said.mark)
+    // The person speaks again meanwhile: what they say now decides before the answer to these words is heard.
+    if (this.saying) this.hold()
   }
 
   /** The reply's voice ended by itself: all of it is read, or it failed. */
@@ -771,7 +905,9 @@ export class VoiceModeController {
   private tick(): void {
     const now = this.now()
     if (this.telling && now >= this.telling.until) this.stopWaiting(this.telling)
-    this.endedByQuiet(now)
+    if (this.endedByQuiet(now)) return
+    this.unholdNotHeardYet(now)
+    this.unholdWhenLate(now)
   }
 
   private async send(text: string, mark: number | undefined): Promise<void> {
@@ -829,7 +965,7 @@ export class VoiceModeController {
    * whole. False when nothing of it is left.
    */
   private playOn(older: ReplyTurn): boolean {
-    if (older.settled && older.sentences.every(heardWhole)) return false
+    if ((older.origin ?? older).toldStop || (older.settled && older.sentences.every(heardWhole))) return false
     const first = older.pieces.findIndex((piece) => piece.spans.some(({ sentence }) => !heardWhole(sentence)))
     const left = first < 0 ? [] : older.pieces.slice(first)
     const queue = left.map((piece, index): SpokenPiece => {
@@ -844,7 +980,7 @@ export class VoiceModeController {
     const turn: ReplyTurn = {
       ...replyTurn(older.said, older.sentAt),
       seen: older.seen, sent: older.sent, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
-      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying,
+      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, heldAt: this.now(), heldQuiet: true, origin: older.origin ?? older,
     }
     this.turn = turn
     this.show({ said: older.said })
@@ -1138,7 +1274,10 @@ export class VoiceModeController {
     // Send now is the person's choice: a paused reply stops, and every word goes.
     this.spokenOver ??= this.turn
     this.stopReplyVoice()
-    for (const said of [...this.unsent, this.speaking]) said.over = null
+    for (const said of [...this.unsent, this.speaking]) {
+      said.over = null
+      said.heardOver = null
+    }
     this.mic?.cut()
   }
 

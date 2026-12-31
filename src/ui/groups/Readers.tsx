@@ -1,10 +1,11 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useContext, useState, useSyncExternalStore } from 'react'
 import { ChevronRight, Eye, Lock } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import type { GroupAudience } from './groupPermissions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { everyoneWords, isAudience, readersWords, reasonWords } from './audience'
-import { Portrait } from './Roster'
+import { Who } from './GroupWho'
+import { GroupBotFace, GroupPeople, Portrait } from './Roster'
 import type { Directory } from './useGroups'
 
 /** `checked`: when this was read, for a Group that does not tell this phone of changes at once. */
@@ -14,27 +15,34 @@ const watchNetwork = (changed: () => void) => {
   for (const event of ['online', 'offline']) window.addEventListener(event, changed)
   return () => { for (const event of ['online', 'offline']) window.removeEventListener(event, changed) }
 }
+/**
+ * Whether who can read something can't be checked now: its answer failed, or the phone is offline or could not read the
+ * list. Not asked yet is still being checked: it waits for the list, for what works here, and for its turn.
+ */
+export function useCannotCheck(directory: Directory | undefined, read: { failed?: string }) {
+  const online = useSyncExternalStore(watchNetwork, () => navigator.onLine)
+  return !!read.failed || directory?.status === 'failed' || !online
+}
 
 /**
  * Who can read a conversation, as the Group itself confirms it for the list on screen. `undefined` where it cannot say
  * it at all: then nothing about readers shows. Saved, late, failed or incomplete answers name nobody.
  */
 export function useReaders(directory: Directory, features: Features, place: { groupId: string; channelId: string; conversationId?: string } | undefined, me: string): Shown | undefined {
-  const own = features.has('groups.audience') && !!place && settled(directory, place.groupId)
+  // Of a channel, the phone's own client says it: no Group is asked first whether that works there.
+  const offered = features.has('groups.audience') || (!!directory.session.namesReaders && !place?.conversationId)
+  const own = offered && !!place && settled(directory, place.groupId)
   const told = !!directory.session.watch
-  const online = useSyncExternalStore(watchNetwork, () => navigator.onLine)
   const read = useRead(directory, own ? JSON.stringify(place) : undefined, async () => {
     const answer: unknown = await directory.session.request('groups.audience', place!)
     if (!isAudience(answer) || answer.unconfirmed) throw { code: 'cannot_check' }
     return { answer, at: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }
   })
-  if (features.known && !features.has('groups.audience')) return undefined
+  const cannot = useCannotCheck(directory, read)
+  if (features.known && !offered) return undefined
   // Which reader is this person: the phone's own client names everybody alike.
   const answer = read.value?.answer
   const audience = answer && { ...answer, readers: answer.readers.map(reader => (reader.memberId === me ? { ...reader, why: 'you' as const } : reader)) }
-  // Not asked yet is still being checked: it waits for the list, for what works here, and for its turn. It can't be
-  // checked once the answer failed, or while the phone is offline or could not read the list.
-  const cannot = !!read.failed || directory.status === 'failed' || !online
   return { audience, loading: !cannot, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
 }
 
@@ -69,14 +77,15 @@ export function ReadersSheet({ audience, checked, place, onClose }: { audience: 
         <p>{audience.everyone ? `Everyone in ${place} can read this.` : `Only these people${audience.bots.length ? ' and bots' : ''} can read this.`}{' '}
           {audience.laterReadEarlier ? 'People added later can read what is here now, too.' : 'People added later read only what comes after.'}</p>
         {checked && <p>Checked at {checked}. Later changes may not show here yet.</p>}
-        <ReaderList audience={audience} />
+        <ReaderList audience={audience} onOpen={onClose} />
       </div>
     </Sheet>
   )
 }
 
-/** Every reader by name, with why. Nobody is left out or counted. */
-export function ReaderList({ audience }: { audience: GroupAudience }) {
+/** Every reader by name, with why. Nobody is left out or counted. `onOpen`: a card opens in place of the list. */
+export function ReaderList({ audience, onOpen }: { audience: GroupAudience; onOpen?(): void }) {
+  const known = useContext(GroupPeople)?.bots
   return (
     <>
       {audience.readers.length > 0 && (
@@ -84,10 +93,10 @@ export function ReaderList({ audience }: { audience: GroupAudience }) {
           <h3>{`People · ${audience.readers.length}`}</h3>
           <ul className="mg-card mg-list">
             {audience.readers.map(reader => (
-              <li key={reader.memberId} className="mg-row">
+              <li key={reader.memberId} className="mg-row"><Who id={reader.memberId} className="mg-row__who" onOpen={onOpen}>
                 <Portrait name={reader.name} />
                 <span className="mg-name">{reader.name}{reader.why === 'you' && ' (you)'}{reasonWords(reader, audience.bots) && <small className="mg-plain">{reasonWords(reader, audience.bots)}</small>}</span>
-              </li>
+              </Who></li>
             ))}
           </ul>
         </section>
@@ -96,7 +105,7 @@ export function ReaderList({ audience }: { audience: GroupAudience }) {
         <section aria-label="Bots">
           <h3>{`Bots · ${audience.bots.length}`}</h3>
           <ul className="mg-card mg-list">
-            {audience.bots.map(bot => <li key={bot.botId} className="mg-row"><Portrait name={bot.name} /><span className="mg-name">{bot.name}</span></li>)}
+            {audience.bots.map(bot => <li key={bot.botId} className="mg-row"><Who id={bot.botId} className="mg-row__who" onOpen={onOpen}><GroupBotFace bot={known?.find(one => one.botId === bot.botId) ?? bot} /><span className="mg-name">{bot.name}</span></Who></li>)}
           </ul>
         </section>
       )}

@@ -1,7 +1,6 @@
-import { LazyBotFace } from '../bots/face/LazyBotFace'
 import type { TaggableBot } from '../lib/composerText'
 import type { ChannelInfo, GroupInfo } from './contract'
-import { parseWireBotLook } from './groupLooks'
+import { GroupBotFace } from './Roster'
 
 /** The most bots one message may name, as on the desktop. */
 export const MAX_MENTIONS = 32
@@ -17,12 +16,10 @@ export function mentionChoices(group: Pick<GroupInfo, 'bots' | 'members'>, chann
   const bots = channelBots(group, channel)
   const label = ({ name, ownerMemberId }: GroupInfo['bots'][number]) => `${name}\n${owners.get(ownerMemberId)}`.toLowerCase()
   return bots.map(bot => {
-    const look = parseWireBotLook(bot.look)
     const same = bots.filter(other => label(other) === label(bot)).length > 1
     const detail = [owners.get(bot.ownerMemberId), same && bot.botId].filter(Boolean).join(' · ')
     return {
-      id: bot.botId, name: bot.name, ...(detail ? { detail } : {}),
-      ...(look ? { face: <LazyBotFace look={look} state="idle" size={18} view="head" still /> } : {}),
+      id: bot.botId, name: bot.name, ...(detail ? { detail } : {}), face: <GroupBotFace bot={bot} size={18} />,
     }
   })
 }

@@ -62,6 +62,13 @@ export function closeFileOf(gone: (channel: string) => boolean): void {
   if (opened?.channel !== undefined && gone(opened.channel)) set(undefined)
 }
 
+/** Hears each change of the file shown. */
+export function subscribeOpenedFile(listener: (opened: OpenedFile | undefined) => void): () => void {
+  const hear = () => listener(opened)
+  listeners.add(hear)
+  return () => { listeners.delete(hear) }
+}
+
 export function useOpenedFile(): OpenedFile | undefined {
   return useSyncExternalStore((listener) => {
     listeners.add(listener)

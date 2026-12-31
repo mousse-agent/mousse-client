@@ -322,6 +322,37 @@ fn a_page_names_the_send_it_was_asked_about_and_no_other_with_the_same_words() {
 }
 
 #[test]
+fn a_send_with_its_time_arrives_once_also_after_the_phone_lost_its_record() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let (first, second) = (Folder::new(), Folder::new());
+    let phone = open(&first, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&phone), "Atlas");
+    let kept = |text: &str| {
+        json!({
+            "groupId": atlas, "channelId": a.general, "clientMessageId": "0a".repeat(16),
+            "createdAt": 1_766_000_000_000_u64, "text": text, "mentions": [],
+        })
+    };
+    let receipt = ask(&phone, "groups.send", kept("On my way")).unwrap();
+    phone.shutdown().unwrap();
+
+    // The same enrollment with a new database, as after an older copy of it came back.
+    let phone = open(&second, a.server(), vec![], &[&a]).unwrap();
+    assert_eq!(named(&listed(&phone), "Atlas"), atlas);
+    assert_eq!(
+        ask(&phone, "groups.send", kept("On my way")),
+        Ok(receipt)
+    );
+    assert_eq!(
+        ask(&phone, "groups.send", kept("Not on my way")),
+        Err(failure("id_conflict"))
+    );
+    assert_eq!(texts(&phone, (&atlas, &a)), ["On my way"]);
+    phone.shutdown().unwrap();
+}
+
+#[test]
 fn a_wrong_further_server_opens_nothing_or_fails_only_its_own_group() {
     let runtime = Runtime::new().unwrap();
     let a = Private::start(&runtime, 11, 21, "Atlas");
@@ -829,14 +860,14 @@ fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
     );
 }
 
-/// The app's Groups listener: what each `coverage` said in `uncapped`.
+/// The app's Groups listener: what each event said in `uncapped`.
 struct Uncapped(Arc<Mutex<Vec<Value>>>);
 
 impl GroupsEvents for Uncapped {
     fn groups_changed(&self, event_json: String) {
         let event: Value = serde_json::from_str(&event_json).unwrap();
-        if event["reason"] == "coverage" {
-            self.0.lock().unwrap().push(event["uncapped"].clone());
+        if let Some(uncapped) = event.get("uncapped") {
+            self.0.lock().unwrap().push(json!([event["reason"], uncapped]));
         }
     }
 }
@@ -858,7 +889,8 @@ fn every_open_declares_before_the_watch_so_the_owners_only_device_lifts_both() {
         phone.watch(atlas, vec![a.general.clone()]).unwrap();
         until(|| !said.lock().unwrap().is_empty());
         let first = said.lock().unwrap()[0].clone();
-        assert_eq!(first, json!({"approvals": true, "botText": true}));
+        // Read once the watch is up: its first word is no "they do not".
+        assert_eq!(first, json!(["uncapped", {"approvals": true, "botText": true}]));
         phone.shutdown().unwrap();
     }
 }

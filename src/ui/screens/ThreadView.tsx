@@ -1,7 +1,7 @@
 import { LinkPreviewsContext } from '../links/LinkPreview'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react'
 import { mayWrite, refusalText } from '../../net/accessByPerson'
-import type { ChatItem, ComputerSession } from '../../connection/types'
+import { LinkDownError, type ChatItem, type ComputerSession } from '../../connection/types'
 import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
 import type { OutboxItem } from '../../connection/outbox'
 import type { BackgroundJob } from '../../connection/backgroundWork'
@@ -19,7 +19,8 @@ import { rowOf, topRow, useKeptPlace, type ReadingPlace } from '../lib/readingPl
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { OfflineComputerContext, planApprovalText, type AddToDraftOptions } from '../timeline/context'
-import { ThreadComposer } from '../components/ThreadComposer'
+import { ThreadComposer, type ThreadMenu } from '../components/ThreadComposer'
+import { SecretSharesContext, useSecretShares, type SecretSharesSource } from '../bots/SecretShareChip'
 import { ThreadTitleBar, type ForkInMode, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { saveThreadSettings } from '../lib/composerPrefs'
@@ -29,6 +30,7 @@ import { QueuedMessages } from '../components/QueuedMessages'
 import { OutboxText, OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
 import { markNewThread } from '../../perf/newThread'
 import { PausedRunNotice } from '../components/PausedRunNotice'
+import { SetupFailureNotice } from '../components/SetupFailureNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -63,6 +65,8 @@ export interface ThreadViewProps {
   answers?: AnswerSender
   /** The computer's secret answer sender (`ComputerStore.secrets`). */
   secrets?: SecretAnswerSender
+  /** The thread's options in the list, for `/rename` and `/archive`; absent for a thread that has none. */
+  menu?: ThreadMenu
   /** Opens the thread's Browser screen full screen, with Take control ready (a needs-you chip's Open page). */
   onOpenBrowser?(): void
   /** The computer cannot be reached (`connectionProblem`): what the thread was doing may be over by now. */
@@ -125,13 +129,25 @@ export function threadComposerKey(nodeId: string, threadId: string): string {
 }
 
 const NO_SENDS: readonly OutboxItem[] = []
-export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, offline = false, place }: ThreadViewProps) {
+export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, menu, offline = false, place }: ThreadViewProps) {
   const writes = mayWrite(session.access)
   const shutOut = session.access?.level === 'off'
   const thread = useThread(session, threadId, answers, connected, store)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
   const answerSecret = useCallback((request: SecretRequestView, choice: SecretChoice) => { void secretAnswer(request, choice) }, [secretAnswer])
+  // The secrets shared here with `/secform`: read while a line of one shows, and again once a reply ended.
+  // The next session of the same computer reads them again, and what shows stays meanwhile.
+  const sharesNow = useRef(session.secretShares)
+  sharesNow.current = session.secretShares
+  const readsShares = !!session.secretShares
+  const sharesSource = useMemo((): SecretSharesSource | undefined => (readsShares ? {
+    list: async () => (await sharesNow.current?.list(threadId)) ?? [],
+    revoke: (shareId) => sharesNow.current?.revoke(threadId, shareId) ?? Promise.reject(new LinkDownError()),
+  } : undefined), [readsShares, threadId])
+  const sharesAfter = useMemo(() => ({ session, active: thread.active }), [session, thread.active])
+  const shareLines = useMemo(() => thread.items.flatMap((item) => item.secretShare?.shareId ?? []).join(' '), [thread.items])
+  const shares = useSecretShares(sharesSource, shareLines, sharesAfter)
   const speech = useSpeech(session.speech, session.nodeId)
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
@@ -171,6 +187,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
   }, [thread.replying, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
+  const setupFailure = header?.setupFailure
   // While a compaction the person started runs it holds the queue; Send now on the first message skips it. One the agent
   // makes inside its turn holds nothing: the queue waits for the turn, as ever (the desktop's `compactionRunning`).
   const compacting = !offline && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming' && item.compactionManual)
@@ -466,6 +483,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <LinkPreviewsContext.Provider value={session?.linkPreviews}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
+    <SecretSharesContext.Provider value={shares}>
     <div className="m-thread m-thread--timeline">
       {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} onCopyReference={() => void copyReferences([{ nodeId: session.nodeId, threadId }])} usage={usage} state={liveState} wide={wide} />}
       <div
@@ -517,6 +535,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               windowRef={turnWindow}
               away={away}
               loadingEarlier={thread.loadingEarlier}
+              {...(header?.status?.state === 'failed' ? { failure: header.status.error ?? '' } : {})}
+              failureShown={!!setupFailure && !setupFailure.passed}
             />
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
@@ -524,6 +544,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           {!accessLost && (thread.replying || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
+          )}
+          {!accessLost && !thread.loading && (
+            <SetupFailureNotice failure={thread.replying ? undefined : setupFailure} threadId={threadId} computerName={computerName} {...(writes && thread.retrySetup ? { onRetry: thread.retrySetup } : {})} />
           )}
           {!accessLost && !thread.loading && (
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
@@ -547,9 +570,10 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail jobs={jobs} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />}
+        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} menu={menu} onOpenThread={onOpenThread} />}
       </div>}
     </div>
+    </SecretSharesContext.Provider>
     </OfflineComputerContext.Provider>
     </LinkPreviewsContext.Provider>
     </SubagentProvidersContext.Provider>

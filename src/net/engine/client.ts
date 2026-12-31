@@ -15,7 +15,7 @@ import {
 } from '../computerProof'
 import { accessOf, type Access } from '../accessByPerson'
 import { NetError } from '../errors'
-import type { ComputerId } from '../ref'
+import { isComputerId, type ComputerId } from '../ref'
 import { isBotLiveKind, LiveMessages, type LiveSubject } from '../live'
 import type { LiveOpened, LiveReaderOptions } from '../liveReader'
 import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
@@ -57,6 +57,8 @@ export interface HelloAnswer {
   access?: Access
   /** The computer id the other side proved in this hello. */
   computer?: ComputerId
+  /** The computer id it only said (`computerId`), when it proved none: an account computer's hello is plain. */
+  saidComputer?: ComputerId
 }
 
 export const ENGINE_LIMITS = {
@@ -384,8 +386,9 @@ export class EngineClient {
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
     const access = accessOf(reply.header.access)
+    const said = !computer && isComputerId(reply.header.computerId) ? reply.header.computerId : undefined
     this.connection.markAppReady?.()
-    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(access ? { access } : {}), ...(computer ? { computer } : {}) }
+    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(access ? { access } : {}), ...(computer ? { computer } : {}), ...(said ? { saidComputer: said } : {}) }
   }
 
   /**

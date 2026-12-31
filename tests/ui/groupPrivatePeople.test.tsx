@@ -57,7 +57,7 @@ const box = () => screen.getByRole('textbox', { name: 'Message' })
 const write = (text: string) => fireEvent.change(box(), { target: { value: text } })
 async function choose() {
   fireEvent.click(await screen.findByRole('button', { name: 'Write privately' }))
-  press('Choose')
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose' }))
 }
 const roles = () => screen.findByRole('region', { name: 'Roles' })
 
