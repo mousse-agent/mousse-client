@@ -76,6 +76,24 @@ describe('computer speech client', () => {
     await expect(refusing.configure({ language: 'xx' })).rejects.toMatchObject({ code: 'invalid', message: 'Unsupported language.' })
   })
 
+  it('reads the online providers of a computer, and gives it a key in one call that no answer or error repeats', async () => {
+    const { rpc, calls } = fakeRpc(({ method, params }) => method === 'providers.speechConnections'
+      ? { connections: [{ id: 'speech-groq', label: 'Groq', use: 'both', own: true }, { id: 'openai', label: 'OpenAI', use: 'listen' }, { id: 'x', use: 'odd' }, { label: 'No id' }], version: 'v' }
+      : params.providerId === 'speech-groq' ? { ok: true } : { ok: false, error: 'Unknown speech provider' })
+    const speech = new LeafComputerSpeech(rpc)
+    expect(await speech.connections()).toEqual([{ id: 'speech-groq', label: 'Groq', use: 'both', own: true }, { id: 'openai', label: 'OpenAI', use: 'listen' }, { id: 'x', label: 'x', use: 'both' }])
+    await speech.setKey('speech-groq', 'sk-secret', true)
+    await speech.setKey('speech-groq', null, false)
+    expect(calls.slice(1).map(({ method, params }) => [method, params])).toEqual([
+      ['providers.setSpeechKey', { providerId: 'speech-groq', apiKey: 'sk-secret', replace: true }],
+      ['providers.setSpeechKey', { providerId: 'speech-groq', apiKey: null, replace: false }],
+    ])
+    expect(calls[1]!.options.idem).not.toBe(calls[2]!.options.idem)
+    const refused = await speech.setKey('speech-nobody', 'sk-secret', false).catch((error: Error) => error)
+    expect(String(refused)).toContain('Unknown speech provider')
+    expect(JSON.stringify(refused, Object.getOwnPropertyNames(refused))).not.toContain('sk-secret')
+  })
+
   /** Options as a computer answers them; `warmKeepsListening` as it says, or not at all. */
   const optionsAnswer = (warmKeepsListening?: boolean) => ({
     ok: true,

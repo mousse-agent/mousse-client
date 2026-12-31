@@ -259,6 +259,9 @@ export function memoryListsCache(): ListsCache {
   }
 }
 
+/** What a computer says of its speech: asked again once the link is there, as other reads are. */
+const SPEECH_READS: ReadonlySet<string> = new Set(['speech.options', 'providers.speechConnections'])
+
 /**
  * Waits before each automatic reconnect. After the last one the phone keeps trying at the last wait
  * for as long as a screen shows the computer, and at once when the network changes or the app returns.
@@ -933,7 +936,7 @@ export class ComputerStore {
       const timer = recording ? setTimeout(() => giveUp.abort(), RECORDING_LINK_WAIT_MS) : undefined
       try {
         const now = this.current.link === 'open' && !this.disposed ? this.current.session : undefined
-        const session = now ?? (recording || method === 'speech.options' ? await this.whenOpen(!recording, giveUp.signal) : undefined)
+        const session = now ?? (recording || SPEECH_READS.has(method) ? await this.whenOpen(!recording, giveUp.signal) : undefined)
         clearTimeout(timer)
         if (!session?.speech?.rpc) throw this.current.link === 'removed' && recording ? removedFromComputer() : new LinkDownError(NOT_CONNECTED)
         // Last, once the link is there: a recording asks whose the phone is now (it may have changed while it waited).

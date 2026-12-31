@@ -6,6 +6,7 @@ import {
   type LocalModelState,
   type SpeechChoice,
   type SpeechConfig,
+  type SpeechConnection,
   type SpeechKind,
   type SpeechLocalModel,
   type SpeechOptions,
@@ -19,6 +20,8 @@ import { showToast } from '../toast/toastStore'
 export interface SpeechSetupView {
   dictation?: SpeechOptions
   readAloud?: SpeechOptions
+  /** The online providers it can use; absent until it said so, and for a computer that lets no phone change them. */
+  connections?: SpeechConnection[]
   /** Why the computer gave no answer, in words; a link that is down is not one (`ConnectionNotice` says that). */
   problem?: string
   /** Downloads running on the computer, by model id: the share done, 0 to 1. */
@@ -30,6 +33,8 @@ const KINDS: SpeechKind[] = ['dictation', 'readAloud']
 const LOOK_AGAIN_MS = 2_000
 /** How many times in a row it is looked for before giving up. */
 const LINK_TRIES = 30
+/** A provider's models are read by the computer after its key is saved: when to look for them here. */
+const MODELS_COME_MS = [1_500, 3_500, 7_000]
 const NOT_CONNECTED = 'The computer isn’t connected. Try again in a moment.'
 
 export const isSelected = (selection: SpeechSelection | null | undefined, choice: SpeechChoice): boolean =>
@@ -53,6 +58,7 @@ export class SpeechSetup {
   private readonly following = new Map<string, Following>()
   /** The newest read of each kind: an older answer that comes later changes nothing. */
   private asked: Record<SpeechKind, number> = { dictation: 0, readAloud: 0 }
+  private askedConnections = 0
 
   constructor(private readonly speech: ComputerSpeech) {}
 
@@ -68,9 +74,21 @@ export class SpeechSetup {
     for (const listener of this.listeners) listener()
   }
 
-  /** Reads both kinds again. Never throws. */
+  /** Reads both kinds and the online providers again. Never throws. */
   read = async (): Promise<void> => {
-    await Promise.all(KINDS.map((kind) => this.readKind(kind)))
+    await Promise.all([...KINDS.map((kind) => this.readKind(kind)), this.readConnections()])
+  }
+
+  private async readConnections(): Promise<void> {
+    if (!this.speech.connections) return
+    const mine = ++this.askedConnections
+    try {
+      const connections = await this.speech.connections()
+      if (mine === this.askedConnections) this.set({ connections })
+    } catch (error) {
+      // An older computer, or one that keeps its providers to itself: the page offers no keys. A dropped link changes nothing.
+      if (mine === this.askedConnections && !isLink(error)) this.set({ connections: undefined })
+    }
   }
 
   private async readKind(kind: SpeechKind): Promise<void> {
@@ -123,6 +141,32 @@ export class SpeechSetup {
     if (!this.speech.configure) return
     const shown = change.voice ? { voice: change.voice.voice } : change.speed !== undefined ? { speed: change.speed } : { language: change.language }
     await this.change(change.language !== undefined ? 'dictation' : 'readAloud', shown, () => this.speech.configure!(change))
+  }
+
+  /**
+   * Gives the computer a provider's API key, or with `replace` another one; null disconnects the provider. Resolves with
+   * why it was not saved, in words. The key is only passed on: it is not kept here, nor put in a view or a message.
+   */
+  async setKey(providerId: string, apiKey: string | null, replace: boolean): Promise<string | undefined> {
+    if (!this.speech.setKey) return 'Update Mousse on this computer to add keys from your phone.'
+    try {
+      await this.speech.setKey(providerId, apiKey, replace)
+    } catch (error) {
+      // The answer may have been lost on its way: what the computer has now shows once it is back.
+      return isLink(error) ? NOT_CONNECTED : errorMessage(error)
+    }
+    // A computer skipped a moment ago for having no model is asked again.
+    resetSpeechRouting()
+    await this.read()
+    if (apiKey !== null) void this.waitForModels()
+    return undefined
+  }
+
+  private async waitForModels(): Promise<void> {
+    for (const ms of MODELS_COME_MS) {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+      await this.read()
+    }
   }
 
   /** Downloads a model on the computer. The first model it ever has is used at once; another waits for a tap. */
