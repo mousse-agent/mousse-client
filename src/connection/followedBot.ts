@@ -196,6 +196,8 @@ export class FollowedBot implements LiveModel {
       this.emit()
       return messages.length > 0 && messages[0]!.seq < oldest
     } catch (error) {
+      // Asked of a chat cleared or read anew since: its failure is not this chat's.
+      if (asked !== this.generation) return false
       // The bot is no longer this phone's: its view ends too, and takes the chat away.
       if (error instanceof BotsNotSharedError || error instanceof BotGoneError) return false
       throw error

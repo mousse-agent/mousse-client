@@ -109,6 +109,11 @@ function MousseMark({ size }: { size: number }) {
   return <img src={mousseMark} width={size} height={size} alt="" aria-hidden className="m-provider-icon" data-mark="mousse" />
 }
 
+/** Whether a provider has a mark of its own here. */
+export function hasProviderMark(providerId: string): boolean {
+  return normalizeProviderId(providerId) in ASSETS
+}
+
 export function ProviderIcon({ providerId, size = 14 }: { providerId: string; size?: number }) {
   const key = normalizeProviderId(providerId)
   const entry = ASSETS[key]

@@ -44,6 +44,38 @@ describe('computer speech client', () => {
     expect(options.local[0].state).toEqual({ status: 'downloading', receivedBytes: 5, totalBytes: 10 })
   })
 
+  it('reads what a computer’s settings show: its voices, language, sharing, and models only a person may pick', async () => {
+    const { rpc } = fakeRpc(({ params }) => params.kind === 'readAloud'
+      ? { ok: true, selection: null, runsElsewhere: true, serveRemoteSpeech: false, modelVoices: ['v1', 'v2', 3], modelVoiceLabels: ['Rachel', ''], providers: [], local: [] }
+      : { ok: true, selection: null, language: 'fr', serveRemoteSpeech: true, onlyWhenPicked: [{ providerId: 'speech-groq', providerLabel: 'Groq', modelId: 'w', label: 'Whisper' }], modelVoices: ['x'], providers: [], local: [] })
+    const speech = new LeafComputerSpeech(rpc)
+    expect(await speech.options('readAloud')).toMatchObject({ runsElsewhere: true, shares: false, voices: [{ id: 'v1', label: 'Rachel' }, { id: 'v2' }] })
+    const dictation = await speech.options('dictation')
+    expect(dictation).toMatchObject({ language: 'fr', shares: true, onlyWhenPicked: [{ providerId: 'speech-groq', modelId: 'w' }] })
+    expect(dictation).not.toHaveProperty('voices')
+    // An older computer says none of it.
+    const old = await new LeafComputerSpeech(fakeRpc(() => ({ ok: true, selection: null, providers: [], local: [] })).rpc).options('readAloud')
+    for (const field of ['voices', 'language', 'shares', 'runsElsewhere', 'onlyWhenPicked']) expect(old).not.toHaveProperty(field)
+  })
+
+  it('cancels a download, deletes a model and changes the settings on the computer, and says when it will not', async () => {
+    const { rpc, calls } = fakeRpc(({ method }) => method === 'speech.delete' ? { ok: true, state: { status: 'not-downloaded' }, selection: null } : { ok: true })
+    const speech = new LeafComputerSpeech(rpc)
+    await speech.cancelDownload('dictation', 'm')
+    expect(await speech.remove('readAloud', 'k')).toEqual({ status: 'not-downloaded' })
+    await speech.configure({ speed: 1.5 })
+    await speech.configure({ voice: { selection: { source: 'local', modelId: 'k' }, voice: 'af_heart' } })
+    expect(calls.map(({ method, params }) => [method, params])).toEqual([
+      ['speech.cancelDownload', { kind: 'dictation', modelId: 'm' }],
+      ['speech.delete', { kind: 'readAloud', modelId: 'k' }],
+      ['speech.configure', { speed: 1.5 }],
+      ['speech.configure', { voice: { selection: { source: 'local', modelId: 'k' }, voice: 'af_heart' } }],
+    ])
+    for (const call of calls) expect(call.options.idem).toEqual(expect.any(String))
+    const refusing = new LeafComputerSpeech(fakeRpc(() => ({ ok: false, code: 'invalid', error: 'Unsupported language.' })).rpc)
+    await expect(refusing.configure({ language: 'xx' })).rejects.toMatchObject({ code: 'invalid', message: 'Unsupported language.' })
+  })
+
   /** Options as a computer answers them; `warmKeepsListening` as it says, or not at all. */
   const optionsAnswer = (warmKeepsListening?: boolean) => ({
     ok: true,

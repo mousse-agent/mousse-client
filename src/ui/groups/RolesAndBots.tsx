@@ -3,7 +3,7 @@ import { ChevronRight } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { AddYourBot, BotSheet } from './BotSheet'
 import type { GroupInfo } from './contract'
-import { askedComputer, signInOf, useOwnerComputers } from './ownerAdds'
+import { askedComputer, signInOf, useGroupComputers } from './ownerAdds'
 import { settled, useFeatures, useRead } from './permissionCalls'
 import { Roles } from './Roles'
 import { GroupBotFace } from './Roster'
@@ -18,8 +18,9 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
   const [adding, setAdding] = useState(() => !!askedComputer(signInOf(directory.session), { groupId, memberId: group.myMemberId }))
   const roles = read.value
   // One's own bot is added by the computer it is on, never by this phone's own client.
-  const computers = useOwnerComputers()
-  const canAdd = features.has('groups.roles.list') && computers.some(one => one.link)
+  const givesRoles = features.has('groups.roles.list')
+  const { computers, offered } = useGroupComputers({ groupId, memberId: group.myMemberId }, givesRoles)
+  const canAdd = givesRoles && offered
   const sheets = features.has('groups.rights.read')
   const bots = group.bots.filter(bot => !bot.inactive && bot.active !== false)
   return (

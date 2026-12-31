@@ -287,7 +287,7 @@ export function saveProjectComputer(groupKey: string, nodeId: string): void {
 /** What the composer's send does while a reply runs: queue the message, or steer it into the reply. */
 export type SendMode = 'queue' | 'steer'
 
-// One choice for the whole app, set in Settings › Messages. The phone once kept it per thread
+// One choice for the whole app, set in Settings (Steer replies). The phone once kept it per thread
 // (`mousse.composer.steerThreads.v1`); those choices are no longer read.
 const SEND_MODE = 'mousse.composer.sendMode.v1'
 const sendModeListeners = new Set<() => void>()

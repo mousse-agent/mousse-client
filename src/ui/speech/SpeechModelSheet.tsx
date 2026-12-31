@@ -26,14 +26,14 @@ type Tab = 'provider' | 'local'
 const TEXT: Record<SpeechKind, { title: string; lead: string; action: string; empty: string; examples: string }> = {
   dictation: {
     title: 'Choose a dictation model',
-    lead: 'Speech is turned into text on your computer with the model you pick. You can change it later in Mousse on the computer under Settings, Models.',
+    lead: 'Speech is turned into text on your computer with the model you pick. You can change it later in Settings, Voice.',
     action: 'Use model and record',
     empty: 'No configured provider on the computer lists a speech-to-text model.',
     examples: "OpenAI's whisper-1 and gpt-4o-transcribe, and Groq's whisper-large-v3, appear after you sign in and refresh the provider's models under Providers on the computer.",
   },
   readAloud: {
     title: 'Choose a read aloud voice',
-    lead: 'Messages are read on your computer with the model you pick, and play here. You can change it later in Mousse on the computer under Settings, Models.',
+    lead: 'Messages are read on your computer with the model you pick, and play here. You can change it later in Settings, Voice.',
     action: 'Use model and read',
     empty: 'No configured provider on the computer lists a text-to-speech model.',
     examples: "OpenAI's tts-1 and gpt-4o-mini-tts appear after you sign in to OpenAI and refresh its models under Providers on the computer.",

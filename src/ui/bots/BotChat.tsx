@@ -70,7 +70,7 @@ import {
   X,
   type IconComponent,
 } from '../components/icons'
-import { Button } from '../components/primitives'
+import { Button, LoadingEarlier } from '../components/primitives'
 import { useHeldFor } from '../hooks/useHeldFor'
 import { useSecretRequests } from '../hooks/useSecretRequests'
 import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
@@ -1035,6 +1035,11 @@ export function BotChat({
   const behind = useHeldFor(live && !!chat && !chatLive, RECONNECTING_HINT_MS)
   const problem = live ? followedChat.problem : undefined
   const [loadingOlder, setLoadingOlder] = useState(false)
+  // An older page failed: scrolling up asks for none until Retry, or another read of one, brings a page. A link that is
+  // down is the connection notice's to tell, not this. The chat coming back live, or other messages in front, start anew.
+  const [olderFailed, setOlderFailed] = useState(false)
+  const oldestId = followedChat.messages?.[0]?.id
+  useEffect(() => { setOlderFailed(false) }, [chatLive, oldestId])
   const [pending, setPending] = useState<BotChatMessage[]>([])
   // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
   const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
@@ -1297,8 +1302,11 @@ export function BotChat({
     if (!followed.current || !chatRef.current?.hasMore) return false
     setLoadingOlder(true)
     try {
-      return await followed.current.loadOlder((beforeSeq) => bots.chat(bot.id, { beforeSeq, limit: BOT_CHAT_PAGE }))
+      const more = await followed.current.loadOlder((beforeSeq) => bots.chat(bot.id, { beforeSeq, limit: BOT_CHAT_PAGE }))
+      setOlderFailed(false)
+      return more
     } catch (failure) {
+      setOlderFailed(!isLinkDown(failure) && !isUnreachable(failure))
       botFailure(errorText(failure))
       return false
     } finally {
@@ -2083,7 +2091,7 @@ export function BotChat({
               const element = event.currentTarget
               measure()
               // Not at the end: a short chat is moved there by the offline notice (useTopRoom), not by a reader looking for more.
-              if (element.scrollTop < 80 && !isAtEnd(element) && chatRef.current?.hasMore) void loadOlder()
+              if (element.scrollTop < 80 && !isAtEnd(element) && chatRef.current?.hasMore && !olderFailed) void loadOlder()
             }}
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
@@ -2095,7 +2103,9 @@ export function BotChat({
                   <button type="button" onClick={() => followed.current?.retry()}>Retry</button>
                 </div>
               )}
-              {loadingOlder && <p className="bot-loading-older">Loading earlier messages…</p>}
+              {loadingOlder ? <p className="bot-loading-older" role="status"><LoadingEarlier /></p> : olderFailed && chat?.hasMore && (
+                <p className="bot-loading-older" role="status">Couldn’t load earlier messages · <button type="button" onClick={() => void loadOlder()}>Retry</button></p>
+              )}
               {chat && shown.length === 0 && (
                 <div className="bot-empty">
                   <BotFace look={bot.look} state={botFaceState(bot)} size={104} view="full" moving />

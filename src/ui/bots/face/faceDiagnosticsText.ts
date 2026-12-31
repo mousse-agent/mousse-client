@@ -12,7 +12,7 @@ export interface FaceDiagnosticsInput {
 }
 
 /**
- * The Bot faces row in Settings → Advanced, in plain words: whether 3D faces are on, waiting or off
+ * The Bot faces row in Settings → About → Advanced, in plain words: whether 3D faces are on, waiting or off
  * and why, then the GPU, where the faces draw and how long the shader took. A screenshot of it should
  * be enough to tell why faces don't draw on a phone.
  */

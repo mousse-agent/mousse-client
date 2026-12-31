@@ -1,4 +1,4 @@
-// Settings › Your reports: the reports filed from this phone, newest first, each with its issue and Revoke, which asks
+// Settings › About › Your reports: the reports filed from this phone, newest first, each with its issue and Revoke, which asks
 // first and then takes the report back through Mousse. As the desktop's FiledReports.tsx. The revoke key never shows.
 // A report there is nothing left to revoke for (no key on this phone, or Mousse doesn't know it) can be removed from
 // the list instead.

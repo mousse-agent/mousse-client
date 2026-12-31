@@ -72,7 +72,7 @@ import { sentFilesDemoItems } from './sentFilesDemo'
 import { fakeSpeedEngine } from './fakeSpeed'
 import { PERMISSION_META } from '../components/ComposerSheets'
 import { fakeReaderSession } from './fakeReader'
-import type { Access, AccessLevel } from '../../net/accessByPerson'
+import { accessOf, type Access, type AccessLevel } from '../../net/accessByPerson'
 
 export interface FakeConnectionOptions {
   /** Start with the demo computers paired, so the app opens past its first screen. */
@@ -122,6 +122,8 @@ export interface FakeConnectionOptions {
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
   manyThreads?: boolean
+  /** The computers have listened and spoken before: models on them, online ones, and a voice picked (fakeSpeech.ts). */
+  speechSet?: boolean
   /** What Studio Mac gives whoever holds this phone (`fakeReader.ts`); everything without it. */
   access?: AccessLevel
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -371,7 +373,8 @@ function replyFor(text: string): string {
 }
 
 export class FakeSession implements ComputerSession {
-  readonly access: Access = { level: 'full', isMe: true }
+  /** As a computer says it: the level alone. */
+  readonly access: Access = accessOf({ level: 'full' })!
   private sessionState: SessionState = 'open'
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
@@ -453,7 +456,7 @@ export class FakeSession implements ComputerSession {
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
-    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
+    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar, opts.speechSet)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
@@ -1258,6 +1261,7 @@ export class FakeMousseConnection implements MousseConnection {
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
+      speechSet: options.speechSet ?? false,
       access: options.access ?? 'full',
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
@@ -1299,7 +1303,7 @@ export class FakeMousseConnection implements MousseConnection {
   }
 
   accessTo(nodeId: string): Access {
-    return { level: nodeId === 'node-studio' ? this.opts.access : 'full', isMe: this.opts.access === 'full' }
+    return accessOf({ level: nodeId === 'node-studio' ? this.opts.access : 'full' })!
   }
 
   async openComputer(nodeId: string): Promise<ComputerSession> {

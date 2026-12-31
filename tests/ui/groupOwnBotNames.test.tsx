@@ -1,6 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Access } from '../../src/net/accessByPerson'
 import { NetError } from '../../src/net/errors'
 import type { BotRights, GroupSummary, Method, Reply } from '../../src/ui/groups/contract'
 import { forgetOwnerAdds, OwnerComputers, type OwnerComputer } from '../../src/ui/groups/ownerAdds'
@@ -13,6 +12,7 @@ import { projected } from '../fixtures/personalRightsAnswer'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
+import { asSent, CALLS, SAID_FULL } from './fixtures/phoneGroupAnswers'
 
 // The phone can keep what it asks a computer: only then are its computers asked anything.
 vi.mock('../../src/storage', async original => ({ ...await original<typeof import('../../src/storage')>(), groupAddStorage: {
@@ -21,7 +21,6 @@ vi.mock('../../src/storage', async original => ({ ...await original<typeof impor
 
 afterEach(() => { cleanup(); forgetOwnerAdds(); forgetUnsettled() })
 
-const MINE: Access = { level: 'full', isMe: true }
 const NO_NAMES = 'Names show when the computer your bot is on can be reached.'
 const SOME = 'Some of these are not on your computer now, so they show by ID.'
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
@@ -54,13 +53,13 @@ function setup({ about = 'Knows my calendar and the print shop.', skills = 2 } =
   const studio = (list?: () => unknown): OwnerComputer => ({
     nodeId: 'studio', name: 'Studio Mac', grant: 0,
     link: new SessionGroupBots({
-      state: 'open', access: MINE, routedVersion: async method => (method.startsWith('groups.phone.personal.') ? 1 : 0),
+      state: 'open', access: SAID_FULL, routedVersion: async method => (method.startsWith('groups.phone.personal.') ? CALLS : 0),
       rpc: async method => {
         listed.push(method)
         if (method !== 'routed.groups.phone.personal.list') throw new NetError('unknown_method')
         if (list) return list()
         const own = await plain('groups.personal.list', { groupId: 'atlas' }) as Reply<'groups.personal.list'>
-        return { ...own, template: { ...own.template, ...structuredClone(offers) }, roles: structuredClone(sample.roles), pending: [] }
+        return asSent('jo', { ...own, template: { ...own.template, ...structuredClone(offers) }, roles: structuredClone(sample.roles), pending: [] })
       },
     }),
   })
