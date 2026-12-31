@@ -63,6 +63,28 @@ it('drops pending readers on a change and waits for a current list after a faile
   await expect(obsolete).rejects.toMatchObject({ code: 'stale_revision' })
 })
 
+it('counts each change heard in a Group, and keeps the count once the list caught up', async () => {
+  let notify!: (event: Changed) => void
+  const list = vi.fn().mockResolvedValue({ groups: [{ ...atlas(), revision: '2' }] })
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: 's', writable: false, request: ((method: string) => method === 'groups.list' ? list() : Promise.reject({ code: 'unsupported' })) as Request }),
+    listen: async change => { notify = change; return () => {} },
+  }
+  const { result } = renderHook(() => useGroups(true, source))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  expect(result.current!.changesHeard?.atlas ?? 0).toBe(0)
+  await act(async () => notify({ groupId: 'atlas', reason: 'permissions', what: 'private' }))
+  expect(result.current!.changesHeard?.atlas).toBe(1)
+  // The list read since ends the wait, never the count.
+  await waitFor(() => expect(result.current!.permissionsPending?.has('atlas')).toBe(false))
+  expect(result.current!.changesHeard?.atlas).toBe(1)
+  await act(async () => notify({ groupId: 'atlas', reason: 'revision', revision: '3' }))
+  expect(result.current!.changesHeard?.atlas).toBe(2)
+  // A message is no change of who reads what.
+  await act(async () => notify({ groupId: 'atlas', channelId: 'g', reason: 'message' }))
+  expect(result.current!.changesHeard?.atlas).toBe(2)
+})
+
 async function mount() {
   let changed!: (event: Changed) => void
   let group = atlas()
