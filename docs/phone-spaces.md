@@ -342,6 +342,14 @@ A bot has the look its Group shares (`look`), else a face worked out from its ID
 Both rules are the desktop's (`groupNames.ts`, `groupLooks.ts`), so a bot looks
 the same on both.
 
+A tap on a picture, a name or a chip opens the card of that person or bot
+(`GroupCard.tsx`), a sheet from below that says what the desktop's card says. One
+who left has none. Holding a message works on these too, so they are no `button`
+(`GroupWho.tsx`): the row leaves a hold on a button alone. Message opens the
+private conversation with that person alone, else it locks the channel's box for
+them. It shows only where this person can start one, and in Group info never,
+which is no place to write in.
+
 A new channel is saved with no bots. Editing one keeps the bots it has as last
 read, less those the person switched off, so a bot removed elsewhere meanwhile
 is not added back.

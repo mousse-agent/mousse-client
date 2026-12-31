@@ -13,7 +13,7 @@ import type { Directory } from './useGroups'
 type Bot = GroupInfo['bots'][number]
 const ROLES = { owner: 'Owner', admin: 'Admin', member: 'Member' }
 const MOST_NAMES = 4
-const CHECKING = 'Checking who can use it…'
+const CHECKING = 'Checking…'
 const NOBODY: Pick<GroupInfo, 'groupId' | 'myMemberId' | 'members' | 'bots'> = { groupId: '', myMemberId: '', members: [], bots: [] }
 
 /**
@@ -33,7 +33,7 @@ export function useGroupCard({ directory, features: known, group, message }: {
   const asked = useFeatures(directory, !known && (id ?? settings) ? groupId : '', true), features = known ?? asked
   const cardOf = useCallback((id: string) => (members.some(m => m.memberId === id) || bots.some(b => b.botId === id) ? () => setId(id) : undefined), [members, bots])
   const person = members.find(m => m.memberId === id), bot = bots.find(b => b.botId === id)
-  const { use, roles } = useWhoCanUse({ directory, features, groupId, myMemberId, members, bot, listed: !!settings })
+  const { use, roles } = useWhoCanUse({ directory, features, groupId, myMemberId, members, bot, office: !!group && group.role !== 'member', listed: !!settings })
   // Somebody who leaves takes their card along.
   const gone = id !== undefined && !person && !bot
   useEffect(() => { if (gone) setId(undefined) }, [gone])
@@ -83,8 +83,10 @@ export function useGroupCard({ directory, features: known, group, message }: {
 }
 
 /** Who can use a bot: by name for those who may set it, and for everyone else whether they can. */
-function useWhoCanUse({ directory, features, groupId, myMemberId, members, bot, listed }: Pick<GroupInfo, 'groupId' | 'myMemberId' | 'members'> & {
+function useWhoCanUse({ directory, features, groupId, myMemberId, members, bot, office, listed }: Pick<GroupInfo, 'groupId' | 'myMemberId' | 'members'> & {
   directory: Directory; features: Features; bot?: Bot
+  /** This person sets what the Group's own bots do. */
+  office: boolean
   /** The roles are needed for something else too. */
   listed: boolean
 }) {
@@ -94,6 +96,8 @@ function useWhoCanUse({ directory, features, groupId, myMemberId, members, bot, 
   const roles = useRead(directory, (listed || value?.canEdit) && features.has('groups.roles.list') ? groupId : undefined, () => request('groups.roles.list', { groupId }), { keep: true, ready })
   function said(): string | undefined {
     if (!value) return botId && !failed ? CHECKING : undefined
+    // An answer from when this person could set it names whom it is not for them to know.
+    if (value.canEdit && !(value.personal ? bot?.ownerMemberId === myMemberId : office)) return CHECKING
     const abilities = value.set === false ? [] : value.abilities.filter(one => !one.paused)
     if (!value.canEdit) return abilities.length ? 'You can use it' : 'You can’t use it yet'
     const to = abilities.flatMap(one => one.to)
