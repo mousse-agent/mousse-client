@@ -108,6 +108,8 @@ it('watches every channel of the open Group once, however often it is read again
   const ids = many.channels.map(c => c.channelId).sort()
   // From where the open channel's page was read; the others from now on.
   const place = { g: '' }
+  // The chat shows first, and says from where it goes on once it looked at what is saved.
+  await waitFor(() => expect(watch).toHaveBeenCalled())
   expect(watch.mock.calls).toEqual([['atlas', ids, place]])
 
   for (const reason of ['messages', 'read', 'ended', 'resumed']) await tell({ reason, channelId: 'c0' })

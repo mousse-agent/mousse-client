@@ -217,7 +217,7 @@ it('names the files of a message without words, instead of the line for apps tha
   // Names are no words to pick from.
   expect(within(sheet).queryByRole('button', { name: 'Select text' })).toBeNull()
   fireEvent.click(within(sheet).getByRole('button', { name: 'Reply' }))
-  expect(within(await screen.findByRole('list', { name: 'Replying to' })).getByRole('listitem')).toHaveTextContent('Jo: boatsgnp.png, Prices.pdf')
+  expect(within(await screen.findByRole('dialog', { name: 'Replies' })).getByRole('button', { name: /^Open Prices.pdf/ })).toBeInTheDocument()
 })
 
 it('shares the file itself of a message that is only one', async () => {

@@ -199,7 +199,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             ) : (
               <>
                 <div
-                  className={`m-tl-user__bubble m-queued__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}
+                  className="m-tl-user__message m-queued__message"
                   onContextMenu={(event) => { event.preventDefault(); openMenu(item) }}
                   onPointerDown={(event) => {
                     if (event.pointerType === 'mouse') return
@@ -211,7 +211,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   onPointerMove={() => clearTimeout(press.current)}
                 >
                   {attached && <SentAttachments messageId={item.id} queued images={images} files={files} sent={item.sent} />}
-                  {text && (attached ? <div className="m-tl-user__text"><PersonMarkdown text={text} /></div> : <PersonMarkdown text={text} />)}
+                  {text && <div className="m-tl-user__bubble"><PersonMarkdown text={text} /></div>}
                 </div>
                 {uncertain && <p className="m-queued__note">May have been delivered</p>}
                 {last && item.heldAfterStop && <p className="m-queued__note">{HELD_AFTER_STOP_LABEL}</p>}

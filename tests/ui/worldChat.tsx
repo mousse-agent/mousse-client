@@ -1,4 +1,5 @@
 import { act, render } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import { vi } from 'vitest'
 import { bindGroupsScope, chatKey, groupsCache } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
@@ -46,11 +47,14 @@ export function worldChat({ count = 0, most = 50 }: { count?: number; most?: num
     does: (work: () => unknown) => act(async () => { work() }),
     asked: (op: string) => (request as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([one]) => one === op).map(([, input]) => input),
     saved: () => savedMessages(scope.peek(chatKey(place.groupId, place.channelId)))?.map(m => m.messageId),
-    async open({ writable = true } = {}) {
-      const at = { group: world.ask(me, 'groups.info', place) as GroupInfo, channel: world.ask(me, 'groups.channels.info', place) as ChannelInfo }
-      const view = render(<ChannelChat {...at} request={request} writable={writable} hear={(_g, _c, on) => { heard = on; return () => { heard = undefined } }} />)
+    async open({ writable = true, ...props }: Partial<ComponentProps<typeof ChannelChat>> = {}) {
+      const hear = (_g: string, _c: string, on: (event: Changed) => void) => { heard = on; return () => { heard = undefined } }
+      const chat = (more?: Partial<ComponentProps<typeof ChannelChat>>) => (
+        <ChannelChat group={world.ask(me, 'groups.info', place) as GroupInfo} channel={world.ask(me, 'groups.channels.info', place) as ChannelInfo} request={request} writable={writable} hear={hear} {...props} {...more} />
+      )
+      const view = render(chat())
       await settle()
-      return view
+      return { ...view, async shows(more?: Partial<ComponentProps<typeof ChannelChat>>) { view.rerender(chat(more)); await settle() } }
     },
   }
 }

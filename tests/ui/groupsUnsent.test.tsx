@@ -165,6 +165,8 @@ let server: ReturnType<typeof world>
 let end: (() => Promise<void>) | undefined
 
 /** The app starts, with nothing in memory. */
+/** How much is encrypted, opened or hashed now: a busy computer takes its time for it. */
+let sealing = 0
 async function start() {
   await end?.()
   vi.resetModules()
@@ -181,7 +183,7 @@ async function start() {
     const directory = useGroups(shown || waits)
     return <>{shown && directory && <GroupsTree directory={directory} />}{waits && <p>waits</p>}</>
   }
-  const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 4)) }) }
+  const settle = async () => { for (let quiet = 0; quiet < 4; quiet = sealing ? 0 : quiet + 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 4)) }) }
   // The process ends: what it was doing says nothing more.
   end = async () => { cleanup(); forgetUnconfirmedSends(); end = undefined }
   const app = {
@@ -224,6 +226,11 @@ async function leave(texts: string[], { channel = 'general', code, files = [] }:
 const pdf = (size = 1_200_000) => new File([Uint8Array.from({ length: size }, (_, at) => at % 251)], 'Prices.pdf', { type: 'application/pdf' })
 
 beforeEach(() => {
+  sealing = 0
+  for (const name of ['encrypt', 'decrypt', 'digest', 'importKey', 'generateKey'] as const) {
+    const own = (crypto.subtle[name] as (...input: unknown[]) => Promise<unknown>).bind(crypto.subtle)
+    vi.spyOn(crypto.subtle, name as 'encrypt').mockImplementation((async (...input: unknown[]) => { sealing++; try { return await own(...input) } finally { sealing-- } }) as never)
+  }
   store = fakeIndexedDb({ ordered: true })
   // Only this store: what else is saved of the Groups is in memory.
   vi.stubGlobal('indexedDB', { open: (name: string) => {

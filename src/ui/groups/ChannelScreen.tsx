@@ -240,7 +240,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const role = away && back && known.current ? known.current.role : summary.role
   // The channel can no longer be read, and the person wrote something there. Read again once a handover drops it.
   const [, redraw] = useReducer((count: number) => count + 1, 0)
-  useDraftHandover(groupId, channelId, redraw)
+  useDraftHandover(`${groupId}/${channelId}`, redraw)
   const kept = keptText(groupId, channelId)
   // Posting only on details read under the latest sign-in check and against the Group the list now shows (as last
   // reachable, while out of reach): details read against an older list, while a newer one loaded, only read.

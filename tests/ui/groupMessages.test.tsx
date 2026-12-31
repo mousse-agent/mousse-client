@@ -286,7 +286,8 @@ it.each<SampleSend>(['now', 'fail'])('opens the sample conversation and takes a 
   const row = messages()[9]
   // jsdom still has the tap as the window's event, so React would draw all that follows at once. A browser has none.
   vi.spyOn(window, 'event', 'get').mockReturnValue(undefined)
-  await waitFor(() => expect(document.querySelector('[data-message-id="d-10"]')).toHaveTextContent('The paper boats it is.'))
+  await waitFor(() => expect([...messages()].at(-1)!.getAttribute('data-message-id')).not.toMatch(/^local:/))
+  expect(messages()[9]).toHaveTextContent('The paper boats it is.')
   expect(messages()).toHaveLength(10)
   // The same row all along: a new one would slide in again.
   expect(messages()[9]).toBe(row)

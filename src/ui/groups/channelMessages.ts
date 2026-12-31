@@ -29,8 +29,6 @@ export type Answer = {
 export type ChannelMessage = Message & {
   /** The channel's clock when anything about this message last changed. */
   clock: string
-  /** The message it replies to. */
-  parentId?: string
   /** A reply that stands in the main list too. */
   alsoInChannel?: true
   created: number

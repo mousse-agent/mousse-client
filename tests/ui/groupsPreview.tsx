@@ -11,11 +11,10 @@ import { sampleFiles } from './sampleFiles'
 import { atlasPreview } from './atlasPreview'
 import { asked, atlasPrivate } from './atlasPrivate'
 import { atlasPermissions } from './atlasPermissions'
-import { GroupsWithReplies } from './atlasReplies'
 import { groupCreationPreview } from './groupCreationPreview'
 
 // `?create=…`: making a Group.
-// Sam's question in #design has replies to try. `?send=slow` or `?send=fail`: what becomes of a message sent.
+// Sam's question in #design has replies. `?send=slow` or `?send=fail`: what becomes of a message sent.
 // `?reactions`: people reacted to some messages, and one can too.
 // `?files`: messages have pictures and files, and one can send some. `?upload=slow` or `fail`.
 // `?readers=told`, `yes` (read once, and not told of changes) or `unknown`: what the Group says of who can read a channel.
@@ -57,7 +56,7 @@ const source = sample?.source ?? { session: async () => created, listen: async (
 function Preview() {
   const directory = useGroups(true, source)
   if (!directory) return null
-  return sample ? <GroupsWithReplies directory={directory} sample={sample} /> : <GroupsTree directory={directory} />
+  return <GroupsTree directory={directory} />
 }
 
 if (location.search.includes('light')) document.documentElement.dataset.theme = 'light'

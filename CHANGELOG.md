@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
 - More commands work in a thread: /goal, /clear, /fork, /sidechat, /rename, /archive and /usage.
 - A message that starts with a / no longer fails with "Invalid workflow request identity" while the agent replies.
+- Pictures you send in a thread are larger and stand above your message. Swipe sideways when there are several.
 - When the agent can't start, the thread now says why and has a Retry button that sends your message again.
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.
@@ -20,6 +21,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - People in a Group have their picture: the one of their Mousse ID, or another one they chose for that Group.
 - Tap your own picture in a Group to use another one there, or go back to your main one.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
+- Reply to one message in a Group: its replies stand together on a page, and a line under the message opens them.
+- A reply in a Group can go to the channel too. New replies are counted, and a button takes you to those out of sight.
 - React to one message in a Group with several emoji.
 - When a Group's server or this app needs an update, the Group says so. What you write there waits and then goes.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.

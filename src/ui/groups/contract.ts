@@ -125,16 +125,18 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
  * `botId`: the bot that wrote it, and `memberId` its owner. `mentions`: the bots it names.
  * `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
  * `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
- * `edited`: when its words were last changed. `removed`: nothing is left of it but its place and its replies.
+ * `parentId`: the message it replies to. `alsoInChannel`: such a reply stands in the channel's main list too. `edited`: when its words were last changed. `removed`: nothing is left of it but its place and its replies.
  */
 export type Message = {
   messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string
   mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean
-  edited?: number; removed?: { by: string; at: number }; reactions?: Reaction[]
+  edited?: number; removed?: { by: string; at: number }; reactions?: Reaction[]; parentId?: string; alsoInChannel?: true
 }
 // `files`: complete uploads, in order. `text` may be empty only with them.
-/** `createdAt`: when it was written (Unix ms). With it a repeated send is known as the same one, also once the client's own record of it is lost. */
-export type Send = Channel & { clientMessageId: string; createdAt?: number; text: string; mentions: string[]; files?: string[] }
+/**
+ * `createdAt`: when it was written (Unix ms). With it a repeated send is known as the same one, also once the client's own record of it is lost.
+ */
+export type Send = Channel & { clientMessageId: string; createdAt?: number; text: string; mentions: string[]; files?: string[]; parentId?: string; alsoInChannel?: true }
 
 /** `size`: bytes, as a decimal string. */
 export type FileInfo = { name: string; type: string; size: string }
