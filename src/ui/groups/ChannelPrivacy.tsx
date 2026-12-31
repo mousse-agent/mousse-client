@@ -73,9 +73,9 @@ export function useChannelPrivacy({ directory, features: offered, group, channel
     // Not before it is known whether there is one: a second would be begun.
     if (!group || !channel || !conversations || memberId === group.myMemberId) return undefined
     const there = conversations.find(({ under, audience: { readers, bots } }) => {
-      // Who reads along because of an office was not chosen, and is there with anybody.
-      const chosen = readers.filter(reader => !readsAlong(reader)).map(reader => reader.memberId)
-      return under === undefined && !bots.length && chosen.length === 2 && chosen.includes(group.myMemberId) && chosen.includes(memberId)
+      const others = readers.filter(reader => reader.memberId !== group.myMemberId)
+      // Who reads along because of an office is there with anybody, also when it is the one to write to.
+      return under === undefined && !bots.length && others.some(reader => reader.memberId === memberId) && others.every(reader => reader.memberId === memberId || readsAlong(reader))
     })
     if (there) return () => open(there.conversationId)
     return canWritePrivately(features) && mayPost(group, channel) ? () => { setOpened(undefined); door.current?.message(memberId) } : undefined

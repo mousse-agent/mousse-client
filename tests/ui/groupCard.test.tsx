@@ -174,13 +174,13 @@ it('writes to a person behind the lock, for nobody but them', async () => {
   const lee = screen.getByText('I can print them on Friday, before noon.').closest<HTMLElement>('[data-message-id]')!
   fireEvent.click(within(lee).getByRole('button', { name: 'Lee' }))
   press('Message')
-  await waitFor(() => expect(readers()).toBe('Only you and Lee can read this.'))
+  await waitFor(() => expect(readers()).toBe('Only you and Lee (Group owner) can read this.'))
   // With words for Lee in it, Lee stays, and the line names both.
   fireEvent.change(box(), { target: { value: 'Friday?' } })
   await waitFor(() => expect(card()).toBeNull())
   fireEvent.click(name())
   press('Message')
-  await waitFor(() => expect(readers()).toBe('Only you, Lee and Sam can read this.'))
+  await waitFor(() => expect(readers()).toBe('Only you, Lee (Group owner) and Sam can read this.'))
   expect(box()).toHaveValue('Friday?')
   expect(calls.filter(call => call.method === 'groups.send')).toEqual([])
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -217,7 +217,32 @@ it('goes to the private conversation that is there with that person alone, and w
   await waitFor(() => expect(says()).toContain('[Message]'))
   press('Message')
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Private conversation' })).toBeNull())
-  await waitFor(() => expect(readers()).toBe('Only you and Lee can read this.'))
+  await waitFor(() => expect(readers()).toBe('Only you and Lee (Group owner) can read this.'))
+})
+
+it('goes to the conversation with the Group’s owner alone, who reads all of them, and to no other', async () => {
+  const sample = sampleOf()
+  sample.add('with Kim', undefined, [], ['kim'], [{ memberId: 'jo', text: 'For Kim' }])
+  await open(sample)
+  const to = async (who: string) => {
+    fireEvent.click(within(document.querySelector<HTMLElement>('.mg-messages')!).getAllByRole('button', { name: who })[0])
+    await waitFor(() => expect(says()).toContain('[Message]'))
+    press('Message')
+  }
+  await to('Lee')
+  await waitFor(() => expect(readers()).toBe('Only you and Lee (Group owner) can read this.'))
+  fireEvent.change(box(), { target: { value: 'Just us?' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const back = async () => {
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Private conversation' })).getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Private conversation' })).toBeNull())
+  }
+  await back()
+  await to('Lee')
+  expect(await within(await screen.findByRole('dialog', { name: 'Private conversation' })).findByText('Just us?')).toBeInTheDocument()
+  await back()
+  await to('Sam')
+  await waitFor(() => expect(readers()).toBe('Only you, Sam and Lee (Group owner) can read this.'))
 })
 
 it('has no Message where one can’t start a private conversation, nor for oneself', async () => {
