@@ -6,6 +6,7 @@ import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/con
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request } from './contract'
 import { GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
+import { groupLine } from './groupWords'
 import { replyQuote } from './replyQuote'
 import { namedBots, type BotToken } from '../lib/composerText'
 import type { ChatDoor } from './ChannelPrivacy'
@@ -884,7 +885,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   const [, repicked] = useState(0)
   const wordsOf = (id: string) => {
     const message = messages?.find(m => m.messageId === id)
-    return message && messageWords(message).replace(/\s+/g, ' ').slice(0, 80)
+    return message && groupLine(messageWords(message)).slice(0, 80)
   }
   const secret = usePrivateBox(privacy, {
     group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
