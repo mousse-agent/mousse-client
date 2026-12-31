@@ -1,0 +1,112 @@
+// TEST ONLY (ci/voice-regression-live). Turns the probe's events into one row per voice turn, for the 0.5.3 / 0.5.4-rc.4 /
+// main comparison: where the time goes from the end of the person's question to the reply's first sound, and every hold.
+// A turn starts at the driver's `turn` mark (before the question is played into the stand-in microphone).
+
+/** Whether the turn that began at `from` is over: the reply was written and heard to its end, noise stopped, 2 s quiet. */
+export function regressTurnDone(events, from, now) {
+  const mine = events.slice(from)
+  if (!mine.some((event) => event.ev === 'reply-done') || !mine.some((event) => event.ev === 'playing')) return false
+  const count = (name) => mine.filter((event) => event.ev === name).length
+  if (count('speak-request') !== count('speak-clips') + count('speak-aborted')) return false
+  if (count('noise-start') !== count('noise-end')) return false
+  const playing = new Set()
+  for (const event of mine) {
+    if (event.ev === 'playing') playing.add(event.clip)
+    if (event.ev === 'pause' || event.ev === 'ended') playing.delete(event.clip)
+  }
+  const sound = mine.filter((event) => ['play-call', 'playing', 'pause', 'ended', 'speak-request', 'speak-clips', 'noise-end', 'unhold', 'decide'].includes(event.ev))
+  return playing.size === 0 && now - sound.at(-1).t > 2000
+}
+
+const round = (value) => (typeof value === 'number' ? Math.round(value) : null)
+
+export function regressRows(events) {
+  const starts = events.map((event, index) => (event.ev === 'turn' ? index : -1)).filter((index) => index >= 0)
+  return starts.map((from, n) => {
+    const slice = events.slice(from, starts[n + 1] ?? events.length)
+    const turn = slice[0]
+    const first = (name, after = -Infinity) => slice.find((event) => event.ev === name && event.t >= after)
+    const sayEnd = first('say-end')
+    const replyStart = first('reply-start')
+    const text = first('text-visible')
+    const reply = replyStart?.text ?? ''
+    // Reply clips: those asked to play after the reply's text showed (0.5.3's spoken cues are marked apart).
+    const clips = new Map()
+    for (const event of slice) {
+      if (!['play-call', 'playing', 'pause', 'ended'].includes(event.ev)) continue
+      const clip = clips.get(event.clip) ?? { clip: event.clip, pauses: [] }
+      if (event.ev === 'play-call') clip.call ??= event.t
+      if (event.ev === 'playing') { clip.playing ??= event.t; clip.plays = [...(clip.plays ?? []), event.t] }
+      if (event.ev === 'pause') clip.pauses.push(event.t)
+      if (event.ev === 'ended') clip.ended ??= event.t
+      clips.set(event.clip, clip)
+    }
+    const played = [...clips.values()].filter((clip) => clip.playing !== undefined && text && clip.playing >= text.t).sort((a, b) => a.playing - b.playing)
+    const sound = played[0]
+    // Time a started clip spent paused before it played on (a hold over a reply that already spoke).
+    let pausedMs = 0
+    for (const clip of played) {
+      for (const pause of clip.pauses) {
+        const again = (clip.plays ?? []).find((t) => t > pause)
+        if (again !== undefined) pausedMs += again - pause
+      }
+    }
+    const holds = slice.filter((event) => event.ev === 'hold').map((hold) => {
+      const unhold = slice.find((event) => event.ev === 'unhold' && event.t >= hold.t)
+      return { at: round(text ? hold.t - text.t : null), why: hold.why ?? (hold.sounding ? 'sounding' : hold.maybeSpeech ? 'maybe-speech' : hold.speaking ? 'speaking' : 'utterance'), phase: hold.phase, clips: hold.clips, ms: round(unhold ? unhold.t - hold.t : null) }
+    })
+    const requests = slice.filter((event) => event.ev === 'speak-request' && reply.includes(event.text.trim()))
+    const waitOn = first('wait-sound')
+    const waitOff = slice.find((event) => event.ev === 'wait-sound' && event.on === false)
+    const longtasks = slice.filter((event) => event.ev === 'longtask')
+    const noise = first('noise-start')
+    return {
+      label: turn.label,
+      reply: replyStart?.case ?? null,
+      noise: turn.noise ?? null,
+      // The four parts of the wait, in ms.
+      speechEndToSentMs: round(sayEnd && replyStart ? replyStart.t - sayEnd.t : null),
+      thinkMs: round(replyStart && text ? text.t - replyStart.t : null),
+      textToSoundMs: round(sound && text ? sound.playing - text.t : null),
+      speechEndToSoundMs: round(sound && sayEnd ? sound.playing - sayEnd.t : null),
+      firstPieceChars: requests[0]?.text.length ?? null,
+      pieces: requests.length,
+      pausedAfterStartMs: round(pausedMs),
+      holds,
+      decides: slice.filter((event) => event.ev === 'decide').map((event) => event.outcome),
+      transcripts: slice.filter((event) => event.ev === 'transcript').map((event) => event.text),
+      noiseFromText: round(noise && text ? noise.t - text.t : null),
+      waitSoundOnMs: round(waitOn && sayEnd ? waitOn.t - sayEnd.t : null),
+      waitSoundOffToSoundMs: round(waitOff && sound ? sound.playing - waitOff.t : null),
+      cuePlayed: slice.some((event) => event.ev === 'cue-play'),
+      longtasks: longtasks.length,
+      longtaskMaxMs: Math.max(0, ...longtasks.map((event) => event.ms)),
+      spokenEqualsReply: requests.map((event) => event.text.trim()).join(' ').replace(/\s+/g, ' ') === reply.replace(/\s+/g, ' ').trim(),
+    }
+  })
+}
+
+const median = (values) => {
+  const sorted = values.filter((value) => typeof value === 'number').sort((a, b) => a - b)
+  if (!sorted.length) return null
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2)
+}
+
+/** Medians by condition (label kind, reply, noise). */
+export function regressSummary(rows) {
+  const key = (row) => `${row.label === 'warm' ? 'warm' : row.label}|${row.reply}|${row.noise ?? 'quiet'}`
+  const groups = new Map()
+  for (const row of rows) groups.set(key(row), [...(groups.get(key(row)) ?? []), row])
+  return [...groups].map(([name, mine]) => ({
+    condition: name,
+    n: mine.length,
+    textToSoundMs: median(mine.map((row) => row.textToSoundMs)),
+    textToSoundAll: mine.map((row) => row.textToSoundMs),
+    speechEndToSoundMs: median(mine.map((row) => row.speechEndToSoundMs)),
+    speechEndToSentMs: median(mine.map((row) => row.speechEndToSentMs)),
+    pausedAfterStartMs: median(mine.map((row) => row.pausedAfterStartMs)),
+    turnsHeld: mine.filter((row) => row.holds.length).length,
+    holdMsAll: mine.flatMap((row) => row.holds.map((hold) => hold.ms)),
+  }))
+}
