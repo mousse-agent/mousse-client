@@ -42,6 +42,7 @@ import { botMessageFrom } from '../../src/ui/bots/botMessages'
 import { shuffleLook } from '../../src/ui/bots/face/BotLookPicker'
 import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../../src/ui/bots/look'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
+import { Apple, Monitor, Windows } from '../../src/ui/components/icons'
 import { Sidebar, type RowComputer } from '../../src/ui/sidebar/Sidebar'
 import { botWorkJobs } from '../../src/ui/bots/botWorkJobs'
 import { jobLabel } from '../../src/ui/components/BackgroundRail'
@@ -398,17 +399,18 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     }
     const bots = Object.keys(where).map((id) => stubBot({ id, name: id, lastReply: `Reply of ${id}.` }))
     render(<Sidebar lists={{ ...EMPTY_LISTS, bots }} tab="chats" order="recent" computerOf={(id) => where[id]} onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
-    const drawn = Object.keys(where).map((id) => {
+    for (const [id, Icon] of Object.entries({ 'b-mac': Apple, 'b-win': Windows, 'b-linux': Monitor, 'b-none': Monitor })) {
       const row = screen.getByRole('button', { name: `Message ${id}` })
       // The message has its line to itself.
       expect(row.querySelector('.bot-row-state')).toHaveTextContent(new RegExp(`^Reply of ${id}\\.$`))
       const line = row.querySelector('.bot-row-state')!.nextElementSibling!
       expect(line).toHaveTextContent(new RegExp(`^${where[id]!.name}$`))
-      return line.querySelector('svg')!.innerHTML
-    })
-    // A Mac and a Windows PC have marks of their own; Linux and a computer that never said share the monitor.
-    expect(new Set(drawn).size).toBe(3)
-    expect(drawn[2]).toBe(drawn[3])
+      const icon = render(<Icon strokeWidth={1.6} />)
+      expect(line.querySelector('svg')!.innerHTML).toBe(icon.container.querySelector('svg')!.innerHTML)
+      icon.unmount()
+      // Read out with the row, which its name alone would hide.
+      expect(row).toHaveAccessibleDescription(where[id]!.name)
+    }
   })
 
   it('says Offline beside the computer, and keeps the last reply in the message line', () => {
@@ -421,6 +423,7 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     const pip = screen.getByRole('button', { name: 'Message Pip' })
     expect(within(pip).getByText('CI is green.')).toHaveAttribute('data-tone', 'idle')
     expect(within(pip).getByText('Offline')).toHaveClass('bot-row-computer__offline')
+    expect(pip).toHaveAccessibleDescription('Studio Mac Offline')
     // A bot that never replied has nothing else to say there.
     expect(within(screen.getByRole('button', { name: 'Message Otto' })).getByText('Computer offline')).toBeInTheDocument()
   })

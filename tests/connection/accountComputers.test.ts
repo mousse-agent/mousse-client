@@ -183,6 +183,38 @@ describe('EngineMousseConnection account computers', () => {
     expect(again.accounts.status(DESK)).toEqual({ identity: DESK, name: 'Mac', kind: 'offline', reason: 'awaiting_approval' })
   })
 
+  it('takes only the newest answer about what computers run, none after a stop, and drops a system the account took back', async () => {
+    const { plugin: p, accountChanged, paired } = plugin()
+    paired(DESK, 'Studio')
+    const conn = connection(p)
+    await conn.start()
+    const platform = async () => (await conn.listComputers())[0]!.platform
+    await vi.waitFor(async () => expect(await platform()).toBe('macOS arm64'))
+    const says = (text: string) => ({ devices: [{ identity: DESK, endpoint: 'e', kind: 'computer' as const, platform: text }] })
+    const answers: ((text: string) => void)[] = []
+    p.accountDevices.mockImplementation(() => new Promise((resolve) => { answers.push((text) => resolve(says(text))) }))
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    accountChanged([])
+    accountChanged([])
+    answers[1]!('Linux x86_64')
+    await settled()
+    answers[0]!('Windows x86_64')
+    await settled()
+    expect(await platform()).toBe('Linux x86_64')
+
+    accountChanged([])
+    answers[2]!('')
+    await settled()
+    expect(await platform()).toBeUndefined()
+
+    accountChanged([])
+    await conn.stop()
+    answers[3]!('macOS arm64')
+    await settled()
+    expect(await platform()).toBeUndefined()
+  })
+
   it('keeps the session that opened while Connect was still finishing', async () => {
     const { plugin: p } = plugin()
     const engine = fakeEngine([])

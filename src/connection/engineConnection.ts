@@ -139,6 +139,8 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly access = new Map<string, Access>()
   /** What each computer runs, as the account's device list last said (`Computer.platform`). */
   private readonly platforms = new Map<string, string>()
+  /** The newest read of them; an older one that answers later is dropped (`readPlatforms`). */
+  private platformsRead = 0
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
@@ -275,6 +277,7 @@ export class EngineMousseConnection implements MousseConnection {
   async stop(): Promise<void> {
     const handles = this.handles
     this.handles = []
+    this.platformsRead++
     await Promise.all(handles.map((h) => h.remove()))
     this.controlEndpoint = undefined
     this.control?.close()
@@ -456,6 +459,7 @@ export class EngineMousseConnection implements MousseConnection {
    * too stays after a sign-out, and still runs the same.
    */
   private async readPlatforms(): Promise<void> {
+    const read = ++this.platformsRead
     let devices: AccountDevice[]
     try {
       devices = (await this.plugin.accountDevices?.())?.devices ?? []
@@ -463,10 +467,12 @@ export class EngineMousseConnection implements MousseConnection {
       // Signed out, or a build without account trust: there is nothing to read.
       return
     }
+    if (read !== this.platformsRead) return
     let listed = false
-    for (const { identity, platform } of devices) {
-      if (!platform || this.platforms.get(identity) === platform) continue
-      this.platforms.set(identity, platform)
+    for (const { identity, platform = '' } of devices) {
+      if ((this.platforms.get(identity) ?? '') === platform) continue
+      if (platform) this.platforms.set(identity, platform)
+      else this.platforms.delete(identity)
       listed ||= this.computers.has(identity)
     }
     if (!listed) return

@@ -62,6 +62,8 @@
 .bot-row-computer > .mousse-icon { flex: none; }
 .bot-row-computer__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-row-computer__offline { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-left: 3px; color: var(--status-waiting); }
+/* The amber is too pale for words this small on a light row. */
+html[data-theme='light'] .bot-row-computer__offline { color: color-mix(in srgb, var(--status-waiting) 72%, #000000); }
 .bot-unread {
   flex: none;
   min-width: 20px;
