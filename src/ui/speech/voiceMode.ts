@@ -107,12 +107,6 @@ export interface VoiceModeDeps {
   openMic(events: VoiceMicEvents): Promise<VoiceMic>
   /** `idle`: every clip pushed so far has played, and more may come. */
   createPlayer(events: { playing(): void; idle(): void; done(): void; failed(error: Error): void }): VoicePlayer
-  /**
-   * Keeps the phone's sound output awake until the returned stop is called. An output left idle falls asleep (Bluetooth,
-   * and some phones' own speaker), and the first moments of the sound that wakes it are lost: the whole of a reply's
-   * short opening.
-   */
-  keepOutputAwake?(): () => void
   now?(): number
   /** How long the conversation must stay idle before a reply counts as finished. */
   settleMs?: number
@@ -1104,11 +1098,13 @@ export class VoiceModeController {
 
   /**
    * Wakes the sound output as soon as a reply is awaited, so it is awake by the time the reply's first clip comes, and
-   * stays so through the pauses between clips and a hold, whatever the waiting sound does. Best effort.
+   * stays so through the pauses between clips and a hold, whatever the waiting sound does. An output left idle falls
+   * asleep (Bluetooth, and some phones' own speaker), and the first moments of the sound that wakes it are lost: the
+   * whole of a reply's short opening. Best effort.
    */
   private keepOutputAwake(): (() => void) | null {
     try {
-      return this.deps.keepOutputAwake?.() ?? null
+      return this.mic?.keepAwake() ?? null
     } catch {
       return null
     }

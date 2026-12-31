@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
 import { ClipPlayer, readAloud } from './readAloud'
-import { keepOutputAwake } from './outputAwake'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
@@ -49,7 +48,6 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
           speech,
           openMic: (events) => openVoiceMic(speech, events),
           createPlayer: (events) => new ClipPlayer(events),
-          keepOutputAwake,
         })
       : null,
     [speech],

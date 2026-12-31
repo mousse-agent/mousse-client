@@ -1,46 +1,68 @@
-import { afterEach, expect, it, vi } from 'vitest'
-import { keepOutputAwake, quietWav } from '../../src/ui/speech/outputAwake'
+import { expect, it, vi } from 'vitest'
+import { keepContextAwake, QUIET_LEVEL } from '../../src/ui/speech/outputAwake'
 
-afterEach(() => vi.restoreAllMocks())
+/** An audio context as keepContextAwake uses it: what it was given, and what it did. */
+function fakeContext(options: { closed?: boolean; closesBeforeStop?: boolean } = {}) {
+  const samples: Float32Array[] = []
+  const destination = {}
+  const source = {
+    buffer: null as unknown,
+    loop: false,
+    connected: null as unknown,
+    started: 0,
+    stopped: 0,
+    disconnected: 0,
+    connect(to: unknown) { this.connected = to; return to },
+    start() {
+      if (options.closed) throw new DOMException('closed', 'InvalidStateError')
+      this.started++
+    },
+    stop() {
+      if (options.closesBeforeStop) throw new DOMException('closed', 'InvalidStateError')
+      this.stopped++
+    },
+    disconnect() { this.disconnected++ },
+  }
+  const context = {
+    sampleRate: 16_000,
+    destination,
+    createBuffer: vi.fn((_channels: number, length: number, sampleRate: number) => ({ length, sampleRate, copyToChannel: (data: Float32Array) => samples.push(data.slice()) })),
+    createBufferSource: vi.fn(() => source),
+  }
+  return { context: context as unknown as BaseAudioContext, source, samples, destination }
+}
 
-it('makes a sound no one hears that is not silence', () => {
-  const bytes = quietWav()
-  const view = new DataView(bytes.buffer)
-  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
-  expect([tag(0), tag(8), tag(12), tag(36)]).toEqual(['RIFF', 'WAVE', 'fmt ', 'data'])
-  // 16-bit PCM, mono.
-  expect([view.getUint16(20, true), view.getUint16(22, true), view.getUint16(34, true)]).toEqual([1, 1, 16])
-  const samples = Array.from({ length: view.getUint32(40, true) / 2 }, (_, index) => view.getInt16(44 + index * 2, true))
-  expect(samples.length).toBeGreaterThan(0)
-  expect(samples.every((sample) => sample !== 0 && Math.abs(sample) <= 1)).toBe(true)
+it('loops a sound no one hears that is not silence, into the context\'s output', () => {
+  const { context, source, samples, destination } = fakeContext()
+  keepContextAwake(context)
+  expect(source).toMatchObject({ loop: true, started: 1, connected: destination })
+  const [sound] = samples
+  expect(sound.length).toBe(8000)
+  expect(sound.every((sample) => Math.abs(sample) === QUIET_LEVEL)).toBe(true)
+  // It goes up and down, so nothing on the way takes it for silence or an offset to remove.
+  expect(Math.max(...sound)).toBe(QUIET_LEVEL)
+  expect(Math.min(...sound)).toBe(-QUIET_LEVEL)
 })
 
-it('loops it until stopped, then lets its audio go once', async () => {
-  URL.createObjectURL = vi.fn(() => 'blob:quiet')
-  URL.revokeObjectURL = vi.fn()
-  const playing: HTMLMediaElement[] = []
-  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
-    playing.push(this)
-    return Promise.resolve()
-  })
-  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
-  const stop = keepOutputAwake()
-  expect(playing).toHaveLength(1)
-  expect(playing[0]).toMatchObject({ loop: true, src: 'blob:quiet' })
+it('stops once, however often it is told', () => {
+  const { context, source } = fakeContext()
+  const stop = keepContextAwake(context)
   stop()
   stop()
-  expect(pause).toHaveBeenCalledTimes(1)
-  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
-  expect(playing[0]!.getAttribute('src')).toBeNull()
+  expect(source).toMatchObject({ stopped: 1, disconnected: 1 })
 })
 
-it('changes nothing when the phone will not play it', async () => {
-  URL.createObjectURL = vi.fn(() => 'blob:quiet')
-  URL.revokeObjectURL = vi.fn()
-  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.reject(new DOMException('Not allowed', 'NotAllowedError')))
-  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
-  const stop = keepOutputAwake()
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  stop()
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:quiet')
+it('changes nothing, and does not throw, when the context will not play it', () => {
+  const { context, source } = fakeContext({ closed: true })
+  const stop = keepContextAwake(context)
+  expect(source.started).toBe(0)
+  expect(() => stop()).not.toThrow()
+})
+
+it('can be stopped after the context closed under it (the microphone let go, or taken away)', () => {
+  const { context, source } = fakeContext({ closesBeforeStop: true })
+  const stop = keepContextAwake(context)
+  expect(() => stop()).not.toThrow()
+  expect(() => stop()).not.toThrow()
+  expect(source.started).toBe(1)
 })

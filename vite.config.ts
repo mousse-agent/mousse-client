@@ -31,7 +31,6 @@ const DOM_TESTS = [
   'tests/ui/appletDocument.test.ts',
   'tests/ui/editingFocus.test.ts',
   'tests/ui/faceGuard.test.ts',
-  'tests/ui/outputAwake.test.ts',
   'tests/ui/overscroll.test.ts',
   'tests/ui/readAloudPlayer.test.ts',
   'tests/ui/saveBotFile.test.ts',

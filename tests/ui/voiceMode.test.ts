@@ -186,8 +186,6 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
       : { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
   }
   const mic = new FakeVoiceMic()
-  /** The sound output kept awake: how often it was woken, and whether it is kept awake now. */
-  const output = { woken: 0, awake: false }
   const players: FakePlayer[] = []
   const sent: string[] = []
   let voice!: VoiceModeController
@@ -213,11 +211,6 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
       players.push(player)
       return player
     },
-    keepOutputAwake: () => {
-      output.woken++
-      output.awake = true
-      return () => { output.awake = false }
-    },
     settleMs: options.settleMs ?? 10,
     lineWholeMs: options.lineWholeMs,
     emptyGraceMs: 500,
@@ -237,7 +230,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
       : [...conversation.messages, { id, text }]
     change({ messages, ...(working === undefined ? {} : { working }) })
   }
-  return { speech, mic, players, sent, conversation, voice, change, reply, transcripts, heard, clock, output }
+  return { speech, mic, players, sent, conversation, voice, change, reply, transcripts, heard, clock }
 }
 
 /**
@@ -253,6 +246,8 @@ function reaches({ voice }: ReturnType<typeof setup>, there: (state: ReturnType<
     look()
   })
 }
+/** The sound output kept awake through the microphone: how often it was woken, and whether it is kept awake now. */
+const outputOf = ({ mic }: ReturnType<typeof setup>) => ({ woken: mic.awakes, awake: mic.awake })
 async function speakTurn(ctx: ReturnType<typeof setup>) {
   ctx.mic.speak()
   await reaches(ctx, (state) => state.heard)
@@ -1386,17 +1381,17 @@ describe('voice chat', () => {
       setVoiceValues({ processingCues })
       const ctx = setup()
       await ctx.voice.start()
-      expect(ctx.output).toEqual({ woken: 0, awake: false })
+      expect(outputOf(ctx)).toEqual({ woken: 0, awake: false })
       await speakTurn(ctx)
       // Awake before any of the reply comes, so its first clip starts on an output that is already on.
-      expect(ctx.output).toEqual({ woken: 1, awake: true })
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: true })
       expect(ctx.players).toHaveLength(0)
       ctx.reply('r1', 'The build is red.', false)
       await waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
       // Nothing waits for the output: the clip goes to the player as it comes, with no pause before it.
       expect(ctx.players[0].gaps).toEqual([0])
       await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
-      expect(ctx.output).toEqual({ woken: 1, awake: false })
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
       ctx.voice.exit()
     })
 
@@ -1410,27 +1405,97 @@ describe('voice chat', () => {
       ctx.reply('r1', 'Before you head out tonight, close the windows.', false)
       await waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
       expect(ctx.players[0].paused).toBe(true)
-      expect(ctx.output.awake).toBe(true)
+      expect(ctx.mic.awake).toBe(true)
       // It was nothing: the reply plays on from its first word, on an output still awake.
       ctx.mic.pause()
       await waitFor(() => expect(ctx.players[0].paused).toBe(false))
       expect(ctx.players[0].clips).toHaveLength(1)
       expect(ctx.speech.spoken).toEqual(['Before you head out tonight, close the windows.'])
-      expect(ctx.output).toEqual({ woken: 1, awake: true })
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: true })
       // Cut short, or voice chat closed: the output may sleep again.
       ctx.voice.interrupt()
-      expect(ctx.output).toEqual({ woken: 1, awake: false })
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
       ctx.voice.exit()
-      expect(ctx.output.awake).toBe(false)
+      expect(ctx.mic.awake).toBe(false)
     })
 
     it('lets the output sleep when voice chat closes while a reply is awaited', async () => {
       const ctx = setup()
       await ctx.voice.start()
       await speakTurn(ctx)
-      expect(ctx.output.awake).toBe(true)
+      expect(ctx.mic.awake).toBe(true)
       ctx.voice.exit()
-      expect(ctx.output).toEqual({ woken: 1, awake: false })
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+    })
+
+    it('lets the output sleep when Stop reply is tapped, and wakes it for nothing that comes after', async () => {
+      const ctx = setup({ lasting: true })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'The build is red. I am looking', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.voice.stopReply()
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+      // The stopped reply still grows and ends on the computer: none of that is this turn's any more.
+      ctx.reply('r1', 'The build is red. I am looking at the log now.', false)
+      await pause(50)
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+      expect(ctx.voice.get().phase).toBe('listening')
+    })
+
+    it('lets the output sleep when reading the reply fails', async () => {
+      const ctx = setup()
+      ctx.speech.speak = vi.fn(async () => { throw new SpeechError('failed', 'The voice model crashed.') })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.mic.awake).toBe(true)
+      ctx.reply('r1', 'The build is red.', false)
+      await waitFor(() => expect(ctx.voice.get().notice).toMatch(/Read aloud failed/))
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+      expect(ctx.voice.get().phase).toBe('listening')
+    })
+
+    it('lets the output sleep when the microphone is taken away during a reply (its permission withdrawn)', async () => {
+      const ctx = setup({ lasting: true })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'The build is red.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.mic.fail()
+      expect(ctx.voice.get().phase).toBe('error')
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+      expect(ctx.players[0].stopped).toBe(true)
+    })
+
+    it('wakes the new microphone\'s output, not the old one\'s, once voice chat starts again mid-reply', async () => {
+      const ctx = setup({ lasting: true })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'The build is red. The test', true)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.voice.exit()
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+      // The reply goes on being written while voice chat opens again: only a new turn wakes the output.
+      await ctx.voice.start()
+      ctx.reply('r1', 'The build is red. The test timed out.', false)
+      await pause(50)
+      expect(outputOf(ctx)).toEqual({ woken: 1, awake: false })
+      await speakTurn(ctx)
+      expect(outputOf(ctx)).toEqual({ woken: 2, awake: true })
+      ctx.voice.exit()
+      expect(ctx.mic.awake).toBe(false)
+    })
+
+    it('reads the reply all the same when the output cannot be kept awake', async () => {
+      const ctx = setup()
+      ctx.mic.awakeFails = true
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', 'The build is red.', false)
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['The build is red.']))
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.players[0].clips).toHaveLength(1)
+      expect(ctx.mic.awakes).toBe(0)
     })
   })
 
