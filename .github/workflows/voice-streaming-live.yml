@@ -1,0 +1,170 @@
+# TEST ONLY, never merged: prerequisites for playing voice chat's WAV parts through Web Audio as they arrive, checked
+# on a GitHub-hosted Android emulator. It runs on a push to ci/voice-streaming-live and on nothing else.
+#
+# One debug APK of the demo build (VITE_FAKE_CONNECTION=1) of MAIN_SHA, with a test-only probe
+# (scripts/voice-streaming-live/audio.patch, confined to src/ui/dev): src/ui/dev/audioProbe.ts. No desktop app, server
+# or Mousse Plus is used.
+name: Voice streaming live (test only)
+
+on:
+  push:
+    branches: [ci/voice-streaming-live]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-streaming-live-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.0
+  MAIN_SHA: dafdc3786475f384918ef77d910a81e658252932
+  AVD: voice
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+
+jobs:
+  build:
+    name: Demo debug APK of main, with the audio probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN_SHA }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+      - name: The probe applies
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$MAIN_SHA"
+          git -C app apply "$GITHUB_WORKSPACE/probe/scripts/voice-streaming-live/audio.patch"
+          git -C app status --short
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: app/android/**/*.gradle*
+      - name: Rust with the x86_64 Android target
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-linux-android
+          cd app && rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/mousse-phone-net/target
+          key: voice-streaming-rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('app/native/mousse-phone-net/Cargo.lock', 'app/scripts/build-rust-android.sh', 'app/scripts/prepare-spaces.mjs') }}
+      - name: The Rust library, debug, x86_64 only
+        timeout-minutes: 30
+        working-directory: app
+        env:
+          ABIS: x86_64
+          CARGO_INCREMENTAL: '0'
+        run: bash scripts/build-rust-android.sh
+      - name: Demo web bundle, Android project and debug APK
+        timeout-minutes: 20
+        working-directory: app
+        run: |
+          npm ci --no-audit --no-fund
+          VITE_FAKE_CONNECTION=1 npm run build
+          npx cap sync android
+          (cd android && sh ./gradlew assembleDebug --no-daemon --stacktrace -q)
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/apk/app-debug.apk"
+          unzip -l "$RUNNER_TEMP/apk/app-debug.apk" | grep -q 'lib/x86_64/libmousse_phone_net.so'
+          unzip -q -o "$RUNNER_TEMP/apk/app-debug.apk" 'assets/public/*' -d "$RUNNER_TEMP/x"
+          test "$( (grep -l -r 'audioProbe' "$RUNNER_TEMP/x/assets/public" || true) | wc -l)" -gt 0
+          rm -rf "$RUNNER_TEMP/x"
+          (cd "$RUNNER_TEMP/apk" && sha256sum app-debug.apk | tee app-debug.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-streaming-apk
+          path: ${{ runner.temp }}/apk/
+          retention-days: 7
+          if-no-files-found: error
+
+  emulator:
+    name: Web Audio and <audio> on the emulator
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-streaming-apk
+          path: ${{ runner.temp }}/apk
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+      - name: The emulator, booted
+        timeout-minutes: 10
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          mkdir -p "$RUNNER_TEMP/out"
+          bash scripts/voice-streaming-live/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/out/logcat.txt"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          {
+            echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r')"
+            timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName || true
+            echo "audio output (native rate / frames per buffer):"
+            timeout 20 "$adb" shell dumpsys media.audio_flinger | grep -m4 -E 'Sample rate|Frame count|HAL frame count' || true
+          } | tee "$RUNNER_TEMP/out/emulator.txt"
+          (cd "$RUNNER_TEMP/apk" && sha256sum -c app-debug.sha256)
+          timeout 120 "$adb" install -r "$RUNNER_TEMP/apk/app-debug.apk"
+      - name: The probe's steps
+        timeout-minutes: 15
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          node scripts/voice-streaming-live/drive.mjs "$RUNNER_TEMP/out"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-streaming-results
+          path: |
+            ${{ runner.temp }}/out/
+            ${{ runner.temp }}/emulator.log
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Clean up
+        if: always()
+        run: |
+          timeout 20 "$ANDROID_HOME/platform-tools/adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true
