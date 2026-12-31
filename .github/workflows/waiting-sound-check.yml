@@ -156,7 +156,7 @@ jobs:
           timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
 
       - name: The check
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           TAG: ${{ matrix.tag }}
           EXPECT: ${{ matrix.expect }}

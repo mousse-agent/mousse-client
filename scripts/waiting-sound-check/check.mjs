@@ -77,4 +77,6 @@ try {
     ...results.map((r) => `| ${r.pass ? 'PASS' : '**FAIL**'} | ${r.id}: ${r.about} | ${r.error ? '-' : r.expected ? 'sound' : 'no sound'} | ${r.error ? r.error.slice(0, 200) : `${r.waitingSounds} (${r.audible}, ${r.sounds.map((s) => s.peak.toFixed(3)).join(',') || '-'})`} | ${(r.timeline ?? []).map((t) => `${t.label}@${t.ms}`).join(' → ')} |`),
     ...(crashes.length ? ['', '**The app crashed:**', '```', ...crashes.slice(0, 10), '```'] : [])].join('\n') + '\n')
 }
-if (failed || results.some((r) => !r.pass)) process.exit(1)
+page?.close()
+// The debug socket and adb children would keep node running after the report is written.
+process.exit(failed || results.some((r) => !r.pass) ? 1 : 0)
