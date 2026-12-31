@@ -22,9 +22,9 @@ function quoteRef(text: string, from: string | undefined, id = quoteSource(text)
 
 /**
  * A quote a sent message replied to (the desktop's SentQuotePill), in its place among the message's words: the reply
- * mark and the quoted words, cut to three lines. Tapping it goes to the message it came from.
+ * mark and the quoted words, cut to three lines. Tapping it goes to the message it came from (`sourceId` when known).
  */
-export function SentQuotePill({ text, messageId }: { text: string; messageId?: string }) {
+export function SentQuotePill({ text, messageId, sourceId }: { text: string; messageId?: string; sourceId?: string }) {
   const show = useContext(ShowQuotedContext)
   const content = (
     <>
@@ -34,7 +34,7 @@ export function SentQuotePill({ text, messageId }: { text: string; messageId?: s
   )
   if (show) {
     return (
-      <button type="button" className="m-sent-quote" aria-label={replyLabel(text)} onClick={() => show(quoteRef(text, messageId))}>
+      <button type="button" className="m-sent-quote" aria-label={replyLabel(text)} onClick={() => show(quoteRef(text, messageId, sourceId))}>
         {content}
       </button>
     )
@@ -82,15 +82,17 @@ export function ReplyChip({ text, messageId, sourceId, className = '' }: { text:
 
 /**
  * A sent message's words with each quote it replied to drawn as a pill. The words themselves are what the agent got:
- * every quote as a Markdown quote, in a paragraph of its own (`lib/composerQuotes.ts`).
+ * every quote as a Markdown quote, in a paragraph of its own (`lib/composerQuotes.ts`). `sourceOf`: the message the
+ * quote at that place among them came from, when the message says so.
  */
-export function WithSentQuotes({ text, messageId, render }: { text: string; messageId?: string; render(text: string): ReactNode }) {
+export function WithSentQuotes({ text, messageId, sourceOf, render }: { text: string; messageId?: string; sourceOf?(quote: number): string | undefined; render(text: string): ReactNode }) {
   const segments = splitSentMessage(text)
+  const placeOf = (index: number) => segments.slice(0, index).filter((segment) => segment.kind === 'quote').length
   if (segments.length === 1 && segments[0]!.kind === 'text') return <>{render(text)}</>
   return (
     <>
       {segments.map((segment, index) => (
-        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} messageId={messageId} /> : render(segment.text)}</Fragment>
+        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} messageId={messageId} sourceId={sourceOf?.(placeOf(index))} /> : render(segment.text)}</Fragment>
       ))}
     </>
   )

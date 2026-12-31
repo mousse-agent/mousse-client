@@ -4,6 +4,7 @@ import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SentTile, SteerOptions, SteerQueued } from '../../connection/types'
 import type { VoiceAsk } from '../../connection/voiceAsk'
 import { LinkDownError } from '../../connection/types'
+import { quoteSourcesNote } from '../../connection/quoteSources'
 import { waitsInLine, type ComputerStore, type ThreadSendWay } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
 import { fileRefusalOf, isUncertainSend, sendFailure, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
@@ -21,6 +22,7 @@ import { retrySteer } from '../lib/steerRetry'
 import { showToast } from '../toast/toastStore'
 import { useRouter } from '../state/router'
 import { handoverOf, returnToComposer, sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
+import { quoteSourcesOf, type ComposerQuote } from '../lib/composerQuotes'
 import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
@@ -212,7 +214,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   }
 
   const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
-    const { steer, fileDetails, ...sent } = extras
+    const { steer, fileDetails, quotes, ...sent } = extras
     const tiles = tilesOf(sent, fileDetails)
     const attached = tiles.length > 0
     // Access ended while the attachments were made ready: nothing goes, and the message stays a draft.
@@ -233,7 +235,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       // against the rows of the thread's screen open now (a Retry may answer after the screen opened again).
       bindSentAttachments(scope, (threadRows(scope) ?? (() => items.current))())
     }
-    const sendOptions: SendOptions = { ...sent, ...(details.length ? { accepted } : {}), ...(attached ? { tiles } : {}) }
+    const sendOptions: SendOptions = { ...sent, ...noted(quotes), ...(details.length ? { accepted } : {}), ...(attached ? { tiles } : {}) }
     // A file the computer refused, or a send whose outcome is not known, is shown in the composer, not as the
     // thread's error.
     let refused: FileRefusal | undefined
@@ -405,7 +407,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         threadFiles={session.threadFiles ? { support: filesSupport, ...(computerName ? { computerName } : {}) } : undefined}
         onVoiceChat={voice.available ? voice.start : undefined}
         onStop={() => void thread.stop()}
-        onSteer={steerNow}
+        onSteer={(text, { quotes } = {}) => steerNow(text, noted(quotes))}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
         onCompact={session.compact && compact}
@@ -415,6 +417,12 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       />}
     </div>
   )
+}
+
+/** Tells the thread's agent where the message's quotes are from, when that is known. */
+function noted(quotes: readonly ComposerQuote[] = []): Pick<SendOptions, 'quoteNote'> {
+  const quoteNote = quoteSourcesNote(quotes.map((quote) => quote.text), quoteSourcesOf(quotes))
+  return quoteNote ? { quoteNote } : {}
 }
 
 /** What a message's tiles show while it goes up: its pictures, then its videos' frames and its files, as sent. */

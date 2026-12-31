@@ -117,10 +117,81 @@ describe('the bar beside selected words', () => {
       select(row('a1'), 'relay retries')
       fireEvent.click(within(await bar()).getByRole('button', { name: 'Reply to the selected text' }))
       expect(quotes).toHaveLength(1)
-      expect(quotes[0]!.quote).toEqual({ text: 'relay retries', sourceId: 'a1' })
+      expect(quotes[0]!.quote).toEqual({ text: 'relay retries', sourceId: 'a1', place: { part: 0, start: 9, end: 22, before: 'Done. The ', after: ' now.' } })
       expect(quotes[0]!.target).toBe(screen.getByLabelText('Message'))
       expect(window.getSelection()!.isCollapsed).toBe(true)
       await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).not.toBeInTheDocument())
+    } finally {
+      window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
+    }
+  })
+
+  it('replies with the words, message and place the handles are at when it is pressed, not those the bar was placed for', async () => {
+    const quotes: ComposerQuoteDetail[] = []
+    const listen = (event: Event) => quotes.push((event as CustomEvent<ComposerQuoteDetail>).detail)
+    window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
+    try {
+      render(<Conversation />)
+      select(row('u1'), 'relay')
+      const reply = within(await bar()).getByRole('button', { name: 'Reply to the selected text' })
+      // The same word in the next message, picked before the bar read the selection again.
+      const words = [...row('a1').querySelectorAll('p')].at(-1)!.firstChild!
+      window.getSelection()!.removeAllRanges()
+      const range = document.createRange()
+      range.setStart(words, 4)
+      range.setEnd(words, 9)
+      window.getSelection()!.addRange(range)
+      fireEvent.click(reply)
+      expect(quotes.map(({ quote }) => quote)).toEqual([{ text: 'relay', sourceId: 'a1', place: { part: 0, start: 9, end: 14, before: 'Done. The ', after: ' retries now.' } }])
+    } finally {
+      window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
+    }
+  })
+
+  it('keeps the place of words whose selection reads as empty once a finger is on the page, but never in another message', async () => {
+    const quotes: ComposerQuoteDetail[] = []
+    const listen = (event: Event) => quotes.push((event as CustomEvent<ComposerQuoteDetail>).detail)
+    window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
+    try {
+      render(<Conversation />)
+      select(row('a1'), 'relay')
+      const pressed = within(await bar()).getByRole('button', { name: 'Reply to the selected text' })
+      // `user-select: none` on the rows, as the page has it under a finger.
+      const empty = vi.spyOn(Selection.prototype, 'toString').mockReturnValue('')
+      fireEvent.click(pressed)
+      empty.mockRestore()
+      select(row('a1'), 'relay')
+      const again = within(await bar()).getByRole('button', { name: 'Reply to the selected text' })
+      const other = document.createTreeWalker(row('u1').querySelector('[data-words]')!, NodeFilter.SHOW_TEXT).nextNode()!
+      window.getSelection()!.setBaseAndExtent(other, 8, other, 13)
+      vi.spyOn(Selection.prototype, 'toString').mockReturnValue('')
+      fireEvent.click(again)
+      expect(quotes.map(({ quote }) => quote)).toEqual([
+        { text: 'relay', sourceId: 'a1', place: { part: 0, start: 9, end: 14, before: 'Done. The ', after: ' retries now.' } },
+        { text: 'relay', sourceId: 'a1' },
+      ])
+    } finally {
+      window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
+    }
+  })
+
+  it('tells of a selection that runs on into the next message that its place is only where it starts', async () => {
+    const quotes: ComposerQuoteDetail[] = []
+    const listen = (event: Event) => quotes.push((event as CustomEvent<ComposerQuoteDetail>).detail)
+    window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
+    try {
+      render(<Conversation />)
+      const last = [...row('a1').querySelectorAll('p')].at(-1)!.firstChild!
+      const next = document.createTreeWalker(row('u2').querySelector('[data-words]')!, NodeFilter.SHOW_TEXT).nextNode()!
+      const range = document.createRange()
+      range.setStart(last, 4)
+      range.setEnd(next, 6)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      act(() => { document.dispatchEvent(new Event('selectionchange')) })
+      fireEvent.click(within(await bar()).getByRole('button', { name: 'Reply to the selected text' }))
+      expect(quotes[0]!.quote).toMatchObject({ sourceId: 'a1', place: { part: 0, start: 9, end: 27, before: 'Done. The ', after: '', goesOn: true } })
+      expect(quotes[0]!.quote.text).toMatch(/^relay retries now\.[^]*Thanks$/)
     } finally {
       window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
     }

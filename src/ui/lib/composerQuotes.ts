@@ -11,6 +11,7 @@
  * sent them (its registry knows them).
  */
 
+import { MAX_QUOTE_SOURCES, sentQuoteSource, type QuotePlace, type SentQuoteSource, type SentReplySource } from '../../connection/quoteSources'
 import { ensureDraftOrigin } from './composerPrefs'
 
 const STORAGE_KEY = 'mousse.composerQuotes'
@@ -21,6 +22,8 @@ const MAX_KEPT = 200
 export interface ComposerQuote {
   text: string
   sourceId?: string
+  /** Where in that item its words were selected, or that it is the whole of it. Unknown for a quote put back by its words. */
+  place?: QuotePlace | 'whole'
 }
 
 /** Quoted words → the item they were quoted from ('' when unknown). Kept across restarts, as drafts are. */
@@ -96,6 +99,20 @@ export function expandQuotes(quotes: readonly ComposerQuote[], typed: string): s
 /** A draft its screen keeps as one text: its quotes, then the words just as they are typed. `quotesOfMessage` takes it apart. */
 export function draftWithQuotes(quotes: readonly ComposerQuote[], typed: string): string {
   return quotes.length ? `${expandQuotes(quotes, '')}\n\n${typed.trimStart()}` : typed
+}
+
+/** Where the quotes of a message sent now are from, for its agent (`SentQuoteSource`): the known ones only, never a guess. */
+export function quoteSourcesOf(quotes: readonly ComposerQuote[]): Array<SentQuoteSource | SentReplySource> {
+  return quotes.flatMap(({ sourceId, place }, quote) => {
+    if (!sourceId || !place) return []
+    return [place === 'whole' ? { quote, messageId: sourceId } : { quote, messageId: sourceId, ...place }]
+  }).slice(0, MAX_QUOTE_SOURCES)
+}
+
+/** Whether two quotes are the same words of the same place: picked twice, they are one quote. */
+export function sameQuote(one: ComposerQuote, other: ComposerQuote): boolean {
+  const at = ({ sourceId, place }: ComposerQuote) => (typeof place === 'object' ? `${sourceId} ${place.part} ${place.start}` : sourceId)
+  return one.text === other.text && at(one) === at(other)
 }
 
 export type SentSegment = { kind: 'text'; text: string } | { kind: 'quote'; text: string }
@@ -201,14 +218,24 @@ export function quotesOfMessage(text: string): { quotes: ComposerQuote[]; text: 
   return { quotes, text: rest.map((segment) => segment.text).join('') }
 }
 
+// Persist the place, never adjacent words. Remove those words from preview drafts on first read too.
+const draftField = (field: string, value: unknown) => field === 'before' || field === 'after' ? undefined : value
+
 /** The quotes of an unsent draft, kept per draft key beside its text. */
 export function loadDraftQuotes(key: string): ComposerQuote[] {
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(DRAFT_KEY + key) ?? '[]') as unknown
+    const raw = globalThis.localStorage?.getItem(DRAFT_KEY + key) ?? '[]'
+    const saved = JSON.parse(raw, draftField) as unknown
+    if (/"(?:before|after)":/.test(raw)) {
+      try { globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(saved)) } catch { /* The draft is still readable when storage is full. */ }
+    }
     if (!Array.isArray(saved)) return []
-    return saved.flatMap((entry) => (entry && typeof entry === 'object' && typeof (entry as ComposerQuote).text === 'string'
-      ? [{ text: (entry as ComposerQuote).text, ...(typeof (entry as ComposerQuote).sourceId === 'string' ? { sourceId: (entry as ComposerQuote).sourceId } : {}) }]
-      : []))
+    return saved.flatMap((entry) => {
+      const { text, sourceId, place } = (entry ?? {}) as Partial<ComposerQuote>
+      if (typeof text !== 'string') return []
+      const known = place === 'whole' || (typeof place === 'object' && sentQuoteSource({ quote: 0, messageId: sourceId, ...place }))
+      return [{ text, ...(typeof sourceId === 'string' ? { sourceId } : {}), ...(known ? { place } : {}) }]
+    })
   } catch {
     return []
   }
@@ -218,7 +245,7 @@ export function loadDraftQuotes(key: string): ComposerQuote[] {
 export function saveDraftQuotes(key: string, quotes: readonly ComposerQuote[], origin?: string): void {
   if (quotes.length && origin && !ensureDraftOrigin(key, origin)) return
   try {
-    if (quotes.length) globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(quotes))
+    if (quotes.length) globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(quotes, draftField))
     else globalThis.localStorage?.removeItem(DRAFT_KEY + key)
   } catch {
     // Storage unavailable: the quotes stay until the composer closes.

@@ -31,6 +31,7 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import type { BotChatShown } from '../../connection/followedBot'
+import type { SentQuoteSource } from '../../connection/quoteSources'
 import { copiedLinkText } from '../../connection/linkPreview'
 import { LinkPreviewsContext, useLinkCard } from '../links/LinkPreview'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
@@ -76,7 +77,7 @@ import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
-import { leadingReply, quoteSource } from '../lib/composerQuotes'
+import { leadingReply, quoteSource, quoteSourcesOf } from '../lib/composerQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
@@ -280,13 +281,15 @@ function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string })
 /**
  * What a message replies to, one line above it: the message the reply carried (`replyTo`), or the quote its text opens
  * with (`words`, from another app or an older phone), or both: then the quoted words, shown from that message. Tapping
- * it shows the message it came from.
+ * it shows the message it came from (`source`, when the message says so).
  */
-function ReplyQuote({ quote, words, from, botName, onShow }: { quote?: BotChatQuote; words?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
+function ReplyQuote({ quote, words, source, from, botName, onShow }: { quote?: BotChatQuote; words?: string; source?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
   const text = words?.replace(/\s+/g, ' ').trim()
-  if (!quote) {
+  const id = words && (source ?? quoteSource(words))
+  // A leading selection can come from a different message than the whole-message reply.
+  if (!quote || (words && source && source !== quote.id)) {
     return (
-      <button type="button" className="bot-quote bot-reply-quote" onClick={() => onShow({ text: words!, from, ...(quoteSource(words!) ? { id: quoteSource(words!)! } : {}) })} aria-label={replyLabel(text!)}>
+      <button type="button" className="bot-quote bot-reply-quote" onClick={() => onShow({ text: words!, from, ...(id ? { id } : {}) })} aria-label={replyLabel(text!)}>
         <Reply size={14} className="bot-quote-mark" aria-hidden />
         <span>{text}</span>
       </button>
@@ -545,6 +548,8 @@ const Message = memo(function Message({
   // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
   const reply = useMemo(() => (message.author === 'owner' && message.text ? leadingReply(message.text) : undefined), [message.author, message.text])
   const ownText = reply ? reply.body : message.text
+  // The message each of its quotes was selected in, by the quote's place among them.
+  const sourceOf = (quote: number) => message.quotes?.find((source) => source.quote === quote)?.messageId
   const link = useLinkCard(message.author === 'owner' ? ownText : '')
   const selectable = useMessageRow(row.id)
   const endSelection = useSoleSelection(row.id)
@@ -578,7 +583,7 @@ const Message = memo(function Message({
         title={pending ? undefined : botFullTime(message.at)}
       >
         <SwipeReplyMark />
-        {(quoted || reply) && <ReplyQuote quote={message.replyTo} words={reply?.quote} from={message.id} botName={bot.name} onShow={onShowQuote} />}
+        {(quoted || reply) && <ReplyQuote quote={message.replyTo} words={reply?.quote} source={sourceOf(0)} from={message.id} botName={bot.name} onShow={onShowQuote} />}
         <div className="bot-you-line">
           {/* Shown only on focus (keyboard, screen reader) or a mouse's hover; a long press selects instead. */}
           {!pending && onReply && (
@@ -592,17 +597,17 @@ const Message = memo(function Message({
             {local && <BotLocalImages files={local} state={upload ?? 'sending'} uploadKey={uploadKey} onRetry={onRetrySend} />}
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} {...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {})} />}
             {message.text && (
-              <div className="bot-you-bubble">
+              <div className="bot-you-bubble" data-words="0">
                 {link.card}
                 {link.words && (
                   <BotImageMessage.Provider value={message}>
                     <FoldedText text={link.words} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
-                      <WithSentQuotes text={link.words} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
+                      <WithSentQuotes text={link.words} messageId={message.id} sourceOf={(quote) => sourceOf(reply ? quote + 1 : quote)} render={(part) => <PersonMarkdown text={part} />} />
                     </FoldedText>
                   </BotImageMessage.Provider>
                 )}
                 {marks?.reaction && (
-                  <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
+                  <span className="bot-reaction" role="img" data-not-words aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}
               </div>
             )}
@@ -1616,6 +1621,7 @@ export function BotChat({
       // Its pictures show from the files on this phone while they go up (`pendingFiles`); other files by name.
       ...(files.length ? { attachments: files.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
       ...(replyTarget ? { replyTo: replyTarget } : {}),
+      ...(options?.quotes ? { quotes: [...options.quotes] } : {}),
     }
     setPending((current) => [...current, local])
     if (files.length) setOwnFiles((current) => new Map(current).set(admission.clientRequestId, files))
@@ -1754,7 +1760,7 @@ export function BotChat({
     }
   }, [addNote, bot, bots, onOpenMemory, row, toEnd])
 
-  const send = useCallback(async (text: string, extras: SendExtras & BotSendOptions = {}) => {
+  const send = useCallback(async (text: string, extras: SendExtras & Pick<BotSendOptions, 'spoken'> = {}) => {
     const content = text.trim()
     const files = extras.files ?? []
     if (!content && !files.length) return false
@@ -1764,7 +1770,9 @@ export function BotChat({
     }
     // A bot chat this phone sends to shows in other apps' share sheets (Android direct share).
     if (nodeId) noteSentTo({ kind: 'bot', nodeId, botId: bot.id }, bot.name)
-    return sendDirect(content, replying, files, extras.spoken ? { spoken: true } : undefined)
+    // A bot's quotes are words selected in this chat; a whole message is replied to by its id (`replying`).
+    const quotes = quoteSourcesOf(extras.quotes ?? []).filter((source): source is SentQuoteSource => 'start' in source)
+    return sendDirect(content, replying, files, extras.spoken || quotes.length ? { ...(extras.spoken ? { spoken: true } : {}), ...(quotes.length ? { quotes } : {}) } : undefined)
   }, [replying, runCommand, sendDirect, nodeId, bot.id, bot.name])
 
   // `/secform`: a share the computer kept shows as its chip once its line is in the chat (the computer posts it with the
@@ -1861,7 +1869,7 @@ export function BotChat({
     const payload = botRetryOf(messages, failed)
     if (!payload) return
     const quoted = payload.replyTo ? messages.find((message) => message.id === payload.replyTo) : undefined
-    void sendDirect(payload.text, quoted ? quoteOf(quoted) : undefined)
+    void sendDirect(payload.text, quoted ? quoteOf(quoted) : undefined, [], payload.quotes && { quotes: payload.quotes })
   }, [retryOn, messages, sendDirect])
 
   const answer = useCallback(async (askId: string, value: BotAskAnswer): Promise<string | undefined> => {

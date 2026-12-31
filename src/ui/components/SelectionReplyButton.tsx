@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, Loader2, Reply, Stop, TextSelect, VolumeHigh } from './icons'
 import { selectAllOf } from '../lib/preselect'
+import { quotePlaceOf } from '../lib/quotePlace'
 import type { ComputerSpeech } from '../../connection/speech'
 import { readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
 import { showToast } from '../toast/toastStore'
@@ -67,6 +68,13 @@ export interface SelectionSpot {
   target: HTMLTextAreaElement | null
 }
 
+/** The message `element` is in, once it is sent. */
+function messageAt(element: Element | null): string | undefined {
+  const row = element?.closest<HTMLElement>('[data-item-id], [data-message-id]')
+  const id = row?.dataset.itemId ?? row?.dataset.messageId
+  return id?.startsWith('pending:') ? undefined : id
+}
+
 /** The selection inside `source` (one conversation's scroller), and where its bar goes; null when there is none. */
 export function readSpot(source: Element | null): SelectionSpot | null {
   if (!source) return null
@@ -80,8 +88,7 @@ export function readSpot(source: Element | null): SelectionSpot | null {
   if (!start || !end || !source.contains(start) || !source.contains(end)) return null
   if (elementOf(range.commonAncestorContainer)?.closest('textarea, input, [contenteditable="true"]')) return null
   if (source.closest('[inert]')) return null
-  const sourceId = start.closest<HTMLElement>('[data-item-id], [data-message-id]')
-  const id = sourceId?.dataset.itemId ?? sourceId?.dataset.messageId
+  const sourceId = messageAt(start)
   const rects = [...range.getClientRects()].filter((rect) => rect.height > 0)
   const box = source.getBoundingClientRect()
   // The keyboard covers the bottom of the layout viewport when it does not resize the page.
@@ -94,7 +101,7 @@ export function readSpot(source: Element | null): SelectionSpot | null {
   }
   const place = placeReplyButton(rects, view, window.innerWidth, ACTIONS_SIZE)
   if (!place) return null
-  return { ...place, text, ...(id && !id.startsWith('pending:') ? { sourceId: id } : {}), target: composerFor(source) }
+  return { ...place, text, ...(sourceId ? { sourceId } : {}), target: composerFor(source) }
 }
 
 /** The read-aloud key of selected words: the same words keep their key, so the bar shows Stop while they play. */
@@ -178,7 +185,13 @@ export function SelectionActions({ source, speech: given, rules }: {
       })
     : target
     ? () => {
-        const detail: ComposerQuoteDetail = { target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}) } }
+        // Read now: the handles may have moved since the bar was placed. A finger on the page can make the selection read
+        // as no words while its range stays, so the words are then the bar's, and the range counts only in their message.
+        const { text, sourceId } = readSpot(source.current) ?? spot
+        const selection = window.getSelection()
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined
+        const place = sourceId && range && messageAt(elementOf(range.startContainer)) === sourceId ? quotePlaceOf(range, text) : undefined
+        const detail: ComposerQuoteDetail = { target, quote: { text, ...(sourceId ? { sourceId } : {}), ...(place ? { place } : {}) } }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
         window.getSelection()?.removeAllRanges()
         setSpot(null)

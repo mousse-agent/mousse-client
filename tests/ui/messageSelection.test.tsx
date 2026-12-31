@@ -134,7 +134,7 @@ describe('message selection', () => {
       expect(row('a1').style.getPropertyValue('--swipe')).toMatch(/^-\d+px$/)
       fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 210, clientY: 52 }] })
       fireEvent.touchEnd(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
-      expect(quotes).toEqual([{ target: composer, quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1' } }])
+      expect(quotes).toEqual([{ target: composer, quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1', place: 'whole' } }])
       // A short pull springs back without replying.
       fireEvent.touchStart(row('u1'), { touches: [{ identifier: 0, clientX: 300, clientY: 50 }] })
       fireEvent.touchMove(row('u1'), { touches: [{ identifier: 0, clientX: 270, clientY: 50 }] })
@@ -142,7 +142,7 @@ describe('message selection', () => {
       expect(quotes).toHaveLength(1)
       fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
       fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
-      expect(quotes[1]).toEqual({ target: composer, quote: { text: 'Fix the relay', sourceId: 'u1' } })
+      expect(quotes[1]).toEqual({ target: composer, quote: { text: 'Fix the relay', sourceId: 'u1', place: 'whole' } })
       expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
     } finally {
       window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
@@ -387,7 +387,7 @@ describe('message selection: CodeRabbit fixes', () => {
       fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
       row('a1').remove()
       fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Reply' }))
-      expect(quotes).toEqual([{ target: screen.getByRole('textbox', { name: 'Message' }), quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1' } }])
+      expect(quotes).toEqual([{ target: screen.getByRole('textbox', { name: 'Message' }), quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1', place: 'whole' } }])
     } finally {
       window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
     }

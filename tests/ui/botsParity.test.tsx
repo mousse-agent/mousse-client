@@ -646,6 +646,16 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     const ownerMsg = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: 'Check PR 42', activationId: 'act-retry' })
     const failMsg = stubMessage({ seq: 2, id: 'e1', author: 'bot', kind: 'error', text: '', activationId: 'act-retry', error: { text: 'Timed out' } })
     expect(botRetryOf([ownerMsg, failMsg], failMsg)).toEqual({ text: 'Check PR 42' })
+    // Two messages of one turn go again as one: the second's quotes are counted on from the first's.
+    const place = { part: 0, start: 4, end: 19 }
+    const first = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: '> retry the build\n\nthis?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm7', ...place }] })
+    const second = stubMessage({ seq: 2, id: 'o2', author: 'owner', text: '> retry the build\n\nor this?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm9', ...place }] })
+    expect(botRetryOf([first, second, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }, { quote: 1, messageId: 'm9', ...place }])
+    // The length limit falls inside the second message's quote: its words are no longer the ones at its place.
+    const long = { ...second, text: `${'x'.repeat(32 * 1024 - first.text.length - '\n\n\n\n> retry'.length)}\n\n> retry the build` }
+    expect(botRetryOf([first, long, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }])
+    // The computer sent the message without its end, where its quote was.
+    expect(botRetryOf([{ ...second, text: 'or this?\n\n… (the rest is on the computer)' }, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })).not.toHaveProperty('quotes')
 
     expect(parseBotCommand('/status')).toEqual({ kind: 'status' })
     expect(parseBotCommand('/clear')).toEqual({ kind: 'desktop_only', name: 'clear' })

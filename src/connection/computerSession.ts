@@ -26,6 +26,7 @@ import { FollowedLists, parseLists } from './lists'
 import { LiveViews } from './liveViews'
 import { FollowedThread, REJOIN_PAGE_MESSAGES, type ItemsListener } from './followedThread'
 import { queuedMessage } from './threadProjection'
+import { sameQuotes, withQuoteNote } from './quoteSources'
 import type { ThreadCacheScope } from './threadCache'
 import type { BotChatCacheScope } from './botChatCache'
 import { BotReadAhead } from './botReadAhead'
@@ -602,7 +603,7 @@ export class RealComputerSession implements ComputerSession {
       throw error
     }
     const expect = options.permissionMode ? { expect: { permissionMode: options.permissionMode } } : {}
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content: await this.threadContent(content, options.quoteNote), ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
     let early = true
     const settled = call.then(
       (value) => {
@@ -859,9 +860,10 @@ export class RealComputerSession implements ComputerSession {
     if (!current || current.state !== 'pending') throw new Error('This message already started or is no longer queued.')
     if (expectedContent !== undefined && current.content !== expectedContent) return { item: current, changed: true }
     if (current.content === text) return { item: current }
+    const quoteNote = sameQuotes(current.content, text) ? current.quoteNote : undefined
     if (!this.queueEditRefused) {
       try {
-        const value = await this.leaf.rpc('queue.edit', { threadId, itemId, content: text, ...(revision ? { expectedRevision: revision } : {}) }, { idem: crypto.randomUUID() })
+        const value = await this.leaf.rpc('queue.edit', { threadId, itemId, content: await this.threadContent(text, quoteNote), ...(revision ? { expectedRevision: revision } : {}) }, { idem: crypto.randomUUID() })
         refusal(value)
         return { item: (isObject(value) ? queuedMessage(value.item) : undefined) ?? { ...current, content: text } }
       } catch (error) {
@@ -869,7 +871,7 @@ export class RealComputerSession implements ComputerSession {
         this.queueEditRefused = true
       }
     }
-    return this.replaceQueued(threadId, current, text, items.map((item) => item.id))
+    return this.replaceQueued(threadId, { ...current, quoteNote }, text, items.map((item) => item.id))
   }
 
   /**
@@ -879,7 +881,7 @@ export class RealComputerSession implements ComputerSession {
    */
   private async replaceQueued(threadId: string, current: QueuedMessage, text: string, order: string[]): Promise<QueueEditResult> {
     if (current.images?.length) throw new Error('This computer cannot edit a queued message with images. Remove it and send it again.')
-    const copy = await this.enqueueItem(threadId, text, current.mode !== undefined ? { mode: current.mode } : {})
+    const copy = await this.enqueueItem(threadId, text, { ...(current.mode !== undefined ? { mode: current.mode } : {}), ...(current.quoteNote ? { quoteNote: current.quoteNote } : {}) })
     if (!copy) return badAnswer('queue.enqueue')
     try {
       await this.removeQueued(threadId, current.id)
@@ -1019,7 +1021,7 @@ export class RealComputerSession implements ComputerSession {
     checkCancelled(signal)
     let value: unknown
     try {
-      value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem, signal })
+      value = await this.leaf.rpc('queue.enqueue', { threadId, content: await this.threadContent(content, options.quoteNote), ...extras }, { idem, signal })
     } catch (error) {
       if (signal?.aborted || this.withdrawThreadOnSendRefusal(threadId, error)) throw error
       throw options.files?.length ? sendFailure(error) : error
@@ -1117,6 +1119,13 @@ export class RealComputerSession implements ComputerSession {
     if (!this.leaf.routedVersion) return false
     const version = await this.leaf.routedVersion(method).catch(() => 0)
     return version >= SPOKEN_SINCE[method]
+  }
+
+  /** queue.edit v3 keeps notes off older queue screens and out of the search index. */
+  private async threadContent(content: string, note?: string): Promise<string> {
+    if (!note || !this.leaf.routedVersion) return content
+    const version = await this.leaf.routedVersion('queue.edit').catch(() => 0)
+    return version >= 3 ? withQuoteNote(content, note) : content
   }
 
   /** An older computer has no row for the call (nor has a v1 link): it is never asked, so nothing is refused. */
