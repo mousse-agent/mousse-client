@@ -19,7 +19,8 @@ import { useWaiting, WaitingList } from './Waiting'
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
 type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: string; botId?: string }
 import { Portrait } from './Roster'
-import { codeOf, shortly, whyFailed } from './problems'
+import { codeOf, isSilence, shortly, whyFailed } from './problems'
+import { cachedGroups, GROUPS_LIST_KEY, groupsScopeOf } from '../../connection/groupsCache'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
@@ -196,7 +197,10 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const covered = !!target?.channelId && (!target.info || !!target.fromChat)
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
-  const keyOf = (group: GroupSummary) => navigationKey(session.profileId, group)
+  const saved = cachedGroups(groupsScopeOf(session.request)?.peek(GROUPS_LIST_KEY))
+  /** A Group that gives no answer now lists no channels: it stays as it was last read, to read what is saved and to write. */
+  const lastRead = (group: GroupSummary) => (group.unreachable && isSilence(group.unreachable) && saved?.find(({ groupId }) => groupId === group.groupId)) || group
+  const keyOf = (group: GroupSummary) => navigationKey(session.profileId, lastRead(group))
   const choice = (group: GroupSummary) => choices.get(keyOf(group)) ?? remembered(keyOf(group))
   function remember(group: GroupSummary, update: Partial<Choice>) {
     const key = keyOf(group)
@@ -410,8 +414,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         {matchingGroups(directory, needle).map(group => {
           const { groupId, name: label, unreachable } = group
           const problem = unreachable && shortly(unreachable)
-          const closed = group.discovered || !!problem
-          const channels = visibleChannels(group)
+          const channels = visibleChannels(lastRead(group))
+          const closed = group.discovered || (!!problem && !channels.length)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (

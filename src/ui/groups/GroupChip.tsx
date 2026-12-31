@@ -4,21 +4,22 @@ import { chatColor } from '../sidebar/model'
 import type { GroupInfo } from './contract'
 import { groupBotLook } from './groupLooks'
 import { groupNames, splitNames, type GroupNames } from './groupNames'
+import { Who } from './GroupWho'
 import { GroupBotFace, Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'members' | 'bots'>
 
-/** A person or bot of the Group that a message names, in its sentence. */
-function GroupChip({ id, people }: { id: string; people: People }) {
+/** A person or bot of the Group that a message names, in its sentence. A press opens their card. */
+export function GroupChip({ id, people, size = 16 }: { id: string; people: People; size?: number }) {
   const bot = people.bots.find(b => b.botId === id)
   const { name } = bot ?? people.members.find(m => m.memberId === id)!
   const colour = bot ? BOT_COLOUR_HEX[groupBotLook(bot).colour] : `var(--hue-${chatColor(name) + 1})`
   return (
-    <span className="mg-tag" style={{ '--tag-colour': colour } as CSSProperties}>
-      <span className="mg-tag__face" aria-hidden="true">{bot ? <GroupBotFace bot={bot} size={16} /> : <Portrait name={name} />}</span>
+    <Who id={id} className="mg-tag" style={{ '--tag-colour': colour } as CSSProperties}>
+      <span className="mg-tag__face" aria-hidden="true">{bot ? <GroupBotFace bot={bot} size={size} /> : <Portrait name={name} />}</span>
       <span className="mg-tag__at">@</span>
       <span className="mg-tag__name">{name}</span>
-    </span>
+    </Who>
   )
 }
 

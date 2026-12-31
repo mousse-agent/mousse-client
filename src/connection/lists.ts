@@ -6,7 +6,7 @@ import type { LiveState } from '../net/liveReader'
 import { accessEnded, type LiveModel } from './liveViews'
 import { mayKeepThread } from './threadCache'
 import { parseBots } from './bots'
-import type { ComputerLists, ListChat, ListProject, ListsHandlers, ListThread, RunState, ThreadHide, ThreadStatus } from './types'
+import type { ComputerLists, ListChat, ListProject, ListsHandlers, ListThread, RunState, ThreadHide, ThreadSetupFailure, ThreadStatus } from './types'
 
 const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed', 'waiting', 'paused'])
 
@@ -56,7 +56,21 @@ export function listThread(value: unknown): ListThread | undefined {
     ...(typeof value.openSecretRequests === 'number' && Number.isInteger(value.openSecretRequests) && value.openSecretRequests > 0
       ? { openSecretRequests: value.openSecretRequests }
       : {}),
+    ...setupFailureOf(value.setupFailure),
   }
+}
+
+/** Why the thread's agent could not start (`Thread.setupFailure`), ignoring malformed values. */
+function setupFailureOf(value: unknown): Pick<ListThread, 'setupFailure'> {
+  if (!isObject(value) || !text(value.reason) || !text(value.at)) return {}
+  const failure: ThreadSetupFailure = {
+    reason: value.reason as string,
+    at: value.at as string,
+    retryable: value.retryable === true,
+    ...(text(value.detail) ? { detail: value.detail as string } : {}),
+    ...(value.passed === true ? { passed: true } : {}),
+  }
+  return { setupFailure: failure }
 }
 
 /**

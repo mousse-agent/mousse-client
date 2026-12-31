@@ -370,6 +370,17 @@ describe('thread display state', () => {
     expect(projection.state().phase).toBe('stopped')
   })
 
+  it('names the run that failed until another one starts, and reads the wait for the folder', () => {
+    const projection = new ThreadProjection('t1')
+    projection.replace({ messages: [], activeTurn: { active: false, running: false } })
+    projection.change({ type: 'turn.state', data: { phase: 'queued', turnId: 'r1', step: { kind: 'preparing', what: 'folder' } } })
+    expect(projection.state()).toMatchObject({ phase: 'queued', setup: 'folder' })
+    projection.change({ type: 'turn.state', data: { phase: 'failed', error: 'The folder isn’t answering.', turnId: 'r1' } })
+    expect(projection.state()).toMatchObject({ phase: 'failed', turnError: 'The folder isn’t answering.', failedRunId: 'r1' })
+    projection.change({ type: 'turn.state', data: { phase: 'thinking', turnId: 'r2' } })
+    expect(projection.state()).not.toHaveProperty('failedRunId')
+  })
+
   it('reads a usage-limit pause from the whole thread and from turn states', () => {
     const until = '2026-12-09T15:40:00.000Z'
     const projection = new ThreadProjection('t1')

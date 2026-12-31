@@ -10,7 +10,7 @@ import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 import { atlas } from './atlas'
 import { atlasChat, type SampleSend } from './atlasChat'
 
-afterEach(() => { cleanup(); localStorage.clear(); forgetUnconfirmedSends(); vi.useRealTimers() })
+afterEach(() => { cleanup(); localStorage.clear(); forgetUnconfirmedSends(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 const people = (): GroupInfo => {
   const group = atlas()
@@ -53,7 +53,7 @@ it('shows a bot\'s message with its name and that it is a bot, apart from its ow
   expect(asked!.querySelector('.mg-msg__text')).toHaveTextContent(/^Hi @Build$/)
   expect(asked!.querySelector('.mg-mentions')).toBeNull()
   // Select text starts in the words, not the sender's name, a screen reader's prefix or a chip after them (preselect.ts).
-  expect(within(asked!).getByText('Jo').parentElement).toHaveAttribute('data-not-words')
+  expect(within(asked!).getByText('Jo').closest('[data-not-words]')).not.toBeNull()
   expect(within(asked!).queryByText('Bot')).toBeNull()
   expect(unnamed!.querySelector('.mg-mentions')).toHaveTextContent('@Build')
   expect(unnamed!.querySelector('.mg-mentions')).toHaveAttribute('data-not-words')
@@ -283,8 +283,13 @@ it.each<SampleSend>(['now', 'fail'])('opens the sample conversation and takes a 
     await waitFor(() => expect(screen.getByRole('img', { name: 'Sending' })).toBeInTheDocument())
     return void expect(messages()).toHaveLength(10)
   }
+  const row = messages()[9]
+  // jsdom still has the tap as the window's event, so React would draw all that follows at once. A browser has none.
+  vi.spyOn(window, 'event', 'get').mockReturnValue(undefined)
   await waitFor(() => expect(document.querySelector('[data-message-id="d-10"]')).toHaveTextContent('The paper boats it is.'))
   expect(messages()).toHaveLength(10)
+  // The same row all along: a new one would slide in again.
+  expect(messages()[9]).toBe(row)
   expect(document.querySelectorAll('.mg-messages time')).toHaveLength(times + 1)
 })
 

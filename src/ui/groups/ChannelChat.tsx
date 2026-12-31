@@ -3,6 +3,7 @@ import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendExtras, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
+import { flushSync } from 'react-dom'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request } from './contract'
 import { GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
@@ -90,7 +91,7 @@ export function onSend(listener: (slot: string, delivered?: Delivered) => void) 
 }
 /** Whether a chat of the channel is open: it says itself when the channel can be written to. */
 export const hasChat = (slot: string) => [...openChats].some(chat => chat.slot === slot)
-const mayPost = (group: GroupInfo, channel: ChannelInfo) => !channel.adminsOnly || group.role !== 'member'
+export const mayPost = (group: GroupInfo, channel: ChannelInfo) => !channel.adminsOnly || group.role !== 'member'
 /**
  * Its Group's server was asked, and this is how the channel stands: what waits for that goes. Not by itself where only
  * admins write now, nor what this person wrote as another member, before they left and came back, nor for a bot that is no
@@ -323,8 +324,14 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 }
 
 // Channel history and composer.
-export function ChannelChat({ group, channel, request, reacts = false, takesFiles = false, hear, recount, writable, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
-  group: GroupInfo; channel: ChannelInfo; request: Request; /** This phone can read and give reactions. */ reacts?: boolean; /** The Group takes files, and this phone can send them. */ takesFiles?: boolean; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
+export function ChannelChat({ group, channel, request, reacts = false, takesFiles = false, hear, recount, writable, takes = writable, quiet = false, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; /** This phone can read and give reactions. */ reacts?: boolean; /** The Group takes files, and this phone can send them. */ takesFiles?: boolean; hear?: Directory['hear']; recount?: Directory['recount']; placeholder?: string
+  /** Its server was asked, and what is written here may go now. */
+  writable: boolean
+  /** What is written here is taken, and goes once it may. */
+  takes?: boolean
+  /** Nothing answers now, and it is said already. */
+  quiet?: boolean
   /** Whether the Group takes messages over 16 KiB now (`Limits.longBody`). Asked at each send: a watch may say otherwise since. */
   longBody?(): boolean
   /** Whether the Group takes more than 32 mentions in a message now (`Limits.unbounded`). Asked at each send too. */
@@ -386,6 +393,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   })
   // What the channel does not have yet, also what an earlier chat of it sent.
   const unsent = useSyncExternalStore(onSend, () => outbox.list(slot))
+  const silent = useSyncExternalStore(onSend, () => outbox.silent(slot))
   useEffect(() => {
     const chat = { slot }
     openChats.add(chat)
@@ -901,7 +909,8 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   useEffect(() => onSend((where, taken) => {
     if (where !== slot || !taken) return
     if (!drawn.current?.some(message => message.messageId === taken.messageId)) writtenAs.set(taken.messageId, taken.input.clientMessageId)
-    setSent(list => [...list, taken])
+    // At once, as `unsent` lets go of it: else its row would go for a moment, and slide in anew.
+    flushSync(() => setSent(list => [...list, taken]))
     if (!taken.copy) void load()
   }), [slot, load, writtenAs])
   // One found on a page waits only below what is older: once newer messages show, it shows in its place among them or not.
@@ -909,10 +918,16 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   const waits = ({ messageId, sequence, copy }: Delivered) => !messages?.some(message => message.messageId === messageId)
     && !(messages?.length && counter(messages.at(copy ? -1 : 0)!.sequence) > counter(sequence))
   useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [messages, sent])
+  /** Why a message that names these bots reaches one of them no more. */
+  const goneBot = (mentions: readonly string[]) => {
+    const here = new Set(channelBots(group, channel).map(bot => bot.botId)), gone = mentions.find(id => !here.has(id))
+    return gone && `${group.bots.find(bot => bot.botId === gone)?.name ?? 'A bot you mention'} is no longer in #${channel.name}`
+  }
   const outgoing: Outgoing[] = [
     ...sent.filter(waits).map(({ input, files, since, messageId, sequence }): Outgoing => ({ id: input.clientMessageId, messageId, text: input.text, mentions: input.mentions, files, since, state: 'sent', at: sequence })),
     ...unsent.map(({ input, files, since, state, maybe, before }): Outgoing => ({
       id: input.clientMessageId, text: input.text, mentions: input.mentions, files, since, state, maybe, at: before,
+      waiting: state === 'sending' && silent, why: state === 'failed' ? goneBot(input.mentions) : undefined,
       ...(files && state === 'sending' ? { stop: () => outbox.stop(slot, input.clientMessageId) } : {}),
     })),
   ]
@@ -953,6 +968,10 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   })
   if (door) door.current = secret.offered ? {
     ask: secret.ask,
+    message(memberId) {
+      secret.message(memberId)
+      setPrefill({ text: draftOf(slot) ?? '', key: Date.now() })
+    },
     bring(words) {
       // Never into a box that is locked for somebody.
       if (secret.locked && text.trim()) return false
@@ -980,7 +999,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
       setSaidFor(taken === true ? undefined : { text: typed, words: taken })
       return taken === true
     }
-    if (!writable) {
+    if (!takes || secret.locked) {
       setSaidFor({ text: typed, words: 'Messages can’t be sent right now. What you wrote stays here.' })
       return false
     }
@@ -988,13 +1007,11 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     // It says so under its tile: sent with it, the message could never go.
     if (uploads.some(one => one.step.at === 'failed' && !mayGoOn(one))) return false
     // A picked bot that left the channel hears nothing: it is said, rather than sent as if it did.
-    const here = new Set(channelBots(group, channel).map(bot => bot.botId))
-    const gone = mentions.find(id => !here.has(id))
+    const gone = goneBot(mentions)
     // Past 32 mentions only while the Group's watch says its server takes more (`unbounded-v1`, mousse-spaces#205), asked
     // now. Else nothing goes, and what was written and picked stays.
     if (gone || (mentions.length > MAX_MENTIONS && unbounded?.() !== true)) {
-      const name = group.bots.find(bot => bot.botId === gone)?.name
-      setSaidFor({ text: typed, words: gone ? `${name ?? 'A bot you mention'} is no longer in #${channel.name}. Nothing was sent.` : `Mention up to ${MAX_MENTIONS} bots.` })
+      setSaidFor({ text: typed, words: gone ? `${gone}. Nothing was sent.` : `Mention up to ${MAX_MENTIONS} bots.` })
       return false
     }
     setSaidFor(undefined)
@@ -1061,7 +1078,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   }, [written, goToEnd])
   // A send that fails later shows its Retry line in sight, unless the person scrolled up to read meanwhile. So does what
   // is newest when the notice over the messages comes or goes.
-  const states = outgoing.map(one => one.state).join()
+  const states = outgoing.map(one => (one.waiting ? 'waiting' : one.state)).join()
   useLayoutEffect(() => { land() }, [states, loadFailed, land])
   // What is selected keeps the chat in place until that ends.
   selected.current = selection.textOf ? [selection.textOf] : [...selection.ids]
@@ -1098,13 +1115,13 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     <SpeechProvider speech={refusedNow ? undefined : speech} scope={`group:${slot}`}>
     <MessageSelectionContext.Provider value={selectionContext}>
       <div className="mg-chat__timeline" ref={timeline}>
-        {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
+        {loadFailed && !(quiet && messages) && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
         {earlierLine}
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
         {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing} writtenAs={writtenAs}
-          writable={writable && canPost}
-          onRetry={id => { if (writable && canPost) outbox.retry(slot, id) }}
+          writable={takes && canPost}
+          onRetry={id => { if (takes && canPost) outbox.retry(slot, id) }}
           onRemove={id => outbox.remove(slot, id)}
           questions={questions} files={files} {...(reactions ? { reactions } : {})} />}
       </div>
@@ -1127,7 +1144,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
           <Composer
             key={`${slot}.${handedOver}`}
             active={false}
-            sendable={writable}
+            sendable={secret.locked ? writable : takes}
             placeholder={secret.locked ? 'Ask privately' : placeholder}
             accessory={secret.toggle}
             attach={{ count: uploads.length, tiles: <BoxFiles slot={slot} files={uploads} />, ...(takesFiles && !secret.locked ? { onPick: (picked: File[]) => addFiles({ groupId, channelId }, picked) } : {}) }}
