@@ -240,7 +240,6 @@ export function openGroupsScope(account: string, profileId: string, cache = shar
     ...scope, pictures,
     retain: async keep => { await Promise.all([scope.retain(keep), pictures.retain(keep)]) },
     refused: async (request, key) => { await Promise.all([scope.refused(request, key), key === undefined && pictures.clear()]) },
-    clear: async () => { await Promise.all([scope.clear(), pictures.clear()]) },
   }
 }
 

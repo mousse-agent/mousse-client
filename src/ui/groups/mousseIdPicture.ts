@@ -15,8 +15,6 @@ export type MousseIdPicture = {
   bytes(main: MainPicture): Promise<string>
 }
 
-/** What a Group takes. */
-const MOST_BYTES = 100 * 1024
 /** Every picture of a Mousse ID has the SHA-256 of its bytes for an address. */
 const ADDRESS = /\/v1\/avatars\/([0-9a-f]{64})\.webp$/
 /** The picture Mousse ID shows for who never chose one. It can't say that nobody did. */
@@ -49,7 +47,7 @@ export function mousseIdPicture(engine: MousseNetPluginInterface): MousseIdPictu
         // Not the page's own fetch: Mousse ID gives its pictures to no other site.
         const { status, data } = await CapacitorHttp.get({ url: url!, responseType: 'blob', disableRedirects: true, connectTimeout: LOAD_MS, readTimeout: LOAD_MS })
         const bytes = Uint8Array.from(status === 200 && typeof data === 'string' ? atob(data) : '', letter => letter.charCodeAt(0))
-        if (bytes.length > MOST_BYTES || fingerprint(bytes) !== picture) throw UNREACHABLE
+        if (fingerprint(bytes) !== picture) throw UNREACHABLE
         // Android breaks it into lines.
         loaded = { picture: picture!, data: (data as string).replace(/\s/g, '') }
       }

@@ -4,7 +4,7 @@
  * phone that was off for long brings an old picture back; everybody without a picture gets the same swirl.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { MadeUpId, nameOf, PictureWorld, url } from './pictureWorld'
+import { MadeUpId, PictureWorld, url } from './pictureWorld'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
@@ -68,21 +68,26 @@ it('without a Mousse ID it changes nothing by itself', async () => {
 })
 
 it('asks Mousse ID once more right before it changes a Group', async () => {
-  const world = both().put('atlas', 'jo', 'older', 'jo-id'), id = new MadeUpId('jo-id', 'old')
-  // Meanwhile another device changed both.
-  world.before = method => { if (method === 'groups.info') id.data = 'new' }
+  const world = both().put('atlas', 'jo', 'old', 'jo-id').add('club', ['Jo']).add('den', ['Jo']), id = new MadeUpId('jo-id', 'old')
+  // Atlas has it, and was looked at. Then somebody changes it, and another device puts it into the club.
+  world.before = (method, { groupId }) => {
+    if (method !== 'groups.info' || groupId !== 'bakery' || id.data === 'new') return
+    id.data = 'new'
+    world.put('club', 'jo', 'new', 'jo-id')
+  }
   await (await phone(world, id)).lists()
-  expect(theirs(world)).toEqual(['new', 'new'])
-  expect(world.files.has(nameOf('old'))).toBe(false)
+  expect(world.asked('groups.picture.set').map(input => input.groupId)).toEqual(['bakery', 'den'])
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(world.asked('groups.picture.set').map(input => [input.groupId, (input.picture as { data: string }).data])).toEqual([['bakery', 'new'], ['den', 'new'], ['atlas', 'new']])
 })
 
 it('starts again with a Group that changed meanwhile, and leaves what somebody chose there', async () => {
-  const world = both()
-  let first = true
+  const world = both(), first = new Set(['atlas', 'bakery'])
   world.before = (method, input) => {
-    if (method !== 'groups.picture.set' || !first) return
-    first = false
-    world.put(input.groupId as string, 'jo', 'hat')
+    if (method !== 'groups.picture.set' || !first.delete(input.groupId as string)) return
+    // Somebody else came or went in the other one.
+    if (input.groupId === 'atlas') world.put('atlas', 'jo', 'hat')
+    else world.groups.get('bakery')!.revision++
   }
   await (await phone(world, new MadeUpId('jo-id', 'cat'))).lists()
   expect(theirs(world)).toEqual(['hat', 'cat'])
@@ -159,17 +164,43 @@ it('does nothing more for somebody who signed out or for the one before', async 
   expect(world.asked('groups.picture.set')).toEqual([])
 })
 
+it('goes by nothing that Mousse ID said of the one who was signed in before', async () => {
+  const world = both().put('atlas', 'mina', 'sun', 'mina-id'), id = new MadeUpId('jo-id', 'cat'), jo = await phone(world, id)
+  let answer!: () => void
+  const slow = new Promise<void>(go => { answer = go }), now = id.now.bind(id)
+  id.now = () => slow.then(now)
+  await jo.lists()
+  jo.picturesFor(world.session('mina', new MadeUpId('mina-id', 'moon'), 's2'), 'hosted')
+  jo.picturesIn([world.info('atlas', 'mina')])
+  answer()
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect([world.has('atlas', 'mina'), world.has('atlas', 'jo')]).toEqual(['moon', undefined])
+})
+
 it('a press wins over whatever is there, in the order of the presses', async () => {
   const world = both(), jo = await phone(world, new MadeUpId('jo-id', 'cat'))
   let stale = 2
   world.before = method => { if (method === 'groups.picture.set' && stale-- > 0) world.groups.get('atlas')!.revision++ }
-  await Promise.all([jo.choose('atlas', { data: 'hat' }), jo.choose('atlas', { data: 'scarf' })])
-  expect(world.has('atlas', 'jo')).toBe('scarf')
+  await jo.choose('atlas', { data: 'hat' })
+  expect(world.has('atlas', 'jo')).toBe('hat')
   expect(world.row('atlas', 'jo').follows).toBeUndefined()
   await jo.choose('atlas', 'main')
   expect([world.has('atlas', 'jo'), world.row('atlas', 'jo').follows]).toEqual(['cat', 'jo-id'])
   await jo.choose('atlas', 'none')
   expect(world.has('atlas', 'jo')).toBeUndefined()
+})
+
+it('the last of two presses counts, however long the first one takes', async () => {
+  const world = both(), jo = await phone(world)
+  let go!: () => void
+  world.before = method => { if (!go && method === 'groups.info') return new Promise<void>(answer => { go = answer }) }
+  const hat = jo.choose('atlas', { data: 'hat' }), scarf = jo.choose('atlas', { data: 'scarf' })
+  await vi.advanceTimersByTimeAsync(0)
+  go()
+  await hat
+  expect(jo.ownNow('atlas')?.url).toBe(url('scarf'))
+  await scarf
+  expect(world.has('atlas', 'jo')).toBe('scarf')
 })
 
 it('shows a press at once, until the Group says it, and what was there when it refuses', async () => {

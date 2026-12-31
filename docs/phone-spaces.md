@@ -369,6 +369,26 @@ channels never wait for a whole file.
 - Pictures stay in memory, and go with the access to their channel, as do an
   opened file and what was picked for the channel.
 
+### Pictures of people
+
+A person with a picture has it wherever the app draws them, and everybody in the Group sees the same one. Without one it
+is their letter in its colour. `PersonFace.tsx` is that face, the only one there is for people. The rules are the
+desktop's (its `docs/group-chats.md`, "Pictures of people"), so a phone and a computer of one person agree.
+
+- **The picture of the Mousse ID** is in every Group by itself (`ownPicture.ts`), 3 seconds after the Groups were read or
+  the profile got another picture. The app asks Mousse ID at each start and return. Whoever never chose one there has none
+  here. The phone changes a picture only from what the Group and Mousse ID say at that moment, never because the Group's
+  picture changed. So two devices don't undo each other's work, and one that was off for long brings no old picture back.
+- **Another one for one Group:** a tap on your own face or name opens your card (`OwnPicture.tsx`), which has the way to
+  the phone's photos and the way back. It shows at once (`setOwn`), and what was there is back if the Group doesn't take
+  it. An iPhone offers only the way back: a Group takes WebP alone, which Safari's canvas can't write.
+- **A Group on a server from before pictures** shows letters and offers nothing (`groups.features`).
+- **Reading them** (`groupPictures.ts`). `groups.info` names each picture by the SHA-256 of its bytes. A face on screen or
+  close to it is looked up on the phone first. Only then its Group is asked, one picture at a time, the face seen last
+  first. The client puts that behind everything else: a message waits for the end of one picture for 2 seconds at most.
+- **Kept** sealed with the key of the saved Groups, in an IndexedDB of its own: 1,000 pictures or 30 MB, those used last.
+  They go with their Group, once nobody there has them any more, and at a sign-out.
+
 ## Bots
 
 A Group bot hears only of a message that carries its ID in `mentions`. The box

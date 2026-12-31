@@ -3,22 +3,23 @@
  * What goes wrong silently: a place that still shows the letter; a hundred pictures asked for at once while a message
  * waits; a letter that flashes when a picture changes; a card that offers what the Group's server can't do.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { groupsCache, openGroupsScope, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
-import type { GroupInfo, GroupSummary, Method, Session } from '../../src/ui/groups/contract'
+import type { GroupInfo, GroupsSource, GroupSummary, Method, Session } from '../../src/ui/groups/contract'
 import { GroupChip } from '../../src/ui/groups/GroupChip'
 import { useGroupCard } from '../../src/ui/groups/GroupCard'
+import { signedIn } from '../../src/ui/groups/groupPictures'
 import { PeopleOf } from '../../src/ui/groups/GroupWho'
-import { picturesFor, picturesIn } from '../../src/ui/groups/ownPicture'
+import { choose, picturesFor, picturesIn } from '../../src/ui/groups/ownPicture'
 import { PersonFace } from '../../src/ui/groups/PersonFace'
 import { ReaderList } from '../../src/ui/groups/Readers'
 import { Faces } from '../../src/ui/groups/ReplyBranch'
 import { Roster, roster } from '../../src/ui/groups/Roster'
-import type { Directory } from '../../src/ui/groups/useGroups'
+import { useGroups, type Directory } from '../../src/ui/groups/useGroups'
 import { useToasts } from '../../src/ui/toast/toastStore'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions } from './atlasPermissions'
@@ -66,17 +67,19 @@ it('asks the Group only for faces in sight, one after the other, the one seen la
   expect(reads()).toEqual([])
   await see([sam, lee])
   expect(reads()).toEqual(['sam'])
+  await see([ada])
   await see([kim])
-  await see([lee], false)
+  await see([ada], false)
   expect(reads()).toEqual(['sam'])
   expect(all()).toEqual(['J', 'S', 'L', 'K', 'A'])
   await act(async () => { answer(); await turn() })
   expect(reads()).toEqual(['sam', 'kim'])
   await act(async () => { answer(); await turn() })
-  // Lee is out of sight again, and Ada never was in it.
-  expect(reads()).toEqual(['sam', 'kim'])
-  expect(all()).toEqual(['J', url('sam-picture'), 'L', url('kim-picture'), 'A'])
-  expect(ada.querySelector('img')).toBeNull()
+  expect(reads()).toEqual(['sam', 'kim', 'lee'])
+  await act(async () => { answer(); await turn() })
+  // Ada is out of sight again.
+  expect(reads()).toEqual(['sam', 'kim', 'lee'])
+  expect(all()).toEqual(['J', url('sam-picture'), url('lee-picture'), url('kim-picture'), 'A'])
 })
 
 it('asks once for all faces of a person, and again with the next list after a failure', async () => {
@@ -106,6 +109,24 @@ it('keeps the picture from before until the new one is there, and shows the lett
   world.put('atlas', 'sam', null)
   rerender(show(world.info('atlas', 'jo'), 'sam'))
   expect(all()).toEqual(['S'])
+  // One that was taken away does not come back while the next is on its way.
+  world.put('atlas', 'sam', 'bird')
+  rerender(show(world.info('atlas', 'jo'), 'sam'))
+  expect(all()).toEqual(['S'])
+})
+
+it('shows what one just chose on one’s own face alone, until the Group says what there is', async () => {
+  const world = new PictureWorld().add('atlas', ['Jo', 'Sam']).put('atlas', 'sam', 'cat')
+  picturesFor(world.session('jo'), 'hosted')
+  const { rerender } = render(show(world.info('atlas', 'jo')))
+  await see()
+  await act(async () => { await choose('atlas', { data: 'hat' }) })
+  expect(all()).toEqual([url('hat'), url('cat')])
+  // On another device one chose another one since.
+  world.put('atlas', 'jo', 'scarf')
+  rerender(show(world.info('atlas', 'jo')))
+  await see()
+  expect(all()).toEqual([url('scarf'), url('cat')])
 })
 
 it('fades a picture in only over a letter that was seen', async () => {
@@ -294,6 +315,38 @@ it.each([
   expect(screen.getByRole('alert')).toHaveTextContent(words)
   expect([face(), says()[0]]).toEqual([url('cat'), 'Another picture for this Group'])
   expect(toasts()).toEqual([])
+})
+
+it('puts the picture of the Mousse ID into the Groups that were read, and knows nobody after a sign-out', async () => {
+  vi.useFakeTimers()
+  try {
+    const world = atlas(), jo = world.session('jo', new MadeUpId('jo-id', 'cat')), ask = jo.request as (method: string, input: object) => Promise<unknown>
+    const groups = world.list('jo').map(group => ({ ...group, channels: [{ channelId: 'g', name: 'general', isGeneral: true, unread: 0 }] }))
+    let session: Session | undefined = { ...jo, request: (async (method: string, input: object) => (method === 'groups.list' ? { groups } : ask(method, input))) as Session['request'] }
+    let again!: () => void
+    const source: GroupsSource = { session: async () => session, listen: async (_, reset) => { again = reset; return () => {} } }
+    renderHook(() => useGroups(true, source))
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect([world.has('atlas', 'jo'), world.row('atlas', 'jo').follows]).toEqual(['cat', 'jo-id'])
+    session = undefined
+    await act(async () => { again(); await vi.advanceTimersByTimeAsync(100) })
+    expect(signedIn()).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('leaves the choice of a photo out where the phone can write no WebP, and keeps the way back', async () => {
+  canvas('image/png')
+  // That is asked once in the life of the app.
+  vi.resetModules()
+  const { OwnPicture } = await import('../../src/ui/groups/OwnPicture'), own = await import('../../src/ui/groups/ownPicture')
+  const world = atlas().put('atlas', 'jo', 'hat')
+  own.picturesFor(world.session('jo', new MadeUpId('jo-id', 'cat')), 'hosted')
+  render(<OwnPicture group={world.info('atlas', 'jo')} changed={() => {}} />)
+  await act(turn)
+  expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Back to my main picture'])
+  expect(document.querySelector('input')).toBeNull()
 })
 
 it('says so when the file is no picture', async () => {

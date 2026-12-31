@@ -138,7 +138,7 @@ async function follow() {
     if (!behind.length) return
     // Asked after the Groups were read: another device can have changed both since this one last heard of it.
     const now = await askMain()
-    if (!now) return void (unsure = true)
+    if (!now) return
     // The others were compared with one that is outdated.
     if (done !== asked) due = true
     const picture = behind.some(own => isBehind(own, now)) ? await ofId(from, now) : null
