@@ -1,5 +1,5 @@
 diff --git a/src/ui/dev/fakeConnection.ts b/src/ui/dev/fakeConnection.ts
-index 975e2047..6402807c 100644
+index 975e2047..69ad8bf2 100644
 --- a/src/ui/dev/fakeConnection.ts
 +++ b/src/ui/dev/fakeConnection.ts
 @@ -54,6 +54,7 @@ import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
@@ -27,7 +27,15 @@ index 975e2047..6402807c 100644
      this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
      this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
      if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
-@@ -1098,6 +1102,7 @@ export class FakeSession implements ComputerSession {
+@@ -591,6 +595,7 @@ export class FakeSession implements ComputerSession {
+   }
+ 
+   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {
++    mark('message-sent', { text })
+     await this.upload(options)
+     await sleep(this.opts.sendMs)
+     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
+@@ -1098,6 +1103,7 @@ export class FakeSession implements ComputerSession {
          this.runIds.delete(threadId)
          Object.assign(item, replyWords(fullText))
          item.status = 'done'
@@ -35,7 +43,7 @@ index 975e2047..6402807c 100644
          const thread = this.threads.find((entry) => entry.id === threadId)
          if (thread) thread.active = false
          this.done.add(threadId)
-@@ -1108,6 +1113,7 @@ export class FakeSession implements ComputerSession {
+@@ -1108,6 +1114,7 @@ export class FakeSession implements ComputerSession {
          this.drain(threadId)
          return
        }
@@ -44,17 +52,26 @@ index 975e2047..6402807c 100644
        Object.assign(item, replyWords(words.slice(0, index).join(''), true))
        this.emit(threadId)
 diff --git a/src/ui/dev/fakeSpeech.ts b/src/ui/dev/fakeSpeech.ts
-index 8daefb24..c0fa142e 100644
+index 8daefb24..cd58c397 100644
 --- a/src/ui/dev/fakeSpeech.ts
 +++ b/src/ui/dev/fakeSpeech.ts
 @@ -15,6 +15,7 @@ import {
    type RecordingOptions,
    type SpeechSelection,
  } from '../../connection/speech'
-+import { mark, probeSpeakDelay } from './voiceProbe'
++import { mark, probeSpeakDelay, probeTranscript } from './voiceProbe'
  
  const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
    dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
+@@ -137,7 +138,7 @@ export class FakeComputerSpeech implements ComputerSpeech {
+         onWords({ settled: 'Dictated', open: '' })
+         await wait(this.delayMs, signal)
+         this.recordings.push(bytes)
+-        return FAKE_TRANSCRIPT
++        return probeTranscript(FAKE_TRANSCRIPT)
+       },
+       cancel: () => stop.abort(),
+     }
 @@ -152,7 +153,14 @@ export class FakeComputerSpeech implements ComputerSpeech {
    }
  
@@ -73,17 +90,20 @@ index 8daefb24..c0fa142e 100644
      this.speeds.push(options.speed)
 diff --git a/src/ui/dev/voiceProbe.ts b/src/ui/dev/voiceProbe.ts
 new file mode 100644
-index 00000000..654904cd
+index 00000000..8c57f6b2
 --- /dev/null
 +++ b/src/ui/dev/voiceProbe.ts
-@@ -0,0 +1,120 @@
-+// TEST ONLY (branch ci/voice-opening-live, never merged): times voice chat in the demo build on an emulator.
+@@ -0,0 +1,155 @@
++// TEST ONLY (branches ci/voice-opening-live and ci/voice-noise-resume-live, never merged): times voice chat in the demo
++// build on an emulator.
 +// On with `?voiceProbe` (`?voiceProbe=provider`: the read aloud voice is a provider's). It
 +// - picks downloaded local models, so voice chat starts with no chooser;
 +// - gives the demo reply the driver asks for (`__probe.next`), streamed by the demo at `tickMs` a word;
 +// - makes each `speech.speak` take `__probe.speakDelayMs` before its clips come (a computer's synthesis time);
 +// - stands in for the microphone: `__probe.say()` plays a recorded question into what getUserMedia gives;
-+// - logs, on one clock (performance.now), when the reply's text shows on screen and when each clip of audio plays.
++// - logs, on one clock (performance.now), when the reply's text shows on screen and when each clip of audio plays;
++// - gives the transcript the driver asks for to the next recording (`__probe.hear`): words, none ever, or later;
++// - logs each message the demo computer takes.
 +// It changes no app code: the media element and getUserMedia are watched from outside.
 +import type { FakeComputerSpeech } from './fakeSpeech'
 +import sayUrl from './voiceProbeSay.wav?url'
@@ -94,6 +114,7 @@ index 00000000..654904cd
 +  comma: 'Before you head out tonight, I checked the forecast for tomorrow morning and it looks wet until about ten. Take an umbrella and leave a little early.',
 +  runon: 'I looked through the three reports you shared this morning and the March numbers look higher than expected because the travel costs were counted twice. I will fix that next.',
 +  greeting: 'Hi there! What would you like to do first today?',
++  long: 'Here is the plan for the garden this weekend, step by step. First we clear the old leaves from the beds by the fence. Then we plant the tulip bulbs about a hand deep and water them well. Last of all we cover the beds with a thin layer of bark.',
 +} as const
 +type Case = keyof typeof REPLIES
 +
@@ -101,6 +122,21 @@ index 00000000..654904cd
 +export const probeOn = query.has('voiceProbe')
 +const events: ProbeEvent[] = []
 +const state = { next: 'comma' as Case, speakDelayMs: Number(query.get('speakDelayMs')) || 300 }
++
++/** What the next recordings are heard as, in order: words, `never` (no answer ever) or `later` (`__probe.release`). */
++const hearing: string[] = []
++let release: ((text: string) => void) | null = null
++
++/** The transcript of a recording: the driver's, or the demo's own. */
++export function probeTranscript(own: string): Promise<string> {
++  const plan = probeOn ? hearing.shift() : undefined
++  mark('transcript-asked', { plan: plan ?? 'own' })
++  if (plan === undefined) return Promise.resolve(own)
++  if (plan === 'never') return new Promise<string>(() => undefined)
++  if (plan === 'later') return new Promise<string>((resolve) => { release = (text) => { mark('transcript-given', { text }); resolve(text) } })
++  mark('transcript-given', { text: plan })
++  return Promise.resolve(plan)
++}
 +
 +export function mark(ev: string, data: Record<string, unknown> = {}): void {
 +  if (!probeOn) return
@@ -142,14 +178,20 @@ index 00000000..654904cd
 +
 +if (probeOn) {
 +  // Each clip the app plays: when it is asked to play, when sound starts, pauses and ends.
++  // A clip played on after a pause is the same element: it keeps its number, and `at` says where it plays from.
 +  const play = HTMLMediaElement.prototype.play
 +  let clips = 0
++  const numbers = new WeakMap<HTMLMediaElement, number>()
 +  HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
-+    const clip = ++clips
-+    mark('play-call', { clip })
-+    this.addEventListener('playing', () => mark('playing', { clip, duration: Math.round(this.duration * 1000) }))
-+    this.addEventListener('pause', () => mark('pause', { clip, at: Math.round(this.currentTime * 1000) }))
-+    this.addEventListener('ended', () => mark('ended', { clip }))
++    const known = numbers.get(this)
++    const clip = known ?? ++clips
++    mark('play-call', { clip, again: known !== undefined, at: Math.round(this.currentTime * 1000) })
++    if (known === undefined) {
++      numbers.set(this, clip)
++      this.addEventListener('playing', () => mark('playing', { clip, duration: Math.round(this.duration * 1000), at: Math.round(this.currentTime * 1000) }))
++      this.addEventListener('pause', () => mark('pause', { clip, at: Math.round(this.currentTime * 1000) }))
++      this.addEventListener('ended', () => mark('ended', { clip }))
++    }
 +    return play.call(this)
 +  }
 +
@@ -169,6 +211,13 @@ index 00000000..654904cd
 +    }
 +  }
 +
++  // Voice chat's phase as the bar shows it (data-voice-state), each time it changes.
++  let phase = ''
++  new MutationObserver(() => {
++    const now = document.querySelector('[data-voice-state]')?.getAttribute('data-voice-state') ?? 'off'
++    if (now !== phase) mark('phase', { phase: (phase = now) })
++  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-voice-state'] })
++
 +  // A real tap's moment (the driver taps with `adb shell input tap`), and what it landed on.
 +  document.addEventListener('pointerdown', (event) => {
 +    mark('pointerdown', { label: (event.target as Element | null)?.closest('[aria-label]')?.getAttribute('aria-label') ?? '' })
@@ -178,6 +227,9 @@ index 00000000..654904cd
 +    __probe: {
 +      events,
 +      state,
++      hear(...plans: string[]) { hearing.push(...plans) },
++      reset() { hearing.length = 0; release = null },
++      release(text: string) { const give = release; release = null; give?.(text); return !!give },
 +      set(next: Case, speakDelayMs?: number) {
 +        state.next = next
 +        if (speakDelayMs !== undefined) state.speakDelayMs = speakDelayMs

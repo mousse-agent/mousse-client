@@ -1,29 +1,32 @@
-# TEST ONLY, never merged: the verification of PR #553 (voice chat starts speaking a reply after its first few words)
-# on a GitHub-hosted Android emulator. It runs on a push to ci/voice-opening-live and on nothing else.
+# TEST ONLY, never merged: the verification of PR #574 (a voice chat reply held over a sound plays on about 10 s after
+# it when the sound's words do not come back; a sound tag like "[BLANK_AUDIO]" never interrupts) on a GitHub-hosted
+# Android emulator. Adapted from ci/voice-opening-live (PR #553). It runs on a push to ci/voice-noise-resume-live and on
+# nothing else.
 #
 # Two debug APKs of the demo build (VITE_FAKE_CONNECTION=1), built here the same way:
-#   before: the PR's base, AFTER: the PR's head; each with the same test-only probe (scripts/voice-opening-live/
+#   before: the PR's base, after: the PR's head; each with the same test-only probe (scripts/voice-opening-live/
 #   hooks.patch, confined to src/ui/dev) that picks local models, gives fixed replies streamed a word every 50 ms, makes
-#   each speech request take 300 ms, plays a recorded question into a stand-in microphone and logs when the reply's text
-#   shows and when each clip of audio plays. No desktop app, server or Mousse Plus is used.
-name: Voice opening live (test only)
+#   each speech request take 300 ms, plays a recorded voice into a stand-in microphone, gives the transcript the driver
+#   asks for (words, none ever, or later) and logs the phases, each clip of audio and each message sent. No desktop app,
+#   server or Mousse Plus is used.
+name: Voice noise resume live (test only)
 
 on:
   push:
-    branches: [ci/voice-opening-live]
+    branches: [ci/voice-noise-resume-live]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: voice-opening-live-${{ github.ref }}
+  group: voice-noise-resume-live-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   RUST_VERSION: 1.99.0
-  BEFORE_SHA: 0c994c3544642adb51d534db8cd8a8c037c60401
-  AFTER_SHA: 001ef1c65a847f5d00fa5d206c78f36d5faa9a19
+  BEFORE_SHA: 5bb168223c1067ab6f63e7b865df240f8b1e4e35
+  AFTER_SHA: e755f93033f56e885e9dd7d01ae44b52142daefa
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -78,14 +81,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Seconds, before any build: the two trees differ in voiceMode.ts alone (besides tests and the changelog), so one
+      # Seconds, before any build: the two trees differ in voiceMode.ts and bargeIn.ts alone (besides tests and the changelog), so one
       # native library serves both, and the probe applies to both unchanged.
       - name: Base and head differ only where the PR says
         run: |
           git -C before rev-parse HEAD; git -C after rev-parse HEAD
           test "$(git -C before rev-parse HEAD)" = "$BEFORE_SHA"; test "$(git -C after rev-parse HEAD)" = "$AFTER_SHA"
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff.txt" || true
-          test "$(grep -v -E 'src/ui/speech/voiceMode.ts|tests/ui/voiceMode.test.ts|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
+          test "$(grep -v -E 'src/ui/speech/(voiceMode|bargeIn)\.ts|tests/ui|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
           for tree in before after; do git -C "$tree" apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/voice-opening-live/hooks.patch"; git -C "$tree" status --short; done
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff-probed.txt" || true
 
@@ -155,18 +158,18 @@ jobs:
             unzip -l $apk.apk > "x-$apk.list"
             grep -q 'lib/x86_64/libmousse_phone_net.so' "x-$apk.list" || { echo "$apk has no x86_64 engine library"; exit 1; }
             mkdir -p "x-$apk" && unzip -q -o $apk.apk 'assets/public/*' -d "x-$apk"
-            # grep finds nothing in one of them by design: counted, not failed.
+            # grep finds nothing in one of them by design: counted, not failed. The fix's own names survive the minifier.
             probe=$( (grep -l -r 'voiceProbe' "x-$apk/assets/public" || true) | wc -l)
-            opening=$( (grep -l -r -F 'because|which|that)$' "x-$apk/assets/public" || true) | wc -l)
-            echo "$apk=$opening" >> openings.txt
-            echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; files with the early opening: $opening"
+            fix=$( (grep -l -r -F 'unholdWhenLate' "x-$apk/assets/public" || true) | wc -l)
+            echo "$apk=$fix" >> fixes.txt
+            echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; files with the fix: $fix"
             test "$probe" -gt 0
           done
-          grep -qx 'before=0' openings.txt || { echo "the base APK has the early opening"; exit 1; }
-          grep -q 'after=[1-9]' openings.txt || { echo "the head APK has no early opening"; exit 1; }
+          grep -qx 'before=0' fixes.txt || { echo "the base APK has the fix"; exit 1; }
+          grep -q 'after=[1-9]' fixes.txt || { echo "the head APK has no fix"; exit 1; }
           sha256sum before.apk after.apk > apks.sha256
           cp "$RUNNER_TEMP/tree-diff.txt" "$RUNNER_TEMP/tree-diff-probed.txt" .
-          rm -rf x-before x-after x-*.list openings.txt
+          rm -rf x-before x-after x-*.list fixes.txt
       - uses: actions/upload-artifact@v4
         with:
           name: voice-apks
@@ -230,42 +233,27 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r')" | tee "$RUNNER_TEMP/out/emulator.txt"
           timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
-      # Timed turns alternate base, head, base, head on one emulator, so a slow stretch of the runner hits both.
-      - name: Timed turns, base and head alternately
-        timeout-minutes: 24
-        env:
-          REPS: '2'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          for pass in 1 2; do
-            for build in before after; do
-              timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
-              timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
-              node scripts/voice-opening-live/drive.mjs "$RUNNER_TEMP/out" "$build-p$pass" measure
-            done
-          done
-      - name: Films and the provider voice
-        if: always()
-        timeout-minutes: 12
+      # Base, then head, on one emulator: the four scenarios, each filmed on its own, then a GIF of each film.
+      - name: The four scenarios, base then head
+        timeout-minutes: 22
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           for build in before after; do
             timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
             timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
-            node scripts/voice-opening-live/drive.mjs "$RUNNER_TEMP/out" "$build" film || echo "film of $build failed"
-            node scripts/voice-opening-live/drive.mjs "$RUNNER_TEMP/out" "$build" provider || echo "provider run of $build failed"
+            timeout 600 node scripts/voice-opening-live/drive-noise.mjs "$RUNNER_TEMP/out" "$build" || echo "$build failed"
           done
           cd "$RUNNER_TEMP/out"
-          for build in before after; do
-            [ -s "$build-film.mp4" ] || continue
-            ffmpeg -loglevel error -y -i "$build-film.mp4" -vf "fps=10,scale=360:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse" "$build-film.gif" || true
+          for film in *.mp4; do
+            [ -s "$film" ] || continue
+            ffmpeg -loglevel error -y -i "$film" -vf "fps=6,scale=320:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse" "${film%.mp4}.gif" || true
           done
           ls -la
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: voice-opening-results
+          name: voice-noise-resume-results
           path: |
             ${{ runner.temp }}/out/
             ${{ runner.temp }}/emulator.log
