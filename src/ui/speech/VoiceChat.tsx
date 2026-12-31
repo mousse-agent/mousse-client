@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
 import { ClipPlayer, readAloud } from './readAloud'
+import { StreamingClipPlayer, canStream } from './streamingPlayer'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
@@ -47,7 +48,8 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
       ? new VoiceModeController({
           speech,
           openMic: (events) => openVoiceMic(speech, events),
-          createPlayer: (events) => new ClipPlayer(events),
+          // The voice starts as the first piece of audio arrives, where the phone has Web Audio.
+          createPlayer: (events) => (canStream() ? new StreamingClipPlayer(events) : new ClipPlayer(events)),
         })
       : null,
     [speech],
