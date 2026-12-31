@@ -207,8 +207,10 @@ export type Session = Availability & {
    * without long names still refuses a longer one, with `invalid_name`.
    */
   longNames?: boolean
-  watch?(groupId: string, channelIds: string[]): Promise<unknown>
-  unwatch?(groupId: string): Promise<void>
+  /** `spare`: only while no screen asks for one, for something that waits to go. A screen's takes its place. */
+  watch?(groupId: string, channelIds: string[], spare?: boolean): Promise<unknown>
+  /** `spare`: ends only a spare one. */
+  unwatch?(groupId: string, spare?: boolean): Promise<void>
 }
 export type Changed = Group & {
   state?: string

@@ -152,6 +152,35 @@ it('sends nothing once access changed while it was being checked', async () => {
   expect(plugin.asked).not.toContain('groups.private.send')
 })
 
+it('begins a spare watch only where no screen has one, and ends no other', async () => {
+  plugin.watchV1 = true
+  const { session, tell } = await open(undefined, false)
+  const calls = () => plugin.watches.splice(0).map(call => (call as { channelIds?: string[] }).channelIds?.join() ?? 'end')
+  calls()
+  await session.watch!('club', ['dev'], true)
+  expect(calls()).toEqual(['end', 'dev'])
+  tell({ reason: 'coverage', notLive: [] })
+  expect(session.listsPrivate!('club')).toBe(true)
+  // It goes on, whoever asks for one more.
+  await session.watch!('club', ['dev'], true)
+  expect(calls()).toEqual([])
+  // A chat opens: it is the chat's now.
+  await session.watch!('club', ['dev', 'general'])
+  await session.unwatch!('club', true)
+  await session.watch!('club', ['dev'], true)
+  expect(calls()).toEqual(['dev,general'])
+  expect(session.listsPrivate!('club')).toBe(true)
+  await session.unwatch!('club')
+  await session.watch!('club', ['dev'], true)
+  await session.unwatch!('club', true)
+  expect(calls()).toEqual(['end', 'end', 'dev', 'end'])
+  // One that could not begin is begun again.
+  vi.spyOn(plugin, 'watch').mockRejectedValueOnce({ code: 'closed' })
+  await expect(session.watch!('club', ['dev'], true)).rejects.toEqual({ code: 'closed' })
+  await session.watch!('club', ['dev'], true)
+  expect(calls()).toEqual(['end', 'end', 'dev'])
+})
+
 it('keeps the new watch when the end of the one before is told late', async () => {
   const at = await open()
   await at.session.watch!('club', ['dev'])

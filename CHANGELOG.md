@@ -21,6 +21,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - Send works at once in a Group, also right after you come back and without a connection. The message goes when it can.
 - A Group message that has not gone out yet, and its files, survive closing the app. It goes when you open it again.
+- A private message in a Group that has not gone out yet survives closing the app too.
 - Without a connection you can still open a Group's channels, read what is saved and write. One line says so.
 - A message you send in a Group stays in place as it arrives. It vanished for a moment and slid in again.
 - A Group channel stays open when you come back to the app without a connection, and keeps a photo you picked.
@@ -31,6 +32,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The list of private conversations in a Group channel shows who is in each one.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
+- Group info says Forever when a Group keeps its messages for good. It used to say 0 days.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
 - In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.
