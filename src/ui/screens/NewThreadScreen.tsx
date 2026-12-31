@@ -22,6 +22,7 @@ import { COMPOSER_HANDOVER_EVENT, handoverOf, loadFavorites, loadLastComputer, l
 import { defaultComputer, defaultProject, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
 import { pictureTiles, startFirstMessage } from '../lib/startThread'
 import { sendQuietly } from '../lib/sendQuietly'
+import { NEW_THREAD_COMMANDS, needsThread } from '../lib/threadCommands'
 import { Outgoing } from '../timeline/OutgoingMessages'
 import { StartingLine } from '../timeline/StartingLine'
 import { beginNewThread, markNewThreadTrace } from '../../perf/newThread'
@@ -294,6 +295,14 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     shown.current = true
     return () => { shown.current = false }
   }, [])
+  // A thread's own commands have no thread to run in yet: said here, not sent to the agent as text.
+  const runCommand = async (name: string): Promise<boolean> => {
+    const refusal = needsThread(name)
+    setError(refusal)
+    if (refusal) return false
+    router.push({ name: 'usage' })
+    return true
+  }
   const send = async (text: string, extras: SendExtras): Promise<boolean> => {
     if (!session) return false
     setError(undefined)
@@ -453,6 +462,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           disabled={!mayWrite(session?.access) || noneOnline || !!starting}
           draftKey={`${computer.nodeId}.new`}
           controls={settings.controls}
+          ownCommands={{ list: NEW_THREAD_COMMANDS, unlisted: true, run: runCommand }}
           speech={speech}
           onSend={send}
           onStop={() => undefined}

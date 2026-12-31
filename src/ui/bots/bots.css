@@ -866,7 +866,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   margin: 12px auto 4px;
   padding: 5px 6px 5px 12px;
   border-radius: 12px;
-  font-size: var(--bot-meta);
+  font-size: var(--bot-meta, 13px);
   line-height: 1.6;
   text-align: center;
   color: var(--text-secondary);

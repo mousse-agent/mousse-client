@@ -49,7 +49,7 @@ import type {
 import { isSteerNotReady, isUncertain, replyGone } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
-import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
+import { FakeSecretRequests, FakeThreadSecretShares, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
@@ -358,6 +358,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   ]
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 function replyFor(text: string): string {
   if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   const { quotes, words } = demoQuotesOf(text)
@@ -418,6 +420,14 @@ export class FakeSession implements ComputerSession {
     // A message queued while the requests waited goes on now.
     if (!list.some((item) => item.tool?.rawName === 'secret_request' && item.status === 'streaming')) this.drain(threadId)
   }, () => this.nodeId === 'node-studio')
+  /** The secrets shared with a thread by `/secform`: each leaves the computer's line in it. */
+  readonly secretShares = new FakeThreadSecretShares((threadId, { shareId, names }) => {
+    const item = toChatItem({ id: `s${this.nextId++}`, role: 'system', content: `The user shared secrets with you. Names: ${names.join(', ')}.`, timestamp: new Date().toISOString(), secretShare: { shareId, names } })
+    if (item) this.itemsFor(threadId).push(item)
+    this.emit(threadId)
+  }, 300)
+  /** Each thread's goal (`/goal`). */
+  readonly goals = new Map<string, string>()
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What voice chat told was not heard of a thread's replies, for tests. */
@@ -495,6 +505,7 @@ export class FakeSession implements ComputerSession {
         pinned: !!thread.pinned,
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
+        ...(this.sideChats.has(thread.id) ? { sideChat: true, sideOf: this.sideChats.get(thread.id)! } : {}),
         ...this.threadMenu.expiryOf(thread.id),
         ...this.threadMenu.muteHideOf(thread.id),
         ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {}),
@@ -751,6 +762,40 @@ export class FakeSession implements ComputerSession {
     return id
   }
 
+  async clearContext(threadId: string): Promise<void> {
+    await sleep(this.opts.latencyMs)
+    if (this.isActive(threadId)) throw new NetError('thread_busy', 'Wait for the turn to finish first.')
+    const item = toChatItem({ id: `s${this.nextId++}`, role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() })
+    if (item) this.itemsFor(threadId).push(item)
+    this.emit(threadId)
+  }
+
+  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<string | undefined> {
+    await sleep(this.opts.latencyMs)
+    if (action === 'clear') this.goals.delete(threadId)
+    if (action === 'set') {
+      this.goals.set(threadId, text!)
+      if (this.isActive(threadId)) await this.enqueue(threadId, text!)
+      else await this.send(threadId, text!)
+    }
+    const goal = this.goals.get(threadId)
+    return goal && `Goal: ${goal}`
+  }
+
+  /** Side chats made here, by id, with the thread each is of. */
+  private readonly sideChats = new Map<string, string>()
+
+  async startSideChat(threadId: string): Promise<string> {
+    await sleep(this.opts.latencyMs)
+    const source = this.threads.find((entry) => entry.id === threadId)!
+    const id = `t-side-${this.nextId++}`
+    this.sideChats.set(id, threadId)
+    this.threads.push({ id, title: 'Side chat', projectId: source.projectId, updatedAt: Date.now() })
+    this.items.set(id, [])
+    this.emitLists()
+    return id
+  }
+
   /** As the computer does: only a model the account lists, with its level apart from the id and one the model takes. */
   async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
     await sleep(this.opts.latencyMs)
@@ -854,6 +899,8 @@ export class FakeSession implements ComputerSession {
   }
 
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<string> {
+    // As the computer does: the key of a message that starts with "/" may name a workflow run.
+    if (text.startsWith('/') && options?.clientRequestId && !UUID.test(options.clientRequestId)) throw new NetError('invalid_params', 'Invalid workflow request identity')
     await this.upload(options)
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })

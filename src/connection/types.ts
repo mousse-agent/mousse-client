@@ -1,5 +1,6 @@
 import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
+import type { ThreadSecretShares } from './threadSecretShares'
 import type { GroupBotsLink } from '../ui/groups/ownerComputer'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
@@ -309,6 +310,8 @@ export interface ChatItem {
    * its turn ran on (`modelSelection`); on a model switch, the one it moved to. Missing where the computer recorded none.
    */
   modelProvider?: string
+  /** On Mousse's line of the secrets the person shared (`/secform`): the form and the names it kept, never a value. */
+  secretShare?: { shareId: string; names: string[] }
   /** On a model switch: the provider it moved from, when the computer recorded it. */
   switchedFrom?: string
   /** The reply stopped before it finished. */
@@ -931,6 +934,12 @@ export interface ComputerSession {
    * running), and when it fails or its answer is lost, also after it started.
    */
   compact?(threadId: string, focus?: string): Promise<void>
+  /** `/clear`: a fresh session in the thread; what was said stays to read. Refused while a reply runs. */
+  clearContext?(threadId: string): Promise<void>
+  /** `/goal`: sets what the thread works towards (and starts on it), clears it, or answers it in words (`show`). */
+  threadGoal?(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<string | undefined>
+  /** `/sidechat`: a side chat of the thread, and answers its id. The thread itself goes on untouched. */
+  startSideChat?(threadId: string, clientRequestId: string): Promise<string>
   /**
    * Answers a queued message whose delivery is uncertain (`isUncertain`): `resend` queues it again as a turn of its own,
    * `dismiss` removes it. The computer takes no other action on such a message.
@@ -1001,6 +1010,8 @@ export interface ComputerSession {
   readonly background?: ThreadBackgroundApi
   /** A thread's requests for a secret (`secret_request`), answered from the phone where the computer offers it. */
   readonly secretRequests?: SecretRequestsApi
+  /** The secrets the person shares with a thread (`/secform`), and their Revoke. */
+  readonly secretShares?: ThreadSecretShares
   /** Adding one of the person's own bots here to a Group. Only on their own computer, and offered only where it has the calls. */
   readonly groupBots?: GroupBotsLink
   close(): void
