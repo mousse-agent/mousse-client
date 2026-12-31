@@ -266,6 +266,39 @@ describe('a reply not heard yet waits for a sound no longer than it must (option
     ctx.voice.exit()
   })
 
+  it('ignores a sound tag that comes after the reply, released when the sound ended, has played', async () => {
+    const ctx = await opened()
+    const words = later()
+    ctx.transcripts.push(words.promise)
+    ctx.mic.speak()
+    await vi.waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+    ctx.reply('r1', 'Hello! How can I help?', false)
+    await vi.waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
+    ctx.mic.pause()
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ finished: true, cutShort: false }))
+    words.resolve('[music]')
+    await advanceTo(Date.now() + 500)
+    expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    voicedOnce(ctx, ['Hello! How can I help?'])
+    ctx.voice.exit()
+  })
+
+  it('still lets a reply already playing wait for the words of a sound over it, then play on from where it paused', async () => {
+    const ctx = await opened()
+    await speaking(ctx)
+    const words = later()
+    await soundOver(ctx, words.promise)
+    // Heard already: the sound's end does not release it, its words decide (as before this change).
+    await advanceTo(Date.now() + 3000)
+    expect(ctx.players[0]!.paused).toBe(true)
+    words.resolve('')
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1, cutShort: false }))
+    ctx.reply('r1', 'One.\n\nTwo and three.', false)
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ finished: true }))
+    voicedOnce(ctx, ['One.', 'Two and three.'])
+    ctx.voice.exit()
+  })
+
   it('does nothing with words that come after voice chat ended', async () => {
     const ctx = await opened()
     const words = later()
