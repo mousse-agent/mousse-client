@@ -1012,7 +1012,7 @@ export interface ComputerSession {
   readonly secretRequests?: SecretRequestsApi
   /** The secrets the person shares with a thread (`/secform`), and their Revoke. */
   readonly secretShares?: ThreadSecretShares
-  /** Adding one of the person's own bots here to a Group. Only on their own computer, and offered only where it has the calls. */
+  /** Adding one of the person's own bots here to a Group. Only where this phone may change things, and offered only where the computer has the calls. */
   readonly groupBots?: GroupBotsLink
   close(): void
 }

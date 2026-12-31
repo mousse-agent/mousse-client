@@ -1,4 +1,5 @@
 import { routedCall } from '../../connection/terminals'
+import { mayWrite } from '../../net/accessByPerson'
 import type { RpcOptions, SessionLink } from '../../net/session'
 import type { GroupPermissionCalls, GroupRoles } from './groupPermissions'
 import { checkedAnswer } from './permissionAnswers'
@@ -12,11 +13,15 @@ import { codeOf } from './problems'
 const LIST = 'groups.phone.personal.list'
 const ADD = 'groups.phone.personal.add'
 const STATUS = 'groups.phone.personal.status'
-/** The version of the three calls that this phone knows. A computer that lacks one of them offers none. */
-const SINCE = 1
+/**
+ * The version of the three calls that this phone knows. A computer that lacks one of them offers none. 1 named the Group by
+ * its `groupId`, which each device makes for itself, so no computer ever knew the phone's.
+ */
+const SINCE = 2
 /** One question about where an add stands is not waited for longer than this. */
 const STATUS_DEADLINE_MS = 15_000
 
+/** The Group as this phone knows it. The computer is told `memberId` alone: it is this person's on all their devices, `groupId` only here. */
 export type Place = { groupId: string; memberId: string }
 export type AddInput = Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
 /** `roles`: those the list was made with. `pending`: all adds of this phone with no end to them yet, one for each bot. */
@@ -47,10 +52,12 @@ const oneOf = <T extends string>(values: readonly T[], value: unknown): value is
 /** An answer that is not one: nothing of it counts, nor what it is about. */
 const unfit = { code: 'cannot_check' }
 
-function ownBots({ groupId }: Place, raw: Record<string, unknown>): OwnBots {
-  const { bots, template, snapshotId, rolesVersion } = checkedAnswer('groups.personal.list', { groupId }, raw)
-  const roles = checkedAnswer('groups.roles.list', { groupId }, raw.roles)
-  if (template.groupId !== groupId || roles.version !== rolesVersion) throw unfit
+function ownBots({ groupId, memberId }: Place, raw: Record<string, unknown>): OwnBots {
+  // About the Group it was asked for. From here on that has the ID this phone knows it by.
+  if (raw.memberId !== memberId || !record(raw.template) || !record(raw.roles)) throw unfit
+  const { bots, template, snapshotId, rolesVersion } = checkedAnswer('groups.personal.list', { groupId }, { ...raw, template: { ...raw.template, groupId } })
+  const roles = checkedAnswer('groups.roles.list', { groupId }, { ...raw.roles, groupId })
+  if (roles.version !== rolesVersion) throw unfit
   // Always all of them, also when there are none. Without that, or with only a part, it is no answer: one that isn't named
   // could still be there.
   if (!Array.isArray(raw.pending) || raw.partial || raw.next !== undefined) throw unfit
@@ -78,11 +85,13 @@ const AS: Readonly<Record<string, string>> = {
  * nothing of how it ended. Any other failure, `not_available` too, says nothing of the kind.
  */
 export const EARLIER_ACCESS = 'earlier_access'
+/** The computer is not in the Group that was asked about, as far as it can read its own. */
+export const NOT_IN_GROUP = 'not_in_group'
 /**
  * The codes the computer's own refusals of these calls come with, as the error's own code
  * (`TOLD` in the computer's src/mms/bridge/routed/phoneGroups.ts). Every other refusal there is `not_available`.
  */
-const TOLD = ['invalid_params', EARLIER_ACCESS, 'id_conflict', 'limit', 'stale_revision']
+const TOLD = ['invalid_params', NOT_IN_GROUP, EARLIER_ACCESS, 'id_conflict', 'limit', 'stale_revision']
 function failure(error: unknown): { code: string } {
   const code = codeOf(error)
   if (TOLD.includes(code)) return { code }
@@ -95,8 +104,8 @@ function failure(error: unknown): { code: string } {
 export class SessionGroupBots implements GroupBotsLink {
   constructor(private readonly link: Pick<SessionLink, 'state' | 'access' | 'rpc' | 'routedVersion'>) {}
 
-  /** As the computer last said, also while a call waits: this person's own, and this phone may write to it. */
-  private get own(): boolean { return this.link.access?.level === 'full' && this.link.access.isMe }
+  /** As the computer last said, also while a call waits: this phone may change things there. */
+  private get own(): boolean { return mayWrite(this.link.access) }
 
   /** A connection that ended says nothing more: the next one may be under another grant of access. */
   private get open(): boolean { return this.link.state === 'open' }
@@ -111,16 +120,16 @@ export class SessionGroupBots implements GroupBotsLink {
   }
 
   list(place: Place): Promise<OwnBots> {
-    return this.call(LIST, { ...place }, raw => ownBots(place, raw))
+    return this.call(LIST, { memberId: place.memberId }, raw => ownBots(place, raw))
   }
 
-  add(memberId: string, input: AddInput & { opId: string }): Promise<AddState> {
+  add(memberId: string, { groupId: _ours, ...chosen }: AddInput & { opId: string }): Promise<AddState> {
     // The computer knows it by the `opId` in it alone, and keeps that itself: no answer kept by the connection counts for it.
-    return this.call(ADD, { memberId, ...input }, addState, { replay: false })
+    return this.call(ADD, { memberId, ...chosen }, addState, { replay: false })
   }
 
-  status(place: Place & { opId: string }): Promise<AddState> {
-    return this.call(STATUS, { ...place }, addState, { deadlineMs: STATUS_DEADLINE_MS })
+  status({ memberId, opId }: Place & { opId: string }): Promise<AddState> {
+    return this.call(STATUS, { memberId, opId }, addState, { deadlineMs: STATUS_DEADLINE_MS })
   }
 
   private async call<T>(method: string, params: Record<string, unknown>, read: (raw: Record<string, unknown>) => T, options?: RpcOptions): Promise<T> {
@@ -130,7 +139,7 @@ export class SessionGroupBots implements GroupBotsLink {
     if (!offered || !this.own) throw { code: 'not_available', unsent: true }
     let raw: Record<string, unknown>
     try { raw = await routedCall(this.link, method, params, options) } catch (error) { throw failure(error) }
-    // No longer theirs, or read only, since it was asked: what it says now is for somebody else.
+    // No longer Full access since it was asked: what it says now is under another one.
     if (!this.own || !this.open) throw { code: 'closed' }
     return read(raw)
   }

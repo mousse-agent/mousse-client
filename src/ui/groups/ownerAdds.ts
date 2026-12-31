@@ -1,9 +1,10 @@
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import type { Computer } from '../../connection/types'
+import { isLimited, mayWrite } from '../../net/accessByPerson'
 import { operationId, type Session } from './contract'
 import { canKeep, keep, keptAdds, letGo, setAllAside, setAside, takeBack, type KeptAdd } from './keptAdds'
-import { EARLIER_ACCESS, type AddCode, type AddInput, type AddState, type GroupBotsLink, type Pending, type Place } from './ownerComputer'
+import { EARLIER_ACCESS, NOT_IN_GROUP, type AddCode, type AddInput, type AddState, type GroupBotsLink, type Pending, type Place } from './ownerComputer'
 import { codeOf } from './problems'
 import type { Directory } from './useGroups'
 
@@ -14,19 +15,15 @@ const NONE_LOST: readonly string[] = []
 /** This person's computers, where the app has any. Without a provider there are none, and nothing is offered. */
 export const OwnerComputers = createContext<readonly OwnerComputer[]>(NONE)
 
-/** `[]` for a computer that is somebody else's, or lets this phone only read. */
+/** `[]` for a computer that gives this phone less than Full access. Only its owner gives that. */
 export function ownerComputer({ nodeId, name }: Pick<Computer, 'nodeId' | 'name'>, view: ComputerView | undefined): OwnerComputer[] {
-  if (!view || view.link === 'removed' || view.access?.level !== 'full' || !view.access.isMe) return []
+  if (!view || view.link === 'removed' || !mayWrite(view.access)) return []
   const link = view.link === 'open' ? view.session?.groupBots : undefined
   return [{ nodeId, name, grant: view.grant ?? 0, ...(link ? { link } : {}) }]
 }
 
-/**
- * The computer itself said that this phone is somebody else's there, or may no longer change things. Not known, or a
- * computer that can't be reached, is no such word.
- */
-export const lostFullAccess = (view: ComputerView | undefined): boolean =>
-  !!view?.access && (view.access.level !== 'full' || (!view.access.isMe && !view.access.isMeUnknown))
+/** The computer itself said that this phone may no longer change things. Not known, or a computer that can't be reached, is no such word. */
+export const lostFullAccess = (view: ComputerView | undefined): boolean => isLimited(view?.access)
 
 // In memory, for all screens: a screen opened again asks no connection a second time.
 const watchers = new Set<() => void>()
@@ -62,6 +59,30 @@ export function useOwnerComputers(): readonly OwnerComputer[] {
     // Connected anew: not asked through before it says that it still has the calls.
     return [{ ...computer, link: computer.link === answer.link ? answer.link : undefined }]
   }), [computers, said])
+}
+
+/**
+ * Those of them a bot can be added through in this Group. One that says it isn't in it is left out: each is asked at every
+ * look at the Group, since it may have joined it meanwhile. `offered` once one has answered. A call that failed is no such
+ * word, and is told of where the bots are shown.
+ */
+export function useGroupComputers({ groupId, memberId }: Place, ready: boolean) {
+  const computers = useOwnerComputers()
+  const [said, setSaid] = useState<ReadonlyMap<GroupBotsLink, { memberId: string; inIt: boolean }>>(new Map())
+  const asking = useRef(new Map<GroupBotsLink, string>())
+  useEffect(() => {
+    if (!ready) return
+    for (const { link } of computers) {
+      if (!link || asking.current.get(link) === memberId) continue
+      asking.current.set(link, memberId)
+      void link.list({ groupId, memberId }).then(() => true, reason => codeOf(reason) !== NOT_IN_GROUP)
+        .then(inIt => setSaid(before => new Map(before).set(link, { memberId, inIt })))
+    }
+  }, [computers, ready, groupId, memberId])
+  return useMemo(() => {
+    const inIt = ({ link }: OwnerComputer) => { const word = link && said.get(link); return word?.memberId === memberId ? word.inIt : undefined }
+    return { computers: computers.filter(one => inIt(one) !== false), offered: computers.some(inIt) }
+  }, [computers, said, memberId])
 }
 
 /** An add that was asked for, once. What was chosen for it is not kept: it is never sent again. */
@@ -143,7 +164,7 @@ export function askedComputer(signIn: string, { groupId, memberId }: Place): str
  * One question about an add. Only the computer's own word ends it, `added` or `refused` with its proof. A call that failed,
  * whatever its code, says nothing of it. Once that word is taken in here, what was kept is let go of.
  *
- * After `not_available` or `earlier_access` what was last said of it may no longer hold, and what became of it is not told.
+ * After `not_available`, `not_in_group` or `earlier_access` what was last said of it may no longer hold, and what became of it is not told.
  * `earlier_access` alone can set it aside (`release`).
  */
 async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'status', call: () => Promise<AddState>): Promise<Add | undefined> {
@@ -158,7 +179,7 @@ async function ask(key: string, add: Add, link: GroupBotsLink, asks: 'add' | 'st
     next = { ...mine, ...said, via: undefined, unanswered: undefined, earlier: undefined, turned: said.state === 'unknown' ? mine.turned : undefined }
   } catch (reason) {
     const never = asks === 'add' && add.state === 'sending' && (reason as { unsent?: unknown } | null)?.unsent === true
-    const code = codeOf(reason), earlier = code === EARLIER_ACCESS
+    const said = codeOf(reason), code = said === NOT_IN_GROUP ? 'not_available' : said, earlier = code === EARLIER_ACCESS
     next = {
       ...mine, state: never ? 'unsent' : mine.state === 'sending' || earlier || code === 'not_available' ? 'unknown' : mine.state,
       via: undefined, unanswered: true, earlier: asks === 'status' && earlier ? true : undefined,
