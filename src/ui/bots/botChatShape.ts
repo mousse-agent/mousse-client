@@ -105,10 +105,13 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
   return { titles: starts.map(workTitle), queued: starts.length > 0 && starts.every((chip) => chip.text === 'will start'), noted, only, details }
 }
 
-/** A bot's reply whose only content is background command (watcher) cards, which the transcript doesn't draw. */
+/**
+ * A bot's reply the transcript doesn't draw: its only content is background command (watcher) cards, or it has none, as
+ * what Retry's answer took the place of.
+ */
 export function backgroundOnly(message: BotChatMessage): boolean {
-  return message.author === 'bot' && message.kind === 'text' && Boolean(message.cards?.length) &&
-    message.cards!.every((card) => card.type === 'watcher') &&
+  return message.author === 'bot' && message.kind === 'text' &&
+    (message.cards ?? []).every((card) => card.type === 'watcher') &&
     !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.questions &&
     !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
     !message.applets?.length && !message.reminder

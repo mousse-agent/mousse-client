@@ -159,10 +159,16 @@ describe('Retry', () => {
     ['beside the words a Stop cut off', said(3, 'bot', 'Day one', { cut: true }), '.bot-cut-mark'],
     ['under the message, stopped before a word', undefined, '.bot-failed-send']
   ] as const)('stands %s, and has the computer answer again', async (_, end, place) => {
-    const { retry, row } = open([hello, asked, ...(end ? [end] : [])], { ...idle, retry: end ? { messageId: 'm3' } : {} })
+    const { retry, posts, row } = open([hello, asked, ...(end ? [end] : [])], { ...idle, retry: end ? { messageId: 'm3' } : {} })
     expect(document.querySelector(place)).toHaveTextContent(end?.error ? 'It failed.Retry' : 'Stopped · Retry')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalledWith('b')
+    // Emptied by the computer: the answer comes in its place.
+    if (end) {
+      posts(said(3, 'bot', '', { cut: end.cut }))
+      expect(document.querySelectorAll('.bot-msg--bot[data-message-id]')).toHaveLength(1)
+      expect(document.querySelector(place)).toBeNull()
+    }
     row(turning)
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
