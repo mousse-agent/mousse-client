@@ -1,7 +1,6 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
-import { probeArrive, probeReply } from './streamProbe'
 import { replyWords } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
@@ -333,8 +332,6 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
 }
 
 function replyFor(text: string): string {
-  const probed = probeReply()
-  if (probed) return probed
   if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   const { quotes, words } = demoQuotesOf(text)
   if (quotes.length) {
@@ -1107,7 +1104,6 @@ export class FakeSession implements ComputerSession {
         const chat = this.chats.find((entry) => entry.threadId === threadId)
         if (chat) Object.assign(chat, { preview: item.text, updatedAt: Date.now() })
         this.emit(threadId)
-        probeArrive(item.text ?? '', true)
         this.emitLists()
         this.drain(threadId)
         return
@@ -1115,7 +1111,6 @@ export class FakeSession implements ComputerSession {
       index += 2
       Object.assign(item, replyWords(words.slice(0, index).join(''), true))
       this.emit(threadId)
-      probeArrive(item.text ?? '')
     }, this.opts.tickMs)
     this.streams.set(threadId, timer)
   }
