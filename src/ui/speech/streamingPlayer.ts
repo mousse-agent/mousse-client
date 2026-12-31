@@ -30,16 +30,13 @@ export interface PlayerAudio {
   focus?(held: (held: boolean) => void, refused?: () => void): { release(): void }
   /** Web Audio could not be made, or never ran: the next player should not count on it. */
   broken?(): void
+  /** Where the context renders now, from watching when its clock moves (`watchClock`); `currentTime` without one. */
+  observedNow?(): number
 }
 
 /** Audio is scheduled this far ahead of now, so the first samples are not cut. */
 const LEAD_S = 0.03
 
-/**
- * The lead for sound started when nothing plays and the clock cannot be brought up to now: `currentTime` may be up to a
- * step old (91 ms on the emulator), so a shorter lead could start it in the past, overlapping what follows.
- */
-const UNSURE_LEAD_S = 0.1
 
 interface WavFormat {
   channels: number
@@ -465,12 +462,12 @@ export class StreamingClipPlayer {
   /**
    * The earliest new sound can start. While sound plays, what follows goes on from where it ends (the cursor), so only
    * the context's own clock bounds it: an estimate ahead of it would open a silence within speech. From silence, the
-   * clock is brought up to now when it can be, with a longer lead when it cannot.
+   * clock is brought up to now when it can be. Sound asked to start in the past starts at once: `play` counts it from
+   * when it really starts.
    */
   private startFrom(ctx: AudioContext): number {
     if (this.live.size > 0) return ctx.currentTime + LEAD_S
-    const { time, sure } = renderClock(ctx)
-    return time + (sure ? LEAD_S : UNSURE_LEAD_S)
+    return renderTime(ctx) + LEAD_S
   }
 
   /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
@@ -495,7 +492,10 @@ export class StreamingClipPlayer {
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.connect(ctx.destination)
-    const span = { start, end: start + buffer.duration - offset }
+    // Asked to start in the past (a clock read a step late), it starts at once: what follows goes on from when it really
+    // starts, or it would overlap it.
+    const startsAt = Math.max(start, this.audio.observedNow?.() ?? start)
+    const span = { start: startsAt, end: startsAt + buffer.duration - offset }
     const live: Live = { clip, buffer, offset, span, source, gap }
     source.onended = () => {
       this.live.delete(live)
@@ -523,7 +523,7 @@ export class StreamingClipPlayer {
         }
         this.events.playing()
       }
-      this.playingTimer = setTimeout(tell, Math.max(0, (start - now + outputLatency(ctx)) * 1000))
+      this.playingTimer = setTimeout(tell, Math.max(0, (startsAt - now + outputLatency(ctx)) * 1000))
     }
     this.watchRunning(ctx)
   }
@@ -708,6 +708,36 @@ export function renderTime(ctx: AudioContext): number {
   return renderClock(ctx).time
 }
 
+/** How often `watchClock` looks at the context's clock, in ms. */
+const WATCH_MS = 10
+
+/**
+ * Watches when a context's clock moves, to tell where it renders between its steps: `currentTime` stays put for a whole
+ * step (91 ms on the emulator), so the time since it last moved is added. Seen at most WATCH_MS late, so that much is
+ * added too: a piece then follows another with at most that much silence, never overlapping it. Never more than
+ * AHEAD_MAX_S ahead of the reading, nor any while the context does not run.
+ */
+export function watchClock(ctx: AudioContext): { now(): number; stop(): void } {
+  let value = ctx.currentTime
+  let seenAt = performance.now()
+  const look = () => {
+    const read = ctx.currentTime
+    if (read !== value) {
+      value = read
+      seenAt = performance.now()
+    }
+  }
+  const timer = setInterval(look, WATCH_MS)
+  return {
+    now: () => {
+      look()
+      if (ctx.state !== 'running') return value
+      return Math.min(value + (performance.now() - seenAt + WATCH_MS) / 1000, value + AHEAD_MAX_S)
+    },
+    stop: () => clearInterval(timer),
+  }
+}
+
 /** How far behind the context's clock the speaker plays. */
 function outputLatency(ctx: AudioContext): number {
   const latency = (ctx as { outputLatency?: number }).outputLatency
@@ -740,11 +770,14 @@ export function webAudio(): PlayerAudio {
 export function voiceOutput(): PlayerAudio & { warm(): void; close(): void; usable(): boolean } {
   let ctx: AudioContext | null = null
   let awake: AudioBufferSourceNode | null = null
+  let clock: ReturnType<typeof watchClock> | null = null
   let broken = false
   const open = () => {
     if (!ctx || ctx.state === 'closed') {
+      clock?.stop()
       ctx = newContext()
       awake = keepAwake(ctx)
+      clock = watchClock(ctx)
     }
     if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
     return ctx
@@ -754,6 +787,8 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void; usab
     ctx = null
     try { awake?.stop() } catch { /* never started */ }
     awake = null
+    clock?.stop()
+    clock = null
     void closing?.close().catch(() => undefined)
   }
   return {
@@ -761,6 +796,7 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void; usab
     context: open,
     element: audioElement,
     focus: audioFocus,
+    observedNow: () => clock?.now() ?? ctx?.currentTime ?? 0,
     warm: () => {
       if (broken) return
       try {

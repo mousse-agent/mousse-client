@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { StreamingClipPlayer, keepAwake, renderClock, renderTime, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
+import { StreamingClipPlayer, keepAwake, renderClock, renderTime, voiceOutput, watchClock, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
 import type { SpeechClipPart } from '../../src/connection/speech'
 
 const RATE = 24_000
@@ -199,8 +199,7 @@ describe('the streaming player', () => {
     ctx.player.resume()
     expect(ctx.scheduled).toHaveLength(1)
     expect(ctx.scheduled[0]!.offset).toBe(0)
-    // No timestamp to bring the clock up to now, and nothing playing: the longer lead.
-    expect(ctx.scheduled[0]!.start).toBeCloseTo(4 + 0.1 + 0.45, 9)
+    expect(ctx.scheduled[0]!.start).toBeCloseTo(4 + 0.03 + 0.45, 9)
   })
 
   it('tells how much of each clip came out of the speaker, also after stop', () => {
@@ -698,16 +697,6 @@ describe('the streaming player', () => {
       Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
     }
 
-    it('gives a first piece a longer lead when nothing plays and the clock cannot be brought up to now', () => {
-      const ctx = player()
-      ctx.ctx.currentTime = 5
-      ctx.player.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
-      expect(ctx.scheduled[0]!.start).toBeCloseTo(5.1, 9)
-      // What follows goes on back to back, not after another lead.
-      ctx.player.push({ index: 1, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
-      expect(ctx.scheduled[1]!.start).toBeCloseTo(ctx.scheduled[0]!.start + 0.5, 9)
-    })
-
     it('keeps the short lead with a clock brought up to now, and trusts a timestamp up to half a second old, never more than 200 ms ahead', () => {
       const ctx = player()
       ctx.ctx.currentTime = 5
@@ -757,7 +746,71 @@ describe('the streaming player', () => {
         ctx.ctx.currentTime = at + 0.01
         ctx.player.pause()
       }
-      for (const wait of waits) expect(wait).toBeCloseTo(0.1 + 0.45, 9)
+      for (const wait of waits) expect(wait).toBeCloseTo(0.03 + 0.45, 9)
+    })
+  })
+
+  describe('on an output whose clock moves in coarse steps (as the emulator\'s, 91 ms)', () => {
+    const STEP = 0.091
+    /**
+     * A context whose `currentTime` and output timestamp move only in steps, while true time goes on; a source asked to
+     * start in the past starts at true time. `actual` is when each source really starts.
+     */
+    function coarse(fake: ReturnType<typeof fakeAudio>) {
+      const clock = { trueNow: 10 }
+      Object.defineProperty(fake.ctx, 'currentTime', { get: () => Math.floor(clock.trueNow / STEP) * STEP, set: () => undefined, configurable: true })
+      Object.assign(fake.ctx, { getOutputTimestamp: () => ({ contextTime: fake.ctx.currentTime, performanceTime: performance.now() }) })
+      const create = fake.ctx.createBufferSource.bind(fake.ctx)
+      const actual: number[] = []
+      fake.ctx.createBufferSource = () => {
+        const source = create()
+        const start = source.start.bind(source)
+        source.start = (at = 0, offset = 0) => { actual.push(Math.max(at, clock.trueNow)); start(at, offset) }
+        return source
+      }
+      return { clock, actual }
+    }
+
+    it('lets no piece overlap the one before when the first was asked to start in the past', () => {
+      const fake = fakeAudio()
+      const { clock, actual } = coarse(fake)
+      // What watchClock tells: true time, up to its 10 ms margin ahead.
+      fake.audio.observedNow = () => clock.trueNow + 0.01
+      const ctx = player(fake)
+      // 61 ms into a step: the clock reads 61 ms behind true time.
+      clock.trueNow = Math.floor(10 / STEP) * STEP + 0.061
+      const clip = parts(0, wav(RATE), 12_000)
+      ctx.player.pushPart(clip[0]!)
+      ctx.player.pushPart(clip[1]!)
+      const [first] = ctx.scheduled
+      expect(actual[1]!).toBeGreaterThanOrEqual(actual[0]! + first!.duration - 1e-9)
+      // At most the watcher's margin of silence between them.
+      expect(actual[1]! - (actual[0]! + first!.duration)).toBeLessThanOrEqual(0.01 + 1e-9)
+    })
+
+    it('watches the clock between its steps: where it renders now, at most 10 ms ahead, and not while it does not run', () => {
+      const fake = fakeAudio()
+      const { clock } = coarse(fake)
+      vi.useFakeTimers()
+      let perf = 50_000
+      const now = vi.spyOn(performance, 'now').mockImplementation(() => perf)
+      const tick = (ms: number) => { for (let i = 0; i < ms; i += 5) { perf += 5; clock.trueNow += 0.005; vi.advanceTimersByTime(5) } }
+      try {
+        clock.trueNow = 20
+        const watch = watchClock(fake.ctx as unknown as AudioContext)
+        tick(200)
+        // The reading is up to a step behind; the watcher is within its margin of true time, never behind it.
+        const told = watch.now()
+        expect(told).toBeGreaterThanOrEqual(clock.trueNow - 1e-9)
+        expect(told - clock.trueNow).toBeLessThanOrEqual(0.02 + 1e-9)
+        expect(clock.trueNow - fake.ctx.currentTime).toBeGreaterThan(0)
+        fake.ctx.state = 'suspended'
+        expect(watch.now()).toBe(fake.ctx.currentTime)
+        watch.stop()
+      } finally {
+        now.mockRestore()
+        vi.useRealTimers()
+      }
     })
   })
 })
