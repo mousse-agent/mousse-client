@@ -221,8 +221,12 @@ export interface ComposerProps {
   onSteer?(text: string, extras?: Pick<SendExtras, 'quotes'>): Promise<boolean> | boolean
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
-  /** `/compact [focus]`: summarizes the thread's context now. False when it did not start: the words come back. */
-  onCompact?(focus: string): Promise<boolean>
+  /**
+   * The commands this screen runs itself (`threadCommands.ts`): none of them is ever sent as text. Each goes alone: a
+   * picture, file, quote or skill stays in the box. Answers `false` when it did not run, and the words come back; or a
+   * line to show in the box. `offered`: those the list above the box shows, all without it.
+   */
+  ownCommands?: { list: readonly ComposerCommand[]; offered?: readonly ComposerCommand[]; run(name: string, args: string): Promise<boolean | { note: string }> }
   /**
    * Where send puts a message while a reply runs: Queue or Steer, the app's choice in Settings. A hardware keyboard's
    * Ctrl+Enter (Cmd+Enter) sends the other way. Without it a message written during a run is queued.
@@ -321,14 +325,12 @@ function fitField(element: HTMLTextAreaElement): void {
   element.style.height = 'auto'
   element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
 }
-/** Commands the phone runs itself, or that only make sense on the desktop. */
-const DESKTOP_ONLY_COMMANDS = new Set(['usage'])
-/** The computer names it for its own composer only; the phone runs it by the computer's call. */
-const COMPACT_COMMAND: ComposerCommand = { name: 'compact', description: 'Summarize the context now', argsHint: '[focus]' }
+/** A command of the computer's that opens a screen: only a composer with its own (`ownCommands`) offers it. */
+const SCREEN_COMMAND = 'usage'
 
 interface ParsedCommand { name: string; args: string }
 
-function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand | undefined {
+function parseCommand(text: string, commands: readonly ComposerCommand[]): ParsedCommand | undefined {
   const match = /^\/([A-Za-z][\w-]*)(?:\s+([\s\S]*))?$/.exec(text.trim())
   if (!match) return undefined
   const typed = match[1].toLowerCase()
@@ -345,7 +347,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, onCompact, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -787,9 +789,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
   }, [])
 
+  const ownList = ownCommands?.list
+  const offered = ownCommands?.offered ?? ownList
   const commands = useMemo(
-    () => slashCommands ?? [...(controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name)), ...(onCompact ? [COMPACT_COMMAND] : [])],
-    [slashCommands, controls?.commands, !!onCompact],
+    () => slashCommands ?? [...(controls?.commands ?? []).filter(({ name }) => name !== SCREEN_COMMAND && !ownList?.some((own) => own.name === name)), ...(offered ?? [])],
+    [slashCommands, controls?.commands, ownList, offered],
   )
   const skills = controls?.skills ?? []
   const shownCaret = Math.min(caret, text.length)
@@ -849,7 +853,30 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return draftKey ? handoverOf(draftKey) : 0
   }
 
-  async function runCommand(command: ParsedCommand): Promise<boolean> {
+  /**
+   * Runs a command whose words (`written`: as they were in the box, and as its draft keeps them) left the box; false:
+   * they are a message instead.
+   */
+  async function runCommand(command: ParsedCommand, written: { text: string; tokens?: BotToken[]; kept: string } = { text: `/${command.name}`, kept: `/${command.name}` }): Promise<boolean> {
+    // It may close the box at once (`/usage`, `/new`), before the empty text is saved: its words would be back as the draft.
+    if (draftKey && !keepSaved) saveDraft(draftKey, '', draftOrigin)
+    if (ownCommands?.list.some((own) => own.name === command.name)) {
+      const since = handoverNow()
+      setNote((current) => (current === UNCERTAIN_NOTE ? current : undefined))
+      const ran = await ownCommands.run(command.name, command.args)
+      if (handoverNow() !== since) return true
+      if (ran) {
+        if (typeof ran === 'object') setNote(plainInfo(ran.note))
+        return true
+      }
+      // The box went meanwhile: they are its draft. Otherwise they come back unless new ones were written.
+      if (!here.current && draftKey) returnToComposer(draftKey, written.kept, false, draftOrigin)
+      else if (!latestText.current) {
+        setText(written.text)
+        setBotTokens({ text: written.text, tokens: written.tokens ?? [] })
+      }
+      return true
+    }
     switch (command.name) {
       case 'stop':
         onStop()
@@ -866,16 +893,6 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         // Without a running turn the guidance is an ordinary message, as on the desktop.
         if (!active || !onSteer) return (await onSend(command.args, extras())) === true
         return onSteer(command.args)
-      case 'compact': {
-        if (!onCompact) return false
-        const since = handoverNow()
-        if (await onCompact(command.args) || handoverNow() !== since) return true
-        const words = `/compact ${command.args}`.trim()
-        // The box went meanwhile: they are its draft. Otherwise they come back unless new ones were written.
-        if (!here.current && draftKey) returnToComposer(draftKey, words, false, draftOrigin)
-        else if (!latestText.current) setText(words)
-        return true
-      }
       default:
         return false
     }
@@ -910,18 +927,20 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // The picked bots of this message: they go as tags, and come back with the text if the send fails.
     const sentTokens = tokens
     const keptWords = kept.text
-    const words = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
+    const expanded = sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed
+    const words = expandQuotes(sentQuotes, expanded)
     const draft = draftLink.dismissed ? withoutLinkPreviews(words) : words
     draftLink.sent()
     const told = quoteSourcesOf(sentQuotes).length ? { quotes: sentQuotes } : {}
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     // A Group's words are kept only with its messages: nothing of them stays here after signing out.
     if (draftKey) sentQuotes.forEach(registerQuote)
-    const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
+    const command = (ownList && parseCommand(expanded, ownList))
+      ?? (!slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined)
     if (command) {
       rememberCommand(command.name)
       setText('')
-      const handled = await runCommand(command)
+      const handled = await runCommand(command, { text: typed, tokens: sentTokens, kept: keptWords })
       // The phone changed hands meanwhile: the words were the last person's, sent by no one else.
       if (handled || handoverNow() !== since) return
     }

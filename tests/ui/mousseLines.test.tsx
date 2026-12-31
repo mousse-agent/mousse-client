@@ -20,9 +20,21 @@ describe("Mousse's own lines", () => {
 
   it('still shows a failed turn, shared secrets, warnings and turn ends', () => {
     expect(toChatItem(line({ content: 'The reply failed', error: { message: 'Provider down' } }))).toMatchObject({ role: 'system', status: 'error' })
-    expect(toChatItem(line({ content: 'Shared API_KEY', secretShare: { shareId: 's', names: ['API_KEY'] } }))).toMatchObject({ role: 'system', text: 'Shared API_KEY' })
+    expect(toChatItem(line({ content: 'Shared API_KEY', secretShare: { shareId: 's', names: ['API_KEY'] } }))).toMatchObject({ role: 'system', text: 'Shared API_KEY', secretShare: { shareId: 's', names: ['API_KEY'] } })
     expect(toChatItem(line({ content: 'Careful', kind: 'warning' }))).toMatchObject({ kind: 'warning' })
     expect(toChatItem(line({ content: 'Turn stopped.' }))).toMatchObject({ turnEnd: { cause: 'user' } })
+  })
+
+  it('shows shared secrets as a chip with their names, and a cleared context as a line', () => {
+    const items = [
+      toChatItem(line({ content: 'The user shared 2 secrets with you. Names: `EMAIL`, `TOKEN`.', secretShare: { shareId: 's', names: ['EMAIL', 'TOKEN'] } }))!,
+      toChatItem(line({ id: 'l2', role: 'assistant', kind: 'context_cleared', content: 'Context cleared' }))!,
+    ]
+    render(<Timeline items={items} display={{ questions: [] }} active={false} />)
+    // Until the computer lists the form, the chip has its names and no Revoke.
+    expect(screen.getByTestId('secret-share-chip')).toHaveTextContent(/^Shared 2 secrets: EMAIL, TOKEN$/)
+    expect(screen.queryByText(/shared 2 secrets with you/)).not.toBeInTheDocument()
+    expect(screen.getByText('Context cleared')).toHaveClass('m-tl-system')
   })
 })
 

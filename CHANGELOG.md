@@ -8,6 +8,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Tap a picture, video or file in the message box to open it before you send it.
 - Backspace in an empty message box no longer removes your pictures and files.
+- Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
+- More commands work in a thread: /goal, /clear, /fork, /sidechat, /rename, /archive and /usage.
+- A message that starts with a / no longer fails with "Invalid workflow request identity" while the agent replies.
 - When the agent can't start, the thread now says why and has a Retry button that sends your message again.
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.

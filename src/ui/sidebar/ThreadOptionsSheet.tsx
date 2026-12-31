@@ -1,7 +1,7 @@
 // A thread's options on the phone: the desktop's thread menu (mousse/src/renderer/components/ThreadsContextMenu.tsx)
 // as a bottom sheet, opened by pressing and holding a thread in the Threads or Projects tab. Each action goes to the
 // computer that runs the thread; Delete stays on that computer, as it does for another computer on the desktop.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ThreadChange } from '../../connection/threadChanges'
 import type { ListThread, ThreadHide } from '../../connection/types'
 import { isThreadUserHidden } from '../../connection/lists'
@@ -50,6 +50,8 @@ export interface ThreadOptionsResult {
 export interface ThreadOptionsSheetProps {
   /** The thread, with its id on its own computer; the sheet is closed without one. */
   thread?: ListThread
+  /** Opens on the rename box alone (`/rename` in the thread), not on the menu. */
+  renaming?: boolean
   /** The computer that runs the thread. */
   computerName: string
   /** The phone lists several computers: the menu says which one it acts on. */
@@ -128,7 +130,7 @@ export function hideTail(hide: ThreadHide): string {
 
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
-export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onChange, onArchive, onCopyReference }: ThreadOptionsSheetProps) {
+export function ThreadOptionsSheet({ thread, renaming = false, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onChange, onArchive, onCopyReference }: ThreadOptionsSheetProps) {
   const [view, setView] = useState<View>('menu')
   const [support, setSupport] = useState<ThreadActionSupport>()
   const [busy, setBusy] = useState<string>()
@@ -137,11 +139,14 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
   const threadId = thread?.id
 
   // Each thread opens on its menu, with nothing left over from the last one.
+  const title = useRef('')
+  title.current = thread?.title ?? ''
   useEffect(() => {
-    setView('menu')
+    setView(renaming ? 'rename' : 'menu')
+    setName(renaming ? title.current : '')
     setBusy(undefined)
     setError(undefined)
-  }, [threadId])
+  }, [threadId, renaming])
 
   useEffect(() => {
     let live = true
@@ -235,7 +240,7 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
         {error && <Notice>{error}</Notice>}
         <div className="m-sheet__actions">
           <Button type="submit" variant="primary" disabled={!!busy || !name.trim()}>{busy ? <><Spinner size={14} /> Saving…</> : 'Save'}</Button>
-          <Button variant="ghost" disabled={!!busy} onClick={() => { setView('menu'); setError(undefined) }}>Cancel</Button>
+          <Button variant="ghost" disabled={!!busy} onClick={() => { if (renaming) return onClose(); setView('menu'); setError(undefined) }}>Cancel</Button>
         </div>
       </form>
     )
