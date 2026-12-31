@@ -159,10 +159,17 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** A promise settled by the test. */
+function later() {
+  let resolve!: (value: string) => void
+  const promise = new Promise<string>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
 function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
-  const transcripts: Array<string | Error> = []
+  const transcripts: Array<string | Error | Promise<string>> = []
   /** Tells voice chat words of the latest recording as the computer finds them. */
   const heard = { words: (_words: SentWords) => undefined as void }
   const startRecording = speech.startRecording.bind(speech)
@@ -1310,7 +1317,8 @@ describe('voice chat', () => {
 
     it('sends what is said while the agent thinks right after it, and reads only the reply to both', async () => {
       const ctx = await thinking()
-      ctx.transcripts.push('and the tests too')
+      const words = later()
+      ctx.transcripts.push(words.promise)
       ctx.mic.speak()
       expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true })
       // The reply to the first words comes meanwhile: it does not start over the person's voice.
@@ -1318,12 +1326,13 @@ describe('voice chat', () => {
       await waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
       expect(ctx.players[0].paused).toBe(true)
       expect(ctx.voice.get().phase).toBe('listening')
+      // Once they stop speaking it plays, without waiting for their words to be written down.
       ctx.mic.pause()
-      // The wait goes on from here: the reply that waits is not coming.
-      expect(ctx.mic).toMatchObject({ waiting: true, waits: 2 })
+      await waitFor(() => expect(ctx.players[0].paused).toBe(false))
+      // Their words are real: they are sent, and the reply to the first words stops.
+      words.resolve('and the tests too')
       await waitFor(() => expect(ctx.sent).toEqual(['Look at the build', 'and the tests too']))
-      expect(ctx.mic).toMatchObject({ waiting: true, waits: 2 })
-      expect(ctx.players[0]).toMatchObject({ paused: true, stopped: true })
+      expect(ctx.players[0]).toMatchObject({ stopped: true })
       ctx.reply('r2', 'Both are red.', false)
       await waitFor(() => expect(ctx.players[1]?.paused).toBe(false))
       expect(ctx.speech.spoken).toEqual(['The build is red.', 'Both are red.'])

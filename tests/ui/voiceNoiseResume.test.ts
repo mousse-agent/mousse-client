@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { FakeVoiceMic } from './fakeMicrophone'
-import { VoiceModeController, type VoiceConversation, type VoiceMessage, type VoiceModeDeps, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAYBE_SPEECH_HOLD_MS, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoiceModeDeps, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
 
@@ -190,7 +190,7 @@ describe('a reply held over a sound whose words never come back', () => {
     ctx.voice.exit()
   })
 
-  it('B2: plays on when the sound came just before the reply\'s first clip, which waited for it', async () => {
+  it('B2: plays on as soon as the sound that came just before the reply\'s first clip ends, without waiting for its words', async () => {
     const ctx = await opened()
     ctx.mic.speak(96) // three frames: maybe a word, not yet the person speaking
     expect(ctx.mic.maybeSpeech).toBe(true)
@@ -199,20 +199,14 @@ describe('a reply held over a sound whose words never come back', () => {
     await vi.waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
     expect(ctx.players[0]!.paused).toBe(true)
     ctx.mic.pause()
-    const endedAt = Date.now()
-
-    await advanceTo(endedAt + HELD - 1500)
-    expect(ctx.players[0]!.paused).toBe(true)
-    expect(ctx.voice.get().phase).not.toBe('speaking')
-
-    await advanceTo(endedAt + HELD + 500)
+    // A reply not heard yet waits no longer than the sound (MAYBE_SPEECH_HOLD_MS).
     await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1, finished: true, cutShort: false }))
     voicedOnce(ctx, ['Hello! How can I help?'])
     expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
     ctx.voice.exit()
   })
 
-  it('plays on when the sound came just before the opening voiced before its first sentence ends (#553)', async () => {
+  it('plays on once the sound ends when it came just before the opening voiced before its first sentence ends (#553)', async () => {
     const ctx = await opened({ localVoice: true })
     ctx.mic.speak(96)
     expect(ctx.mic.maybeSpeech).toBe(true)
@@ -222,21 +216,70 @@ describe('a reply held over a sound whose words never come back', () => {
     expect(ctx.speech.spoken).toEqual(['First of all,'])
     expect(ctx.players[0]!.paused).toBe(true)
     ctx.mic.pause()
-    const endedAt = Date.now()
     const reply = 'First of all, the cache was stale. Then I cleared it.'
     ctx.reply('r1', reply, false)
     await vi.waitFor(() => expect(ctx.speech.spoken.join(' ')).toBe(reply))
-
-    await advanceTo(endedAt + HELD - 1500)
-    expect(ctx.players[0]!.paused).toBe(true)
-
-    await advanceTo(endedAt + HELD + 500)
     await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1, finished: true, cutShort: false }))
     // The opening is not voiced again, and the rest of its sentence follows it.
     expect(ctx.speech.spoken[0]).toBe('First of all,')
     expect(ctx.speech.spoken.join(' ')).toBe(reply)
     voicedOnce(ctx, [...ctx.speech.spoken])
     ctx.voice.exit()
+  })
+})
+
+describe('a reply not heard yet waits for a sound no longer than it must (option 2)', () => {
+  it('plays after MAYBE_SPEECH_HOLD_MS of a sound that may only be speech, while the sound goes on', async () => {
+    const ctx = await opened()
+    ctx.mic.speak(96) // maybe a word, never the person speaking
+    ctx.transcripts.push(never())
+    ctx.reply('r1', 'Hello! How can I help?', false)
+    await vi.waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
+    const heldAt = Date.now()
+    expect(ctx.players[0]!.paused).toBe(true)
+    await advanceTo(heldAt + MAYBE_SPEECH_HOLD_MS - 500)
+    expect(ctx.players[0]!.paused).toBe(true)
+    await advanceTo(heldAt + MAYBE_SPEECH_HOLD_MS + 500)
+    expect(ctx.mic.maybeSpeech).toBe(true)
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1 }))
+    voicedOnce(ctx, ['Hello! How can I help?'])
+    ctx.voice.exit()
+  })
+
+  it('never starts over the person while they speak, however long, and plays once they stop', async () => {
+    const ctx = await opened()
+    const words = later()
+    ctx.transcripts.push(words.promise)
+    ctx.mic.speak()
+    await vi.waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+    ctx.reply('r1', 'Hello! How can I help?', false)
+    await vi.waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
+    await advanceTo(Date.now() + MAYBE_SPEECH_HOLD_MS * 4)
+    expect(ctx.players[0]!.paused).toBe(true)
+    ctx.mic.pause()
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1 }))
+    // Only noise after all: it plays on, nothing is sent.
+    words.resolve('')
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ finished: true, cutShort: false }))
+    voicedOnce(ctx, ['Hello! How can I help?'])
+    expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    ctx.voice.exit()
+  })
+
+  it('does nothing with words that come after voice chat ended', async () => {
+    const ctx = await opened()
+    const words = later()
+    ctx.transcripts.push(words.promise)
+    ctx.mic.speak()
+    await vi.waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+    ctx.reply('r1', 'Hello! How can I help?', false)
+    await vi.waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
+    ctx.mic.pause()
+    await vi.waitFor(() => expect(ctx.players[0]!.paused).toBe(false))
+    ctx.voice.exit()
+    words.resolve('Tell me more')
+    await advanceTo(Date.now() + 500)
+    expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
   })
 })
 
@@ -527,7 +570,7 @@ describe('words still being written down when the reply played on decide alone',
     ctx.voice.exit()
   })
 
-  it('late real words said while the person speaks again are sent, and no answer speaks over the person', async () => {
+  it('late real words said while the person speaks again are sent, and no answer sounds while the person speaks', async () => {
     const ctx = await opened()
     await speaking(ctx)
     const first = later()
@@ -545,9 +588,12 @@ describe('words still being written down when the reply played on decide alone',
     ctx.reply('r2', 'On it.', false)
     await vi.waitFor(() => expect(ctx.players[1]?.clips).toHaveLength(1))
     expect(ctx.players[1]!.paused).toBe(true)
+    await advanceTo(Date.now() + 5000)
+    expect(ctx.players[1]!.paused).toBe(true)
+    // Once they stop speaking it plays, and their words, real, stop it when they come.
     ctx.mic.pause()
     await vi.waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'Check the build', 'and the tests too']))
-    expect(ctx.players[1]).toMatchObject({ stopped: true, resumes: 0 })
+    expect(ctx.players[1]).toMatchObject({ stopped: true, resumes: 1 })
     ctx.voice.exit()
   })
 
@@ -625,10 +671,11 @@ describe('words still being written down when the reply played on decide alone',
     await vi.waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'Tell me more']))
     ctx.reply('r2', 'Bee one.\n\nBee two', true)
     await vi.waitFor(() => expect(ctx.players[1]?.clips).toHaveLength(1))
-    // Held while the "stop" said over the first reply is still being written down.
-    expect(ctx.players[1]!.paused).toBe(true)
+    // Not held: nobody speaks now, and the "stop" still being written down was said over the reply before.
+    expect(ctx.players[1]!.paused).toBe(false)
     stop.resolve('Stop.')
-    await vi.waitFor(() => expect(ctx.players[1]).toMatchObject({ paused: false, stopped: false, resumes: 1 }))
+    await advanceTo(Date.now() + 500)
+    expect(ctx.players[1]).toMatchObject({ paused: false, stopped: false })
     expect(ctx.voice.get().phase).toBe('speaking')
     expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'Tell me more'])
     ctx.voice.exit()
@@ -649,7 +696,7 @@ describe('words still being written down when the reply played on decide alone',
     ctx.reply('r2', 'Bee one.\n\nBee two', true)
     await vi.waitFor(() => expect(ctx.players[1]?.clips).toHaveLength(1))
     await advanceTo(stopEnded + HELD + 500)
-    await vi.waitFor(() => expect(ctx.players[1]).toMatchObject({ paused: false, resumes: 1 }))
+    await vi.waitFor(() => expect(ctx.players[1]).toMatchObject({ paused: false }))
     stop.resolve('Stop.')
     await advanceTo(Date.now() + 500)
     expect(ctx.players[1]).toMatchObject({ paused: false, stopped: false })
@@ -687,9 +734,9 @@ describe('words still being written down when the reply played on decide alone',
     const endedAt = Date.now()
     ctx.reply('r1', 'Hello! How can I help?', false)
     await vi.waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
-    expect(ctx.players[0]!.paused).toBe(true)
+    // The sound ended before the reply came: it plays at once.
+    expect(ctx.players[0]!.paused).toBe(false)
     await advanceTo(endedAt + HELD + 500)
-    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ resumes: 1 }))
 
     words.resolve('Lids')
     await vi.waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'Lids']))
