@@ -7,6 +7,7 @@ import { checkedAnswer } from '../../src/ui/groups/permissionAnswers'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasChat } from './atlasChat'
 import { atlasPrivate } from './atlasPrivate'
+import { cameLive } from './whole'
 
 let visibility: DocumentVisibilityState = 'visible'
 beforeEach(() => {
@@ -61,7 +62,7 @@ describe('unread private messages in the Groups tree', () => {
     group.channels.find(one => one.channelId === 'd')!.unread = 2
     await design()
     await shown()
-    await tell({ reason: 'message', channelId: 'g' })
+    await tell(cameLive({ groupId: 'atlas', channelId: 'g' }))
     const row = await design()
     expect(within(row).getByLabelText('2 unread')).toHaveTextContent('2')
     expect(within(row).getByLabelText('1 unread private')).toHaveTextContent('1')

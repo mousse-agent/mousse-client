@@ -280,6 +280,10 @@ td .mg-tag, th .mg-tag { max-width: 100%; }
 .mg-msg__who.mg-who::after { content: ''; position: absolute; inset: -12px -6px -4px; }
 .mg-msg__side .m-chat-avatar { width: 32px; height: 32px; font-size: 14px; }
 .mg-msg__text { position: relative; }
+.mg-msg__edited { font-size: 12.5px; color: var(--text-secondary); white-space: nowrap; }
+/* Words of one paragraph, with marks in them: what stands after them is on their last line. */
+.mg-msg__text.is-edited :is(.mg-md:has(> .m-md-p:only-child), .mg-md > .m-md-p:only-child) { display: inline; }
+.mg-msg__removed { margin: 0; color: var(--text-secondary); font-style: italic; }
 .mg-row__who { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 42px; }
 .mg-row > .mg-who.mg-row__who { margin: -6px -12px; padding: 6px 12px; }
 

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
+import { wholePage } from './whole'
 
 afterEach(cleanup)
 
@@ -109,17 +110,6 @@ it('offers Delete Group to the owner on Group info when the profile can manage',
   expect(await screen.findByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
-it('counts on Group info only the channels still in the list as not live', async () => {
-  const group = atlas()
-  const request = vi.fn().mockResolvedValueOnce(group)
-  render(<GroupSheet summary={group} target={{ groupId: 'atlas' }} create={vi.fn()}
-    directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => true,
-      notLive: new Map([['atlas', ['g', 'gone', 'also-gone']]]),
-      session: { profileId: 'p', sessionId: 's', writable: true, request: request as unknown as Request } }}
-    show={vi.fn()} reload={vi.fn()} />)
-  expect(await screen.findByText('New messages in 1 of the channels do not show by themselves. This Group’s server needs an update.')).toBeVisible()
-})
-
 it('lays out Group info like the desktop panel: its picture, totals, actions, then counted sections', async () => {
   const group = atlas()
   open(group, undefined, false, true)
@@ -223,7 +213,7 @@ it('keeps Channel info open when the Group reads as changed again and again behi
   const channel = design(group)
   group.channels.push(channel)
   const request = vi.fn(async (method: string) => {
-    if (method === 'groups.open') return { groupId: 'atlas', channelId: 'd', head: '0', messages: [] }
+    if (method === 'groups.open') return wholePage({ groupId: 'atlas', channelId: 'd', messages: [] })
     return method === 'groups.info' ? group : channel
   })
   const reload = vi.fn()

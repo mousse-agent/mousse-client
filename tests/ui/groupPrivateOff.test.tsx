@@ -6,6 +6,7 @@ import { GROUP_PERMISSION_METHODS, type GroupInfo, type Session } from '../../sr
 import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import { nativeGroups } from '../../src/ui/groups/native'
 import type { Directory } from '../../src/ui/groups/useGroups'
+import { wholePage } from './whole'
 
 // The app's own way to the phone's engine, with what it can do today: say who can read a channel, or not even that.
 const engine = vi.hoisted(() => ({ audienceV1: true, asked: [] as string[], answer: (_method: string, _input: unknown): unknown => undefined }))
@@ -37,7 +38,7 @@ beforeEach(() => {
   Object.assign(engine, { audienceV1: true, asked: [], answer: (method: string, input: { clientMessageId?: string }) => {
     if (method === 'groups.info') return group
     if (method === 'groups.channels.info') return channel
-    if (method === 'groups.open') return { ...place, head: '1', messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: 'Hello Jo' }] }
+    if (method === 'groups.open') return wholePage({ ...place, messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: 'Hello Jo' }] })
     if (method === 'groups.audience') return { ...place, revision: '8', open: false, bots: [{ botId: 'scout', name: 'Scout', ownerMemberId: 'sam' }],
       readers: [{ memberId: 'jo', name: 'Jo', because: ['member'] }, { memberId: 'sam', name: 'Sam', because: ['member', 'botOwner'] }] }
     if (method === 'groups.send') return { ...place, clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' }

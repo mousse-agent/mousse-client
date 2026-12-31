@@ -5,6 +5,7 @@ import { ChannelChat } from '../../src/ui/groups/ChannelChat'
 import type { Changed, GroupInfo, GroupSummary, GroupsSource, Message, Session } from '../../src/ui/groups/contract'
 import { nativeGroups } from '../../src/ui/groups/native'
 import { useGroups, type Directory } from '../../src/ui/groups/useGroups'
+import { copyOf, wholePage } from './whole'
 
 vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
 
@@ -92,7 +93,7 @@ it('drops a Group whose access was refused, and its messages, from what shows ne
   const first = renderHook(() => useGroups(true))
   await waitFor(() => expect(first.result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(first.result.current!.session.request)!
-  scope.write(chatKey('g1', 'general'), savedChat([message(1)], 1))
+  scope.write(chatKey('g1', 'general'), savedChat(copyOf([message(1)]), 1))
   scope.write(detailsKey('g1', 'general'), savedDetails('g1', 'general'))
   scope.write(detailsKey('g2', 'general'), savedDetails('g2', 'general'))
   first.unmount()
@@ -116,8 +117,8 @@ it('drops the saved messages of a channel gone from the whole list', async () =>
   const { result } = renderHook(() => useGroups(true))
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(result.current!.session.request)!
-  scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
-  scope.write(chatKey('g1', 'general'), savedChat([message(2)], 1))
+  scope.write(chatKey('g1', 'side'), savedChat(copyOf([message(1)]), 1))
+  scope.write(chatKey('g1', 'general'), savedChat(copyOf([message(2)]), 1))
   scope.write(detailsKey('g1', 'side'), savedDetails('g1', 'side'))
   scope.write(detailsKey('g1', 'general'), savedDetails('g1', 'general'))
   groups = [group('g1', ['general'])]
@@ -135,7 +136,7 @@ it('a channel shows its saved messages at once, then joins the answer to them wi
   const { result } = renderHook(() => useGroups(true))
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   const directory = result.current!
-  groupsScopeOf(directory.session.request)!.write(chatKey('g1', 'general'), savedChat([message(1), message(2)], 1))
+  groupsScopeOf(directory.session.request)!.write(chatKey('g1', 'general'), savedChat(copyOf([message(1), message(2)]), 1))
   const original = directory.session.request
   const request = ((method: string, input: unknown) => method === 'groups.open'
     ? new Promise(resolve => { answer = resolve as (page: unknown) => void })
@@ -148,7 +149,7 @@ it('a channel shows its saved messages at once, then joins the answer to them wi
   render(<ChannelChat group={info} channel={channel} request={scoped} writable={false} />)
   expect(screen.getByText('m1')).toBeTruthy()
   expect(screen.getByText('m2')).toBeTruthy()
-  await act(async () => answer({ groupId: 'g1', channelId: 'general', head: '3', messages: [message(2), message(3)] }))
+  await act(async () => answer(wholePage({ groupId: 'g1', channelId: 'general', messages: [message(2), message(3)] })))
   await waitFor(() => expect(screen.getByText('m3')).toBeTruthy())
   expect(screen.getByText('m1')).toBeTruthy()
   expect(screen.getAllByText('m2')).toHaveLength(1)
@@ -189,7 +190,7 @@ it('drops the saved messages of a Group that was unreachable and then left the l
   const { result } = renderHook(() => useGroups(true))
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(result.current!.session.request)!
-  scope.write(chatKey('g2', 'general'), savedChat([message(1)], 1))
+  scope.write(chatKey('g2', 'general'), savedChat(copyOf([message(1)]), 1))
   await act(async () => { result.current!.refresh() })
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   expect(scope.peek(chatKey('g2', 'general'))).toBeDefined()
@@ -211,7 +212,7 @@ it('a Group synced from another device is saved once this phone is admitted, and
   groups = [group('g1')]
   await act(async () => { first.result.current!.refresh() })
   await waitFor(() => expect(cachedGroups(scope.peek(GROUPS_LIST_KEY))?.map(g => g.groupId)).toEqual(['g1']))
-  scope.write(chatKey('g1', 'general'), savedChat([message(1)], 1))
+  scope.write(chatKey('g1', 'general'), savedChat(copyOf([message(1)]), 1))
   first.unmount()
   // Reopen: shown at once from what was saved, under the same sign-in only.
   const live = phone(me, never)
@@ -235,7 +236,7 @@ it('a channel taken away by the live watch takes its saved messages and details 
   const { result } = renderHook(() => useGroups(true))
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(result.current!.session.request)!
-  scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
+  scope.write(chatKey('g1', 'side'), savedChat(copyOf([message(1)]), 1))
   scope.write(detailsKey('g1', 'side'), { kind: 'details', group: { ...group('g1'), retentionDays: 30, members: [], bots: [] }, savedAt: 1 } as CachedGroups)
   live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
   expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined()
@@ -267,7 +268,7 @@ it('a channel taken away by the live watch does not come back from what was save
   const first = renderHook(() => useGroups(true))
   await waitFor(() => expect(first.result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(first.result.current!.session.request)!
-  scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
+  scope.write(chatKey('g1', 'side'), savedChat(copyOf([message(1)]), 1))
   live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
   expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined()
   first.unmount()
@@ -438,7 +439,7 @@ it('a Group out of reach then refused on a page loses its saved messages, even w
   const { result } = renderHook(() => useGroups(true))
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(result.current!.session.request)!
-  scope.write(chatKey('g2', 'general'), savedChat([message(1)], 1))
+  scope.write(chatKey('g2', 'general'), savedChat(copyOf([message(1)]), 1))
   step = 1
   live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
   await waitFor(() => expect(scope.peek(chatKey('g2', 'general'))).toBeUndefined())
@@ -461,7 +462,7 @@ it('a Group refused on a page, readable again, then refused again loses what was
   await waitFor(() => expect(result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(result.current!.session.request)!
   for (step = 1; step <= 3; step++) {
-    scope.write(chatKey('g2', 'general'), savedChat([message(step)], step))
+    scope.write(chatKey('g2', 'general'), savedChat(copyOf([message(step)]), step))
     live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
     if (step === 2) await waitFor(() => expect(result.current?.groups.find(g => g.groupId === 'g2')?.unreachable).toBeUndefined())
     else await waitFor(() => expect(scope.peek(chatKey('g2', 'general'))).toBeUndefined())

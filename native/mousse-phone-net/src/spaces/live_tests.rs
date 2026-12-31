@@ -563,6 +563,21 @@ async fn a_lost_connection_is_tried_again_less_and_less_often() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_that_needs_an_update_is_asked_again_ever_more_rarely() {
+    let phone = Phone::start("5", |node| node.refuses = Some("server_update_required")).await;
+    assert_eq!(phone.told(), ["ended server_update_required"]);
+    sleep(Duration::from_secs(60 * 60)).await;
+    let starts = phone.counts().0;
+    assert!((18..25).contains(&starts), "{starts}");
+    // It restarts with the update: from then on as for any lost connection.
+    phone.node().refuses = Some("unavailable");
+    sleep(Duration::from_secs(5 * 60)).await;
+    phone.node().refuses = None;
+    sleep(Duration::from_secs(31)).await;
+    assert_eq!(phone.told(), ["resumed"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_revision_that_moved_meanwhile_is_told() {
     let phone = Phone::start("5", |_| {}).await;
     phone.open.send_replace(false);

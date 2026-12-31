@@ -5,7 +5,7 @@ import { ChannelPage } from './ChannelPage'
 import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter, useDraftHandover } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import { FILE_METHODS, type ChannelInfo, type GroupInfo, type GroupSummary } from './contract'
-import { isRefusal, isSilence, whyFailed } from './problems'
+import { isRefusal, isSilence, needsUpdate, whyFailed } from './problems'
 import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
@@ -219,18 +219,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     }, () => {})
   }, [request, groupId, channelId])
 
-  // One live watch of all its channels for as long as the chat is open, the one on screen first: an older server
-  // watches only the first few. The engine keeps it up and goes on where it was.
+  // One live watch of all its channels for as long as the chat is open. The engine keeps it up and goes on where it was:
+  // for this channel, from where its chat is.
   const { watch, unwatch } = directory.session
-  const watchable = !!data
+  const [place, watched] = useReducer((_: unknown, place?: () => string) => place, undefined)
   useEffect(() => {
-    const ids = channelIds.split(',').sort((a, b) => Number(b === channelId) - Number(a === channelId))
-    if (watchable && channelIds) void watch?.(groupId, ids).catch(() => {})
-  }, [directory.sessionVersion, groupId, channelId, watchable, channelIds])
-  const late = watchable && (directory.notLive?.get(groupId) ?? []).includes(channelId)
+    if (place && channelIds) void watch?.(groupId, channelIds.split(','), { [channelId]: place() }).catch(() => {})
+  }, [directory.sessionVersion, groupId, channelId, place, channelIds])
   const stop = useRef(unwatch)
   stop.current = unwatch
-  useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
+  useEffect(() => { if (place) return () => { void stop.current?.(groupId).catch(() => {}) } }, [groupId, place])
 
   // Its name stays in the title once it is no longer listed, while the person still has what they wrote there.
   const named = useRef('')
@@ -247,15 +245,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const kept = keptText(groupId, channelId)
   // Posting only on details read under the latest sign-in check and against the Group the list now shows (as last
   // reachable, while out of reach): details read against an older list, while a newer one loaded, only read.
-  const place = unreachable ? known.current : summary
+  const as = unreachable ? known.current : summary
   const upToDate = !!data && data.check === directory.signInCheck
-    && data.group.revision === place?.revision && data.group.myMemberId === place.myMemberId
+    && data.group.revision === as?.revision && data.group.myMemberId === as.myMemberId
   // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
   // Words are taken on what the phone read last, as the same member: they wait until it is confirmed (`goOnAs`).
-  const takes = !!data && data.group.myMemberId === place?.myMemberId
+  const takes = !!data && data.group.myMemberId === as?.myMemberId
   // Only nobody answers, and what was read before is there: one line says it.
   const quiet = !!data && !!error && (unreachable ? isSilence(unreachable) : unheard)
+  const behind = needsUpdate(unreachable) ? unreachable : directory.behind?.get(groupId)
   const again = () => { setAttempt(n => n + 1); reload(target) }
   const features = useFeatures(directory, groupId, true)
   // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
@@ -268,11 +267,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       actions={<>{hidden.action}<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton></>}>
       <div className="mg-sheet mg-chat">
         {data?.channel && readers && <ReadersLine shown={readers} place={summary.name} />}
-        {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
         {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
-            notice or Try again over it. A failure for now keeps its notice and Try again. */}
+            notice or Try again over it. A failure for now keeps its notice and Try again. That an update is missing is
+            said by the chat. */}
         {quiet && <p className="mg-earlier" role="status">No connection to {summary.name} · <button type="button" onClick={again}>Try again</button></p>}
-        {error && !quiet && !(kept && !data && refusalShown) && (
+        {error && !quiet && !(data && behind) && !(kept && !data && refusalShown) && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
             <Button onClick={again}>Try again</Button>
@@ -283,8 +282,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
-          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} reacts={directory.session.reactions} takesFiles={takesFiles.current} hear={directory.hear}
-            recount={directory.recount} writable={confirmed} takes={takes} quiet={quiet} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
+          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} takesFiles={takesFiles.current} hear={directory.hear}
+            watched={watched} writable={confirmed} takes={takes} quiet={quiet} behind={behind} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
             longBody={() => directory.session.limits?.(data.group.groupId).longBody === true}
             unbounded={() => directory.session.limits?.(data.group.groupId).unbounded === true} />,
         )}

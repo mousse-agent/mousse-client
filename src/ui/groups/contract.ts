@@ -1,8 +1,11 @@
+import type { ChannelMessage, ChannelMessageCalls, Reaction, Watched } from './channelMessages'
 import type { CreationSession } from './creation'
 import type { GroupMessageMark, GroupPermissionCalls, GroupPermissionEvent } from './groupPermissions'
+export * from './channelMessages'
 export * from './groupPermissions'
 
-export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number; maxRead?: string }
+/** `unread`: of its main list. `unreadReplies`: under messages this person follows. */
+export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number; unreadReplies?: number; maxRead?: string }
 export type GroupSummary = {
   groupId: string
   name: string
@@ -40,13 +43,8 @@ type Channel = Group & { channelId: string }
 type Edit = Group & { opId: string; expectedRevision: string }
 type Access = Edit & { name: string; memberIds: string[]; botIds: string[] }
 type Revision = { revision: string }
-/**
- * Sends of this phone that may have arrived, at most 64. The Groups client alone compares them with the messages it reads,
- * on the phone. One not found on a page may still have arrived.
- */
-type AskSent = { clientMessageIds?: string[] }
 type Saved = Revision & { channelId: string }
-type Methods = GroupPermissionCalls & {
+type Methods = GroupPermissionCalls & ChannelMessageCalls & {
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
@@ -96,14 +94,7 @@ type Methods = GroupPermissionCalls & {
   'groups.leave': [Edit, Revision]
   'groups.delete': [Edit, Revision]
   'groups.commands.status': [Group & { opId: string }, { opId: string; state: string; result?: unknown }]
-  'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, Page]
-  // Up to 12 messages just below `before`, oldest first. Read marks do not move.
-  'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
   'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string; created?: number; committed?: number }]
-  // Up to `REACTION_IDS` messages, each once. One left out of the answer is gone.
-  'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: Reactions[] }]
-  // Sets this person's one reaction to a message, or takes it away. The same again changes nothing, from any device.
-  'groups.react': [Channel & { messageId: string; emoji: string | null }, Channel & Reactions]
   // A file for a message, begun or gone on with: the same file from this phone goes on where it stopped.
   'groups.files.begin': [Channel & FileInfo & { sha256: string }, Uploaded]
   // The next bytes of it, at most `FILE_PIECE`, in base64.
@@ -120,13 +111,18 @@ export type JoinState = { operationId: string } & (
 )
 export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
 
-// `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
-// `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
-// `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
-export type Message = { messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string; mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean }
-// `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
-// of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
-export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
+/**
+ * A message as a row shows it: of a channel (`ChannelMessage`), or of a private conversation, whose messages never change.
+ * `botId`: the bot that wrote it, and `memberId` its owner. `mentions`: the bots it names.
+ * `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
+ * `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
+ * `edited`: when its words were last changed. `removed`: nothing is left of it but its place and its replies.
+ */
+export type Message = {
+  messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string
+  mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean
+  edited?: number; removed?: { by: string; at: number }; reactions?: Reaction[]
+}
 // `files`: complete uploads, in order. `text` may be empty only with them.
 /** `createdAt`: when it was written (Unix ms). With it a repeated send is known as the same one, also once the client's own record of it is lost. */
 export type Send = Channel & { clientMessageId: string; createdAt?: number; text: string; mentions: string[]; files?: string[] }
@@ -139,11 +135,6 @@ type Uploaded = { uploadId: string; offset: string; complete: boolean }
 export const FILE_PIECE = 128 * 1024
 /** Named by a build whose client has files, and by a Group (`groups.features`) whose server has them too. */
 export const FILE_METHODS = ['groups.files.begin', 'groups.files.part', 'groups.files.read'] as const
-
-/** `version` grows with every change of this message's reactions, so an answer that comes late is known as the older one. */
-export type Reactions = { messageId: string; version: string; reactions: { emoji: string; memberIds: string[] }[] }
-/** The messages one `groups.reactions` may ask about. */
-export const REACTION_IDS = 64
 
 /** A message with every field the chat reads without a guard (`botId` and `mentions` are read with one). */
 export function isMessage(value: unknown): value is Message {
@@ -180,8 +171,6 @@ export type Session = Availability & {
   creation?: CreationSession
   chat?: boolean
   manage?: boolean
-  /** This build of the client reads and changes reactions. Whether a Group's server keeps any is for its answer to say. */
-  reactions?: boolean
   /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
   asksOwner?: boolean
   /** This build of the client says who can read a channel. That is no question for the Group: it does so in each. */
@@ -207,7 +196,8 @@ export type Session = Availability & {
    * without long names still refuses a longer one, with `invalid_name`.
    */
   longNames?: boolean
-  watch?(groupId: string, channelIds: string[]): Promise<unknown>
+  /** `places`: the channels whose messages are kept, each with the place it goes on from, or `''` for one that starts now. */
+  watch?(groupId: string, channelIds: string[], places?: Record<string, string>): Promise<unknown>
   unwatch?(groupId: string): Promise<void>
 }
 export type Changed = Group & {
@@ -224,29 +214,28 @@ export type Changed = Group & {
   watchId?: string
   /** With `ended`: why the live watch stopped (a code). */
   error?: string
-  /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
-  notLive?: string[]
+  /** With `coverage` and `resumed`: from where the channels whose messages are kept go on. */
+  channels?: Watched[]
   /** With `coverage`, `resumed` and `capabilities`: what the Group's server takes past the old wire caps, as its watch said. */
   limits?: Partial<Limits>
   /** With `coverage`, `resumed` and `uncapped`: what the owner's devices all take past the old caps, as the watch said. */
   uncapped?: Partial<Uncapped>
   /** With `revision`: the channels this device no longer has. */
   channelsRemoved?: string[]
-  /** With `reaction`: the message people reacted to, and the version it has now. Without, any may have changed unheard. */
-  messageId?: string
-  version?: string
-  head?: string
+  /** With `messages`, `read` and `reset`, which are a `MessagesEvent`. */
+  place?: string
+  messages?: ChannelMessage[]
   maxRead?: string
 }
 /**
  * Whether this word of a Group may have taken something away from this person, without saying what: its rights changed, it
  * was handed over, or its live watch stopped or began anew. All that was known of what they may do or read there goes at
- * once, before anything is asked again. A new message or a read mark names its place, and takes nothing away. A change of
- * a kind this app does not know may.
+ * once, before anything is asked again. What happens to messages takes nothing away. A change of a kind this app does not
+ * know may.
  */
 const TAKES_NOTHING: readonly unknown[] = ['audience', 'requests', 'roles', 'approvals']
 export const mayTakeAccess = ({ reason, what, channelId, conversationId }: Changed) =>
-  ['ended', 'resumed', 'reset'].includes(reason ?? '') || (reason === 'permissions' && !TAKES_NOTHING.includes(what) && !(what === 'private' && (channelId || conversationId)))
+  ['ended', 'resumed'].includes(reason ?? '') || (reason === 'permissions' && !TAKES_NOTHING.includes(what) && !(what === 'private' && (channelId || conversationId)))
 
 export type GroupsSource = {
   session(): Promise<Session | undefined>

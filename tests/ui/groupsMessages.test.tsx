@@ -6,6 +6,7 @@ import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlas } from './atlas'
+import { cameLive, cutOff, wholePage } from './whole'
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); forgetUnconfirmedSends() })
 
@@ -30,8 +31,8 @@ async function mount(tapAtOnce = false) {
   const state = { groups: [group(), { ...group(), groupId: 'beacon', name: 'Beacon' }], messages: ['one'] }
   const asked: string[] = []
   const next: Record<string, Answer[]> = {}
-  const page = (texts = state.messages) => ({ groupId: 'atlas', channelId: 'g', head: String(texts.length), messages: texts.map((text, i) => ({ messageId: text, memberId: 'jo', text, sequence: `${i + 1}` })) })
-  const request = ((method: string, input: { groupId: string; channelId: string }) => {
+  const page = (texts = state.messages) => wholePage({ groupId: 'atlas', channelId: 'g', head: String(texts.length), messages: texts.map((text, i) => ({ messageId: text, memberId: 'jo', text, sequence: `${i + 1}` })) })
+  const request = ((method: string, input: { groupId: string; channelId: string; sequence?: string }) => {
     asked.push(method === 'groups.info' ? `info ${input.groupId}` : method.replace('groups.', ''))
     const answer = next[method]?.shift()
     if (answer) return answer()
@@ -40,6 +41,11 @@ async function mount(tapAtOnce = false) {
     if (!found) return Promise.reject({ code: 'access_denied' })
     if (method === 'groups.info') return Promise.resolve(structuredClone(found))
     if (method === 'groups.open') return Promise.resolve(page())
+    if (method === 'groups.messages.read') {
+      // Every device of this person is told, also this one.
+      changed({ groupId: input.groupId, channelId: input.channelId, reason: 'read', maxRead: input.sequence, place: 'r' })
+      return Promise.resolve({ groupId: input.groupId, channelId: input.channelId, maxRead: input.sequence, unread: 0 })
+    }
     const channel = found.channels.find(c => c.channelId === input.channelId)!
     return Promise.resolve({ ...channel, groupId: found.groupId, revision: found.revision, memberIds: found.members.map(m => m.memberId), botIds: [], canManage: true, adminsOnly: false, muted: false })
   }) as unknown as Request
@@ -57,21 +63,27 @@ async function mount(tapAtOnce = false) {
   // The first one of the file loads the screens, which takes long on a busy machine.
   await screen.findByRole('region', { name: 'Atlas' }, { timeout: 4000 })
   const tell = (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed))
+  const came = (channelId = 'g', groupId = 'atlas') => cameLive({ groupId, channelId }, ...page().messages)
   return {
     state, next, tell, page,
     switched: () => act(async () => reset()),
     since: () => asked.splice(0),
-    message: (channelId = 'g', groupId = 'atlas') => tell({ reason: 'message', groupId, channelId, head: '9' }),
+    /** What the channel has now comes live. */
+    message: (channelId = 'g', groupId = 'atlas') => tell(came(channelId, groupId)),
+    came,
+    /** The live updates of #general begin anew, and it is read again. */
+    cut: () => tell(cutOff('atlas', 'g')),
     async openGeneral() {
       fireEvent.click(screen.getAllByLabelText('Open #general')[0])
       await screen.findByText('one', {}, { timeout: 4000 })
+      await tell({ reason: 'coverage', channels: [{ channelId: 'g', place: 'p', head: '1' }] })
       asked.length = 0
       return screen.getByRole('textbox')
     },
   }
 }
 
-it('shows a message of the open channel while the list is still being read', async () => {
+it('shows a message of the open channel at once, also while the list is being read, and reads nothing for it', async () => {
   const { state, next, message, tell, since, openGeneral } = await mount()
   const text = await openGeneral()
   const list = held()
@@ -80,7 +92,7 @@ it('shows a message of the open channel while the list is still being read', asy
   state.messages = ['one', 'two']
   await message()
   expect(screen.getByText('two')).toBeVisible()
-  expect(since()).toEqual(['list', 'open'])
+  expect(since()).toEqual(['list', 'messages.read'])
   expect(screen.getByRole('textbox')).toBe(text)
 })
 
@@ -89,26 +101,28 @@ it('opens a channel that is tapped the moment the list is there', async () => {
   expect(await screen.findByText('one')).toBeVisible()
 })
 
-it('reads the open channel twice at the most for a burst, and never the list', async () => {
-  const { state, next, message, since, openGeneral, page } = await mount()
+it('marks the open channel as read twice at the most for a burst, and reads neither it nor the list', async () => {
+  const { state, next, message, since, openGeneral } = await mount()
   await openGeneral()
   const read = held()
-  next['groups.open'] = [read.asked]
-  for (let i = 0; i < 10; i++) await message()
-  expect(since()).toEqual(['open'])
-  state.messages = ['one', 'two', 'three']
-  await read.answer(page(['one', 'two']))
-  expect(screen.getByText('three')).toBeVisible()
-  // The counts after each of them.
-  expect(since().sort()).toEqual(['info atlas', 'info atlas', 'open'])
+  next['groups.messages.read'] = [read.asked]
+  for (let i = 2; i < 12; i++) {
+    state.messages.push(`m${i}`)
+    await message()
+  }
+  expect(screen.getByText('m11')).toBeVisible()
+  expect(since()).toEqual(['messages.read'])
+  await read.answer({ groupId: 'atlas', channelId: 'g', maxRead: '2', unread: 9 })
+  // Then the counts of the Group.
+  expect(since()).toEqual(['messages.read', 'info atlas'])
 })
 
 it('shows nothing that was read before access was removed', async () => {
-  const { state, next, message, tell, openGeneral, page } = await mount()
+  const { state, next, cut, tell, openGeneral, page } = await mount()
   await openGeneral()
   const read = held()
   next['groups.open'] = [read.asked]
-  await message()
+  await cut()
   state.groups = state.groups.slice(1)
   await tell({ reason: 'ended', error: 'access_denied' })
   await read.answer(page(['one', 'secret']))
@@ -121,11 +135,11 @@ const offline = () => Promise.reject({ code: 'offline' })
 const gone = /can’t be opened right now\. This device is no longer allowed in this Group\./
 
 it('takes everything of the Group away once its watch ends refused, also when no list can be read', async () => {
-  const { state, next, message, tell, since, openGeneral, page } = await mount()
+  const { state, next, cut, tell, since, openGeneral, page } = await mount()
   await openGeneral()
   const read = held()
   next['groups.open'] = [read.asked]
-  await message()
+  await cut()
   next['groups.list'] = [offline]
   state.groups = state.groups.slice(1)
   since()
@@ -157,13 +171,13 @@ it('keeps it away when a list from before the refusal ends after it, and brings 
 
 it('takes it away when a read of it is refused, whatever the word for that', async () => {
   for (const code of ['access_denied', 'not_found']) {
-    const { next, message, openGeneral } = await mount()
+    const { next, cut, openGeneral } = await mount()
     await openGeneral()
     const refused = () => Promise.reject({ code })
     next['groups.open'] = [refused]
     next['groups.info'] = [refused]
     next['groups.list'] = [offline]
-    await message()
+    await cut()
     expect(screen.queryByText('one')).toBeNull()
     expect(screen.getByText(gone)).toBeVisible()
     cleanup()
@@ -171,7 +185,7 @@ it('takes it away when a read of it is refused, whatever the word for that', asy
 })
 
 it('takes nothing away when a read, the list or the watch says unknown_operation, and reads on', async () => {
-  const { state, next, message, tell, openGeneral } = await mount()
+  const { state, next, cut, tell, openGeneral } = await mount()
   fireEvent.change(await openGeneral(), { target: { value: 'my words' } })
   const unknown = () => Promise.reject({ code: 'unknown_operation' })
   const kept = () => {
@@ -182,7 +196,7 @@ it('takes nothing away when a read, the list or the watch says unknown_operation
   next['groups.open'] = [unknown]
   next['groups.info'] = [unknown]
   next['groups.list'] = [unknown]
-  await message()
+  await cut()
   kept()
   next['groups.list'] = [unknown]
   await tell({ reason: 'ended', error: 'unknown_operation' })
@@ -193,7 +207,7 @@ it('takes nothing away when a read, the list or the watch says unknown_operation
   kept()
   state.messages = ['one', 'two']
   await tell({ reason: 'discovery', groupId: '' })
-  await message()
+  await cut()
   expect(await screen.findByText('two')).toBeVisible()
   kept()
 })
@@ -219,9 +233,9 @@ it('reads nothing while the person is in another app, so no message counts as re
   await read.answer(page())
   await message()
   await message('p')
-  await tell({ reason: 'read', channelId: 'g', maxRead: '3' })
+  await tell({ reason: 'read', channelId: 'g', maxRead: '3', place: 'r' })
   await tell({ reason: 'discovery', groupId: '' })
-  await tell({ reason: 'coverage', notLive: [] })
+  await tell({ reason: 'coverage', channels: [] })
   expect(since()).toEqual([])
   // Access that ends is not waited with.
   next['groups.list'] = [offline]
@@ -253,53 +267,51 @@ it('reads no message when a list that began before the person left ends while th
   expect(screen.getByText('two')).toBeVisible()
 })
 
-it('reads nothing in a sheet that is about to close for a message right after a change that says nothing', async () => {
-  const { state, next, tell, since, openGeneral } = await mount()
+it('reads nothing in a sheet that is about to close, and what it shows once it is back', async () => {
+  const { state, next, tell, since, openGeneral, came } = await mount()
   await openGeneral()
   since()
   const lists = [held(), held()]
   next['groups.list'] = lists.map(list => list.asked)
+  state.messages = ['one', 'two']
   await act(async () => {
     void tell({ revision: '2' })
-    void tell({ reason: 'message', channelId: 'g', head: '9' })
+    void tell(came())
   })
-  expect(since()).not.toContain('open')
-  // The sheet is back with the new list, and reads what it shows.
-  state.messages = ['one', 'two']
+  expect(since().filter(call => call === 'open' || call === 'messages.read')).toEqual([])
   for (const list of lists) await list.answer({ groups: structuredClone(state.groups) })
   expect(since()).toContain('open')
   expect(screen.getByText('two')).toBeVisible()
 })
 
-it('keeps the open channel through a new revision, and reads a message that comes right after it', async () => {
-  const { state, next, tell, since, openGeneral } = await mount()
+it('keeps the open channel through a new revision, and shows a message that comes right after it', async () => {
+  const { state, next, tell, openGeneral, came } = await mount()
   await openGeneral()
-  since()
   const list = held()
   next['groups.list'] = [list.asked]
   state.messages = ['one', 'two']
   await act(async () => {
     void tell({ reason: 'revision', revision: '2' })
-    void tell({ reason: 'message', channelId: 'g', head: '9' })
+    void tell(came())
   })
-  expect(since()).toContain('open')
   expect(screen.getByText('two')).toBeVisible()
   await list.answer({ groups: structuredClone(state.groups) })
   expect(screen.getByText('two')).toBeVisible()
 })
 
-it('reads nothing in the old view for a message that comes just as the person returns', async () => {
-  const { tell, since, openGeneral } = await mount()
+it('marks nothing as read in the old view for a message that comes just as the person returns', async () => {
+  const { tell, since, openGeneral, came, state } = await mount()
   await openGeneral()
   since()
+  state.messages.push('two')
   await act(async () => {
     document.dispatchEvent(new Event('visibilitychange'))
     // Before React closed the sheet.
-    void tell({ reason: 'message', channelId: 'g', head: '9' })
+    void tell(came())
   })
   const asked = since()
   expect(asked).toContain('list')
-  expect(asked).not.toContain('open')
+  expect(asked).not.toContain('messages.read')
 })
 
 it('reads the list again when it failed while a message elsewhere waited for it', async () => {
@@ -317,7 +329,7 @@ it('reads the counts when a watch begins, for what came between the list and it'
   const { state, tell, since, openGeneral } = await mount()
   await openGeneral()
   state.groups[0].channels[1].unread = 2
-  await tell({ reason: 'coverage', notLive: [] })
+  await tell({ reason: 'coverage', channels: [] })
   expect(since()).toEqual(['info atlas'])
   fireEvent.click(screen.getByLabelText('Back'))
   expect(screen.getByLabelText('2 unread')).toBeVisible()
@@ -347,26 +359,15 @@ it('reads only the counts of the Group for a message elsewhere, and leaves the o
 })
 
 it('takes the counts after the read of a message, and not the list', async () => {
-  const { state, tell, since, openGeneral } = await mount()
+  const { state, tell, message, since, openGeneral } = await mount()
   state.groups[0].channels[0].unread = 3
-  await tell({ reason: 'message', channelId: 'g', head: '9' })
+  await message()
   expect(screen.getByLabelText('3 unread')).toBeVisible()
   await openGeneral()
   state.groups[0].channels[0].unread = 0
-  await tell({ reason: 'read', channelId: 'g', maxRead: '9' })
+  await tell({ reason: 'read', channelId: 'g', maxRead: '9', place: 'r' })
   expect(since()).toEqual(['info atlas'])
   expect(screen.queryByLabelText('3 unread')).toBeNull()
-})
-
-it('counts a message of the open channel that could not be read', async () => {
-  const { state, next, message, openGeneral } = await mount()
-  await openGeneral()
-  next['groups.open'] = [() => Promise.reject({ code: 'offline' })]
-  state.groups[0].channels[0].unread = 1
-  await message()
-  expect(screen.getByText('Could not load messages.')).toBeVisible()
-  fireEvent.click(screen.getByLabelText('Back'))
-  expect(screen.getByLabelText('1 unread')).toBeVisible()
 })
 
 it('reads a list that failed before with the next message, and shows that message without waiting for it', async () => {
@@ -381,33 +382,22 @@ it('reads a list that failed before with the next message, and shows that messag
   state.messages = ['one', 'two']
   await message()
   expect(screen.getByText('two')).toBeVisible()
-  expect(since()).toEqual(['open', 'list'])
+  expect(since()).toEqual(['messages.read', 'list'])
   await list.answer({ groups: structuredClone(state.groups) })
   expect(document.querySelector('[aria-label="New"]')).not.toBeNull()
   // Paid.
   since()
+  state.messages.push('three')
   await message()
-  expect(since()).toEqual(['open', 'info atlas'])
-})
-
-it('counts a message whose read fails after the sheet was closed', async () => {
-  const { state, next, message, openGeneral } = await mount()
-  await openGeneral()
-  const read = held()
-  next['groups.open'] = [read.asked]
-  await message()
-  fireEvent.click(screen.getByLabelText('Back'))
-  state.groups[0].channels[0].unread = 1
-  await read.refuse('offline')
-  expect(screen.getByLabelText('1 unread')).toBeVisible()
+  expect(since()).toEqual(['messages.read', 'info atlas'])
 })
 
 it('asks nothing for a read that ends after another person signed in', async () => {
-  const { next, message, since, openGeneral, switched, page } = await mount()
+  const { next, cut, since, openGeneral, switched, page } = await mount()
   await openGeneral()
   const read = held()
   next['groups.open'] = [read.asked]
-  await message()
+  await cut()
   await switched()
   since()
   await read.answer(page())
@@ -415,56 +405,42 @@ it('asks nothing for a read that ends after another person signed in', async () 
 })
 
 it('reads an owed list and the counts also while messages never stop', async () => {
-  const { state, next, message, tell, since, openGeneral, page } = await mount()
+  const { state, next, message, tell, since, openGeneral } = await mount()
   await openGeneral()
   next['groups.list'] = [() => Promise.reject({ code: 'offline' })]
   await tell({ reason: 'discovery', groupId: '' })
-  const reads = Array.from({ length: 5 }, held)
-  next['groups.open'] = reads.map(read => read.asked)
   since()
-  await message()
-  // The next message always comes before the read of the last one ends.
-  await message()
-  await reads[0].answer(page())
-  expect(since()).toContain('list')
-  await message()
   state.groups[0].channels[1].unread = 7
-  await reads[1].answer(page())
-  expect(since()).toContain('info atlas')
-  await message()
+  for (let i = 0; i < 5; i++) {
+    state.messages.push(`m${i}`)
+    await message()
+  }
+  expect(since()).toContain('list')
   fireEvent.click(screen.getByLabelText('Back'))
-  expect(screen.getByLabelText('7 unread')).toBeVisible()
+  expect(await screen.findByLabelText('7 unread')).toBeVisible()
 })
 
-it('counts after the person reloads the messages, and does not go round when the counts cannot be read', async () => {
-  const { state, next, message, tell, since, openGeneral } = await mount()
-  await openGeneral()
-  next['groups.open'] = [() => Promise.reject({ code: 'offline' })]
-  state.groups[0].channels[0].unread = 1
-  await message()
-  state.groups[0].channels[0].unread = 0
+it('does not go round when the counts cannot be read', async () => {
+  const { next, message, since } = await mount()
   since()
-  fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
-  await act(async () => {})
-  expect(since()).toEqual(['open', 'info atlas'])
-  // Every read of the counts fails. One list, what it loads anew, and no more.
+  // One list, what it loads anew, and no more.
   next['groups.info'] = Array.from({ length: 20 }, () => () => Promise.reject({ code: 'unavailable' }))
-  await tell({ reason: 'message', groupId: 'beacon', channelId: 'g', head: '3' })
+  await message('g', 'beacon')
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
   expect(since().filter(call => call === 'list')).toHaveLength(1)
 })
 
 it('goes on with one read of the channel when a list comes during it', async () => {
-  const { next, message, tell, since, openGeneral, page } = await mount()
+  const { next, cut, tell, since, openGeneral, page } = await mount()
   await openGeneral()
   const read = held()
   next['groups.open'] = [read.asked]
-  await message()
+  await cut()
   await tell({ reason: 'discovery', groupId: '' })
   since()
-  await message()
-  await message()
-  expect(since()).toEqual([])
+  await cut()
+  await cut()
+  expect(since()).not.toContain('open')
   await read.answer(page())
   expect(since().filter(call => call !== 'info atlas')).toEqual(['open'])
 })
@@ -653,14 +629,14 @@ it('offers a way back when the list read after a stale first answer fails', asyn
 })
 
 it('takes posting away when the chat’s own read is refused, also when details read before that end after it', async () => {
-  const { openGeneral, next, state, tell, message } = await mount()
+  const { openGeneral, next, state, tell, cut } = await mount()
   await openGeneral()
   const info = held()
   next['groups.info'] = [info.asked]
   for (const group of state.groups) group.revision = String(BigInt(group.revision) + 1n)
   await tell({ reason: 'revision', revision: state.groups[0].revision })
   next['groups.open'] = [() => Promise.reject({ code: 'access_denied' })]
-  await message()
+  await cut()
   expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
   await info.answer(structuredClone(state.groups[0]))
   await act(async () => {})

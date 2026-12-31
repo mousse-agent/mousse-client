@@ -1,10 +1,11 @@
 import { base64ToBytes, bytesToBase64 } from '../../src/connection/speech'
 import { sha256 } from '../../src/net/crypto'
-import { FILE_METHODS, FILE_PIECE, type Changed, type GroupAudience, type GroupsSource, type Input, type Message, type Method, type Request, type Session } from '../../src/ui/groups/contract'
+import { FILE_METHODS, FILE_PIECE, type Changed, type ChannelMessage, type GroupAudience, type GroupsSource, type Input, type Message, type Method, type Request, type Session } from '../../src/ui/groups/contract'
 import { atlasPreview } from './atlasPreview'
+import { cameLive, whole, wholePage } from './whole'
 
 /** A sample message: `replyTo` for a reply also sent to the channel, which no message the app gets carries. */
-export type SampleMessage = Message & { replyTo?: string }
+export type SampleMessage = Message & Partial<ChannelMessage> & { replyTo?: string }
 
 // Who, on which day (0 is today), at what time, and what they wrote. The desktop's sample tells the same story.
 type Line = [memberId: string, day: number, time: string, text: string]
@@ -83,13 +84,15 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
     if (!logs.has(channelId)) logs.set(channelId, { messages: [], receipts: new Map() })
     return logs.get(channelId)!
   }
+  /** The clock of a message that is written or changed here: later than all of the story. */
+  let changes = 100
   /** Writes one of Jo's messages, once for each client message ID. */
   function write(channelId: string, clientMessageId: string, text: string, extra?: Pick<SampleMessage, 'replyTo' | 'mentions' | 'files' | 'fallback'>) {
     const { messages, receipts } = logOf(channelId)
     let message = receipts.get(clientMessageId)
     if (!message) {
       const sequence = String(messages.length + 1)
-      message = { messageId: `${channelId}-${sequence}`, sequence, memberId: 'jo', text, committed: clock(), ...extra }
+      message = { messageId: `${channelId}-${sequence}`, sequence, clock: String(++changes), memberId: 'jo', text, committed: clock(), ...extra }
       messages.push(message)
       receipts.set(clientMessageId, message)
     }
@@ -124,14 +127,9 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
     bots: [{ botId: 'scout', name: 'Scout' }, { botId: 'notes', name: 'Notes' }],
   })
 
-  // What each person reacted with, by message, and how often that changed.
-  const reacted = new Map<string, { version: number; of: Map<string, string> }>([
-    ['d-5', { version: 3, of: new Map([['sam', '❤️'], ['lee', '❤️'], ['jo', '🎉']]) }],
-    ['d-8', { version: 2, of: new Map([['jo', '👍'], ['sam', '👍']]) }],
-  ])
-  const reactionsTo = (messageId: string) => {
-    const { version, of } = reacted.get(messageId) ?? { version: 0, of: new Map<string, string>() }
-    return { messageId, version: String(version), reactions: [...new Set(of.values())].map(emoji => ({ emoji, memberIds: [...of].flatMap(([id, one]) => (one === emoji ? [id] : [])) })) }
+  if (reactions) {
+    talk[4]!.reactions = [{ emoji: '❤️', memberIds: ['sam', 'lee'] }, { emoji: '🎉', memberIds: ['jo'] }]
+    talk[7]!.reactions = [{ emoji: '👍', memberIds: ['jo', 'sam'] }]
   }
 
   // The bytes of every file, by their hash, and what goes up now. `sending.upload`: what becomes of the next pieces.
@@ -169,18 +167,18 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
       const bytes = stored.get(file.sha256)!, at = Number(offset)
       return { offset, size: file.size, sha256: file.sha256, data: bytesToBase64(bytes.subarray(at, at + FILE_PIECE)), more: at + FILE_PIECE < bytes.length }
     }
-    if (reactions && method === 'groups.reactions') {
-      const { messageIds, ...place } = input as Input<'groups.reactions'>
-      return { ...place, messages: messageIds.map(reactionsTo) }
+    if (method === 'groups.react') {
+      const { messageId, emoji, on, ...place } = input as Input<'groups.react'>
+      const message = logOf(place.channelId).messages.find(one => one.messageId === messageId)!, others = message.reactions ?? []
+      const memberIds = [...others.find(one => one.emoji === emoji)?.memberIds.filter(id => id !== 'jo') ?? [], ...on ? ['jo'] : []]
+      message.reactions = (others.some(one => one.emoji === emoji) ? others : [...others, { emoji, memberIds }])
+        .map(one => (one.emoji === emoji ? { emoji, memberIds } : one)).filter(one => one.memberIds.length)
+      message.clock = String(++changes)
+      return { ...place, message: structuredClone(whole(message)) }
     }
-    if (reactions && method === 'groups.react') {
-      const { messageId, emoji, ...place } = input as Input<'groups.react'>
-      const one = reacted.get(messageId) ?? { version: 0, of: new Map() }
-      one.version++
-      one.of.delete('jo')
-      if (emoji) one.of.set('jo', emoji)
-      reacted.set(messageId, one)
-      return { ...place, ...reactionsTo(messageId) }
+    if (method === 'groups.messages.read') {
+      const { groupId, channelId, sequence } = input as Input<'groups.messages.read'>
+      return { groupId, channelId, maxRead: sequence, unread: 0 }
     }
     if (method === 'groups.features') return { methods: [...readers ? ['groups.audience'] : [], ...files ? FILE_METHODS : []] }
     if (method === 'groups.audience') {
@@ -191,7 +189,7 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
       const { groupId, channelId, before } = input as Input<'groups.history'>
       const known = logOf(channelId).messages
       const page = before ? known.filter(message => BigInt(message.sequence) < BigInt(before)).slice(-12) : known
-      return structuredClone({ groupId, channelId, head: known.at(-1)?.sequence ?? '0', messages: page })
+      return structuredClone(wholePage({ groupId, channelId, head: known.at(-1)?.sequence ?? '0', messages: page }))
     }
     if (method === 'groups.send') {
       const { groupId, channelId, clientMessageId, text, mentions, files: sent } = input as Input<'groups.send'>
@@ -209,16 +207,18 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
         const written = logOf(thread).messages.slice(1)
         update({ count: written.length, people: [...new Set(written.map(reply => reply.memberId))] })
         if (alsoFor.get(clientMessageId)) {
-          const { sequence } = write('d', clientMessageId, text, { replyTo: parent.messageId })
-          // The channel under the replies reads it, as when told of any message.
-          changed?.({ groupId, channelId: 'd', reason: 'message', head: sequence })
+          // The channel under the replies is told of it, as of any message.
+          changed?.(cameLive({ groupId, channelId: 'd' }, write('d', clientMessageId, text, { replyTo: parent.messageId })))
         }
       }
       return { groupId, channelId, clientMessageId, messageId: message.messageId, sequence: message.sequence }
     }
     return preview.session.request(method, input)
   }
-  const session: Session = { ...preview.session, chat: true, reactions, request: request as Request, ...(readers === 'told' ? { watch: async () => undefined } : {}) }
+  const watch: Session['watch'] = async (groupId, channelIds) => {
+    changed?.({ groupId, reason: 'coverage', channels: channelIds.map(channelId => ({ channelId, place: 'live', head: '0' })) })
+  }
+  const session: Session = { ...preview.session, chat: true, request: request as Request, ...(readers && readers !== 'told' ? {} : { watch }) }
   const source: GroupsSource = { session: async () => session, listen: async change => { changed = change; return () => { changed = undefined } } }
   return { session, source, group, replies, sending }
 }
