@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group channels show a Go to latest button after you scroll up. Tap it to go back to the newest messages.
 - Scrolling up in a Group or bot chat shows a small spinner while earlier messages load, in place of the words.
 - Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
 - Download, pick and delete a computer's voice models from your phone, and set its voice, speed and language.

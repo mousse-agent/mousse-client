@@ -160,6 +160,11 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 /* As wide as the screen, so a selected message's shade and a swipe reach its edges. */
 .mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; margin: 0 -16px; padding: 0 16px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
 .mg-chat__timeline > :first-child { margin-top: auto; }
+/* Go to latest floats just over the bottom of the messages; its own gap is taken back so nothing moves as it comes. */
+.mg-chat > .mg-chat__jump { position: relative; z-index: 2; height: 0; margin-top: -12px; }
+.mg-chat__jump > button { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); animation: m-fade 160ms ease-out; }
+.mg-chat__jump > button > svg { color: var(--accent-text); }
+@media (prefers-reduced-motion: reduce) { .mg-chat__jump > button { animation: none; } }
 /* Above a channel's messages while older ones can be read, and where they end: quiet, one line, of a height that stays. */
 .mg-earlier { margin: 0; min-height: 20px; font-size: 13px; line-height: 20px; color: var(--text-secondary); text-align: center; }
 .mg-earlier button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
