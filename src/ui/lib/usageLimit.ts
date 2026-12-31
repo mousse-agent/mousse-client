@@ -56,7 +56,7 @@ export function botUsageLimitText(error: { text: string }): string {
   return /^Paused\b/.test(error.text) ? error.text : 'Usage limit reached.'
 }
 
-type BotLimitMessage = { id: string; author: string; text: string; error?: { text: string; action?: { kind: string } }; cards?: readonly unknown[]; attachments?: readonly unknown[]; applets?: readonly unknown[]; question?: unknown; ask?: unknown; action?: unknown; reminder?: unknown }
+type BotLimitMessage = { id: string; author: string; text: string; error?: { text: string; action?: { kind: string } }; cards?: readonly unknown[]; attachments?: readonly unknown[]; applets?: readonly unknown[]; questions?: unknown; ask?: unknown; action?: unknown; reminder?: unknown }
 
 /** The only things a usage-limit line may offer: resume or retry once it resets. Anything else (sign in, pick a model) is the person's to act on. */
 const LIMIT_ACTIONS = new Set(['resume', 'retry'])
@@ -66,7 +66,7 @@ function botLimitOnly(message: BotLimitMessage | undefined): boolean {
   // Anything else it carries (a question to answer, an applet, cards, files) keeps it in the chat.
   if (!message || message.author === 'owner' || !isBotUsageLimit(message.error)) return false
   if (message.error!.action && !LIMIT_ACTIONS.has(message.error!.action.kind)) return false
-  if (message.question || message.ask || message.action || message.reminder || message.applets?.length || message.cards?.length || message.attachments?.length) return false
+  if (message.questions || message.ask || message.action || message.reminder || message.applets?.length || message.cards?.length || message.attachments?.length) return false
   return !message.text.trim() || message.text.trim() === message.error!.text.trim()
 }
 

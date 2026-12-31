@@ -93,7 +93,8 @@ describe('the clip player between clips', () => {
   it('loads the next clip while one plays, and plays that same element next', async () => {
     vi.useFakeTimers()
     const { played, ended } = stubAudio()
-    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn() })
+    const idle = vi.fn()
+    const player = new ClipPlayer({ playing: vi.fn(), idle, done: vi.fn() })
     player.push(clip())
     player.push(clip())
     await vi.advanceTimersByTimeAsync(0)
@@ -106,6 +107,10 @@ describe('the clip player between clips', () => {
     expect(played[1]).toMatchObject({ preload: 'auto', rate: 1.25 })
     expect(URL.createObjectURL).toHaveBeenCalledTimes(2)
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip-1')
+    // It says once that nothing is left to play, while more may come.
+    expect(idle).not.toHaveBeenCalled()
+    ended(1)
+    expect(idle).toHaveBeenCalledOnce()
   })
 
   it('waits the asked pause after the clip before ends, less the time the clip came late', async () => {

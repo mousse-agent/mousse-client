@@ -51,6 +51,13 @@ export interface VoiceMessage {
   mine?: boolean
   /** Written to its end: its words do not change any more. Never of a reply cut short, or of one that may be out of date. */
   final?: true
+  /**
+   * The person's message a reply answers, where the conversation says so (a bot's): it is no answer to one it was written
+   * before, wherever it stands.
+   */
+  answers?: string
+  /** A message of the person's the agent reads only once something it asked is answered: until then nothing answers it. */
+  unread?: true
   /** A notice from Mousse to the agent (a subagent's result, a background command's end): no one's message, never read. */
   notice?: boolean
 }
@@ -98,7 +105,8 @@ export interface VoicePlayer {
 export interface VoiceModeDeps {
   speech: ComputerSpeech
   openMic(events: VoiceMicEvents): Promise<VoiceMic>
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
+  /** `idle`: every clip pushed so far has played, and more may come. */
+  createPlayer(events: { playing(): void; idle(): void; done(): void; failed(error: Error): void }): VoicePlayer
   now?(): number
   /** How long the conversation must stay idle before a reply counts as finished. */
   settleMs?: number
@@ -176,19 +184,21 @@ export function findSentMessage(messages: readonly VoiceMessage[], seen: Readonl
 }
 
 /**
- * The replies to the message at `anchor`: what follows it, up to the person's next message. A notice from Mousse is
- * never read; what the agent writes after it is the same reply when `pastNotices` (the message is surely the one
- * sent), and otherwise ends it.
+ * The replies to the message at `anchor`: those that say they answer it, or a message after it that was not there before
+ * it was sent (`seen`); of the others, what follows it, up to the person's next message. A notice from Mousse is never
+ * read; what the agent writes after it is the same reply when `pastNotices` (the message is surely the one sent), and
+ * otherwise ends it.
  */
-export function repliesAfter(messages: readonly VoiceMessage[], anchor: number, pastNotices = false): VoiceMessage[] {
-  const replies: VoiceMessage[] = []
-  for (let index = anchor + 1; index < messages.length; index++) {
-    const message = messages[index]
-    if (message.notice && pastNotices) continue
-    if (message.mine || message.notice) break
-    replies.push(message)
-  }
-  return replies
+export function repliesAfter(messages: readonly VoiceMessage[], anchor: number, seen: ReadonlySet<string>, pastNotices = false): VoiceMessage[] {
+  const answered = new Set(messages.slice(anchor).flatMap(({ id }, index) => (!index || !seen.has(id) ? [id] : [])))
+  let over = false
+  return messages.slice(anchor + 1).filter((message) => {
+    if (message.mine || message.notice) {
+      over ||= !message.notice || !pastNotices
+      return false
+    }
+    return message.answers === undefined ? !over : answered.has(message.answers)
+  })
 }
 
 /** How a piece of a reply ends, which sets the pause before the next piece. */
@@ -352,8 +362,10 @@ interface ReplyTurn {
   gapMs: number
   inFlight: boolean
   player: VoicePlayer | null
-  /** Its voice has been heard. */
+  /** Its voice is heard, not only waited for. */
   sounding: boolean
+  /** All the clips given to the player have played. */
+  played: boolean
   /** It waits, silent, until what the person says is decided. */
   held: boolean
   controller: AbortController
@@ -362,7 +374,7 @@ interface ReplyTurn {
 function replyTurn(said: string, now: number): ReplyTurn {
   return {
     seen: new Set(), said, sent: false, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
-    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, sounding: false, held: false, controller: new AbortController(),
+    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, sounding: false, played: false, held: false, controller: new AbortController(),
   }
 }
 
@@ -451,7 +463,9 @@ export class VoiceModeController {
   /** Makes the quiet waiting sound from when the person has said something until the reply is heard, they speak again, or it is their turn. */
   private fillWait(): void {
     const { phase, chooser } = this.state
-    const ready = this.turn !== null && this.turn.clips > 0 && !this.turn.held
+    const { turn } = this
+    // One the person speaks over goes on, or not, once their words decide.
+    const ready = turn !== null && turn.clips > 0 && !turn.played && (!turn.held || turn.sounding)
     const waits = (phase === 'transcribing' || phase === 'thinking') && !ready && !chooser && !this.conversation?.waiting &&
       !this.endAfterReply && (voiceValues().processingCues ?? true)
     if (waits) this.quietWait ??= this.mic?.waitingSound() ?? null
@@ -841,7 +855,8 @@ export class VoiceModeController {
 
   /**
    * Tells the agent's computer what was not heard of the replies whose voice stopped, once for each. `next`: words are
-   * about to be sent, and whatever the reply still writes before the agent reads them is not read aloud either.
+   * about to be sent, and whatever the reply still writes before the agent reads them is not read aloud either, nor one
+   * that ended just now and has not come here yet.
    */
   private tellUnheard(next = false): void {
     const { conversation, stopped } = this
@@ -851,7 +866,8 @@ export class VoiceModeController {
     const notes = next ? this.untold.splice(0) : []
     // Only a reply still being written has more to come.
     const writing = stopped.some((turn) => !turn.settled && turn.taken.size > 0)
-    const more = !this.toldRest && conversation.working && (writing || next)
+    const coming = next && stopped.some((turn) => turn.sawWorking && !turn.settled && !turn.taken.size)
+    const more = !this.toldRest && ((conversation.working && (writing || next)) || coming)
     if (more) this.toldRest = true
     const parts = heardNote(stopped.flatMap((turn) => turn.sentences), more)
     if (parts.length) notes.push(parts)
@@ -904,18 +920,16 @@ export class VoiceModeController {
     const turn = this.turn
     const conversation = this.conversation
     if (!turn || !conversation || turn.settled || turn.waiting) return
-    const anchor = findSentMessage(conversation.messages, turn.seen, turn.said)
-    // Until the sent message shows, whatever runs or replies belongs to something else.
-    if (anchor === null) return
-    turn.admitted = true
+    const answer = this.answerTo(turn, conversation)
+    if (!answer) return
     if (conversation.working) turn.sawWorking = true
     // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
     // is read when it comes; the turn ends only once the conversation stays idle (settleTurn). So is a message written to
     // its end, unless it closed in the middle of a sentence: the next message may go on with it. Not after a guess at
     // which message was sent: it can be the answer to an earlier one.
-    const replies = repliesAfter(conversation.messages, anchor.at, anchor.exact)
+    const { replies, exact } = answer
     const last = replies.at(-1)
-    this.collect(replies, !conversation.working || (anchor.exact && last?.final === true && wholeLine(last.text)))
+    this.collect(replies, !conversation.working || (exact && last?.final === true && wholeLine(last.text)))
     const text = replies.map((reply) => reply.text).join('\n')
     if (text !== turn.text) {
       turn.text = text
@@ -931,18 +945,33 @@ export class VoiceModeController {
     turn.settle = setTimeout(() => this.settleTurn(turn), this.deps.settleMs ?? 600)
   }
 
+  /**
+   * What answers the words of `turn` so far. Null until they show in the conversation and the agent may read them: what
+   * runs or replies until then belongs to something else.
+   */
+  private answerTo(turn: ReplyTurn, { messages }: VoiceConversation): { replies: VoiceMessage[]; exact: boolean } | null {
+    const sent = findSentMessage(messages, turn.seen, turn.said)
+    if (!sent) return null
+    turn.admitted = true
+    const { id, unread } = messages[sent.at]
+    if (unread) {
+      for (const other of messages) if (other.id !== id) turn.seen.add(other.id)
+      return null
+    }
+    return { replies: repliesAfter(messages, sent.at, turn.seen, sent.exact), exact: sent.exact }
+  }
+
   private settleTurn(turn: ReplyTurn): void {
     turn.settle = null
     const latest = this.conversation
     if (this.turn !== turn || !latest || latest.working) return
-    const anchor = findSentMessage(latest.messages, turn.seen, turn.said)
-    if (anchor === null) return
-    const replies = repliesAfter(latest.messages, anchor.at, anchor.exact)
-    // A bot's reply can come a moment after it goes idle, with the next page of its chat: wait a little for it.
-    const waited = this.now() - turn.sentAt
-    const grace = this.deps.emptyGraceMs ?? 5000
-    if (!replies.some((reply) => reply.text.trim()) && !turn.taken.size && waited < grace) {
-      turn.settle = setTimeout(() => this.settleTurn(turn), Math.min(grace - waited, 1000))
+    const replies = this.answerTo(turn, latest)?.replies
+    if (!replies) return
+    // A bot's reply can come a moment after it goes idle, with the next page of its chat: wait a little for it, and while
+    // words it has not begun to answer stand behind something it asked.
+    const left = (this.deps.emptyGraceMs ?? 5000) - (this.now() - turn.sentAt)
+    if (!replies.some((reply) => reply.text.trim()) && !turn.taken.size && (left > 0 || (latest.waiting && !turn.sawWorking))) {
+      turn.settle = setTimeout(() => this.settleTurn(turn), left > 0 ? Math.min(left, 1000) : 1000)
       return
     }
     turn.settled = true
@@ -1007,7 +1036,14 @@ export class VoiceModeController {
     if (!turn || turn.inFlight || this.state.chooser) return
     const piece = turn.queue.shift()
     if (piece === undefined) {
-      if (!turn.settled) return
+      if (!turn.settled) {
+        // All it said so far is heard, and it works on: it is waited for again.
+        if (turn.played && turn.sounding && this.conversation?.working) {
+          turn.sounding = false
+          this.show()
+        }
+        return
+      }
       if (turn.player) turn.player.end()
       else {
         // A bot chat shows words that still wait as sent: no reply came to them yet.
@@ -1026,7 +1062,8 @@ export class VoiceModeController {
         if (this.turn !== turn) return
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
         // The person may be about to speak: it is not started over their first word.
-        if (!turn.sounding && this.mic?.maybeSpeech) this.hold()
+        if ((!turn.sounding || turn.played) && this.mic?.maybeSpeech) this.hold()
+        turn.played = false
         player.push(clip, turn.gapMs)
         turn.gapMs = 0
         this.fillWait()
@@ -1062,6 +1099,11 @@ export class VoiceModeController {
         if (this.turn !== turn || turn.held || turn.sounding) return
         turn.sounding = true
         this.show()
+      },
+      idle: () => {
+        if (this.turn !== turn) return
+        turn.played = true
+        this.pump()
       },
       done: () => this.replyVoiceEnded(turn),
       failed: (error) => {

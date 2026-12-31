@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Share on a message in a Group gives its photos and files together with its words.
+- Links to your computer's threads open again when you're signed in with your account, not "Other computer".
 - Who can read a Group channel now shows in the channel's info, not over its chat.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
@@ -21,7 +22,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat starts reading a reply aloud after its first few words, as on the computer, not after a whole sentence.
 - Group info shows a Group's roles the first time you open it. Before, you had to tap Try again.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
-- A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
+- Type your own answer right under a bot's question. When it asks several at once, you now see and answer them all.
+- A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
+- In voice chat, your bot says each answer once, and only to what you asked. Before, it could repeat or mix them up.
+- A bot's reply you stop now says "Stopped", and a message that could not be sent stays where you wrote it.
 - Group, channel and role names can be as long as you like on servers that take long names.
 - Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
 - Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.

@@ -2,7 +2,7 @@
 // to type, a check only a person can pass, in the bot's browser. Questions, approvals, asks, secrets and what a thread's
 // agent needs in its browser are not chips: they show as cards in the chat. One chip per page, keyed by its bot
 // and its tab, so a reminder or a question asked again never adds a second one; it goes once the page is handed back.
-import type { BotChatMessage, ListBot } from '../../connection/bots'
+import { asksOwner, type BotChatMessage, type ListBot } from '../../connection/bots'
 
 export type NeedsYouKind = 'page'
 
@@ -35,7 +35,7 @@ export function botPageNeeds(bot: Pick<ListBot, 'id' | 'state' | 'browser'>, mes
   const key = `page:bot:${bot.id}:${browser.site}`
   if (browser.asks !== undefined) return browser.asks.trim() ? [{ key, kind: 'page', title: firstLine(browser.asks), open }] : []
   if (bot.state !== 'needs_you') return []
-  const cardWaits = messages.some((message) => message.ask?.status === 'open' || message.question?.status === 'open' || message.action?.status === 'open')
+  const cardWaits = messages.some((message) => message.ask?.status === 'open' || asksOwner(message) || message.action?.status === 'open')
   if (cardWaits) return []
   return [{ key, kind: 'page', title: browser.title || browser.site || 'A page needs you', open }]
 }

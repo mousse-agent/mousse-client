@@ -40,13 +40,14 @@ import type {
   BotModelRows,
   BotTalkUsage,
   BotPermissionItem,
+  BotQuestionAnswer,
   BotReminderItem,
   BotRunItem,
   BotSnoozeChoice,
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
-import { botFolderListingOf, BotStaleError, type BotFolderEntry, type BotFolderListing, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
+import { asksOwner, botFolderListingOf, BotStaleError, type BotFolderEntry, type BotFolderListing, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
 import type {
   BotFileAccessChange,
   BotFileAccessEntry,
@@ -341,7 +342,7 @@ export class FakeBots implements ComputerBots {
   async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
     const entry = this.find(botId)
     const before = entry.messages.filter((message) => !message.waiting && (page.beforeSeq === undefined || message.seq < page.beforeSeq))
-    return { messages: before.slice(-(page.limit ?? 50)), open: entry.messages.filter((message) => message.question?.status === 'open'), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity, ...(entry.bot.status ? { status: entry.bot.status } : {}) } } : {}) }
+    return { messages: before.slice(-(page.limit ?? 50)), open: entry.messages.filter(asksOwner), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity, ...(entry.bot.status ? { status: entry.bot.status } : {}) } } : {}) }
   }
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = [], options: BotSendOptions = {}): Promise<BotChatMessage> {
@@ -636,25 +637,27 @@ export class FakeBots implements ComputerBots {
     this.changed()
   }
 
-  async answerQuestion(botId: string, questionId: string, choice: string, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
+  async answerQuestion(botId: string, questionId: string, answer: BotQuestionAnswer, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
     const entry = this.find(botId)
     // An answer to one that is not in the chat yet brings it up first.
-    const kept = entry.messages.find((message) => message.waiting && message.question?.questionId === questionId)
+    const asks = (message: BotChatMessage) => message.questions?.some((question) => question.questionId === questionId) === true
+    const kept = entry.messages.find((message) => message.waiting && asks(message))
     if (kept) this.up(entry, kept.id)
-    const index = entry.messages.findIndex((message) => message.question?.questionId === questionId)
+    const index = entry.messages.findIndex(asks)
     if (index < 0) throw new Error('This question is gone.')
-    const q = entry.messages[index]!.question!
+    const tapped = 'choice' in answer
+    const text = tapped ? answer.choice : answer.text.trim()
     const updatedQuestion: BotChatMessage = {
       ...entry.messages[index]!,
-      question: { ...q, status: 'answered', answer: choice, answeredWith: 'choice' },
+      questions: entry.messages[index]!.questions!.map((question) => (question.questionId === questionId ? { ...question, status: 'answered', answer: text, answeredWith: tapped ? 'choice' : 'text' } : question)),
     }
     entry.messages[index] = updatedQuestion
     const ownerMsg = this.push(entry, {
       author: 'owner',
       kind: 'text',
-      text: choice,
+      text,
       chips: [],
-      answers: { questionId, tapped: true },
+      answers: { questionId, tapped },
       replyTo: { id: updatedQuestion.id, author: 'bot', text: updatedQuestion.text.split('\n')[0] ?? '' },
       ...(clientRequestId ? { clientRequestId } : {}),
     })

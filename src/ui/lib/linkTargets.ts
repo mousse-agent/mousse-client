@@ -73,18 +73,40 @@ function statusWords(status: ThreadStatus | undefined): { status?: string; tone:
 const nodeAliases = new Map<string, string>()
 
 /**
- * The computers a link may be on: the one it names, else the one whose text holds it, else any. A link that names a
- * node this phone doesn't pair by is on the computer that lists its thread or bot (their ids are unique), and only
- * when none does is it on another computer.
+ * The same for a computer id (`cmp_…`) of a computer that never proves it to this phone: one reached through the
+ * Mousse account says a plain hello, as only a pairing's hello carries the proof.
  */
-function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource[] | 'elsewhere' {
-  // A reference names its computer by the id it proves: only the pairing that proved it, never a guess.
+const computerAliases = new Map<string, string>()
+
+/** The computer with no proven id that `computer` stands for: the one learned, else the only one that lists the target. */
+function unprovenHolder(computer: string, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource | undefined {
+  // One that proved an id has another one than this.
+  const unproven = sources.filter((entry) => !entry.computer)
+  const learned = unproven.find((entry) => entry.nodeId === computerAliases.get(computer))
+  if (learned) return learned
+  const holders = unproven.filter(holds)
+  if (holders.length !== 1) return undefined
+  computerAliases.set(computer, holders[0]!.nodeId)
+  return holders[0]
+}
+
+/**
+ * The computers a link may be on: the one it names, else the one whose text holds it, else any. A link that names a
+ * computer by an id this phone can't place is on the computer that lists its thread or bot (their ids are unique). When
+ * none does it is on another computer (`elsewhere`), or this phone can't tell (`unsure`): one of its computers has not
+ * proved its id and may be the one named.
+ */
+function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource[] | 'elsewhere' | 'unsure' {
+  const unplaced = link.computer && sources.some((entry) => !entry.computer) ? 'unsure' : 'elsewhere'
   if (link.computer) {
     // Two pairings proving one id (a copied profile) name neither: the link is not opened on a guess.
     const proven = sources.filter((entry) => entry.computer === link.computer)
     if (proven.length === 1) return proven
+    if (proven.length) return 'elsewhere'
+    const holder = unprovenHolder(link.computer, sources, holds)
+    if (holder) return [holder]
     // An agent's thread is named by a node id too (`threadLink`), for a pairing that has not proved its id yet.
-    if (!link.node || proven.length) return 'elsewhere'
+    if (!link.node) return unplaced
   }
   const node = link.node ?? from
   if (!node) return [...sources]
@@ -92,7 +114,7 @@ function candidates(link: MousseLink, from: string | undefined, sources: readonl
   if (source) return [source]
   if (!link.node) return [...sources]
   const holder = sources.find(holds)
-  if (!holder) return 'elsewhere'
+  if (!holder) return unplaced
   nodeAliases.set(link.node, holder.nodeId)
   return [holder]
 }
@@ -109,6 +131,11 @@ const holdsBot = (id: string) => (source: LinkSource): boolean => !!source.lists
 const ELSEWHERE_THREAD: LinkNotice = {
   title: 'A thread on another computer',
   text: "It's on one of your computers this phone isn't paired with. Open it in Mousse on that computer, or pair this phone with it.",
+}
+
+const UNSURE_THREAD: LinkNotice = {
+  title: "Can't open this thread here",
+  text: "This phone can't find it. It may be archived, private or deleted, or on a computer this phone isn't connected to. Open it in Mousse on your computer.",
 }
 
 /**
@@ -135,7 +162,7 @@ export function threadOnComputer(computer: { node: string; name: string; compute
 /** The title of the thread `link` names, when one of this phone's computers lists it. */
 export function linkedThreadTitle(link: MousseLink, from: string | undefined, sources: readonly LinkSource[]): string | undefined {
   const where = candidates(link, from, sources, holdsThread(link.id))
-  if (where === 'elsewhere') return undefined
+  if (typeof where === 'string') return undefined
   for (const { lists } of where) {
     const title = listedThread(lists, link.id)?.title || lists?.bots.flatMap((bot) => bot.threads ?? []).find((thread) => thread.threadId === link.id)?.title
     if (title) return title
@@ -151,6 +178,7 @@ function threadTarget(link: MousseLink, label: string | undefined, from: string 
   const fallback = label ?? (link.node ? 'A thread on another computer' : 'A thread')
   const where = candidates(link, from, sources, holdsThread(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: ELSEWHERE_THREAD } }
+  if (where === 'unsure') return { label: label ?? 'A thread', status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: UNSURE_THREAD } }
   for (const source of where) {
     const listed = listedThread(source.lists, link.id)
     // A thread a bot started may be missing from the sidebar's list; the bot's own list names it.
@@ -192,6 +220,7 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
   }
   const where = candidates(link, from, sources, holdsBot(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: notShared } }
+  if (where === 'unsure') return { label: fallback, status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: notShared } }
   for (const source of where) {
     const bot = source.lists?.bots.find((entry) => entry.id === link.id)
     if (!bot) continue

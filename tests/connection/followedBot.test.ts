@@ -112,6 +112,23 @@ describe('a bot chat that went on for long while the phone was away', () => {
   })
 })
 
+describe('a message sent from here', () => {
+  it('stays when a page read before it comes after it, until the view brings it', () => {
+    const { bot, has, full, now } = follow()
+    has(run(1, 3))
+    full()
+    bot.put([said(4, 'sent')])
+    full()
+    expect(now()).toEqual(['m1', 'm2', 'm3', 'sent'])
+    // Another page as old, and then the one that has it.
+    full()
+    expect(now()).toEqual(['m1', 'm2', 'm3', 'sent'])
+    has([...run(1, 3), said(4, 'sent'), said(5)])
+    full()
+    expect(now()).toEqual(['m1', 'm2', 'm3', 'sent', 'm5'])
+  })
+})
+
 describe('a bot chat cleared on the computer', () => {
   it.each([
     ['a few new messages', 3],

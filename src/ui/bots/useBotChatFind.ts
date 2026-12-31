@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { BotChatMessage } from '../../connection/bots'
 import { actionStatus, actionTitle } from './BotActionCard'
-import type { BotChatRow } from './botChatShape'
+import { shownText, type BotChatRow } from './botChatShape'
 import { botMessageFrom } from './botMessages'
 import { botGroupTime } from './messageGroups'
 
@@ -16,8 +16,7 @@ export function botFindText(message: BotChatMessage): string {
   // Another bot's message shows only what it said, not the "Message from your bot …" header around it.
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
   if (from) return from.message
-  if (message.plainFrom !== undefined && (message.question || message.cards?.length || message.applets?.length)) return message.text.slice(0, message.plainFrom).trimEnd()
-  return message.text
+  return shownText(message)
 }
 
 export interface BotChatFindMatch {
