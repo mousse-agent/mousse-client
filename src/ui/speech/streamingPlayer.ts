@@ -233,7 +233,7 @@ export class StreamingClipPlayer {
     this.elementClip?.element?.audio.pause()
     const ctx = this.ctx
     if (!ctx) return
-    const now = ctx.currentTime
+    const now = renderTime(ctx)
     let before = now
     for (const live of [...this.live].sort((a, b) => a.span.start - b.span.start)) {
       live.source.onended = null
@@ -265,7 +265,7 @@ export class StreamingClipPlayer {
     this.held = []
     if (held.length) {
       const ctx = this.context()
-      let cursor = ctx.currentTime + LEAD_S
+      let cursor = renderTime(ctx) + LEAD_S
       for (const { clip, buffer, offset, wait } of held) {
         const start = cursor + wait
         this.play(clip, buffer, offset, start)
@@ -320,7 +320,7 @@ export class StreamingClipPlayer {
   /** Brings each clip's share up to what has come out of the speaker by now: the output plays a little behind. */
   private measure(): void {
     if (this.stopped) return
-    const now = this.ctx ? this.ctx.currentTime - outputLatency(this.ctx) : undefined
+    const now = this.ctx ? renderTime(this.ctx) - outputLatency(this.ctx) : undefined
     for (const clip of this.clips) {
       if (clip.element) {
         const { currentTime, duration } = clip.element.audio
@@ -340,7 +340,7 @@ export class StreamingClipPlayer {
   private context(): AudioContext {
     if (!this.ctx) {
       this.ctx = this.audio.context()
-      this.cursor = this.ctx.currentTime
+      this.cursor = renderTime(this.ctx)
       if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined)
     }
     return this.ctx
@@ -463,14 +463,14 @@ export class StreamingClipPlayer {
     }
     const ctx = this.context()
     // A pause before a clip counts from when the sound before it ended; a piece that came late starts as soon as it can.
-    this.play(clip, buffer, 0, Math.max(this.cursor + gap, ctx.currentTime + LEAD_S))
+    this.play(clip, buffer, 0, Math.max(this.cursor + gap, renderTime(ctx) + LEAD_S))
   }
 
   /** Starts `buffer` from `offset` at `start`, on the context's clock. */
   private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number): void {
     if (!this.focus && this.audio.focus) this.focus = this.audio.focus((held) => this.phoneHeld(held), () => this.focusRefused())
     const ctx = this.context()
-    const now = ctx.currentTime
+    const now = renderTime(ctx)
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.connect(ctx.destination)
@@ -546,7 +546,7 @@ export class StreamingClipPlayer {
     element.audio.onended = () => {
       clip.sound.share = 1
       this.releaseElement()
-      if (this.ctx) this.cursor = this.ctx.currentTime
+      if (this.ctx) this.cursor = renderTime(this.ctx)
       this.head++
       this.advance()
       this.checkDone()
@@ -656,6 +656,20 @@ function joinParts(parts: readonly Uint8Array[]): Uint8Array {
     at += part.length
   }
   return joined
+}
+
+/**
+ * Where the context renders now. `currentTime` moves in steps (91 ms on the emulator), so it can be most of a step old:
+ * sound scheduled from it starts in the past, overlapping what follows. The output's timestamp says which context time
+ * the speaker played at a moment of the page's clock, so it brings the reading up to now.
+ */
+export function renderTime(ctx: AudioContext): number {
+  const read = ctx.currentTime
+  const stamp = (ctx as { getOutputTimestamp?: () => AudioTimestamp }).getOutputTimestamp?.()
+  if (!stamp || typeof stamp.contextTime !== 'number' || !(typeof stamp.performanceTime === 'number' && stamp.performanceTime > 0)) return read
+  const elapsed = Math.max(0, (performance.now() - stamp.performanceTime) / 1000)
+  // The speaker plays what was rendered a latency before.
+  return Math.max(read, stamp.contextTime + elapsed + outputLatency(ctx))
 }
 
 /** How far behind the context's clock the speaker plays. */

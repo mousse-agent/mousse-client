@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { StreamingClipPlayer, keepAwake, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
+import { StreamingClipPlayer, keepAwake, renderTime, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
 import type { SpeechClipPart } from '../../src/connection/speech'
 
 const RATE = 24_000
@@ -615,5 +615,35 @@ describe('the streaming player', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  describe('from the emulator review of the draft', () => {
+    /** The context's clock last stepped `staleMs` ago, as the speaker's timestamp shows. */
+    const staleClock = (ctx: ReturnType<typeof fakeAudio>['ctx'], staleMs: number) => {
+      Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
+    }
+
+    it('reads where the context renders now when its clock is a step old', () => {
+      const fake = fakeAudio()
+      fake.ctx.currentTime = 5
+      staleClock(fake.ctx, 61)
+      expect(renderTime(fake.ctx as unknown as AudioContext)).toBeGreaterThanOrEqual(5.061)
+      // Without a timestamp, the clock is all there is.
+      const plain = fakeAudio()
+      plain.ctx.currentTime = 5
+      expect(renderTime(plain.ctx as unknown as AudioContext)).toBe(5)
+    })
+
+    it('never starts a reply\'s first piece in the past from a clock a step old, so it does not overlap the next', () => {
+      const ctx = player()
+      ctx.ctx.currentTime = 5
+      staleClock(ctx.ctx, 61)
+      const clip = parts(0, wav(RATE), 30 * 1024)
+      ctx.player.pushPart(clip[0]!)
+      ctx.player.pushPart(clip[1]!)
+      const [first, second] = ctx.scheduled
+      expect(first!.start).toBeGreaterThanOrEqual(5 + 0.061 + 0.03 - 1e-9)
+      expect(second!.start).toBeCloseTo(first!.start + first!.duration, 9)
+    })
   })
 })
