@@ -354,3 +354,19 @@ it('asks for older messages on a wheel or drag at the top of a chat too short to
   fireEvent.touchMove(box(), { touches: [{ clientY: 160 }] })
   expect((await c.next('groups.history')).input.before).toBe('297')
 })
+
+it('shows Go to latest once the person scrolls up, and hides it at the newest message, by a tap or by scrolling', async () => {
+  const c = await opened()
+  const jump = () => screen.queryByRole('button', { name: 'Go to latest' })
+  expect(jump()).toBeNull()
+  await scrollTo(most() - 200)
+  fireEvent.click(await screen.findByRole('button', { name: 'Go to latest' }))
+  expect(box().scrollTop).toBe(most())
+  expect(jump()).toBeNull()
+  await scrollTo(most() - 200)
+  expect(jump()).not.toBeNull()
+  await scrollTo(most())
+  expect(jump()).toBeNull()
+  // Neither shows it nor reads older pages: the newest are a scroll away from the top.
+  expect(c.pages()).toBe(0)
+})
