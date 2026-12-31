@@ -1,4 +1,6 @@
-# TEST ONLY, never merged. Second use: three hold policies for a reply that a sound in the room holds back, on main (with
+# TEST ONLY, never merged. Third use: PR #595's verification report, its base main fef65dbe against its head 5584c371
+# (option 2), PLAN=verify (the options turns, an attempt at the 2 s maybe-speech release, and a false hold over a reply
+# already speaking), then a film of each. Second use: three hold policies for a reply that a sound in the room holds back, on main (with
 # #574), option 1 (fix/voice-reply-starts-over-noise: a reply still to come is never held) and option 2
 # (option/voice-hold-until-sound-ends: held only until the sound ends, or 2 s of maybe-speech). PLAN=options adds the
 # person really speaking during Thinking, a sound tag transcribed after the reply, and slow or failed transcripts.
@@ -38,15 +40,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: main
-            sha: 7bfbe743d13353b978b3b84452c4a1b8b3adcc34
-            patch: hooks-main.patch
-          - name: opt1
-            sha: ffb9d94538f1255ef0cd534f670cd50968d624d3
-            patch: hooks-opt1.patch
-          - name: opt2
-            sha: 7453ec1a9860b60f0ec569c64ae0993e36409dfd
-            patch: hooks-opt2.patch
+          - name: base
+            sha: fef65dbee44e5d9afd949656a7e5d7aded0a8c89
+            patch: hooks-base.patch
+          - name: head
+            sha: 5584c3710d7dbd08fe944dcf7d88ba7b547af042
+            patch: hooks-head.patch
     defaults:
       run:
         shell: bash
@@ -171,16 +170,32 @@ jobs:
       - name: Timed turns, the builds alternately
         timeout-minutes: 55
         env:
-          PLAN: options
+          PLAN: verify
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          for run in main-p1 opt1-p1 opt2-p1 main-p2 opt1-p2 opt2-p2; do
+          for run in base-p1 head-p1 base-p2 head-p2; do
             build=${run%-*}
             [ -f "$RUNNER_TEMP/apks/$build.apk" ] || { echo "no APK for $build"; continue; }
             timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
             timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
             timeout 600 node scripts/voice-opening-live/regress.mjs "$RUNNER_TEMP/out" "$run" || echo "::warning::$run failed"
           done
+      - name: Films
+        if: always()
+        timeout-minutes: 12
+        env:
+          PLAN: film
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          for build in base head; do
+            [ -f "$RUNNER_TEMP/apks/$build.apk" ] || continue
+            timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
+            timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
+            timeout 300 node scripts/voice-opening-live/regress.mjs "$RUNNER_TEMP/out" "$build-film" || echo "::warning::film of $build failed"
+            [ -s "$RUNNER_TEMP/out/$build-film-film.mp4" ] || continue
+            ffmpeg -loglevel error -y -i "$RUNNER_TEMP/out/$build-film-film.mp4" -vf "fps=8,scale=320:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse" "$RUNNER_TEMP/out/$build.gif" || true
+          done
+          ls -la "$RUNNER_TEMP/out" | grep -E "film|gif" || true
       - name: The table
         if: always()
         run: |
