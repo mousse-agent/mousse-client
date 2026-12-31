@@ -1294,6 +1294,25 @@ describe('BotChat asks for earlier messages', () => {
     fireEvent.scroll(view, { target: { scrollTop: 30 } })
     await waitFor(() => expect(older).toBe(2))
   })
+
+  it('a Retry that meets a link that is down takes the Retry line away and lets scrolling ask again', async () => {
+    let older = 0
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => {
+      if (page?.beforeSeq === undefined) return Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Hello' })] })
+      older += 1
+      return older === 1 ? Promise.reject(new Error('offline')) : older === 2 ? Promise.reject(new LinkDownError()) : new Promise<never>(() => {})
+    })
+    const { container } = render(<BotChat bot={stubBot()} bots={stubBots({ chat })} />)
+    await screen.findByText('Hello')
+    const view = container.querySelector('.m-thread__scroll')!
+    Object.defineProperties(view, { scrollHeight: { value: 574 }, clientHeight: { value: 500 } })
+    fireEvent.scroll(view, { target: { scrollTop: 44 } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(older).toBe(2))
+    await waitFor(() => expect(screen.queryByText(/Couldn’t load earlier messages/)).not.toBeInTheDocument())
+    fireEvent.scroll(view, { target: { scrollTop: 30 } })
+    await waitFor(() => expect(older).toBe(3))
+  })
 })
 
 describe('BotChat drops answers asked for before the chat changed', () => {

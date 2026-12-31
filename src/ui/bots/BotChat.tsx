@@ -1301,7 +1301,7 @@ export function BotChat({
       setOlderFailed(false)
       return more
     } catch (failure) {
-      if (!isLinkDown(failure) && !isUnreachable(failure)) setOlderFailed(true)
+      setOlderFailed(!isLinkDown(failure) && !isUnreachable(failure))
       botFailure(errorText(failure))
       return false
     } finally {
