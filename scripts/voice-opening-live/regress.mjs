@@ -21,7 +21,15 @@ const BABBLE = { kind: 'babble', delayMs: 500, ms: 2700, gain: 0.5 }
 const BABBLE_LONG = { kind: 'babble', delayMs: 500, ms: 8000, gain: 0.5 }
 const NOTES = { kind: 'notes', delayMs: 0, ms: 4000, gain: 1 }
 const HUM = { kind: 'hum', delayMs: 0, ms: 4000, gain: 0.3 }
-const noiseName = (noise) => (noise ? `${noise.kind}-${noise.ms}` : null)
+const noiseName = (noise) => (noise ? noise.name ?? `${noise.kind}-${noise.ms}` : null)
+// PLAN=options (the hold-policy comparison): the person really speaking, and transcripts that are tags, slow or fail.
+const WORDS = 'Also add a reminder for tomorrow morning'
+const SPEAKS_ON = { name: 'a-speaks-4s-past-reply', kind: 'speech', delayMs: 500, ms: 5500, gain: 1, transcript: WORDS }
+const SPEAKS_SHORT = { name: 'b-speaks-ends-before-reply', kind: 'speech', delayMs: 200, ms: 1600, gain: 1, transcript: WORDS }
+const TAG_LATE = { ...BABBLE, name: 'c-tag-[music]-after-reply', transcript: '[music]', transcriptMs: 6000 }
+const SLOW_3S = { ...BABBLE, name: 'd-transcript-3s', transcriptMs: 3000 }
+const SLOW_12S = { ...BABBLE, name: 'd-transcript-12s', transcriptMs: 12000 }
+const FAILS = { ...BABBLE, name: 'd-transcript-fails', fail: true }
 
 await phone.shell(`pm grant ${APP} android.permission.RECORD_AUDIO`).catch(() => {})
 await phone.shell(`pm grant ${APP} android.permission.POST_NOTIFICATIONS`).catch(() => {})
@@ -56,10 +64,11 @@ async function startVoiceChat() {
   await sleep(1500)
 }
 
-async function turn(label, reply, noise = null) {
-  const from = await probe(`(window.__probeMark('turn', ${JSON.stringify({ label, noise: noiseName(noise) })}), window.__probe.set(${JSON.stringify(reply)}, 300, ${JSON.stringify(noise)}, ${THINK_MS}), window.__probe.events.length - 1)`)
+async function turn(label, reply, named = null) {
+  const noise = named && (({ name: _, ...rest }) => rest)(named)
+  const from = await probe(`(window.__probeMark('turn', ${JSON.stringify({ label, noise: noiseName(named) })}), window.__probe.set(${JSON.stringify(reply)}, 300, ${JSON.stringify(noise)}, ${THINK_MS}), window.__probe.events.length - 1)`)
   await probe('window.__probe.say()')
-  await phone.look(`the ${label} ${reply} ${noiseName(noise) ?? 'quiet'} turn ends`, 90_000, () => probe(`(${regressTurnDone.toString()})(window.__probe.events, ${from}, performance.now())`), 300)
+  await phone.look(`the ${label} ${reply} ${noiseName(named) ?? 'quiet'} turn ends`, 90_000, () => probe(`(${regressTurnDone.toString()})(window.__probe.events, ${from}, performance.now())`), 300)
   if (!(await probe(`document.body.innerText.includes('Listening')`))) {
     log('not listening after the turn; waiting up to 15 s')
     await phone.look('listening again', 15_000, () => probe(`document.body.innerText.includes('Listening')`), 500).catch((error) => log(error.message))
@@ -69,6 +78,24 @@ async function turn(label, reply, noise = null) {
 
 try {
   await startVoiceChat()
+  if (process.env.PLAN === 'options') {
+    await turn('cold-install', 'greeting')
+    await turn('warm', 'greeting')
+    await turn('warm', 'comma')
+    await turn('warm', 'greeting', BABBLE)
+    await turn('warm', 'comma', BABBLE)
+    await turn('warm', 'greeting', BABBLE_LONG)
+    await turn('warm', 'greeting', HUM)
+    await turn('warm', 'greeting', NOTES)
+    await turn('warm', 'greeting', SPEAKS_ON)
+    await turn('warm', 'greeting', SPEAKS_SHORT)
+    await turn('warm', 'greeting', TAG_LATE)
+    await turn('warm', 'greeting', SLOW_3S)
+    await turn('warm', 'greeting', FAILS)
+    await turn('warm', 'greeting', SLOW_12S)
+    await turn('warm', 'greeting')
+    process.exitCode = 0
+  } else {
   await turn('cold-install', 'greeting')
   await turn('warm', 'greeting')
   await turn('warm', 'comma')
@@ -86,6 +113,7 @@ try {
   await startVoiceChat()
   await turn('cold-voice', 'greeting')
   await turn('warm', 'greeting', BABBLE)
+  }
 } finally {
   const events = await probe('window.__probe.events').catch(() => [])
   writeFileSync(join(out, `${name}-events.json`), JSON.stringify(events, null, 1))

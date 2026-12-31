@@ -9,12 +9,14 @@ export function regressTurnDone(events, from, now) {
   const count = (name) => mine.filter((event) => event.ev === name).length
   if (count('speak-request') !== count('speak-clips') + count('speak-aborted')) return false
   if (count('noise-start') !== count('noise-end')) return false
+  // Every transcription asked for came back, failed or was dropped (a slow one may outlast the reply).
+  if (count('transcribe-start') !== count('transcript') + count('transcript-failed') + count('transcript-aborted')) return false
   const playing = new Set()
   for (const event of mine) {
     if (event.ev === 'playing') playing.add(event.clip)
     if (event.ev === 'pause' || event.ev === 'ended') playing.delete(event.clip)
   }
-  const sound = mine.filter((event) => ['play-call', 'playing', 'pause', 'ended', 'speak-request', 'speak-clips', 'noise-end', 'unhold', 'decide'].includes(event.ev))
+  const sound = mine.filter((event) => ['play-call', 'playing', 'pause', 'ended', 'speak-request', 'speak-clips', 'noise-end', 'unhold', 'decide', 'decide-late', 'transcript', 'transcript-failed', 'message-sent'].includes(event.ev))
   return playing.size === 0 && now - sound.at(-1).t > 2000
 }
 
@@ -45,7 +47,11 @@ export function regressRows(events) {
     const cueAt = slice.filter((event) => event.ev === 'cue-play').map((event) => event.t)
     const isCue = (clip) => cueAt.some((t) => clip.call !== undefined && clip.call >= t && clip.call - t < 400)
     const heard = [...clips.values()].filter((clip) => clip.playing !== undefined && text && clip.playing >= text.t).sort((a, b) => a.playing - b.playing)
-    const played = heard.filter((clip) => !isCue(clip))
+    // A second reply (to words said over the first, sent) starts at its own reply-start: its clips are not the first reply's.
+    const secondReply = slice.find((event) => event.ev === 'reply-start' && event !== replyStart)
+    const allPlayed = heard.filter((clip) => !isCue(clip))
+    const played = allPlayed.filter((clip) => !secondReply || clip.call < secondReply.t)
+    const secondSound = secondReply && allPlayed.find((clip) => clip.call >= secondReply.t)
     const sound = played[0]
     const cueSound = heard.find(isCue)
     // Time a started clip spent paused before it played on (a hold over a reply that already spoke).
@@ -56,10 +62,33 @@ export function regressRows(events) {
         if (again !== undefined) pausedMs += again - pause
       }
     }
-    const holds = slice.filter((event) => event.ev === 'hold').map((hold) => {
-      const unhold = slice.find((event) => event.ev === 'unhold' && event.t >= hold.t)
-      return { at: round(text ? hold.t - text.t : null), why: hold.why ?? (hold.sounding ? 'sounding' : hold.maybeSpeech ? 'maybe-speech' : hold.speaking ? 'speaking' : 'utterance'), phase: hold.phase, clips: hold.clips, ms: round(unhold ? unhold.t - hold.t : null) }
+    const holds = slice.filter((event) => event.ev === 'hold').map((hold, index, all) => {
+      const next = all[index + 1]
+      const unhold = slice.find((event) => event.ev === 'unhold' && event.t >= hold.t && (!next || event.t <= next.t))
+      // A hold that no unhold ended: the reply it held was stopped (words sent) or ended.
+      const stopped = !unhold && slice.find((event) => event.ev === 'message-sent' && event.t >= hold.t)
+      return {
+        at: round(text ? hold.t - text.t : null),
+        why: hold.why ?? (hold.sounding && !hold.played ? 'sounding' : hold.speaking ? 'speaking' : hold.maybeSpeech ? 'maybe-speech' : 'utterance'),
+        phase: hold.phase, clips: hold.clips,
+        ms: round(unhold ? unhold.t - hold.t : stopped ? stopped.t - hold.t : null),
+        release: unhold?.why ?? (stopped ? 'stopped-words-sent' : null),
+      }
     })
+    // When the reply's voice sounded: every clip's playing to its pause or end.
+    const sounding = []
+    const open = new Map()
+    for (const event of slice) {
+      if (event.ev === 'playing') open.set(event.clip, event.t)
+      if ((event.ev === 'pause' || event.ev === 'ended') && open.has(event.clip)) { sounding.push([open.get(event.clip), event.t]); open.delete(event.clip) }
+    }
+    for (const [clip, from] of open) sounding.push([from, slice.at(-1).t])
+    const firstReplyMs = round(sounding.filter(([from]) => !secondReply || from < secondReply.t).reduce((sum, [a, b]) => sum + (b - a), 0))
+    const overlap = (spans) => round(spans.reduce((sum, [a, b]) => sum + sounding.reduce((inner, [c, d]) => inner + Math.max(0, Math.min(b, d) - Math.max(a, c)), 0), 0))
+    // The person speaking: the speech played into the microphone, and the turns voice chat took for speech (person-start/end).
+    const spoken = slice.filter((event) => event.ev === 'noise-start' && event.kind === 'speech').map((start) => [start.t, slice.find((event) => event.ev === 'noise-end' && event.t >= start.t)?.t ?? start.t + start.ms])
+    const confirmed = slice.filter((event) => event.ev === 'person-start').map((start) => [start.t, slice.find((event) => event.ev === 'person-end' && event.t >= start.t)?.t ?? slice.at(-1).t])
+    const sent = slice.filter((event) => event.ev === 'message-sent').map((event) => event.text)
     const requests = slice.filter((event) => event.ev === 'speak-request' && reply.includes(event.text.trim()))
     const waitOn = first('wait-sound')
     const waitOff = slice.find((event) => event.ev === 'wait-sound' && event.on === false)
@@ -78,7 +107,15 @@ export function regressRows(events) {
       pieces: requests.length,
       pausedAfterStartMs: round(pausedMs),
       holds,
-      decides: slice.filter((event) => event.ev === 'decide').map((event) => event.outcome),
+      decides: slice.filter((event) => event.ev === 'decide' || event.ev === 'decide-late').map((event) => `${event.ev === 'decide-late' ? 'late:' : ''}${event.outcome}`),
+      // Messages sent after the question itself.
+      sentAfter: sent.slice(1),
+      // How long the first reply sounded in all, and, once words said over it were sent, how soon their answer sounded.
+      firstReplySoundedMs: firstReplyMs,
+      sentToAnswerSoundMs: round(secondSound && secondReply ? secondSound.playing - secondReply.t : null),
+      overSpeechMs: spoken.length ? overlap(spoken) : null,
+      overConfirmedMs: confirmed.length ? overlap(confirmed) : null,
+      transcriptFailed: slice.some((event) => event.ev === 'transcript-failed'),
       transcripts: slice.filter((event) => event.ev === 'transcript').map((event) => event.text),
       noiseFromText: round(noise && text ? noise.t - text.t : null),
       waitSoundOnMs: round(waitOn && sayEnd ? waitOn.t - sayEnd.t : null),

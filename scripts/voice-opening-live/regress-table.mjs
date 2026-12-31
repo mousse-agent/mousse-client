@@ -30,9 +30,9 @@ for (const name of conditions) {
   console.log(`| ${name} | ${cells.join(' | ')} |`)
 }
 console.log('\n### Every turn\n')
-console.log('| run | condition | end→sent | think | text→sound | end→sound | paused after start | holds (at ms after text, why, ms) | decides | longtasks (max ms) | cue | spoken = reply |')
-console.log('|---|---|---|---|---|---|---|---|---|---|---|---|')
+console.log('| run | condition | end→sent | think | text→sound | end→sound | paused after start | holds (at ms after text, why, ms, release) | decides | sent after the question | first reply sounded ms | sent → its answer sounds | reply over the person's speech / over detector-confirmed speech ms | longtasks (max ms) | cue | spoken = reply |')
+console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
 for (const row of all) {
-  const holds = row.holds.map((hold) => `${hold.at} ${hold.why}${hold.phase ? `/${hold.phase}` : ''} ${hold.ms ?? 'never'}`).join('; ') || '–'
-  console.log(`| ${row.run} | ${condition(row)} | ${row.speechEndToSentMs} | ${row.thinkMs} | ${row.textToSoundMs} | ${row.speechEndToSoundMs} | ${row.pausedAfterStartMs} | ${holds} | ${row.decides.join(',') || '–'} | ${row.longtasks} (${row.longtaskMaxMs}) | ${row.cuePlayed ? 'yes' : ''} | ${row.spokenEqualsReply ? 'yes' : 'NO'} |`)
+  const holds = row.holds.map((hold) => `${hold.at} ${hold.why}${hold.phase ? `/${hold.phase}` : ''} ${hold.ms ?? 'never'}${hold.release ? ` ${hold.release}` : ''}`).join('; ') || '–'
+  console.log(`| ${row.run} | ${condition(row)} | ${row.speechEndToSentMs} | ${row.thinkMs} | ${row.textToSoundMs} | ${row.speechEndToSoundMs} | ${row.pausedAfterStartMs} | ${holds} | ${row.decides.join(',') || '–'} | ${(row.sentAfter ?? []).map((text) => JSON.stringify(text)).join(', ') || '–'} | ${row.firstReplySoundedMs ?? '–'} | ${row.sentToAnswerSoundMs ?? '–'} | ${row.overSpeechMs ?? '–'} / ${row.overConfirmedMs ?? '–'} | ${row.longtasks} (${row.longtaskMaxMs}) | ${row.cuePlayed ? 'yes' : ''} | ${row.spokenEqualsReply ? 'yes' : 'NO'} |`)
 }
