@@ -427,6 +427,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-load-state > svg { color: var(--accent-text); }
 .bot-load-state.is-failed button { min-height: 36px; padding: 6px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-loading-older { margin: 4px 0 0; text-align: center; font-size: var(--bot-meta); color: var(--text-secondary); }
+.bot-loading-older button { position: relative; min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); }
+.bot-loading-older button::after { content: ''; position: absolute; inset: -14px -4px; }
 
 /* Typing bubble (#1275), drawn as the desktop's (BotChatView's TypingDots): a bot bubble, its corner beside the bot
    squared, three dots rising in turn and the bot's words beside them on one line, under a soft shimmer. */
