@@ -55,7 +55,7 @@ async function talk(before: BotChatMessage[] = []) {
     speech, createPlayer, now: () => Date.now(),
     openMic: async (events) => {
       ears = events
-      return { levels: () => [], maybeSpeech: false, setMuted: () => undefined, cut: () => undefined, close: () => undefined, waitingSound: () => { sound.waits = true; return () => { sound.waits = false } } }
+      return { levels: () => [], maybeSpeech: false, setMuted: () => undefined, cut: () => undefined, close: () => undefined, waitingSound: () => { sound.waits = true; return () => { sound.waits = false } }, keepAwake: () => () => undefined }
     },
   })
   bot.add((next) => {

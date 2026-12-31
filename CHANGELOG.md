@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat keeps the phone's sound output awake while a reply is on its way.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.

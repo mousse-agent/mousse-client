@@ -395,13 +395,15 @@ interface ReplyTurn {
   played: boolean
   /** It waits, silent, until what the person says is decided. */
   held: boolean
+  /** Lets the sound output fall asleep again, while it is kept awake for this reply. */
+  awake: (() => void) | null
   controller: AbortController
 }
 
 function replyTurn(said: string, now: number): ReplyTurn {
   return {
     seen: new Set(), said, sent: false, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
-    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, sounding: false, played: false, held: false, controller: new AbortController(),
+    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, sounding: false, played: false, held: false, awake: null, controller: new AbortController(),
   }
 }
 
@@ -881,6 +883,7 @@ export class VoiceModeController {
     this.toldRest = false
     const turn = replyTurn(text, this.now())
     this.turn = turn
+    turn.awake = this.keepOutputAwake()
     turn.waiting = this.telling !== null
     this.show({ said: text })
     turn.timeout = setTimeout(() => {
@@ -942,7 +945,7 @@ export class VoiceModeController {
     const turn: ReplyTurn = {
       ...replyTurn(older.said, older.sentAt),
       seen: older.seen, sent: older.sent, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
-      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, origin: older.origin ?? older,
+      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, origin: older.origin ?? older, awake: this.keepOutputAwake(),
     }
     this.turn = turn
     this.show({ said: older.said })
@@ -1191,6 +1194,20 @@ export class VoiceModeController {
     )
   }
 
+  /**
+   * Wakes the sound output as soon as a reply is awaited, so it is awake by the time the reply's first clip comes, and
+   * stays so through the pauses between clips and a hold, whatever the waiting sound does. An output left idle falls
+   * asleep (Bluetooth, and some phones' own speaker), and the first moments of the sound that wakes it are lost: the
+   * whole of a reply's short opening. Best effort.
+   */
+  private keepOutputAwake(): (() => void) | null {
+    try {
+      return this.mic?.keepAwake() ?? null
+    } catch {
+      return null
+    }
+  }
+
   private replyPlayer(turn: ReplyTurn): VoicePlayer {
     const player = turn.player = this.deps.createPlayer({
       playing: () => {
@@ -1224,6 +1241,8 @@ export class VoiceModeController {
     if (turn.line) clearTimeout(turn.line)
     turn.controller.abort()
     turn.player?.stop()
+    turn.awake?.()
+    turn.awake = null
     const played = turn.player?.played?.() ?? []
     const pace = bytesPerCharacter(turn.pieces)
     for (const piece of turn.pieces) countHeard(piece, played, pace)

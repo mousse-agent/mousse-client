@@ -6,6 +6,7 @@ import { frameLevel, meter, type AudioLevels } from './audioLevels'
 import { SPEECH_FRAME_SAMPLES, SPEECH_SAMPLE_RATE, loadSpeechModel } from './speechModel'
 import { TurnDetector } from './turnDetector'
 import { playWaitingSound } from './waitingSound'
+import { keepContextAwake } from './outputAwake'
 
 /** Something the person says, from its first sound to the pause after it. */
 export interface Utterance {
@@ -44,6 +45,8 @@ export interface VoiceMic {
   setMuted(muted: boolean): void
   /** Makes the waiting sound until the returned stop is called. */
   waitingSound(): () => void
+  /** Keeps the phone's sound output awake until the returned stop is called (outputAwake). */
+  keepAwake(): () => void
   /** Releases the microphone, and throws away what is being said. */
   close(): void
 }
@@ -181,6 +184,7 @@ export async function openVoiceMic(speech: ComputerSpeech, events: VoiceMicEvent
         ears.setMuted(muted)
       },
       waitingSound: () => playWaitingSound(playing),
+      keepAwake: () => keepContextAwake(playing),
       close: () => {
         capture.port.onmessage = null
         ears.setMuted(true)

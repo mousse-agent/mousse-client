@@ -25,6 +25,10 @@ export class FakeVoiceMic implements VoiceMic {
   /** The waiting sounds started so far, and whether one is on now. */
   waits = 0
   waiting = false
+  /** How often the output was kept awake, whether it is now, and whether keeping it awake fails. */
+  awakes = 0
+  awake = false
+  awakeFails = false
   readonly levels = () => [0, 0, 0, 0]
   private ears!: ReturnType<typeof listen>
   private events!: VoiceMicEvents
@@ -42,6 +46,12 @@ export class FakeVoiceMic implements VoiceMic {
     this.waits++
     this.waiting = true
     return () => { this.waiting = false }
+  }
+  keepAwake() {
+    if (this.awakeFails) throw new Error('The sound did not start')
+    this.awakes++
+    this.awake = true
+    return () => { this.awake = false }
   }
   close() { this.closed = true; this.ears.setMuted(true) }
 
