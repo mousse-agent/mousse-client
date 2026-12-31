@@ -95,6 +95,8 @@ interface Live {
   offset: number
   span: Span
   source: AudioBufferSourceNode
+  /** The silence meant before it: a clip's pause, or nothing within a clip; never the lead. */
+  gap: number
 }
 
 interface Clip {
@@ -256,7 +258,8 @@ export class StreamingClipPlayer {
         this.held.push({ clip: live.clip, buffer: live.buffer, offset: live.offset + played, wait: 0 })
       } else {
         live.clip.spans.splice(live.clip.spans.indexOf(span), 1)
-        this.held.push({ clip: live.clip, buffer: live.buffer, offset: live.offset, wait: Math.max(0, span.start - before) })
+        // What is left of its pause, without the lead it was scheduled with: pauses one after another add none.
+        this.held.push({ clip: live.clip, buffer: live.buffer, offset: live.offset, wait: Math.min(live.gap, Math.max(0, span.start - before)) })
       }
       // The silence before the next one counts from where this one would have ended.
       before = Math.max(before, ends)
@@ -275,7 +278,7 @@ export class StreamingClipPlayer {
       let cursor = this.startFrom(ctx)
       for (const { clip, buffer, offset, wait } of held) {
         const start = cursor + wait
-        this.play(clip, buffer, offset, start)
+        this.play(clip, buffer, offset, start, wait)
         cursor = start + buffer.duration - offset
       }
       this.cursor = cursor
@@ -459,10 +462,15 @@ export class StreamingClipPlayer {
     }, (error: unknown) => this.fail(error))
   }
 
-  /** The earliest new sound can start: a longer lead when nothing plays and the clock is not sure to be current. */
+  /**
+   * The earliest new sound can start. While sound plays, what follows goes on from where it ends (the cursor), so only
+   * the context's own clock bounds it: an estimate ahead of it would open a silence within speech. From silence, the
+   * clock is brought up to now when it can be, with a longer lead when it cannot.
+   */
   private startFrom(ctx: AudioContext): number {
+    if (this.live.size > 0) return ctx.currentTime + LEAD_S
     const { time, sure } = renderClock(ctx)
-    return time + (sure || this.live.size > 0 ? LEAD_S : UNSURE_LEAD_S)
+    return time + (sure ? LEAD_S : UNSURE_LEAD_S)
   }
 
   /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
@@ -476,11 +484,11 @@ export class StreamingClipPlayer {
     }
     const ctx = this.context()
     // A pause before a clip counts from when the sound before it ended; a piece that came late starts as soon as it can.
-    this.play(clip, buffer, 0, Math.max(this.cursor + gap, this.startFrom(ctx)))
+    this.play(clip, buffer, 0, Math.max(this.cursor + gap, this.startFrom(ctx)), gap)
   }
 
   /** Starts `buffer` from `offset` at `start`, on the context's clock. */
-  private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number): void {
+  private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number, gap = 0): void {
     if (!this.focus && this.audio.focus) this.focus = this.audio.focus((held) => this.phoneHeld(held), () => this.focusRefused())
     const ctx = this.context()
     const now = renderTime(ctx)
@@ -488,7 +496,7 @@ export class StreamingClipPlayer {
     source.buffer = buffer
     source.connect(ctx.destination)
     const span = { start, end: start + buffer.duration - offset }
-    const live: Live = { clip, buffer, offset, span, source }
+    const live: Live = { clip, buffer, offset, span, source, gap }
     source.onended = () => {
       this.live.delete(live)
       // A clip waiting for the sound before it to end may start now.

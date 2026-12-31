@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StreamingClipPlayer, keepAwake, renderClock, renderTime, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
 import type { SpeechClipPart } from '../../src/connection/speech'
 
@@ -619,6 +619,9 @@ describe('the streaming player', () => {
   })
 
   describe('from the emulator review of the draft', () => {
+    // The page's clock is pinned, so a timestamp's age does not depend on how long the test process has run.
+    beforeEach(() => { vi.spyOn(performance, 'now').mockReturnValue(100_000) })
+    afterEach(() => { vi.restoreAllMocks() })
     /** The context's clock last stepped `staleMs` ago, as the speaker's timestamp shows. */
     const staleClock = (ctx: ReturnType<typeof fakeAudio>['ctx'], staleMs: number) => {
       Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
@@ -649,6 +652,9 @@ describe('the streaming player', () => {
   })
 
   describe('from the review of the clock fix', () => {
+    // The page's clock is pinned, so a timestamp's age does not depend on how long the test process has run.
+    beforeEach(() => { vi.spyOn(performance, 'now').mockReturnValue(100_000) })
+    afterEach(() => { vi.restoreAllMocks() })
     const staleClock = (ctx: ReturnType<typeof fakeAudio>['ctx'], staleMs: number) => {
       Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
     }
@@ -685,6 +691,9 @@ describe('the streaming player', () => {
   })
 
   describe('from the emulator confirmation of the clock fix', () => {
+    // The page's clock is pinned, so a timestamp's age does not depend on how long the test process has run.
+    beforeEach(() => { vi.spyOn(performance, 'now').mockReturnValue(100_000) })
+    afterEach(() => { vi.restoreAllMocks() })
     const stampedClock = (ctx: ReturnType<typeof fakeAudio>['ctx'], staleMs: number) => {
       Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
     }
@@ -713,6 +722,42 @@ describe('the streaming player', () => {
       expect(clock.time).toBeCloseTo(5.2, 9)
       stampedClock(fake.ctx, 600)
       expect(renderClock(fake.ctx as unknown as AudioContext)).toEqual({ time: 5, sure: false })
+    })
+  })
+
+  describe('from the review of the longer lead', () => {
+    it('opens no silence within speech: with sound playing, what follows goes on from where it ends, whatever the timestamp says', () => {
+      const ctx = player()
+      ctx.ctx.currentTime = 5
+      const clip = parts(0, wav(RATE), 12_000)
+      ctx.player.pushPart(clip[0]!)
+      const first = ctx.scheduled[0]!
+      // 50 ms left of it, and a timestamp nearly half a second old that trails the clock.
+      ctx.ctx.currentTime = first.start + first.duration - 0.05
+      // The page's clock is pinned, so the timestamp's age does not depend on how long the test process has run.
+      const now = vi.spyOn(performance, 'now').mockReturnValue(10_000)
+      try {
+        Object.assign(ctx.ctx, { getOutputTimestamp: () => ({ contextTime: ctx.ctx.currentTime - 0.1, performanceTime: 10_000 - 450 }) })
+        ctx.player.pushPart(clip[1]!)
+      } finally {
+        now.mockRestore()
+      }
+      expect(ctx.scheduled[1]!.start).toBeCloseTo(first.start + first.duration, 9)
+    })
+
+    it('adds no lead to a pause each time it is held again right after it plays on', () => {
+      const ctx = player()
+      ctx.player.pause()
+      ctx.player.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 }, 450)
+      const waits: number[] = []
+      for (const at of [10, 20, 30]) {
+        ctx.ctx.currentTime = at
+        ctx.player.resume()
+        waits.push(ctx.scheduled.at(-1)!.start - at)
+        ctx.ctx.currentTime = at + 0.01
+        ctx.player.pause()
+      }
+      for (const wait of waits) expect(wait).toBeCloseTo(0.1 + 0.45, 9)
     })
   })
 })
