@@ -82,6 +82,7 @@ async function mount({ manage = false, direct = false } = {}) {
       return Promise.resolve({ groupId: 'atlas', channelId: input.channelId, clientMessageId, messageId: text, sequence: String(state.messages.push(text)) })
     }
     if (!found || state.refused.has(input.channelId)) return Promise.reject({ code: 'access_denied' })
+    if (found.unreachable) return Promise.reject({ code: found.unreachable })
     if (method === 'groups.audience') return Promise.resolve({
       version: Number(found.revision), everyone: false, laterReadEarlier: true, bots: [],
       readers: found.members.map(({ memberId, name }) => ({ memberId, name, why: 'member' })),
@@ -199,6 +200,25 @@ it('keeps the chat through a pause and resume with the page still visible, as fo
   expect(await screen.findByText('two')).toBeVisible()
   expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
   expect(box).toHaveValue('say it')
+})
+
+it('keeps the open channel through every return to the app while its Group gives no answer', async () => {
+  const { state, open, away, back } = await mount()
+  const box = await open()
+  fireEvent.change(box, { target: { value: 'half a thought' } })
+  Object.assign(state.groups[0]!, { unreachable: 'unavailable' })
+  // The first list without an answer is saved too: the return after it starts from that one.
+  for (let returns = 0; returns < 3; returns++) {
+    await away()
+    const list = held<void>()
+    state.list = list.promise
+    await back()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+    await list.answer()
+    expect(await screen.findByText(/Atlas can’t be opened right now/)).toBeVisible()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+  }
+  expect(box).toHaveValue('half a thought')
 })
 
 it('goes on with what was sent before the person left the app once they are back, in the order it was written', async () => {

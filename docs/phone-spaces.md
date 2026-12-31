@@ -270,9 +270,33 @@ never come back at all. A late answer or refusal still counts in its order.
 - One that failed stays above what arrived after it. Retry makes it the newest.
 - It goes on with the channel closed. If one fails there, a toast says so. While a message's files go up, Android keeps
   the app running, as for files to a computer (`uploadKeepAlive`).
-- It is in memory only. What had not arrived is gone once the app is closed, as are drafts of channels.
 - Once a channel is refused, nothing that waits goes there by itself. The words stay, to copy or remove. A sign-out
   removes all of it.
+- What had not arrived outlives the app (below). Drafts of channels are in memory only.
+
+### Messages kept for the next start
+
+`src/ui/groups/unsentStore.ts` keeps each message of the queue on the phone, from Send until it arrived or its writer
+removed it. Nothing is sent while the app is closed.
+
+- **What.** The whole request, which never changes: words, mentions, `clientMessageId` and `createdAt`, the time it was
+  written. With it who wrote it (their member ID), the names of the Group and channel, its place in the order, and whether
+  it was not sent. Its files are kept as they go up, with their hash, so nothing is taken out of a photo a second time.
+- **Where.** In an IndexedDB of its own, sealed with the key of the saved Groups, which is in secure storage. The keys of
+  its rows (profile and message IDs) are readable. A message the phone can't keep is sent all the same.
+- **After a start.** While something waits, Groups are read on every tab, not only on their own. `sendWaiting.ts` then
+  looks at the Group and the channel again, and the queue goes on, also with no chat open. Until then a message waits,
+  with no limit of time. Nobody tells the app when a Group answers that never did since the start, so the list is read
+  again every 10 seconds while a message waits for one, the app is open and the phone is online. The client answers a
+  repeat with the first receipt, and with `createdAt` the server knows it even if the client lost its record. So no
+  message is posted twice. One that went out before its channel was opened shows there until the channel's page has it.
+- **Not by itself** goes one that was not sent before, one written as another member (they left and came back), one that
+  names a bot no longer there, and any where only admins write now. It stands in its channel with Retry and Remove. So
+  does one whose files were not all kept when the app was closed: it can't go, but its words are there.
+- **With no channel left**, as the Group or channel is not listed any more, its files are deleted and its words are under
+  **Unsent messages** below the Groups, to copy or remove. A Group that only can't be reached is no such case.
+- **Whose.** Signing out of Mousse Plus deletes all of it, and so does another profile's sign-in. A check of the sign-in
+  that fails deletes nothing. What does not open with the key is deleted; while the key can't be read, everything stays.
 
 ### Files of messages
 
@@ -335,7 +359,9 @@ client does, and the Group's server. The screens show what they are told and sen
   makes the contract of them, as `src/mms/groups/private` does on the desktop: the page with its readers and where this
   person's reading starts, and each change with what became of it. They are offered only with all nine
   calls (`PRIVATE_NATIVE`), from the build and from the Group, and only while the Group's live watch is up: from
-  `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. A
+  `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. When
+  the watch comes up, more may be offered and nothing is taken away: the app tells its screens `watched`, and they ask only
+  `groups.features` again and what stays open. What changed in the Group just before is the watch's to tell. A
   lost answer is looked up by its ID (`groups.private.status`). The last words of a conversation are never passed on.
 - **The Group's server must be updated** before it has private conversations, on Plus and on a private server alike: one
   that does not offer `private-v0` names none of the nine calls. The phone then shows nothing of them. Channels, roles and

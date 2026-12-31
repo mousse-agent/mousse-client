@@ -2,12 +2,13 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import { mayTakeAccess, type Availability, type Changed, type GroupSummary, type GroupsSource, type Input, type Method, type Reply, type Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
-import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
+import { forgetUnconfirmedSends, loseChannel, writtenBy } from './ChannelChat'
 import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
 import { isPermissionMethod } from './permissionCalls'
 import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, UNSEEN } from './problems'
+import { restoreUnsent, sendWaiting } from './sendWaiting'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
 export const UNNAMED = 'Unnamed Group'
@@ -41,6 +42,8 @@ export type Directory = {
   permissionsPending?: ReadonlySet<string>
   /** Counts each word that something may wait for this person's yes, also while they are elsewhere: it marks nothing as read. */
   approvalsHeard?: number
+  /** Counts each live watch that came up. What changed just before it is told by nobody, and more may be offered since. */
+  watchesBegun?: number
   /** Counts each word that may have taken access away in some Group (`mayTakeAccess`): nothing read before it shows. */
   accessHeard?: number
   /** By Group: the channels whose messages do not show by themselves until its server is updated. */
@@ -180,6 +183,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     const revisions = new Map<string, bigint>()
     let sessionVersion = 0
     let signInCheck = 0
+    let watchesBegun = 0
     /** Counts each time what is on screen is about to be replaced, before React does it. */
     let screen = 0
     let stop: (() => void) | undefined
@@ -434,6 +438,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // What the Group's server, or the owner's devices, take changed: each is asked at each send or save, and nothing
       // shown goes.
       if (event?.reason === 'capabilities' || event?.reason === 'uncapped') return
+      if (event?.reason === 'watched') {
+        ++watchesBegun
+        return setDirectory(shown => shown && { ...shown, watchesBegun })
+      }
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
         if ((notLive.get(event.groupId) ?? []).join() !== left.join()) {
@@ -475,6 +483,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       function scopedSession(groups?: GroupSummary[]): Session {
         const ready = !!groups
         /**
+         * What works in a Group, for the screens that ask at once for this list: one ask, shared while it is on its way.
+         * Not one from before the Group's live watch came up, which may offer less.
+         */
+        const asking = new Map<string, Promise<Reply<'groups.features'>>>()
+        function features(input: Input<'groups.features'>) {
+          const key = JSON.stringify([input.groupId, sourceSession.listsPrivate?.(input.groupId)])
+          let answer = asking.get(key)
+          if (!answer) asking.set(key, answer = sourceSession.request('groups.features', input).finally(() => asking.delete(key)))
+          return answer
+        }
+        /**
          * Who may ask or read is decided by the client. Here only what is known to be out of date is held back: nothing
          * is asked of a Group whose change is not read yet, and an answer to an older list never shows. A change that
          * was made is made, whatever came meanwhile: its answer is given, unless somebody else signed in.
@@ -491,7 +510,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           if (method === 'groups.private.open' && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
           if (writes && !sourceSession.manage) return Promise.reject({ code: 'offline' })
           if (channelId !== undefined && !group?.channels.some(c => c.channelId === channelId)) return Promise.reject({ code: 'access_denied' })
-          return sourceSession.request(method, input).then(answer => {
+          const sent = method === 'groups.features' ? features(input as Input<'groups.features'>) as Promise<Reply<M>> : sourceSession.request(method, input)
+          return sent.then(answer => {
             if (writes) {
               if (!live || session?.sessionId !== sourceSession.sessionId) throw { code: 'closed' }
               return answer
@@ -521,7 +541,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const directory = {
         session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current, accessHeard,
         canWrite: () => false,
-        hear,
+        hear, watchesBegun,
         // Not for another sign-in than the one that read.
         recount: (groupId: string) => { if (live && session?.sessionId === sourceSession.sessionId) silentRefresh(groupId) },
         refresh: () => { if (current()) refresh() },
@@ -564,7 +584,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           else revisions.set(group.groupId, revision)
         }
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
-          saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
+          // A Group that gives no answer for now stays saved as it was last read. Without a connection the app would come
+          // back to no Groups at all, and close the channel that is open.
+          const silentNow = ({ unreachable }: GroupSummary) => !!unreachable && !isRefusal(unreachable)
+          const save = () => {
+            const before = cachedGroups(saved.peek(GROUPS_LIST_KEY))
+            const list = groups.map(group => (silentNow(group) && before?.find(({ groupId }) => groupId === group.groupId)) || group)
+            saved.write(GROUPS_LIST_KEY, savedList(list, Date.now()), since, under)
+          }
+          // After a restart that copy may still be on disk.
+          if (saved.peek(GROUPS_LIST_KEY) || !groups.some(silentNow)) save()
+          else void saved.read(GROUPS_LIST_KEY).then(save)
           // A Group or channel gone from the whole list takes its saved messages along. Checked when the set differs
           // from the last whole list, Groups that could not be reached included.
           const set = channelSet(groups)
@@ -578,12 +608,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...directory, session: scopedSession(groups), canWrite, groups, notLive, status: 'ready',
           permissionsPending: new Set(permissionsPending.keys()), accessHeard,
           reread: () => { if (current()) silentRefresh() },
+          watchesBegun,
         }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = permissionsPending.size > 0
         listed = ready
         setDirectory(ready)
         leaveThrough(ready.session)
+        sendWaiting(ready)
         void nameDiscovered()
         return ready
       } catch (error) {
@@ -639,7 +671,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!live || version !== generation) return
         // Another person, a new sign-in of the same one, or no one: nothing typed or unconfirmed before stays.
         const signedIn = !!next && next.profileId === prior?.session.profileId && next.sessionId === prior.session.sessionId
-        if (!signedIn) forgetUnconfirmedSends()
+        if (next) writtenBy(JSON.stringify([next.profileId, next.sessionId]))
+        else forgetUnconfirmedSends()
         signInCheck = version
         // Still the same sign-in (a return to the app, a reconnect): what is open stays open, and reads everything anew
         // with the list below. Anything else opens nothing of the sign-in before.
@@ -661,6 +694,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           checking = undefined
           retained = undefined
           for (const forget of takeDeferred(cacheAccount)) forget(cache)
+          restoreUnsent(cacheAccount, session.profileId)
         }
         else if (!session) forget()
         if (optIn) offer()
