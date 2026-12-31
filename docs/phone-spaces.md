@@ -286,8 +286,10 @@ removed it. Nothing is sent while the app is closed.
   its rows (profile and message IDs) are readable. A message the phone can't keep is sent all the same.
 - **After a start.** While something waits, Groups are read on every tab, not only on their own. `sendWaiting.ts` then
   looks at the Group and the channel again, and the queue goes on, also with no chat open. Until then a message waits,
-  with no limit of time. The client answers a repeat with the first receipt, and with `createdAt` the server knows it even
-  if the client lost its record. So no message is posted twice.
+  with no limit of time. Nobody tells the app when a Group answers that never did since the start, so the list is read
+  again every 10 seconds while a message waits for one, the app is open and the phone is online. The client answers a
+  repeat with the first receipt, and with `createdAt` the server knows it even if the client lost its record. So no
+  message is posted twice. One that went out before its channel was opened shows there until the channel's page has it.
 - **Not by itself** goes one that was not sent before, one written as another member (they left and came back), one that
   names a bot no longer there, and any where only admins write now. It stands in its channel with Retry and Remove. So
   does one whose files were not all kept when the app was closed: it can't go, but its words are there.
