@@ -8,31 +8,26 @@ const NO_LINES: readonly BotLine[] = []
 
 /**
  * The owner's messages and the bot's text replies without their chat-only text, not its notices, reports or errors.
- * `lines` are said as the bot writes them, each where it began. The message one is posted as takes no place of its own,
- * so nothing is said twice.
+ * What its turn writes now (`lines`) is said as it comes, after them; posted, it goes on under the same id, so nothing is
+ * said twice.
  */
 export function botVoiceMessages(messages: readonly BotChatMessage[], pending: readonly BotChatMessage[], lines = NO_LINES): VoiceMessage[] {
-  const said: VoiceMessage[] = []
-  let next = 0
-  const sayUntil = (seq: number): void => {
-    for (; next < lines.length && lines[next]!.after < seq; next++) {
-      const { id, text, posted } = lines[next]!
-      const words = withoutChatOnly(text)
-      const message = posted === undefined ? undefined : messages.find((each) => each.id === posted)
-      const whole = message && (message.voiceText ?? message.text)
-      // Posting can rewrite words, such as a link's: what was written is then read to its end.
-      said.push({ id, text: whole?.startsWith(words) ? whole : words, ...(message || next < lines.length - 1 ? { final: true } : {}) })
-    }
+  const written = new Map(lines.map((line) => [line.id, withoutChatOnly(line.text)]))
+  const posted = new Set(messages.map(({ streamedAs }) => streamedAs))
+  const writing = lines.filter(({ id }) => !posted.has(id))
+  const reply = (id: string, text: string, answers: string | undefined, final: boolean): VoiceMessage => ({ id, text, ...(answers ? { answers } : {}), ...(final ? { final } : {}) })
+  const said = (message: BotChatMessage): VoiceMessage[] => {
+    if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true, ...(message.waitsForAnswer ? { unread: true } : {}) }]
+    if (message.kind !== 'text' || message.systemLine) return []
+    const id = message.streamedAs ?? message.id
+    const words = written.get(id) ?? ''
+    const whole = message.voiceText ?? message.text
+    // Posting can rewrite words, such as a link's: what was written is then read to its end.
+    return [reply(id, whole.startsWith(words) ? whole : words, message.replyTo?.id, !message.cut)]
   }
-  const add = (message: BotChatMessage): void => {
-    if (message.author === 'owner') said.push({ id: message.id, text: message.text, mine: true })
-    else if (message.kind === 'text' && !message.systemLine && !lines.some((line) => line.posted === message.id)) said.push({ id: message.id, text: message.voiceText ?? message.text, final: true })
-  }
-  for (const message of messages) {
-    sayUntil(message.seq)
-    add(message)
-  }
-  sayUntil(Infinity)
-  pending.forEach(add)
-  return said
+  return [
+    ...messages.flatMap(said),
+    ...writing.map(({ id, answers }, index) => reply(id, written.get(id)!, answers, index < writing.length - 1)),
+    ...pending.flatMap(said),
+  ]
 }

@@ -21,7 +21,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat starts reading a reply aloud after its first few words, as on the computer, not after a whole sentence.
 - Group info shows a Group's roles the first time you open it. Before, you had to tap Try again.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
-- A bot's own updates in its chat are now one quiet line each. Tap a line to read the rest.
+- Type your own answer right under a bot's question. When it asks several at once, you now see and answer them all.
+- A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
+- In voice chat, your bot says each answer once, and only to what you asked. Before, it could repeat or mix them up.
+- A bot's reply you stop now says "Stopped", and a message that could not be sent stays where you wrote it.
 - Group, channel and role names can be as long as you like on servers that take long names.
 - Groups have a new look, as on the computer: messages in rows, round pictures, one-line replies and a simpler list.
 - Holding a message in a Group shows Reply, Copy and Share right over it, with everything else under More.
