@@ -15,10 +15,12 @@ import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
+import { openDraftFile } from '../lib/openDraftFile'
 import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib/pendingFiles'
 import { videoPreviewOf } from '../lib/videoPreview'
 import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { AttachmentTile } from './AttachmentTile'
+import { ImageGalleryContext, ImageLightbox, type GalleryImage } from '../timeline/ImageLightbox'
 import { useDraftLink } from '../links/LinkPreview'
 import { LinkOrigin, LinksContext } from '../links/MousseLinks'
 import { withoutLinkPreviews } from '../../connection/linkPreview'
@@ -419,6 +421,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const emojiPanelId = useId()
   const wrap = useRef<HTMLDivElement>(null)
   const [images, setImages] = useState<PendingImage[]>([])
+  /** The picture of this message that is open large. */
+  const [viewing, setViewing] = useState<GalleryImage>()
   /** Picks of pictures still being read off the phone: Send waits for them. */
   const [readingPictures, setReadingPictures] = useState(0)
   const [files, setFiles] = useState<PendingFile[]>([])
@@ -1214,11 +1218,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         if (commandQuery === undefined || !exact) { event.preventDefault(); pickSuggestion(suggestions[highlight]); return }
       }
     }
-    if (event.key === 'Backspace' && !text && (images.length || files.length || skill || quotes.length)) {
+    // Pictures and files stay: held down to empty the box, Backspace would take them with the words. Each has Remove.
+    if (event.key === 'Backspace' && !text && (skill || quotes.length)) {
       if (skill) setSkill(undefined)
-      else if (quotes.length) setQuotes((current) => current.slice(0, -1))
-      else if (files.length) removeFile(files[files.length - 1].id)
-      else setImages((current) => current.slice(0, -1))
+      else setQuotes((current) => current.slice(0, -1))
       return
     }
     if (event.key === 'Enter' && !event.shiftKey && finePointer && !event.nativeEvent.isComposing) {
@@ -1710,7 +1713,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       )}
       {(images.length > 0 || files.length > 0 || readying.length > 0 || skill) && (
         // One row of 88 px tiles that scrolls sideways: a picture's thumbnail, a video's frame with its length, a file's
-        // icon and short name. Remove is the accent circle on each tile's corner. A picked skill is a chip before them.
+        // icon and short name. A tap opens one, and Remove is the accent circle on each tile's corner. A picked skill is
+        // a chip before them.
         <div className="m-composer__attachments" data-tiles={images.length + files.length + readying.length > 0 || undefined}>
           {skill && (
             <span className="m-attachment m-attachment--skill">
@@ -1720,10 +1724,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
             </span>
           )}
           {images.map((image) => (
-            <AttachmentTile key={image.id} kind="picture" name={image.name} src={image.preview} onRemove={() => setImages((current) => current.filter((entry) => entry.id !== image.id))} />
+            <AttachmentTile key={image.id} kind="picture" name={image.name} src={image.preview} onOpen={() => setViewing({ src: image.preview, name: image.name })} onRemove={() => setImages((current) => current.filter((entry) => entry.id !== image.id))} />
           ))}
           {files.map((file) => (
-            <AttachmentTile key={file.id} kind={file.kind} name={file.name} src={file.preview ?? file.poster} durationMs={file.durationMs} refused={!!file.refusal} onRemove={() => removeFile(file.id)} />
+            <AttachmentTile key={file.id} kind={file.kind} name={file.name} src={file.preview ?? file.poster} durationMs={file.durationMs} refused={!!file.refusal}
+              onOpen={() => (file.preview ? setViewing({ src: file.preview, name: file.name }) : void openDraftFile(file.name, file.file))} onRemove={() => removeFile(file.id)} />
           ))}
           {readying.map(({ id, item, read }) => (
             <span key={id} className="m-composer__readying" role="status" aria-label={`${item.name}: ${readyingText(read, item.size)}`}>
@@ -1944,6 +1949,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           />
         )}
       </form>
+      {viewing && (
+        // The message's other pictures are a swipe away.
+        <ImageGalleryContext.Provider value={[...images.map((image) => ({ src: image.preview, name: image.name })), ...files.flatMap((file) => (file.preview ? [{ src: file.preview, name: file.name }] : []))]}>
+          <ImageLightbox src={viewing.src} name={viewing.name} onClose={() => setViewing(undefined)} />
+        </ImageGalleryContext.Provider>
+      )}
       {keyShape && (
         <div className="m-composer__note m-composer__note--info m-composer__key-hint" role="status" data-testid="key-hint">
           <Lock size={16} aria-hidden="true" />
