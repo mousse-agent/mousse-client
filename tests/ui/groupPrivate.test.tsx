@@ -340,14 +340,43 @@ describe('what others see', () => {
   })
 })
 
-it('counts bots among those who can read a private conversation without words to show', async () => {
-  const { conversations } = setup()
-  conversations.get('p1')!.messages.length = 0
-  // In the channel's list of them. Under its message there is nothing to open: it has no replies.
-  fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
-  expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
-  // Jo, Sam, Lee and Scout.
-  expect(await screen.findByRole('button', { name: /Private 4 can read/ })).toBeVisible()
+describe('the list of a channel’s private conversations', () => {
+  const rows = async () => [...(await screen.findByRole('dialog', { name: 'Private conversations' })).querySelectorAll('.mg-private-row')]
+  const words = (row: Element) => row.querySelector('.mg-private-row__words > span')!.textContent
+  const faces = (row: Element) => [...row.querySelectorAll('.mg-branch__face')].map(face => face.textContent)
+
+  it('names who else is in each, whoever reads along last and with why', async () => {
+    const { add } = setup()
+    add('p2', undefined, [], ['kim', 'sam'], [])
+    add('p3', undefined, [], [], [{ memberId: 'lee', text: '' }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+    expect((await rows()).map(words)).toEqual(['Scout, Sam (Scout’s owner) and Lee (Group owner)', 'Kim, Sam and Lee (Group owner)', 'Lee (Group owner)'])
+    // A bot has its picture, a person their letter.
+    expect((await rows()).map(faces)).toEqual([['', 'S', 'L'], ['K', 'S', 'L'], ['L']])
+    // The last words where they are told, as by a computer. The phone's own client tells none.
+    expect((await rows()).map(row => row.querySelector('.mg-private-row__words > small')?.textContent)).toEqual([expect.stringMatching(/^Scout: .*48 euros/), undefined, undefined])
+  })
+
+  it('counts some of those who were chosen when there are many, never who reads along', async () => {
+    const { add } = setup()
+    add('p2', undefined, ['scout'], ['kim', 'ana', 'ben', 'cem'], [])
+    add('p3', undefined, ['scout'], ['kim'], [])
+    fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+    const many = (await rows())[1]!
+    expect(words(many)).toBe('Scout, Sam (Scout’s owner), Lee (Group owner) and 4 more')
+    expect(faces(many)).toHaveLength(3)
+    // Four are not many.
+    expect(words((await rows())[2]!)).toBe('Scout, Kim, Sam (Scout’s owner) and Lee (Group owner)')
+  })
+
+  it('names nobody while the Group has not confirmed who it is', async () => {
+    const { update } = setup()
+    fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+    await rows()
+    await update({ permissionsPending: new Set(['atlas']) })
+    expect((await rows()).map(words)).toEqual(['Private conversation'])
+    expect((await rows()).map(faces)).toEqual([[]])
+  })
 })
 
 it('names the bots over an open private conversation', async () => {
