@@ -69,6 +69,8 @@ await phone.look('voice chat listens', 90_000, async () => {
   return false
 }, 1000)
 await sleep(1500)
+// Evidence for the verification report: voice chat open and listening, before any timed turn.
+await phone.picture(`${name}-${mode}-listening`, 'voice chat open, listening').catch(() => {})
 notes.push({ service: (await phone.shell(`dumpsys activity services ${APP} | grep -c MousseVoiceService`).catch(() => '?')).trim() })
 
 const sounding = (from) => phone.look('the reply sounds', 40_000, () => probe(`window.__probe.events.slice(${from}).some((e) => e.ev === 'tap-sound-on' || (e.ev === 'playing' && !e.focus))`), 40)
@@ -112,6 +114,9 @@ try {
         await phone.shell(`am start -n ${APP}/.MainActivity`).catch(() => {})
       } })
     }
+    // Evidence for the verification report: a reply being spoken, pictured half a second after its first sound. Not one
+    // of the timed turns; it comes after them.
+    await turn('comma', { during: async () => { await sleep(500); await phone.picture(`${name}-speaking`, 'a reply being spoken').catch(() => {}) } })
     const from = await probe(`(window.__probe.set('slowpara', 300, null), window.__probe.events.length)`)
     await probe('window.__probe.say()')
     await sounding(from).then(async () => { await sleep(800); await tapLabel('End voice chat') }).catch((error) => notes.push({ close: error.message }))

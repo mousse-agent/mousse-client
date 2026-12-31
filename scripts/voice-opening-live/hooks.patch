@@ -1,5 +1,5 @@
 diff --git a/src/ui/dev/fakeConnection.ts b/src/ui/dev/fakeConnection.ts
-index 962807aa..1bfce358 100644
+index fe79abbf..45365a52 100644
 --- a/src/ui/dev/fakeConnection.ts
 +++ b/src/ui/dev/fakeConnection.ts
 @@ -54,6 +54,7 @@ import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
@@ -10,8 +10,8 @@ index 962807aa..1bfce358 100644
  import { NetError } from '../../net/errors'
  import { foldItems, toChatItem } from '../../connection/timelineItems'
  import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
-@@ -332,6 +333,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
- }
+@@ -363,6 +364,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
+ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
  
  function replyFor(text: string): string {
 +  const probe = probeReply()
@@ -19,15 +19,15 @@ index 962807aa..1bfce358 100644
    if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
    const { quotes, words } = demoQuotesOf(text)
    if (quotes.length) {
-@@ -417,6 +420,7 @@ export class FakeSession implements ComputerSession {
+@@ -457,6 +460,7 @@ export class FakeSession implements ComputerSession {
    constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
      this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
-     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
+     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar, opts.speechSet)
 +    presetProbeSpeech(this.speech)
      this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
      this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
      if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
-@@ -1098,6 +1102,7 @@ export class FakeSession implements ComputerSession {
+@@ -1214,6 +1218,7 @@ export class FakeSession implements ComputerSession {
          this.runIds.delete(threadId)
          Object.assign(item, replyWords(fullText))
          item.status = 'done'
@@ -35,7 +35,7 @@ index 962807aa..1bfce358 100644
          const thread = this.threads.find((entry) => entry.id === threadId)
          if (thread) thread.active = false
          this.done.add(threadId)
-@@ -1108,10 +1113,11 @@ export class FakeSession implements ComputerSession {
+@@ -1224,10 +1229,11 @@ export class FakeSession implements ComputerSession {
          this.drain(threadId)
          return
        }
@@ -49,36 +49,485 @@ index 962807aa..1bfce358 100644
    }
  }
 diff --git a/src/ui/dev/fakeSpeech.ts b/src/ui/dev/fakeSpeech.ts
-index 93747dd6..2a527f71 100644
+index b0f981d4..9376c967 100644
 --- a/src/ui/dev/fakeSpeech.ts
 +++ b/src/ui/dev/fakeSpeech.ts
-@@ -15,6 +15,7 @@ import {
-   type RecordingOptions,
-   type SpeechSelection,
- } from '../../connection/speech'
-+import { mark, probeOn, probeSpeak, probeSpeakDelay, probeTranscript } from './voiceProbe'
- 
- const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
-   dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
-@@ -137,10 +138,11 @@ export class FakeComputerSpeech implements ComputerSpeech {
-         const { signal } = (stop = new AbortController())
-         await wait(this.delayMs, signal)
-         if (!this.selections.dictation) throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.')
+@@ -1,241 +1,255 @@
+-// A computer's speech models for the fake connection: the dev preview and UI tests use it to show
+-// the first-use chooser, model downloads, dictation and read aloud without a desktop.
+-import {
+-  SpeechError,
+-  type ComputerSpeech,
+-  type LocalModelState,
+-  type SpeechChoice,
+-  type SpeechConfig,
+-  type SpeakOptions,
+-  type SpeechKind,
+-  type SpeechLocalModel,
+-  type SpeechOptions,
+-  type SpeechProviderModel,
+-  type SentWords,
+-  type SpeechRecording,
+-  type RecordingOptions,
+-  type SpeechSelection,
+-} from '../../connection/speech'
+-
+-const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
+-  dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
+-  readAloud: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }],
+-}
+-
+-const LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
+-  dictation: [
+-    { id: 'moonshine-base', label: 'Moonshine Base', description: 'English, runs on this computer', parameters: '61M', license: 'MIT', homepage: 'https://huggingface.co/UsefulSensors/moonshine-base', bytes: 63_000_000 },
+-    { id: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M', description: 'English with punctuation, runs on this computer', parameters: '110M', license: 'CC-BY-4.0', homepage: 'https://huggingface.co/nvidia/parakeet-tdt_ctc-110m', bytes: 136_000_000 },
+-  ],
+-  readAloud: [
+-    { id: 'kokoro-82m', label: 'Kokoro 82M', description: 'English voices, runs on this computer', parameters: '82M', license: 'Apache-2.0', homepage: 'https://huggingface.co/hexgrad/Kokoro-82M', bytes: 93_000_000 },
+-  ],
+-}
+-
+-/** More of what a computer lists, for the demo (`speechSet`): one of every sort of row the models page has. */
+-const more = (id: string, label: string, description: string, megabytes: number): Omit<SpeechLocalModel, 'state'> =>
+-  ({ id, label, description, parameters: '', license: '', homepage: '', bytes: megabytes * 1_000_000 })
+-const MORE_LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
+-  dictation: [
+-    more('parakeet-unified-en-0.6b', 'Parakeet Unified English', 'English with punctuation', 663), more('parakeet-tdt-0.6b-v3', 'Parakeet TDT 0.6B v3', '25 European languages', 670),
+-    more('whisper-small', 'Whisper Small', '99 languages', 252), more('whisper-base', 'Whisper Base', '99 languages', 80),
+-    more('cohere-transcribe-2-nano', 'Cohere Transcribe 2 Nano', '14 languages', 285), more('tinyasr-en-es-it-pt', 'TinyASR', '4 languages, smallest download', 34), more('moonshine-tiny', 'Moonshine Tiny', 'English, fastest', 32),
+-  ],
+-  readAloud: [more('supertonic-3', 'Supertonic 3', '31 languages', 399), more('phonon-31m', 'Phonon 31M', 'English voices', 162), more('pocket-tts-en', 'Pocket TTS English', 'English voices', 180)],
+-}
+-const MORE_PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
+-  dictation: ['Whisper Large v3 Turbo', 'Whisper Large v3'].map((label) => ({ providerId: 'speech-groq', providerLabel: 'Groq', modelId: label.toLowerCase().replace(/ /g, '-'), label })),
+-  readAloud: [{ providerId: 'speech-groq', providerLabel: 'Groq', modelId: 'orpheus-english', label: 'Orpheus English' }],
+-}
+-const VOICES: Record<string, string[]> = {
+-  'kokoro-82m': ['af_heart', 'af_bella', 'af_nicole', 'af_kore', 'am_michael', 'am_puck', 'bf_emma', 'bm_george'],
+-  'supertonic-3': ['F1', 'F2', 'M1', 'M2'],
+-  'gpt-4o-mini-tts': ['alloy', 'ash', 'coral', 'sage'],
+-}
+-/** Models told which language to listen for. */
+-const TAKES_LANGUAGE = /^(whisper|cohere|tinyasr)/
+-
+-export const FAKE_TRANSCRIPT = 'Dictated on the phone'
+-
+-/** A WAV so the player has something real to play: a moment of silence, or a soft hum in words for `ms`. */
+-function demoWav(ms = 0, rate = 24_000): Uint8Array {
+-  const samples = ms ? Math.round((ms * rate) / 1000) : 2400
+-  const bytes = new Uint8Array(44 + samples * 2)
+-  const view = new DataView(bytes.buffer)
+-  const ascii = (offset: number, text: string) => { for (let index = 0; index < text.length; index++) view.setUint8(offset + index, text.charCodeAt(index)) }
+-  ascii(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); ascii(8, 'WAVE'); ascii(12, 'fmt ')
+-  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true)
+-  view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); ascii(36, 'data'); view.setUint32(40, samples * 2, true)
+-  for (let at = 0; ms && at < samples; at++) {
+-    const word = Math.max(0, Math.sin((at / rate) * Math.PI * 3.2))
+-    view.setInt16(44 + at * 2, Math.sin((at / rate) * 2 * Math.PI * 170) * word * 9000, true)
+-  }
+-  return bytes
+-}
+-
+-const wait = (ms: number, signal?: AbortSignal) =>
+-  new Promise<void>((resolve, reject) => {
+-    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+-    const timer = setTimeout(resolve, ms)
+-    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }, { once: true })
+-  })
+-
+-export class FakeComputerSpeech implements ComputerSpeech {
+-  readonly selections: Record<SpeechKind, SpeechSelection | null> = { dictation: null, readAloud: null }
+-  /** The provider models the computer offers; tests empty them to leave only local models. */
+-  readonly providers: Record<SpeechKind, SpeechProviderModel[]> = { dictation: [...PROVIDERS.dictation], readAloud: [...PROVIDERS.readAloud] }
+-  /** The local dictation model the computer recommends for first use; null for a computer that names none. */
+-  recommendedDictation: string | null = 'parakeet-tdt-110m'
+-  readonly states: Record<string, LocalModelState> = {}
+-  /** Texts read aloud, for tests. */
+-  readonly spoken: string[] = []
+-  /** The speed each of `spoken` was asked at; none for the computer's own. */
+-  readonly speeds: Array<number | undefined> = []
+-  /** How each recording was started, for tests: voice chat's say `voice`. */
+-  readonly recordingOptions: RecordingOptions[] = []
+-  /** Bytes of each recording transcribed, for tests. */
+-  readonly recordings: number[] = []
+-  /** How many times voice chat asked to warm the models, for tests. */
+-  warmed = 0
+-  /** The computer's waiting sound switch for voice chat; unsaid, as from an older computer, when undefined. */
+-  processingCues: boolean | undefined
+-
+-  /** The models on the computer, as it lists them. */
+-  readonly local: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = { dictation: [...LOCAL.dictation], readAloud: [...LOCAL.readAloud] }
+-  /** What the computer is set to, changed by `configure`; a voice by the model it is of. */
+-  readonly voices: Record<string, string> = {}
+-  speed = 1
+-  language = 'auto'
+-  /** Downloads running, by model id, and what stops each. */
+-  private readonly downloads = new Map<string, AbortController>()
+-
+-  /**
+-   * `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment).
+-   * `set`: it has listened and spoken before, with models on it and online ones (a demo of Settings, Voice).
+-   */
+-  constructor(private readonly delayMs = 5, private readonly msPerChar = 0, private readonly set = false) {
+-    if (!set) return
+-    for (const kind of ['dictation', 'readAloud'] as const) {
+-      this.local[kind].push(...MORE_LOCAL[kind])
+-      this.providers[kind] = [...MORE_PROVIDERS[kind]]
+-    }
+-    for (const id of ['moonshine-base', 'parakeet-unified-en-0.6b', 'kokoro-82m']) this.states[id] = { status: 'downloaded' }
+-    this.selections.dictation = { source: 'local', modelId: 'parakeet-unified-en-0.6b', label: 'Parakeet Unified English' }
+-    this.selections.readAloud = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' }
+-  }
+-
+-  async options(kind: SpeechKind): Promise<SpeechOptions> {
+-    await wait(this.delayMs)
+-    const used = this.selections[kind]?.modelId
+-    const voices = (kind === 'readAloud' && used && VOICES[used]) || []
+-    return {
+-      kind,
+-      selection: this.selections[kind],
+-      ...(kind === 'readAloud' && used ? { voice: this.voices[used] ?? voices[0] ?? 'af_heart' } : {}),
+-      ...(voices.length ? { voices: voices.map((id) => ({ id })) } : {}),
+-      ...(kind === 'readAloud' ? { speed: this.speed } : {}),
+-      ...(kind === 'dictation' && used && TAKES_LANGUAGE.test(used) ? { language: this.language } : {}),
+-      ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
+-      providers: this.providers[kind],
+-      local: this.local[kind].map((model) => ({
+-        ...model,
+-        state: this.states[model.id] ?? { status: 'not-downloaded' },
+-        ...(kind === 'dictation' && model.id === this.recommendedDictation ? { recommended: true } : {}),
+-      })),
+-    }
+-  }
+-
+-  async choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection> {
+-    await wait(this.delayMs)
+-    if (choice.source === 'provider') {
+-      const model = this.providers[kind].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
+-      if (!model) throw new SpeechError('invalid', 'That model is no longer offered by the providers on this computer.')
+-      return (this.selections[kind] = { source: 'provider', providerId: model.providerId, modelId: model.modelId, label: `${model.providerLabel} · ${model.label}` })
+-    }
+-    const model = this.local[kind].find((entry) => entry.id === choice.modelId)
+-    if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
+-    if (this.states[model.id]?.status !== 'downloaded') throw new SpeechError('unavailable', `${model.label} is not downloaded on this computer yet.`)
+-    return (this.selections[kind] = { source: 'local', modelId: model.id, label: model.label })
+-  }
+-
+-  async download(kind: SpeechKind, modelId: string, options: { onState?: (state: LocalModelState) => void; signal?: AbortSignal } = {}): Promise<LocalModelState> {
+-    const model = this.local[kind].find((entry) => entry.id === modelId)
+-    if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
+-    const stop = new AbortController()
+-    options.signal?.addEventListener('abort', () => stop.abort(), { once: true })
+-    if (options.signal?.aborted) stop.abort()
+-    this.downloads.set(modelId, stop)
+-    // The demo's takes some seconds, so its bar can be seen to fill.
+-    const steps = this.set ? 60 : 4
+-    try {
+-      for (let step = 1; step <= steps; step++) {
+-        await wait(this.set ? 90 : this.delayMs, stop.signal)
+-        const state: LocalModelState = { status: 'downloading', receivedBytes: (model.bytes * step) / steps, totalBytes: model.bytes }
+-        this.states[modelId] = state
+-        options.onState?.(state)
+-      }
+-    } catch {
+-      this.states[modelId] = { status: 'not-downloaded' }
+-      throw new SpeechError('failed', 'The download was cancelled.')
+-    } finally {
+-      this.downloads.delete(modelId)
+-    }
+-    return (this.states[modelId] = { status: 'downloaded' })
+-  }
+-
+-  async cancelDownload(_kind: SpeechKind, modelId: string): Promise<void> {
+-    await wait(this.delayMs)
+-    this.downloads.get(modelId)?.abort()
+-  }
+-
+-  async remove(kind: SpeechKind, modelId: string): Promise<LocalModelState> {
+-    await wait(this.delayMs)
+-    if (this.selections[kind]?.source === 'local' && this.selections[kind]?.modelId === modelId) this.selections[kind] = null
+-    return (this.states[modelId] = { status: 'not-downloaded' })
+-  }
+-
+-  async configure({ speed, voice, language }: SpeechConfig): Promise<void> {
+-    await wait(this.delayMs)
+-    if (speed !== undefined) this.speed = speed
+-    if (voice) this.voices[voice.selection.modelId] = voice.voice
+-    if (language !== undefined) this.language = language
+-  }
+-
+-  startRecording(_mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
+-    this.recordingOptions.push(options)
+-    let bytes = 0
+-    let stop = new AbortController()
+-    return {
+-      add: (chunk) => { bytes += chunk.length },
+-      get bytes() { return bytes },
+-      finish: async () => {
+-        const { signal } = (stop = new AbortController())
+-        await wait(this.delayMs, signal)
+-        if (!this.selections.dictation) throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.')
 -        onWords({ settled: 'Dictated', open: '' })
+-        await wait(this.delayMs, signal)
+-        this.recordings.push(bytes)
+-        return FAKE_TRANSCRIPT
+-      },
+-      cancel: () => stop.abort(),
+-    }
+-  }
+-
+-  async recheck(): Promise<void> {
+-    await this.options('dictation')
+-  }
+-
+-  warm(): void {
+-    this.warmed++
+-  }
+-
+-  async speak(markdown: string, options: SpeakOptions): Promise<void> {
+-    await wait(this.delayMs, options.signal)
+-    if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
+-    this.spoken.push(markdown)
+-    this.speeds.push(options.speed)
+-    // With a real length, a clip for each sentence, as a computer sends them.
+-    const pieces = this.msPerChar ? markdown.split(/(?<=[.!?])\s+/) : [markdown]
+-    pieces.forEach((piece, index) => options.onClip({ index, bytes: demoWav(piece.length * this.msPerChar), mimeType: 'audio/wav', rate: 1 }))
+-  }
+-}
++// A computer's speech models for the fake connection: the dev preview and UI tests use it to show
++// the first-use chooser, model downloads, dictation and read aloud without a desktop.
++import {
++  SpeechError,
++  type ComputerSpeech,
++  type LocalModelState,
++  type SpeechChoice,
++  type SpeechConfig,
++  type SpeakOptions,
++  type SpeechKind,
++  type SpeechLocalModel,
++  type SpeechOptions,
++  type SpeechProviderModel,
++  type SentWords,
++  type SpeechRecording,
++  type RecordingOptions,
++  type SpeechSelection,
++} from '../../connection/speech'
++import { mark, probeOn, probeSpeak, probeSpeakDelay, probeTranscript } from './voiceProbe'
++
++const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
++  dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
++  readAloud: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }],
++}
++
++const LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
++  dictation: [
++    { id: 'moonshine-base', label: 'Moonshine Base', description: 'English, runs on this computer', parameters: '61M', license: 'MIT', homepage: 'https://huggingface.co/UsefulSensors/moonshine-base', bytes: 63_000_000 },
++    { id: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M', description: 'English with punctuation, runs on this computer', parameters: '110M', license: 'CC-BY-4.0', homepage: 'https://huggingface.co/nvidia/parakeet-tdt_ctc-110m', bytes: 136_000_000 },
++  ],
++  readAloud: [
++    { id: 'kokoro-82m', label: 'Kokoro 82M', description: 'English voices, runs on this computer', parameters: '82M', license: 'Apache-2.0', homepage: 'https://huggingface.co/hexgrad/Kokoro-82M', bytes: 93_000_000 },
++  ],
++}
++
++/** More of what a computer lists, for the demo (`speechSet`): one of every sort of row the models page has. */
++const more = (id: string, label: string, description: string, megabytes: number): Omit<SpeechLocalModel, 'state'> =>
++  ({ id, label, description, parameters: '', license: '', homepage: '', bytes: megabytes * 1_000_000 })
++const MORE_LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
++  dictation: [
++    more('parakeet-unified-en-0.6b', 'Parakeet Unified English', 'English with punctuation', 663), more('parakeet-tdt-0.6b-v3', 'Parakeet TDT 0.6B v3', '25 European languages', 670),
++    more('whisper-small', 'Whisper Small', '99 languages', 252), more('whisper-base', 'Whisper Base', '99 languages', 80),
++    more('cohere-transcribe-2-nano', 'Cohere Transcribe 2 Nano', '14 languages', 285), more('tinyasr-en-es-it-pt', 'TinyASR', '4 languages, smallest download', 34), more('moonshine-tiny', 'Moonshine Tiny', 'English, fastest', 32),
++  ],
++  readAloud: [more('supertonic-3', 'Supertonic 3', '31 languages', 399), more('phonon-31m', 'Phonon 31M', 'English voices', 162), more('pocket-tts-en', 'Pocket TTS English', 'English voices', 180)],
++}
++const MORE_PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
++  dictation: ['Whisper Large v3 Turbo', 'Whisper Large v3'].map((label) => ({ providerId: 'speech-groq', providerLabel: 'Groq', modelId: label.toLowerCase().replace(/ /g, '-'), label })),
++  readAloud: [{ providerId: 'speech-groq', providerLabel: 'Groq', modelId: 'orpheus-english', label: 'Orpheus English' }],
++}
++const VOICES: Record<string, string[]> = {
++  'kokoro-82m': ['af_heart', 'af_bella', 'af_nicole', 'af_kore', 'am_michael', 'am_puck', 'bf_emma', 'bm_george'],
++  'supertonic-3': ['F1', 'F2', 'M1', 'M2'],
++  'gpt-4o-mini-tts': ['alloy', 'ash', 'coral', 'sage'],
++}
++/** Models told which language to listen for. */
++const TAKES_LANGUAGE = /^(whisper|cohere|tinyasr)/
++
++export const FAKE_TRANSCRIPT = 'Dictated on the phone'
++
++/** A WAV so the player has something real to play: a moment of silence, or a soft hum in words for `ms`. */
++function demoWav(ms = 0, rate = 24_000): Uint8Array {
++  const samples = ms ? Math.round((ms * rate) / 1000) : 2400
++  const bytes = new Uint8Array(44 + samples * 2)
++  const view = new DataView(bytes.buffer)
++  const ascii = (offset: number, text: string) => { for (let index = 0; index < text.length; index++) view.setUint8(offset + index, text.charCodeAt(index)) }
++  ascii(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); ascii(8, 'WAVE'); ascii(12, 'fmt ')
++  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true)
++  view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); ascii(36, 'data'); view.setUint32(40, samples * 2, true)
++  for (let at = 0; ms && at < samples; at++) {
++    const word = Math.max(0, Math.sin((at / rate) * Math.PI * 3.2))
++    view.setInt16(44 + at * 2, Math.sin((at / rate) * 2 * Math.PI * 170) * word * 9000, true)
++  }
++  return bytes
++}
++
++const wait = (ms: number, signal?: AbortSignal) =>
++  new Promise<void>((resolve, reject) => {
++    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
++    const timer = setTimeout(resolve, ms)
++    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }, { once: true })
++  })
++
++export class FakeComputerSpeech implements ComputerSpeech {
++  readonly selections: Record<SpeechKind, SpeechSelection | null> = { dictation: null, readAloud: null }
++  /** The provider models the computer offers; tests empty them to leave only local models. */
++  readonly providers: Record<SpeechKind, SpeechProviderModel[]> = { dictation: [...PROVIDERS.dictation], readAloud: [...PROVIDERS.readAloud] }
++  /** The local dictation model the computer recommends for first use; null for a computer that names none. */
++  recommendedDictation: string | null = 'parakeet-tdt-110m'
++  readonly states: Record<string, LocalModelState> = {}
++  /** Texts read aloud, for tests. */
++  readonly spoken: string[] = []
++  /** The speed each of `spoken` was asked at; none for the computer's own. */
++  readonly speeds: Array<number | undefined> = []
++  /** How each recording was started, for tests: voice chat's say `voice`. */
++  readonly recordingOptions: RecordingOptions[] = []
++  /** Bytes of each recording transcribed, for tests. */
++  readonly recordings: number[] = []
++  /** How many times voice chat asked to warm the models, for tests. */
++  warmed = 0
++  /** The computer's waiting sound switch for voice chat; unsaid, as from an older computer, when undefined. */
++  processingCues: boolean | undefined
++
++  /** The models on the computer, as it lists them. */
++  readonly local: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = { dictation: [...LOCAL.dictation], readAloud: [...LOCAL.readAloud] }
++  /** What the computer is set to, changed by `configure`; a voice by the model it is of. */
++  readonly voices: Record<string, string> = {}
++  speed = 1
++  language = 'auto'
++  /** Downloads running, by model id, and what stops each. */
++  private readonly downloads = new Map<string, AbortController>()
++
++  /**
++   * `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment).
++   * `set`: it has listened and spoken before, with models on it and online ones (a demo of Settings, Voice).
++   */
++  constructor(private readonly delayMs = 5, private readonly msPerChar = 0, private readonly set = false) {
++    if (!set) return
++    for (const kind of ['dictation', 'readAloud'] as const) {
++      this.local[kind].push(...MORE_LOCAL[kind])
++      this.providers[kind] = [...MORE_PROVIDERS[kind]]
++    }
++    for (const id of ['moonshine-base', 'parakeet-unified-en-0.6b', 'kokoro-82m']) this.states[id] = { status: 'downloaded' }
++    this.selections.dictation = { source: 'local', modelId: 'parakeet-unified-en-0.6b', label: 'Parakeet Unified English' }
++    this.selections.readAloud = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' }
++  }
++
++  async options(kind: SpeechKind): Promise<SpeechOptions> {
++    await wait(this.delayMs)
++    const used = this.selections[kind]?.modelId
++    const voices = (kind === 'readAloud' && used && VOICES[used]) || []
++    return {
++      kind,
++      selection: this.selections[kind],
++      ...(kind === 'readAloud' && used ? { voice: this.voices[used] ?? voices[0] ?? 'af_heart' } : {}),
++      ...(voices.length ? { voices: voices.map((id) => ({ id })) } : {}),
++      ...(kind === 'readAloud' ? { speed: this.speed } : {}),
++      ...(kind === 'dictation' && used && TAKES_LANGUAGE.test(used) ? { language: this.language } : {}),
++      ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
++      providers: this.providers[kind],
++      local: this.local[kind].map((model) => ({
++        ...model,
++        state: this.states[model.id] ?? { status: 'not-downloaded' },
++        ...(kind === 'dictation' && model.id === this.recommendedDictation ? { recommended: true } : {}),
++      })),
++    }
++  }
++
++  async choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection> {
++    await wait(this.delayMs)
++    if (choice.source === 'provider') {
++      const model = this.providers[kind].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
++      if (!model) throw new SpeechError('invalid', 'That model is no longer offered by the providers on this computer.')
++      return (this.selections[kind] = { source: 'provider', providerId: model.providerId, modelId: model.modelId, label: `${model.providerLabel} · ${model.label}` })
++    }
++    const model = this.local[kind].find((entry) => entry.id === choice.modelId)
++    if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
++    if (this.states[model.id]?.status !== 'downloaded') throw new SpeechError('unavailable', `${model.label} is not downloaded on this computer yet.`)
++    return (this.selections[kind] = { source: 'local', modelId: model.id, label: model.label })
++  }
++
++  async download(kind: SpeechKind, modelId: string, options: { onState?: (state: LocalModelState) => void; signal?: AbortSignal } = {}): Promise<LocalModelState> {
++    const model = this.local[kind].find((entry) => entry.id === modelId)
++    if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
++    const stop = new AbortController()
++    options.signal?.addEventListener('abort', () => stop.abort(), { once: true })
++    if (options.signal?.aborted) stop.abort()
++    this.downloads.set(modelId, stop)
++    // The demo's takes some seconds, so its bar can be seen to fill.
++    const steps = this.set ? 60 : 4
++    try {
++      for (let step = 1; step <= steps; step++) {
++        await wait(this.set ? 90 : this.delayMs, stop.signal)
++        const state: LocalModelState = { status: 'downloading', receivedBytes: (model.bytes * step) / steps, totalBytes: model.bytes }
++        this.states[modelId] = state
++        options.onState?.(state)
++      }
++    } catch {
++      this.states[modelId] = { status: 'not-downloaded' }
++      throw new SpeechError('failed', 'The download was cancelled.')
++    } finally {
++      this.downloads.delete(modelId)
++    }
++    return (this.states[modelId] = { status: 'downloaded' })
++  }
++
++  async cancelDownload(_kind: SpeechKind, modelId: string): Promise<void> {
++    await wait(this.delayMs)
++    this.downloads.get(modelId)?.abort()
++  }
++
++  async remove(kind: SpeechKind, modelId: string): Promise<LocalModelState> {
++    await wait(this.delayMs)
++    if (this.selections[kind]?.source === 'local' && this.selections[kind]?.modelId === modelId) this.selections[kind] = null
++    return (this.states[modelId] = { status: 'not-downloaded' })
++  }
++
++  async configure({ speed, voice, language }: SpeechConfig): Promise<void> {
++    await wait(this.delayMs)
++    if (speed !== undefined) this.speed = speed
++    if (voice) this.voices[voice.selection.modelId] = voice.voice
++    if (language !== undefined) this.language = language
++  }
++
++  startRecording(_mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
++    this.recordingOptions.push(options)
++    let bytes = 0
++    let stop = new AbortController()
++    return {
++      add: (chunk) => { bytes += chunk.length },
++      get bytes() { return bytes },
++      finish: async () => {
++        const { signal } = (stop = new AbortController())
++        await wait(this.delayMs, signal)
++        if (!this.selections.dictation) throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.')
 +        const said = probeTranscript()
 +        onWords({ settled: said ?? 'Dictated', open: '' })
-         await wait(this.delayMs, signal)
-         this.recordings.push(bytes)
--        return FAKE_TRANSCRIPT
++        await wait(this.delayMs, signal)
++        this.recordings.push(bytes)
 +        return said ?? FAKE_TRANSCRIPT
-       },
-       cancel: () => stop.abort(),
-     }
-@@ -155,7 +157,19 @@ export class FakeComputerSpeech implements ComputerSpeech {
-   }
- 
-   async speak(markdown: string, options: SpeakOptions): Promise<void> {
--    await wait(this.delayMs, options.signal)
++      },
++      cancel: () => stop.abort(),
++    }
++  }
++
++  async recheck(): Promise<void> {
++    await this.options('dictation')
++  }
++
++  warm(): void {
++    this.warmed++
++  }
++
++  async speak(markdown: string, options: SpeakOptions): Promise<void> {
 +    if (probeOn) {
 +      if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
 +      this.spoken.push(markdown)
@@ -92,9 +541,14 @@ index 93747dd6..2a527f71 100644
 +      throw error
 +    }
 +    mark('speak-clips', { text: markdown })
-     if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
-     this.spoken.push(markdown)
-     this.speeds.push(options.speed)
++    if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
++    this.spoken.push(markdown)
++    this.speeds.push(options.speed)
++    // With a real length, a clip for each sentence, as a computer sends them.
++    const pieces = this.msPerChar ? markdown.split(/(?<=[.!?])\s+/) : [markdown]
++    pieces.forEach((piece, index) => options.onClip({ index, bytes: demoWav(piece.length * this.msPerChar), mimeType: 'audio/wav', rate: 1 }))
++  }
++}
 diff --git a/src/ui/dev/voiceProbe.ts b/src/ui/dev/voiceProbe.ts
 new file mode 100644
 index 00000000..d59c947f
