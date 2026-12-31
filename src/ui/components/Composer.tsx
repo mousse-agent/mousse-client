@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
 import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, MessageSquare, Mic, Paperclip, Plus, Smile, Sparkles, Stop, X } from './icons'
 import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
@@ -10,7 +10,7 @@ import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, handoverOfComputer, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
-import { botMention, caretOffChip, expandBotTokens, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, THREAD_CHIP_HEAD, visibleLength, withoutCutThreads, withThreadLinks, type BotToken, type TaggableBot } from '../lib/composerText'
+import { botMention, caretOffChip, expandBotTokens, likeliestNames, mentionQuery, namedBots, nameQuery, nameThreadLinks, nameTyped, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, THREAD_CHIP_HEAD, visibleLength, wholeName, withoutCutThreads, withThreadLinks, type BotToken, type Nameable, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
@@ -55,7 +55,7 @@ export interface SendExtras {
   steer?: boolean
   /** What the composer read of each of `files` (a video's poster and length), in the same order, for the chat's tiles. */
   fileDetails?: Array<{ poster?: string; durationMs?: number }>
-  /** With `botPicks`: the ids of the picked bots the text still names. */
+  /** With `botPicks`: the ids of those picked whom the text still names. */
   mentions?: string[]
   /** Its quotes, when where one is from is known: what the agent or bot is told of it (`quoteSourcesOf`). */
   quotes?: readonly ComposerQuote[]
@@ -251,11 +251,13 @@ export interface ComposerProps {
   /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
   taggableBots?: readonly TaggableBot[]
   /**
-   * The picked bots go as ids beside the words, which stay as typed (a Group channel). Only a pick names a bot, never a
-   * name typed or pasted. `initial` and `onChange`: the picks of a draft its screen keeps itself, by where they stand in
-   * that text (`onTextChange`), its quotes included.
+   * Those picked go as ids beside the words, which stay as typed (a Group's message, with `names`). `initial` and
+   * `onChange`: the picks of a draft its screen keeps itself, by where they stand in that text (`onTextChange`), its
+   * quotes included.
    */
   botPicks?: { initial?: readonly BotToken[]; onChange(tokens: BotToken[]): void }
+  /** Whom a Group's message can name: `@` lists them, in place of bots to tag. */
+  names?: ComposerNames
   /** Without `draftKey`: the draft the box opens with, which its screen keeps itself. Quotes it starts with show above the box. */
   initialText?: string
   /** The draft as it changes, for a screen that keeps it itself: its quotes, then the words (`draftWithQuotes`). */
@@ -295,6 +297,14 @@ export interface ComposerKeyHint {
 }
 
 /** One row of the list above the composer. */
+/** Whom a message box can name. The same object for as long as it is about the same names. */
+export interface ComposerNames {
+  /** In the order the list has them. Asked as it opens, so a message that comes meanwhile moves no row. */
+  all(): readonly Nameable[]
+  /** How the box marks somebody picked. Missing for one who can't be named there. */
+  look(id: string): { face?: ReactNode; style?: CSSProperties } | undefined
+}
+
 type Suggestion =
   | { kind: 'command'; key: string; section?: string; command: ComposerCommand }
   | { kind: 'skill'; key: string; section?: string; skill: ComposerSkill }
@@ -349,7 +359,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, saves = false, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, saves = false, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, names, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -371,6 +381,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const marks = useRef<HTMLDivElement>(null)
   // An input method is composing a word: its keys and the list's picks wait until it ends.
   const composing = useRef(false)
+  /** The text before what an input method composes now. */
+  const composedFrom = useRef('')
   const latestText = useRef(text)
   latestText.current = text
   // The key hint: hidden for good in a chat once Send as is was chosen there (or the person just sent).
@@ -804,6 +816,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const commandQuery = text.startsWith('/') && !/\s/.test(text) ? text.slice(1).toLowerCase() : undefined
   const midSkillQuery = commandQuery === undefined && skills.length ? skillSlashQuery(before, after) : undefined
   const atQuery = commandQuery === undefined && midSkillQuery === undefined && (skills.length || botsToTag?.length) ? mentionQuery(before) : undefined
+  const name = names && commandQuery === undefined ? nameQuery(before) : undefined
+  const nameable = useMemo(() => (name ? names!.all() : []), [names, name?.start])
+  // Whoever is named already is not to be named again by a caret that comes back to them.
+  const naming = name && !tokens.some((token) => token.start === name.start) ? name : undefined
   const dismissed = text === dismissedFor
 
   const suggestions = useMemo((): Suggestion[] => {
@@ -823,14 +839,15 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       return skills.filter((skill) => skill.name.toLowerCase().includes(needle) || skill.id.toLowerCase().includes(needle))
     }
     if (midSkillQuery !== undefined) return matchSkills(midSkillQuery.query).map((skill): Suggestion => ({ kind: 'skill', key: skill.id, skill }))
+    if (naming) return likeliestNames(nameable, naming.query).map((bot): Suggestion => ({ kind: 'bot', key: bot.id, bot }))
     if (atQuery === undefined) return []
     return [
       ...taggableBots(botsToTag ?? [], atQuery.query).map((bot): Suggestion => ({ kind: 'bot', key: `bot:${bot.id}`, section: 'Bots', bot })),
       ...matchSkills(atQuery.query).slice(0, MENTION_SKILLS).map((skill): Suggestion => ({ kind: 'skill', key: `skill:${skill.id}`, section: 'Skills', skill })),
     ]
-  }, [dismissed, dictating, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag])
-  const queryRange = midSkillQuery ?? atQuery
-  useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
+  }, [dismissed, dictating, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag, nameable, naming?.query, naming?.start])
+  const queryRange = midSkillQuery ?? atQuery ?? naming
+  useEffect(() => setHighlight(0), [suggestions.length, commandQuery, queryRange?.query])
 
   // Words in the text, as Send counts them: spaces alone are none; a reply quote, a picture or a file alone leaves the
   // text empty.
@@ -923,11 +940,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     if (!canSend) return
     // Never blocking: sending with the key hint showing is Send as is.
     if (keyShape) sendAsIs()
-    const typed = text
+    // Sent right after a whole name, with the list still open: it is as good as picked.
+    const named = suggestions.length > 0 && naming ? wholeName(before, names!.all) : undefined
+    const { text: typed, tokens: sentTokens } = named ? withName(text, named, tokens) : { text, tokens }
     const sentQuotes = quotes
     // As on the desktop, each quote goes to the agent in double quotes, alone in its paragraph.
-    // The picked bots of this message: they go as tags, and come back with the text if the send fails.
-    const sentTokens = tokens
+    // The picked bots of this message go as tags, and come back with the text if the send fails.
     const keptWords = kept.text
     const expanded = sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed
     const words = expandQuotes(sentQuotes, expanded)
@@ -1175,6 +1193,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       requestAnimationFrame(() => element.setSelectionRange(caretAt, caretAt))
     }
   }
+
+  /** A draft with a name in it that was typed out, as if it were picked. */
+  const withName = (text: string, one: BotToken, tokens: readonly BotToken[]): { text: string; tokens: BotToken[] } => ({
+    text: text.slice(0, one.start) + botMention(one.name) + text.slice(one.end),
+    tokens: [...tokens.filter((token) => token.end <= one.start || token.start >= one.end), one],
+  })
 
   function pickSuggestion(item: Suggestion) {
     if (composing.current || dictating) return
@@ -1675,6 +1699,19 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setText(value)
     setCaret(selectionStart)
     setDismissedFor(undefined)
+    const kept = remapBotTokens(text, value, tokens, selectionStart)
+    setBotTokens({ text: value, tokens: kept })
+    if (!composing.current) nameWhole(text, event.target, kept)
+  }
+
+  /** A whole name typed in the box since it had `previous` is named, in its own letters. */
+  function nameWhole(previous: string, { value, selectionStart }: HTMLTextAreaElement, tokens: readonly BotToken[]) {
+    const one = names && nameTyped(previous, value, selectionStart, names.all)
+    if (!one) return
+    const draft = withName(value, one, tokens)
+    if (draft.text !== value) typingAt.current = { value, start: selectionStart, end: selectionStart }
+    setText(draft.text)
+    setBotTokens(draft)
   }
 
   const actionLabel = saves ? 'Save' : hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
@@ -1768,14 +1805,18 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   })
   const spot = dictationSpot(dictationRange, text)
   useLayoutEffect(() => { if (marks.current && field.current) marks.current.scrollTop = field.current.scrollTop })
-  const threads = tokens.filter((token) => token.thread).sort((a, b) => a.start - b.start)
+  const marked = tokens.flatMap((token) => { const look = token.thread ? {} : names?.look(token.id); return look ? [{ ...token, look }] : [] }).sort((a, b) => a.start - b.start)
   const input = (
     <div className="m-composer__text" data-dictating={dictating || undefined}>
-      {threads.length > 0 && !dictating && (
-        // The same words under the text box, unseen, with the chip's shape and icon where each thread's name stands.
+      {marked.length > 0 && !dictating && (
+        // The same words under the text box, unseen, with the chip's shape and icon where each thread's name stands, and
+        // the colour and face of whom a Group's message names.
         <div ref={marks} className="m-composer__input m-composer__marks" aria-hidden="true">
-          {threads.map((token, index) => <Fragment key={token.start}>{text.slice(index ? threads[index - 1]!.end : 0, token.start)}<mark><span>{THREAD_CHIP_HEAD}<MessageSquare size={14} /></span>{text.slice(token.start + THREAD_CHIP_HEAD.length, token.end)}</mark></Fragment>)}
-          {text.slice(threads.at(-1)!.end)}
+          {marked.map(({ start, end, thread, look }, index) => {
+            const head = thread ? THREAD_CHIP_HEAD : '@'
+            return <Fragment key={start}>{text.slice(marked[index - 1]?.end ?? 0, start)}<mark className={thread ? undefined : 'is-name'} style={look.style}><span>{head}{thread ? <MessageSquare size={14} /> : look.face && <span>{look.face}</span>}</span>{text.slice(start + head.length, end)}</mark></Fragment>
+          })}
+          {text.slice(marked.at(-1)!.end)}
         </div>
       )}
       <textarea
@@ -1796,8 +1837,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           if (off !== undefined) box.setSelectionRange(off, off)
           setCaret(off ?? box.selectionStart)
         }}
-        onCompositionStart={() => { composing.current = true }}
-        onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
+        onCompositionStart={() => { composing.current = true; composedFrom.current = text }}
+        onCompositionEnd={(event) => {
+          composing.current = false
+          setCaret(event.currentTarget.selectionStart)
+          nameWhole(composedFrom.current, event.currentTarget, tokens)
+        }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onCopy={onCopy}
@@ -1833,7 +1878,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   return (
     <div ref={wrap} className="m-composer-wrap" {...(away ? { 'data-away': true, 'aria-hidden': true } : {})}>
       {suggestions.length > 0 && (
-        <div className="m-command-suggestions" role="listbox" aria-label={commandQuery !== undefined ? 'Commands' : 'Suggestions'}>
+        <div className="m-command-suggestions" data-names={names && ''} role="listbox" aria-label={commandQuery !== undefined ? 'Commands' : 'Suggestions'}>
           {suggestions.map((item, index) => (
             <Fragment key={item.key}>
               {item.section && item.section !== suggestions[index - 1]?.section && <p className="m-command-suggestions__label" aria-hidden="true">{item.section}</p>}

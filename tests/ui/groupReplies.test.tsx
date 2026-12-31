@@ -347,6 +347,14 @@ it('says over the box that there are new replies to messages out of sight, and o
   expect(texts(page())).toEqual(['old', 'o1'])
   // The message itself is out of sight there: one line says which it is, and leads back to it.
   expect(within(page()).getByRole('button', { name: 'Go to the message' })).toHaveTextContent('Youold')
+  // It glides there, or is there at once for somebody who asked their phone for less motion.
+  const ways: unknown[] = []
+  page().querySelector('.mg-chat__timeline')!.scrollTo = ((to: ScrollToOptions) => { ways.push(to) }) as typeof Element.prototype.scrollTo
+  const lead = () => fireEvent.click(within(page()).getByRole('button', { name: 'Go to the message' }))
+  lead()
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener() {}, removeEventListener() {} }))
+  lead()
+  expect(ways).toEqual([{ top: 0, behavior: 'smooth' }, { top: 0, behavior: 'auto' }])
   await chat.settle()
   expect(screen.queryByRole('button', { name: 'New replies', hidden: true })).toBeNull()
 })
@@ -484,8 +492,8 @@ it('counts a quote toward the length of a reply, and says so before Send', async
 it('still mentions a picked bot when words are quoted after it', async () => {
   const chat = asked()
   await open(chat)
-  type(box(), '@')
-  fireEvent.click((await within(page()).findAllByRole('option'))[0]!)
+  type(box(), '@Sc')
+  fireEvent.click(await within(page()).findByRole('option'))
   await waitFor(() => expect(box().value).toMatch(/^@Scout/))
   await replyWith(row(page(), 'r1'), 'r1')
   await waitFor(() => expect(quoted()).toEqual(['Lee: r1']))

@@ -111,24 +111,26 @@ export type JoinState = { operationId: string } & (
 )
 export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
 
+/** Whom the words of a message name, by ID: its bots (`mentions`), members, and all who read the channel, or those of them who are online. */
+export type MessageNames = { mentions?: string[]; people?: string[]; everyone?: 'channel' | 'here' }
 /**
  * A message as a row shows it: of a channel (`ChannelMessage`), or of a private conversation, whose messages never change.
- * `botId`: the bot that wrote it, and `memberId` its owner. `mentions`: the bots it names.
+ * `botId`: the bot that wrote it, and `memberId` its owner.
  * `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
  * `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
  * `parentId`: the message it replies to. `alsoInChannel`: such a reply stands in the channel's main list too. `edited`: when its words were last changed. `removed`: nothing is left of it but its place and its replies.
  * `waits`: only on this phone, what this person did with it is not at the server yet (`withChanges`).
  */
-export type Message = {
+export type Message = MessageNames & {
   messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string
-  mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean
+  mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean
   edited?: number; removed?: { by: string; at: number }; reactions?: Reaction[]; parentId?: string; alsoInChannel?: true; waits?: true
 }
 // `files`: complete uploads, in order. `text` may be empty only with them.
 /**
  * `createdAt`: when it was written (Unix ms). With it a repeated send is known as the same one, also once the client's own record of it is lost.
  */
-export type Send = Channel & { clientMessageId: string; createdAt?: number; text: string; mentions: string[]; files?: string[]; parentId?: string; alsoInChannel?: true }
+export type Send = Channel & MessageNames & { clientMessageId: string; createdAt?: number; text: string; mentions: string[]; files?: string[]; parentId?: string; alsoInChannel?: true }
 
 /** `size`: bytes, as a decimal string. */
 export type FileInfo = { name: string; type: string; size: string }

@@ -2,6 +2,7 @@
 // what a list with new messages says of them. The replies themselves are a `ChatPane` on a page of their own.
 import { useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, Check, ChevronRight, Reply } from '../components/icons'
+import { prefersReducedMotion } from '../lib/transitions'
 import type { ChannelMessage, GroupInfo, Message } from './contract'
 import type { ListState } from './channelHistory'
 import { isOwn, messageWords, senderName } from './GroupMessages'
@@ -120,7 +121,7 @@ export function ParentStrip({ timeline, parent, group, messages }: { timeline: R
   if (!seen || seen.has(parent.messageId) || parent.removed) return null
   return (
     <div className="mg-strip">
-      <button type="button" aria-label="Go to the message" onClick={() => timeline.current?.scrollTo({ top: 0, behavior: 'smooth' })}>
+      <button type="button" aria-label="Go to the message" onClick={() => timeline.current?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })}>
         <strong>{nameOrYou(parent, group)}</strong><span dir="auto">{groupLine(messageWords(parent))}</span>
       </button>
     </div>

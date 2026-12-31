@@ -6,7 +6,7 @@
 // swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
 // one message's words for picking with the phone's own handles, and the bar beside the selection (SelectionActions)
 // replies with them, reads them aloud or copies them.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefCallback, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefCallback, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, Lock, MoreHorizontal, Reply, SelectMessage, Share, Smile, TextSelect, Users, X, type IconComponent } from './icons'
 import { EmojiChoices } from './EmojiPanel'
@@ -576,11 +576,16 @@ export interface HeldReactions {
 /**
  * What a held message offers: a pill of icons over it, whose More opens all of them by name in a sheet at the foot of the
  * screen, where the thumb is. React turns the pill into the most used emoji, which the sheet has on top too; their plus
- * opens all emoji in the sheet. Select more there goes on to the bar.
+ * opens all emoji in the sheet. Select more there goes on to the bar. `react`: asks for the emoji of a message at once.
  */
-export function HeldMessageActions({ within, reactions, more, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement>; reactions?: HeldReactions; more?(id: string): HeldAction[] }) {
+export function HeldMessageActions({ within, reactions, react, more, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement>; reactions?: HeldReactions; react?: Ref<(id: string) => void>; more?(id: string): HeldAction[] }) {
   const { selection, picked } = props
   const [step, setStep] = useState<'pill' | 'react' | 'sheet' | 'emoji' | 'bar'>('pill')
+  useImperativeHandle(react, () => (id: string) => {
+    if (selection.selecting) return
+    selection.toggle(id)
+    setStep('react')
+  }, [selection])
   useEffect(() => { if (!selection.selecting) setStep('pill') }, [selection.selecting])
   // Holding another message moves the pill there.
   const { ids, toggle } = selection

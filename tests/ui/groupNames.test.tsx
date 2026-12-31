@@ -4,7 +4,7 @@
  * What goes wrong silently: a chip for somebody the message did not name, or for the wrong one of two; a sentence that
  * copies without its names; and one bot with two faces, on the phone and on the computer, or here and there on the phone.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Named } from '../../src/ui/groups/GroupChip'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
@@ -12,7 +12,7 @@ import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import { GroupMessages } from '../../src/ui/groups/GroupMessages'
 import { GroupMessageText } from '../../src/ui/groups/GroupMessageText'
 import { faceFromBotId, groupBotLook } from '../../src/ui/groups/groupLooks'
-import { mentionChoices } from '../../src/ui/groups/groupMentions'
+import { useBoxNames } from '../../src/ui/groups/groupMentions'
 import { ReaderList } from '../../src/ui/groups/Readers'
 import { GroupPeople, Roster, roster } from '../../src/ui/groups/Roster'
 import { RolesAndBots } from '../../src/ui/groups/RolesAndBots'
@@ -24,13 +24,14 @@ import type { Directory } from '../../src/ui/groups/useGroups'
 /** In the Group: bots and people by ID, some with one name or with names that begin alike. */
 const NAMES = { t: 'tester', t2: 'tester 2', dev: 'R&D v2.0 (old)', under: 'my_bot_*2*', twin: 'Twin', twin2: 'Twin' }
 const GROUP = {
+  myMemberId: 'nobody',
   bots: Object.entries(NAMES).map(([botId, name]) => ({ botId, name, ownerMemberId: 'jo', online: true })),
   members: [{ memberId: 'jo', name: 'Jo', role: 'owner' as const }, { memberId: 'mina', name: 'Mína 🌿', role: 'member' as const }],
 }
 let host: HTMLElement
 let draw: ReturnType<typeof render>['rerender']
 const view = (text: string, by: 'me' | 'person' | 'bot', ids: readonly string[], people: typeof GROUP) =>
-  <Named text={text} ids={ids} people={people}><div className="mg-msg__text"><GroupMessageText text={text} by={by} messageId="m" /></div></Named>
+  <Named text={text} by={{ mentions: [...ids] }} people={people}><div className="mg-msg__text"><GroupMessageText text={text} by={by} messageId="m" /></div></Named>
 function show(text: string, ids: readonly string[], by: 'me' | 'person' | 'bot' = 'person') {
   cleanup()
   const drawn = render(view(text, by, ids, GROUP))
@@ -98,7 +99,7 @@ it('gives a bot in the words its face, a person their letter, and the sentence a
 })
 
 it('follows who is in the Group while a message is on screen', () => {
-  const text = 'ask **@tester**', now = (name: string) => ({ members: [], bots: [{ ...GROUP.bots[0]!, name }] })
+  const text = 'ask **@tester**', now = (name: string) => ({ ...GROUP, members: [], bots: [{ ...GROUP.bots[0]!, name }] })
   show(text, ['t'])
   draw(view(text, 'person', ['t'], now('checker')))
   expect(withChips()).toBe('ask @tester +checker')
@@ -142,7 +143,7 @@ it('shows one bot with one face in every list of the Group, and people and roles
   const { people, bots } = roster(group)
   const readers = group.members.map(({ memberId, name }) => ({ memberId, name, why: 'group' as const }))
   const audience = { version: 1, everyone: true, readers: readers as never, bots: group.bots.map(({ botId, name }) => ({ botId, name })), laterReadEarlier: true }
-  const tagged = mentionChoices(group, { ...design(group), botIds: group.bots.map(bot => bot.botId) })
+  const tagged = renderHook(() => useBoxNames(group, { botIds: group.bots.map(bot => bot.botId) }, 'bots', [])).result.current.all()
   const request = (method: string) => (method === 'groups.features' ? Promise.resolve({ methods: ['groups.rights.read'] }) : new Promise(() => {}))
   const directory = directoryOf({ profileId: 'mina', sessionId: 's', writable: true, request }, group)
   render(

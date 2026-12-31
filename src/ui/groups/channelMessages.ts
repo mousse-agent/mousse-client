@@ -1,6 +1,6 @@
 // The messages of a Group's channels, as its client gives them. One shape everywhere: on a page, by ID and live. It is
 // always the message as it stands now, so one with a higher `clock` replaces another whole (`groupCopy.ts`).
-import type { Message } from './contract'
+import type { Message, MessageNames } from './contract'
 
 type Channel = { groupId: string; channelId: string }
 
@@ -37,9 +37,6 @@ export type ChannelMessage = Message & {
   committed: number
   /** Which words these are. Given back as it is, never computed with. */
   version: string
-  people?: string[]
-  /** Whom the words call: everyone in the channel, or everyone in it who is online. */
-  everyone?: 'channel' | 'here'
   replies?: Replies
   answer?: Answer
   /** On a bot's answer: what it answers. `changed`: the question was edited since. */
@@ -93,7 +90,7 @@ export type HistoryInput = List & AskSent & { before?: string; after?: string; a
  */
 type Change = Channel & { messageId: string; opId: string; createdAt: number }
 /** `seen`: the `version` of the words that were in front of the person. The names in the new words go beside them. */
-export type EditMessage = Change & { seen: string; text: string; mentions: string[]; people?: string[]; everyone?: 'channel' | 'here' }
+export type EditMessage = Change & MessageNames & { seen: string; text: string; mentions: string[] }
 export type RemoveMessage = Change
 /** `messageId`: the question. `seen`: the `version` of its answer, `0` when there was none. `answer`: none takes the choice back. */
 export type ChooseAnswer = Change & { seen: string; answer: { messageId: string; version: string } | null }

@@ -4,10 +4,12 @@ import { deviceNetworkSignals } from '../../connection/networkSignals'
 import { cachedCopy, chatKey, groupsScopeOf, savedChat } from '../../connection/groupsCache'
 import { showToast } from '../toast/toastStore'
 import { clearBox, draftOf, editBox, fillBox, picks } from './boxDrafts'
-import { operationId, type ChannelInfo, type ChannelMessage, type GroupInfo, type Message, type Request } from './contract'
+import { operationId, type ChannelInfo, type ChannelMessage, type GroupInfo, type Message, type MessageNames, type Request } from './contract'
 import { createGroupChanges, type GroupEdit } from './groupChanges'
 import { withMessages } from './groupCopy'
 import { filesAgain, filesOf } from './groupFiles'
+import { draftNames } from './groupMentions'
+import { namesIn } from './groupNames'
 import { addFiles, channelOf } from './groupUploads'
 import { draftPicks } from './privateDraftSync'
 import { dropChange, saveChange } from './unsentStore'
@@ -102,7 +104,7 @@ export function startEdit(place: Omit<Place, 'request'>, message: ChannelMessage
   const { box, group } = place, { messageId } = message, text = back ? back.input.text : wordsOf(message)
   if (editing.has(box)) stopEdit(box)
   editing.set(box, { message, seen: message.version, ...(back ? { refused: back.input.opId, ...(back.why === 'changed' ? { newer: Date.now() } : {}) } : {}) })
-  fillBox(editBox(channelOf(box), messageId), text, draftPicks({ text, mentions: (back?.input ?? message).mentions ?? [] }, group.bots))
+  fillBox(editBox(channelOf(box), messageId), text, draftPicks(text, namesIn(back?.input ?? message), group))
   tell()
 }
 function stopEdit(box: string) {
@@ -127,28 +129,23 @@ export function sawWords(box: string, { version: seen }: ChannelMessage) {
 }
 /** A message whose words are in a box is gone. What was changed of them stays, as an edit that was refused does. */
 export function lostWords(place: Omit<Place, 'request'>, why: string) {
-  const { box } = place, { message, seen, refused } = editing.get(box)!, text = draftOf(editBox(channelOf(box), message.messageId)) ?? ''
-  const { mentions = [] } = message
+  const { box, group } = place, { message, seen, refused } = editing.get(box)!, own = editBox(channelOf(box), message.messageId), text = draftOf(own) ?? ''
+  const names = draftNames(text, picks.get(own), group)
   stopEdit(box)
   if (refused) changes.discard(channelOf(box), refused)
-  if (text && text !== wordsOf(message)) changes.keep({ ...change(place, message.messageId), seen, text, mentions }, about(place), why)
+  if (text && text !== wordsOf(message)) changes.keep({ ...change(place, message.messageId), seen, text, ...names }, about(place), why)
   tell()
 }
-/** Whom else a message still names once its words are these. */
-function stillNamed({ people, everyone }: ChannelMessage, text: string, { members }: GroupInfo) {
-  const here = people?.filter(id => { const name = members.find(member => member.memberId === id)?.name; return name !== undefined && text.includes('@' + name) })
-  return { ...(here?.length ? { people: here } : {}), ...(everyone && text.includes('@' + everyone) ? { everyone } : {}) }
-}
 /** Saves the words of the box as those of its message. The same ones change nothing. */
-export function saveEdit(place: Omit<Place, 'request'>, now: ChannelMessage, text: string, mentions: string[]) {
+export function saveEdit(place: Omit<Place, 'request'>, now: ChannelMessage, text: string, names: MessageNames & { mentions: string[] }) {
   const { box } = place, { seen } = editing.get(box)!
-  if (text === wordsOf(now) && [...mentions].sort().join() === [...now.mentions ?? []].sort().join()) return endEdit(box)
+  if (text === wordsOf(now) && namesIn(names).sort().join() === namesIn(now).sort().join()) return endEdit(box)
   stopEdit(box)
-  changes.make({ kind: 'edit', input: { ...change(place, now.messageId), seen, text, mentions, ...stillNamed(now, text, place.group) } }, about(place))
+  changes.make({ kind: 'edit', input: { ...change(place, now.messageId), seen, text, ...names } }, about(place))
 }
 
 /** What a message of one's own said that was removed here, for as long as the app runs. Only this phone has it. */
-type Said = { box: string; text: string; mentions: string[]; files: Promise<File[]>; named: number }
+type Said = { box: string; text: string; names: MessageNames; files: Promise<File[]>; named: number }
 const removedHere = new Map<string, Said>()
 export const wasRemovedHere = (messageId: string) => removedHere.has(messageId)
 /** Removes a message for everyone. `mine`: its writer can write it again. */
@@ -157,20 +154,20 @@ export function removeMessage(place: Place, message: ChannelMessage, mine: boole
   if (editing.get(box)?.message.messageId === message.messageId) endEdit(box)
   // Once it is gone nobody can read its files any more.
   const read = filesAgain(request, input, files)
-  if (mine) removedHere.set(message.messageId, { box, text: wordsOf(message), mentions: message.mentions ?? [], files: read, named: files.length })
+  if (mine) removedHere.set(message.messageId, { box, text: wordsOf(message), names: message, files: read, named: files.length })
   changes.make({ kind: 'remove', input }, about(place), files.length ? read : undefined)
 }
 /** Puts words after those of a box, and the keyboard with them. */
-function toBox(box: string, { text, mentions }: { text: string; mentions: string[] }, bots: GroupInfo['bots']) {
-  const before = draftOf(box), start = before ? before.length + 1 : 0, tokens = draftPicks({ text, mentions }, bots)
+function toBox(box: string, text: string, names: MessageNames, group: GroupInfo) {
+  const before = draftOf(box), start = before ? before.length + 1 : 0, tokens = draftPicks(text, namesIn(names), group)
   fillBox(box, before ? `${before}\n${text}` : text, [...picks.get(box) ?? [], ...tokens.map(token => ({ ...token, start: token.start + start, end: token.end + start }))], true)
 }
 /** Puts what a removed message said back into the box it was removed from. Returns that box. */
-export function writeAgain(messageId: string, bots: GroupInfo['bots']) {
-  const { box, files, named, ...said } = removedHere.get(messageId)!, [groupId, channelId] = box.split('/') as [string, string]
+export function writeAgain(messageId: string, group: GroupInfo) {
+  const { box, files, named, text, names } = removedHere.get(messageId)!, [groupId, channelId] = box.split('/') as [string, string]
   removedHere.delete(messageId)
   tell()
-  toBox(box, said, bots)
+  toBox(box, text, names, group)
   void files.then(found => {
     if (found.length) addFiles({ groupId, channelId }, found, box)
     if (found.length < named) say('files', 'Not all files of the message could be brought back.')
@@ -178,9 +175,9 @@ export function writeAgain(messageId: string, bots: GroupInfo['bots']) {
   return box
 }
 /** Puts the words of an edit whose message is gone into its box, as a new message. */
-export function writeNew(one: GroupEdit, bots: GroupInfo['bots']) {
+export function writeNew(one: GroupEdit, group: GroupInfo) {
   changes.discard(channelOf(one.box), one.input.opId)
-  toBox(one.box, one.input, bots)
+  toBox(one.box, one.input.text, one.input, group)
 }
 
 /** The person who asked chooses the answer, or takes it back. */

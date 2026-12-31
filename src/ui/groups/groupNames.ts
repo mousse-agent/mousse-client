@@ -1,8 +1,9 @@
 import { fencedBlocks } from '../../connection/chatOnly'
+import type { GroupInfo, MessageNames } from './contract'
 import { TURNS } from './groupWords'
 
 /**
- * Where a Group's message says the names of the bots and people it names by ID (`mentions`). The ID says who it is, the
+ * Where a Group's message says the names of those it names by ID (`MessageNames`). The ID says who it is, the
  * words only where: an `@word` of nobody the message names is a word. The desktop has the same
  * rules (mousse/src/shared/groupNames.ts), so a change here is a change there.
  */
@@ -15,6 +16,14 @@ export type GroupNames = {
   /** Those the words do not name: renamed since, only in code or a link, or two with one name. */
   after: string[]
 }
+
+/** The IDs of all whom a message names. */
+export const namesIn = ({ mentions, people, everyone }: MessageNames) => [mentions, people, everyone].flat().filter((id): id is string => typeof id === 'string')
+/** All whom the messages of a Group can name, by the word after the `@`. */
+export const nameable = ({ bots, members }: Pick<GroupInfo, 'bots' | 'members'>): Named[] => [
+  ...bots.map(({ botId, name }) => ({ id: botId, name })), ...members.map(({ memberId, name }) => ({ id: memberId, name })),
+  { id: 'channel', name: 'channel' }, { id: 'here', name: 'here' },
+]
 
 /** More than anybody writes in one message. Each one drawn is a face, and there is room for thousands. */
 const MOST_NAMES = 100

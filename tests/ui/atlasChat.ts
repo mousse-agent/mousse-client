@@ -18,6 +18,11 @@ const TALK: Line[] = [
   ['lee', 0, '9:17', 'I can put it up on Friday evening once we have picked one.'],
   ['lee', 0, '9:31', 'I checked with the print shop too. A3 is fine, and they need the file by 11.'],
 ]
+const NAMES: Line[] = [
+  ['sam', 0, '9:33', '@Jo can you send Lee the file by 10?'],
+  ['lee', 0, '9:34', '@Sam I have it already.'],
+  ['lee', 0, '9:35', '@channel doors open at 9:30 on Saturday.'],
+]
 // What came back under Sam's question.
 const REPLIES: Line[] = [
   ['lee', 0, '9:19', 'The paper boats. You can read it from across the street.'],
@@ -33,10 +38,10 @@ export type SampleFile = { of: string; alone?: boolean; name: string; type: stri
 /**
  * Atlas with a #design channel one can open, read and write in: Jo (you), Sam and Lee plan a poster for a Saturday
  * workshop, with replies under Sam's question, on a made-up server (`groupWorld.ts`). `readers`: the Group says who can read its channels, or
- * cannot just now. `reactions`: people react to messages. `files`: messages have these, and one can send some. In memory,
+ * cannot just now. `reactions`: people react to messages. `names`: messages name you, somebody else and everyone. `files`: messages have these, and one can send some. In memory,
  * for the browser walkthrough and UI tests only.
  */
-export function atlasChat({ send = 'now', now = new Date(), readers, reactions = false, files }: { send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown'; reactions?: boolean; files?: SampleFile[] } = {}) {
+export function atlasChat({ send = 'now', now = new Date(), readers, reactions = false, names = false, files }: { send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown'; reactions?: boolean; names?: boolean; files?: SampleFile[] } = {}) {
   const preview = atlasPreview()
   const { group, groups, channels } = preview
   // One Group, with its people's places in the story.
@@ -79,6 +84,12 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
     }
   }
   tell(TALK)
+  if (names) {
+    tell(NAMES)
+    Object.assign(talk.at(-3)!, { people: ['jo'] })
+    Object.assign(talk.at(-2)!, { people: ['sam'] })
+    Object.assign(talk.at(-1)!, { everyone: 'channel' })
+  }
   tell(REPLIES, talk.find(message => message.text === QUESTION)!.messageId)
   world.ask('jo', 'groups.messages.read', { groupId: group.groupId, channelId: 'd', sequence: String(design.head) })
 

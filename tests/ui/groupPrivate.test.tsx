@@ -181,6 +181,25 @@ describe('the lock', () => {
 })
 
 describe('mentions in a private message', () => {
+  it('are of bots alone: who reads it is said over the box', async () => {
+    const { sent } = setup()
+    await screen.findByText('They look lovely.')
+    const marked = () => [...document.querySelectorAll('.m-composer__marks > mark.is-name')].map(mark => mark.lastChild!.textContent)
+    const list = (words: string) => { write(words); return screen.queryAllByRole('option') }
+    fireEvent.click(list('@Le')[0]!)
+    fireEvent.click(list('@Lee @chan')[0]!)
+    expect(marked()).toEqual(['Lee', 'channel'])
+    await lockFor(/^Scout/)
+    expect(marked()).toEqual([])
+    expect(list('@Lee @channel @').map(row => row.getAttribute('aria-label'))).toEqual(['Tag Notes, Kim’s bot', 'Tag Scout, Sam’s bot'])
+    fireEvent.click(screen.getByRole('option', { name: /Scout/ }))
+    expect(marked()).toEqual(['Scout'])
+    send()
+    await page()
+    expect(sent('groups.private.start')).toEqual([expect.objectContaining({ text: '@Lee @channel @Scout', mentions: ['scout'], botIds: ['scout'], memberIds: [] })])
+    expect(Object.keys(sent('groups.private.start')[0]!)).not.toEqual(expect.arrayContaining(['people']))
+  })
+
   // `setup` keeps a private draft on another device naming all 33, which this box takes as it opens: the same words and
   // picks as 33 taps on the suggestions, without racing them.
   const ids = Array.from({ length: 33 }, (_, n) => `b${n + 1}`)
