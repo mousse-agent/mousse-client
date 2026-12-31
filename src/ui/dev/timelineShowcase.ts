@@ -111,7 +111,7 @@ export function showcaseItems(base: number): ChatItem[] {
         ],
       },
     },
-    // A hold the agent kept while it waited for CI: the rail above the composer showed it while it ran.
+    // A hold the agent kept while it waited for CI: the bar above the message box showed it while it ran.
     {
       id: 's-nw',
       role: 'user',

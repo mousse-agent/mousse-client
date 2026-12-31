@@ -79,7 +79,7 @@ export interface BackgroundJob {
 /**
  * One of the thread's subagents, running or finished, as far as its logo goes: its thread, the provider it was asked to
  * run on and the computer that runs it, with `BackgroundJob`'s meanings. The transcript's notices about a subagent find
- * it here by its thread; the rail lists only those still running.
+ * it here by its thread; the bar above the message box lists only those still running.
  */
 export interface SubagentIdentity {
   childThreadId: string

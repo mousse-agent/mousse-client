@@ -460,7 +460,11 @@ html[data-keyboard='open'] .mg-chat__composer { padding-bottom: 8px; }
 /* The bot chat's composer (Composer), as a thread's: 8 around it and the system bar's inset under it. */
 .mg-chat__dock { display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 8px 8px max(8px, var(--safe-bottom, 0px)); }
 html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
+/* What is read aloud, as wide as the message box under it. */
+.mg-chat__playing { margin: 0 -8px; }
 .mg-chat__playing:empty { display: none; }
+/* As close to the message box as in a bot's chat. */
+.mg-chat__playing:has(+ .mg-chat__dock) { margin-bottom: -12px; }
 /* The Select message button, hidden but for a keyboard: focused, its message shows it is the one it selects. */
 .mg-msg:has(> .m-sr-only:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
 .mg-chat__notices { display: flex; flex-direction: column; gap: 6px; padding: 0 8px; }

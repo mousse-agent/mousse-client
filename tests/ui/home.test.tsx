@@ -105,7 +105,7 @@ describe('one thread list', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
       expect(screen.getByRole('button', { name: /^notes Travel laptop Offline/ })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('tab', { name: 'Bots' }))
-      expect(within(await screen.findByRole('button', { name: 'Message Otto' })).getByLabelText('Offline')).toBeInTheDocument()
+      expect(within(await screen.findByRole('button', { name: 'Message Otto' })).getByText('Offline')).toBeInTheDocument()
       expect(screen.queryByText(/is offline/)).not.toBeInTheDocument()
     } finally {
       listed.mockRestore()

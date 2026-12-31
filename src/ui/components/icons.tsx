@@ -14,6 +14,7 @@ import SmilePlusIcon from '@hugeicons/core-free-icons/SmilePlusIcon'
 import KeyboardIcon from '@hugeicons/core-free-icons/KeyboardIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
+import HelpCircleIcon from '@hugeicons/core-free-icons/HelpCircleIcon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
 import PictureInPictureOnIcon from '@hugeicons/core-free-icons/PictureInPictureOnIcon'
 import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon'
@@ -44,6 +45,7 @@ import Task01Icon from '@hugeicons/core-free-icons/Task01Icon'
 import Image01Icon from '@hugeicons/core-free-icons/Image01Icon'
 import MoreHorizontalIcon from '@hugeicons/core-free-icons/MoreHorizontalIcon'
 import Add01Icon from '@hugeicons/core-free-icons/Add01Icon'
+import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import AlertCircleIcon from '@hugeicons/core-free-icons/AlertCircleIcon'
 import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon'
 import ArrowLeft01Icon from '@hugeicons/core-free-icons/ArrowLeft01Icon'
@@ -52,6 +54,8 @@ import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon'
 import BubbleChatIcon from '@hugeicons/core-free-icons/BubbleChatIcon'
 import Cancel01Icon from '@hugeicons/core-free-icons/Cancel01Icon'
 import CheckmarkCircle02Icon from '@hugeicons/core-free-icons/CheckmarkCircle02Icon'
+import AppleIcon from '@hugeicons/core-free-icons/AppleIcon'
+import WindowsNewIcon from '@hugeicons/core-free-icons/WindowsNewIcon'
 import ComputerIcon from '@hugeicons/core-free-icons/ComputerIcon'
 import PaletteIcon from '@hugeicons/core-free-icons/PaletteIcon'
 import CrownIcon from '@hugeicons/core-free-icons/CrownIcon'
@@ -208,6 +212,7 @@ export const CircleCheck = /* @__PURE__ */ createIcon('CircleCheck', CheckmarkCi
 export const Crown = /* @__PURE__ */ createIcon('Crown', CrownIcon)
 export const Folder = /* @__PURE__ */ createIcon('Folder', Folder01Icon)
 export const Info = /* @__PURE__ */ createIcon('Info', InformationCircleIcon)
+export const Key = /* @__PURE__ */ createIcon('Key', Key01Icon)
 export const Link2 = /* @__PURE__ */ createIcon('Link2', Link01Icon)
 export const Loader2 = /* @__PURE__ */ createIcon('Loader2', Loading03Icon)
 export const Lock = /* @__PURE__ */ createIcon('Lock', SquareLock01Icon)
@@ -218,6 +223,9 @@ export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
 export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)
 export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleChatIcon)
 export const Monitor = /* @__PURE__ */ createIcon('Monitor', ComputerIcon)
+/** A computer that runs macOS, and one that runs Windows. Any other is a `Monitor`. */
+export const Apple = /* @__PURE__ */ createIcon('Apple', AppleIcon)
+export const Windows = /* @__PURE__ */ createIcon('Windows', WindowsNewIcon)
 export const Palette = /* @__PURE__ */ createIcon('Palette', PaletteIcon)
 export const Pin = /* @__PURE__ */ createIcon('Pin', PinIcon)
 export const PinOff = /* @__PURE__ */ createIcon('PinOff', PinOffIcon)
@@ -271,6 +279,7 @@ export const Bot = /* @__PURE__ */ createMascotIcon('Bot', false)
 export const Clock = /* @__PURE__ */ createIcon('Clock', Clock01Icon)
 export const Camera = /* @__PURE__ */ createIcon('Camera', Camera01Icon)
 export const FileText = /* @__PURE__ */ createIcon('FileText', File02Icon)
+export const CircleHelp = /* @__PURE__ */ createIcon('CircleHelp', HelpCircleIcon)
 export const Globe = /* @__PURE__ */ createIcon('Globe', Globe02Icon)
 export const PictureInPicture = /* @__PURE__ */ createIcon('PictureInPicture', PictureInPictureOnIcon)
 export const Maximize = /* @__PURE__ */ createIcon('Maximize', FullScreenIcon)

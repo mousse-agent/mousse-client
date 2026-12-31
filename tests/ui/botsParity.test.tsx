@@ -39,13 +39,13 @@ import { Mascot, mascotEyeOffset } from '../../src/ui/bots/Mascot'
 import { botChatActivity, botHeaderLink, botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
 import { parseBotCommand, statusText } from '../../src/ui/bots/botCommands'
 import { botMessageFrom } from '../../src/ui/bots/botMessages'
-import { botRetryOf } from '../../src/ui/bots/botRetry'
 import { shuffleLook } from '../../src/ui/bots/face/BotLookPicker'
 import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../../src/ui/bots/look'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
-import { Sidebar } from '../../src/ui/sidebar/Sidebar'
+import { Apple, Monitor, Windows } from '../../src/ui/components/icons'
+import { Sidebar, type RowComputer } from '../../src/ui/sidebar/Sidebar'
 import { botWorkJobs } from '../../src/ui/bots/botWorkJobs'
-import { jobLabel } from '../../src/ui/components/BackgroundRail'
+import { jobLabel } from '../../src/ui/components/BackgroundWork'
 
 const EMPTY_LISTS: ComputerLists = { status: {}, receivedAt: 0, projects: [], threads: [], chats: [], bots: [] }
 
@@ -82,6 +82,7 @@ function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
     chat: vi.fn(async () => ({ messages: [] })),
     send: vi.fn(async (_botId, text) => stubMessage({ seq: 99, id: 'sent-1', author: 'owner', text })),
     stop: vi.fn(async () => undefined),
+    retry: vi.fn(async () => undefined),
     stopWork: vi.fn(async () => undefined),
     markRead: vi.fn(async () => undefined),
     answer: vi.fn(async () => stubMessage()),
@@ -389,6 +390,49 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(localStorage.getItem('mousse.sidebar.chatsCollapsed')).toContain('"bots":true')
   })
 
+  it('puts the computer on a line of its own under the message, with an icon for what it runs', () => {
+    const where: Record<string, RowComputer> = {
+      'b-mac': { name: 'Studio Mac', system: 'mac' },
+      'b-win': { name: 'Office PC', system: 'windows' },
+      'b-linux': { name: 'workshop-tower', system: 'linux' },
+      'b-none': { name: 'Attic computer' },
+    }
+    const bots = Object.keys(where).map((id) => stubBot({ id, name: id, lastReply: `Reply of ${id}.` }))
+    render(<Sidebar lists={{ ...EMPTY_LISTS, bots }} tab="chats" order="recent" computerOf={(id) => where[id]} onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
+    for (const [id, Icon] of Object.entries({ 'b-mac': Apple, 'b-win': Windows, 'b-linux': Monitor, 'b-none': Monitor })) {
+      const row = screen.getByRole('button', { name: `Message ${id}` })
+      // The message has its line to itself.
+      expect(row.querySelector('.bot-row-state')).toHaveTextContent(new RegExp(`^Reply of ${id}\\.$`))
+      const line = row.querySelector('.bot-row-state')!.nextElementSibling!
+      expect(line).toHaveTextContent(new RegExp(`^${where[id]!.name}$`))
+      const icon = render(<Icon strokeWidth={1.6} />)
+      expect(line.querySelector('svg')!.innerHTML).toBe(icon.container.querySelector('svg')!.innerHTML)
+      icon.unmount()
+      // Read out with the row, which its name alone would hide.
+      expect(row).toHaveAccessibleDescription(where[id]!.name)
+    }
+  })
+
+  it('says Offline beside the computer, and keeps the last reply in the message line', () => {
+    const at = { name: 'Studio Mac', system: 'mac' as const, offline: true }
+    const bots = [
+      stubBot({ id: 'b-said', name: 'Pip', state: 'working', stateText: 'Checking mail', lastReply: 'CI is green.' }),
+      stubBot({ id: 'b-new', name: 'Otto', lastReply: undefined }),
+    ]
+    render(<Sidebar lists={{ ...EMPTY_LISTS, bots }} tab="chats" order="recent" computerOf={() => at} onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
+    const pip = screen.getByRole('button', { name: 'Message Pip' })
+    expect(within(pip).getByText('CI is green.')).toHaveAttribute('data-tone', 'idle')
+    expect(within(pip).getByText('Offline')).toHaveClass('bot-row-computer__offline')
+    expect(pip).toHaveAccessibleDescription('Studio Mac Offline')
+    // A bot that never replied has nothing else to say there.
+    expect(within(screen.getByRole('button', { name: 'Message Otto' })).getByText('Computer offline')).toBeInTheDocument()
+  })
+
+  it('has no computer line where rows do not name theirs', () => {
+    render(<Sidebar lists={{ ...EMPTY_LISTS, bots: [stubBot({ name: 'Pip' })] }} tab="chats" order="recent" onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Message Pip' }).querySelector('.bot-row-computer')).toBeNull()
+  })
+
   it('derives row state text and presence cleanly', () => {
     expect(botRowLine(stubBot({ state: 'paused', stateText: 'Paused' })).text).toBe('Paused')
     expect(botRowLine(stubBot({ state: 'working', stateText: 'Drafting notes' })).tone).toBe('working')
@@ -635,27 +679,13 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
   })
 })
 
-describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry (#1630), slash commands (#1266), find', () => {
-  it('parses inter-bot headers, retry payload, and slash commands', () => {
+describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), slash commands (#1266), find', () => {
+  it('parses inter-bot headers and slash commands', () => {
     const interBot = stubMessage({
       id: 'bm_botmsg_bot_juno_12345678-1234-1234-1234-1234567890ab',
       text: '**Message from your bot Juno**\n\n> The release is ready.',
     })
     expect(botMessageFrom(interBot)).toEqual({ name: 'Juno', botId: 'bot_juno', message: 'The release is ready.' })
-
-    const ownerMsg = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: 'Check PR 42', activationId: 'act-retry' })
-    const failMsg = stubMessage({ seq: 2, id: 'e1', author: 'bot', kind: 'error', text: '', activationId: 'act-retry', error: { text: 'Timed out' } })
-    expect(botRetryOf([ownerMsg, failMsg], failMsg)).toEqual({ text: 'Check PR 42' })
-    // Two messages of one turn go again as one: the second's quotes are counted on from the first's.
-    const place = { part: 0, start: 4, end: 19 }
-    const first = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: '> retry the build\n\nthis?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm7', ...place }] })
-    const second = stubMessage({ seq: 2, id: 'o2', author: 'owner', text: '> retry the build\n\nor this?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm9', ...place }] })
-    expect(botRetryOf([first, second, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }, { quote: 1, messageId: 'm9', ...place }])
-    // The length limit falls inside the second message's quote: its words are no longer the ones at its place.
-    const long = { ...second, text: `${'x'.repeat(32 * 1024 - first.text.length - '\n\n\n\n> retry'.length)}\n\n> retry the build` }
-    expect(botRetryOf([first, long, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }])
-    // The computer sent the message without its end, where its quote was.
-    expect(botRetryOf([{ ...second, text: 'or this?\n\n… (the rest is on the computer)' }, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })).not.toHaveProperty('quotes')
 
     expect(parseBotCommand('/status')).toEqual({ kind: 'status' })
     expect(parseBotCommand('/clear')).toEqual({ kind: 'desktop_only', name: 'clear' })
@@ -663,7 +693,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     expect(statusText(stubBot({ state: 'idle' }), { summary: stubBot({ state: 'idle' }), permissions: [], runs: [], reminders: [] })).toContain('Work: none')
   })
 
-  it('renders inter-bot bubble, typing dots, retry button, slash commands and Find in chat', async () => {
+  it('renders inter-bot bubble, typing dots, slash commands and Find in chat', async () => {
     const juno = stubBot({ id: 'bot_juno', name: 'Juno', look: { kind: 'cat', colour: 'sage', eyes: 'round', accessory: 'none' } })
     const pip = stubBot({
       id: 'bot_pip',
@@ -673,7 +703,6 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
       activity: { icon: 'read', text: 'Reading your inbox' },
       status: 'Sorting the newsletters',
     })
-    const send = vi.fn(async (_botId: string, text: string) => stubMessage({ seq: 20, id: 'o20', author: 'owner', text }))
     const pause = vi.fn(async () => ({ ...pip, state: 'paused' as const, stateText: 'Paused' }))
     const onOpenMemory = vi.fn()
     const messages: BotChatMessage[] = [
@@ -688,7 +717,6 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     ]
     const bots = stubBots({
       chat: vi.fn(async () => ({ messages })),
-      send,
       pause,
     })
 
@@ -715,10 +743,6 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
 
     // Working dots show what the bot says it is doing, not Mousse's chip, as on the desktop (#1275).
     expect(container.querySelector('.bot-typing-status')).toHaveTextContent('Sorting the newsletters')
-
-    // Failed turn shows Retry button and resends the owner's prompt (#1630).
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('bot_pip', 'Summarize bills', undefined, expect.any(String), [], expect.anything()))
 
     // Slash commands execute locally or show computer-only note (#1266).
     const input = screen.getByPlaceholderText('Message Pip')
@@ -870,7 +894,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect([...container.querySelectorAll('.bot-worked')].map((line) => line.textContent)).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
   })
 
-  it('leaves background commands out of the transcript: running ones are chips of the background rail above the composer', async () => {
+  it('leaves background commands out of the transcript: running ones are a row above the message box', async () => {
     const stopWork = vi.fn(async () => undefined)
     const onOpenWork = vi.fn()
     const watcherCard = { type: 'watcher' as const, watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }
@@ -893,24 +917,24 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     fireEvent.click(within(transcript as HTMLElement).getByRole('button', { name: 'Steps' }))
     expect(within(transcript as HTMLElement).getByText('Ran in the background · Wait for deploy')).toBeInTheDocument()
 
-    // The thread's rail, in the composer's area: one chip per piece of work, and none of them stops anything.
-    const rail = screen.getByRole('region', { name: 'Background work' })
-    expect(container.querySelector('.bot-chat__composer')?.contains(rail)).toBe(true)
-    const chips = within(rail).getAllByRole('button')
-    expect(chips.map((chip) => chip.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Mascot mockups', 'Wait for deploy'])
-    expect(chips[0]).toHaveAccessibleName(/^Work: Mascot mockups, running/)
-    expect(chips[1]).toHaveAccessibleName(/^Command: Wait for deploy, running/)
-    expect(within(rail).queryByRole('button', { name: /^Stop/ })).toBeNull()
+    // The bar above the message box has them all in one row, which stops nothing.
+    const work = screen.getByRole('group', { name: 'Background work' })
+    expect(container.querySelector('.bot-chat__composer')?.contains(work)).toBe(true)
+    expect(work).toHaveTextContent('2 running')
+    expect(work).toHaveTextContent('Mascot mockups, Wait for deploy')
+    const [open, ...others] = within(work).getAllByRole('button')
+    expect(others).toEqual([])
+    expect(open).toHaveAccessibleName(/^Work: Mascot mockups, running, .*\. Command: Wait for deploy, running/)
     expect(container.querySelector('.bot-work')).toBeNull()
 
     // A tap opens the bot's page, where Stop is; it stops nothing and opens no sheet of its own.
-    fireEvent.click(chips[0]!)
+    fireEvent.click(open!)
     expect(onOpenWork).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('dialog', { name: 'Background work' })).toBeNull()
     expect(stopWork).not.toHaveBeenCalled()
   })
 
-  it('says held or queued, never running, on the chip of work that does not run', () => {
+  it('says held or queued, never running, of work that does not run', () => {
     const jobs = botWorkJobs([
       { id: 'q', title: 'Digest', status: 'queued', startedAt: '2026-11-12T10:00:00.000Z' },
       { id: 'p', title: 'Tidy', status: 'paused', startedAt: '2026-11-12T10:00:00.000Z' },
@@ -923,19 +947,24 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(jobLabel(jobs[2]!, now)).toBe('Work: Digest, queued')
   })
 
-  it('colours the chip of work that waits on an answer for attention, keeping its time', async () => {
-    const bot = stubBot({ work: [{ id: 'a', title: 'Inbox sort', status: 'paused', waitsFor: 'answer', startedAt: new Date(Date.now() - 60_000).toISOString() }] })
+  it('says which work waits on an answer, in the colour of what waits, and puts it before work that runs', async () => {
+    const bot = stubBot({ work: [
+      { id: 'b', title: 'Audit', status: 'running', startedAt: new Date(Date.now() - 300_000).toISOString() },
+      { id: 'a', title: 'Inbox sort', status: 'paused', waitsFor: 'answer', startedAt: new Date(Date.now() - 60_000).toISOString() },
+    ] })
     render(<BotChat bot={bot} bots={stubBots()} onOpenWork={vi.fn()} />)
-    const chip = within(await screen.findByRole('region', { name: 'Background work' })).getByRole('button')
-    expect(chip).toHaveAccessibleName(/^Work: Inbox sort, waiting on you, 1m 0\ds$/)
-    expect(chip.querySelector('.m-bg-pill__face')).toHaveAttribute('data-tone', 'attention')
-    expect(chip.querySelector('.m-bg-pill__meta')?.textContent).toMatch(/^1m 0\ds$/)
+    const row = await screen.findByRole('group', { name: 'Background work' })
+    expect(within(row).getByRole('button')).toHaveAccessibleName(/^Work: Inbox sort, waiting on you, 1m 0\ds\. Work: Audit, running/)
+    expect(row).toHaveAttribute('data-tone', 'warning')
+    expect(row.querySelector('.m-box-row__title')).toHaveTextContent('Inbox sort')
+    expect(row.querySelector('.m-box-row__detail')).toHaveTextContent('Needs your answer')
+    expect(row.querySelector('.m-bg-ring')).toHaveAttribute('data-tone', 'attention')
   })
 
-  it('shows no rail while the bot runs nothing', async () => {
+  it('shows no bar while the bot runs nothing and waits for nothing', async () => {
     render(<BotChat bot={stubBot()} bots={stubBots()} onOpenWork={vi.fn()} />)
     await screen.findByPlaceholderText('Message Pip')
-    expect(screen.queryByRole('region', { name: 'Background work' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Above the message box' })).toBeNull()
   })
 
   it('lists background commands with Stop on the bot’s page', () => {

@@ -1,11 +1,12 @@
 // The phone's version of the desktop sidebar: the three lists of the Projects / Threads / Chats tabs
 // (the tab pill itself is in the home dock, HomeDock.tsx), drawn from a computer's live lists. Rows, status icons and colours follow
 // mousse/src/renderer/components/ThreadsSidebar.tsx and chats/ChatsSidebar.tsx.
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import { GroupsTree, matchingGroups, NoGroupsHere } from '../groups/GroupsTree'
 import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
+import type { ComputerSystem } from '../../connection/accountComputers'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { BotBoundary } from '../bots/BotBoundary'
@@ -14,6 +15,7 @@ import { botRowLine } from '../bots/botChatShape'
 import { botGroupTime, botDayLabel } from '../bots/messageGroups'
 import {
   Activity,
+  Apple,
   BellOff,
   ChevronDown,
   ChevronRight,
@@ -37,6 +39,7 @@ import {
   Archive,
   ArchiveRestore,
   WifiOff,
+  Windows,
   X,
 } from '../components/icons'
 import { Button, SearchField, SectionHeading } from '../components/primitives'
@@ -147,6 +150,8 @@ export function ProjectAvatar({ projectId, name, icon }: { projectId?: string; n
 /** Which computer a row is on, as the desktop marks a thread of another computer. */
 export interface RowComputer {
   name: string
+  /** What it runs, where the account says; a bot's row draws its icon from it. */
+  system?: ComputerSystem
   /** The computer cannot be reached; the row comes from the saved lists. */
   offline?: boolean
   /** This phone only reads there: its rows open, and offer nothing that changes them. */
@@ -473,10 +478,23 @@ function botRowTime(at: string, now = new Date()): string {
 
 const botActivityAt = (bot: ListBot) => bot.last?.at ?? bot.createdAt
 
+/** The computer a bot runs on, small and quiet under its message: an icon for what it runs, its name, and Offline in amber. */
+function BotComputer({ id, computer }: { id: string; computer: RowComputer }) {
+  const Icon = computer.system === 'mac' ? Apple : computer.system === 'windows' ? Windows : Monitor
+  return (
+    <span id={id} className="bot-row-computer" title={`Runs on ${computer.name}`}>
+      <Icon size={12} strokeWidth={1.6} aria-hidden="true" />
+      <span className="bot-row-computer__name">{computer.name}</span>
+      {computer.offline && <span className="bot-row-computer__offline"><WifiOff size={13} strokeWidth={1.6} aria-hidden="true" />Offline</span>}
+    </span>
+  )
+}
+
 /**
  * A bot's row (#1404, #915): its face (sleeping at full colour when idle), its name, unread count
  * badge (hidden while open), last time, and under them what it does now in coloured words or its
- * latest reply when idle. Press and hold opens its options.
+ * latest reply when idle or when its computer can't be reached. The computer has a line of its own under that.
+ * Press and hold opens its options.
  */
 function BotRow({ bot, active, computer, onOpen, onOptions }: {
   bot: ListBot
@@ -486,17 +504,19 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
   onOptions?(): void
 }) {
   const hold = useLongPress(onOptions)
+  const computerId = useId()
   const line = botRowLine(bot, !!computer?.offline)
-  const preview = line.resting && bot.lastReply ? bot.lastReply : undefined
+  const preview = (line.resting || computer?.offline) && bot.lastReply ? bot.lastReply : undefined
   const time = bot.last ? botRowTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   return (
     <>
       <button
         type="button"
-        className={`m-chat-row bot-list-row${active ? ' is-active' : ''}`}
+        className={`m-chat-row bot-list-row${computer ? ' has-computer' : ''}${active ? ' is-active' : ''}`}
         aria-current={active ? 'true' : undefined}
         aria-label={`Message ${bot.name}`}
+        aria-describedby={computer ? computerId : undefined}
         aria-keyshortcuts={onOptions ? 'Shift+F10' : undefined}
         onClick={onOpen}
         {...hold}
@@ -518,9 +538,9 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
             {time && <span className="bot-row-time">{time}</span>}
           </span>
           <span className="m-chat-row__preview bot-row-state" data-tone={preview ? 'idle' : line.tone}>
-            {computer && <span className="bot-row-computer">{computer.name}{computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-offline" aria-label="Offline" />}{' · '}</span>}
             {preview ?? line.text}
           </span>
+          {computer && <BotComputer id={computerId} computer={computer} />}
         </span>
       </button>
       {onOptions && (

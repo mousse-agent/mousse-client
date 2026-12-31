@@ -151,6 +151,13 @@ describe('an answer is said once', () => {
 })
 
 describe('only what answers the words is said to them', () => {
+  it('words that Retry took away are not, also while their stream is kept', () => {
+    const lines = [{ id: 't1', text: 'Old cut words', answers: 'm1' }] as unknown as Parameters<typeof botVoiceMessages>[2]
+    const cut = reply(2, 'Old cut words', 1, { streamedAs: 't1', cut: true })
+    expect(botVoiceMessages([owner(1, 'Go'), cut], [], lines).map(({ text }) => text)).toEqual(['Go', 'Old cut words'])
+    expect(botVoiceMessages([owner(1, 'Go'), { ...cut, text: '' }], [], lines).map(({ text }) => text)).toEqual(['Go'])
+  })
+
   it('an older answer that goes on after them is not, and theirs is, also when it posts without having streamed', async () => {
     const { says, turn, writes, posts, pass, said } = await talk()
     await says('Check my flights')

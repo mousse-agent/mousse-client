@@ -48,7 +48,9 @@ async function openChat(messages: BotChatMessage[]): Promise<FakeBots> {
   await waitFor(() => expect(document.querySelectorAll('.bot-msg').length).toBeGreaterThan(0))
   return bots
 }
-const list = () => screen.queryByRole('region', { name: 'Waiting for you' })
+const list = () => screen.queryByRole('region', { name: 'Above the message box' })
+/** The questions in it, in sight or behind its count. */
+const listed = () => screen.queryAllByRole('group', { name: 'Waiting for you', hidden: true }).map((row) => row.querySelector('.m-box-row__title')?.textContent)
 const chat = () => screen.getByRole('log', { name: 'Juno messages' }).textContent
 
 describe('what the bot kept for its owner', () => {
@@ -59,7 +61,8 @@ describe('what the bot kept for its owner', () => {
     await waitFor(() => expect(chat()).toContain('Keep the old name?'))
     expect(bots.broughtUp).toEqual([undefined])
     expect(chat()).not.toContain('Is the tile right?')
-    // The one in the chat is in sight, so the line only counts the other.
+    // What the bots hold comes first; then the one in the chat is in sight, so the line only counts the other.
+    fireEvent.click(within(list()!).getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(list()).toHaveTextContent('1 more waiting for you'))
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     await waitFor(() => expect(bots.broughtUp).toEqual([undefined, undefined]))
@@ -76,14 +79,14 @@ describe('what the bot kept for its owner', () => {
 
     fireEvent.click(within(list()!).getByRole('button', { expanded: false }))
     fireEvent.click(within(list()!).getByRole('button', { name: 'Keep it' }))
-    await waitFor(() => expect(within(list()!).queryByText('Keep the old name?')).not.toBeInTheDocument())
+    await waitFor(() => expect(listed()).not.toContain('Keep the old name?'))
     // The chat reads question, then answer.
     expect(chat()).toContain('Keep the old name?')
   })
 
   it('nothing waiting: no line, and no call', async () => {
     const bots = await openChat([said(50)])
-    expect(list()).not.toBeInTheDocument()
+    expect(listed()).toEqual([])
     expect(bots.broughtUp).toEqual([])
   })
 })

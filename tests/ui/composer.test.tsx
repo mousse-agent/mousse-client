@@ -664,7 +664,7 @@ describe('composer controls', () => {
     type('Hello')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(scroller.scrollTop).toBe(2000)
-    expect(document.querySelector('.m-tl-jump')).toHaveAttribute('data-hidden')
+    expect(document.querySelector('.m-to-latest')).toHaveAttribute('data-hidden')
     // The message and the reply that follow keep the reader at the end.
     height = 2600
     await waitFor(() => expect(screen.getAllByText('Hello').length).toBeGreaterThan(0))
@@ -796,8 +796,8 @@ describe('composer controls', () => {
     fireEvent.click(gemini)
     const fork = vi.spyOn(session(), 'forkThread').mockRejectedValueOnce(new NetError('no_forkable_run', 'Nothing here to fork yet.'))
     const button = await screen.findByRole('button', { name: 'Fork in Ask before acting' })
-    const notice = button.closest('[role=alert]')!
-    expect(notice.querySelector('.m-notice__text')!.textContent).toBe('Antigravity has no Auto-accept edits.')
+    const notice = button.closest<HTMLElement>('.m-box-row')!
+    expect(within(notice).getByRole('alert')).toHaveTextContent(/^Antigravity has no Auto-accept edits\.$/)
     fireEvent.click(button)
     await waitFor(() => expect(notice).toHaveTextContent('Nothing here to fork yet.'))
     fireEvent.click(screen.getByRole('button', { name: 'Fork in Ask before acting' }))

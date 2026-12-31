@@ -22,6 +22,8 @@ export function botVoiceMessages(messages: readonly BotChatMessage[], pending: r
     const id = message.streamedAs ?? message.id
     const words = written.get(id) ?? ''
     const whole = message.voiceText ?? message.text
+    // Retry took its words away.
+    if (!whole) return []
     // Posting can rewrite words, such as a link's: what was written is then read to its end.
     return [reply(id, whole.startsWith(words) ? whole : words, message.replyTo?.id, !message.cut)]
   }

@@ -609,15 +609,7 @@ h1, h2, h3, p { margin: 0; }
 .m-notice--info { background: color-mix(in srgb, var(--status-running) 12%, transparent); color: var(--text-primary); }
 .m-notice--success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--text-primary); }
 .m-notice > .mousse-icon { flex: none; margin-top: 1px; }
-/* An error that can be put away (DismissibleNotice): its text, then a 48 close button at its end. */
-.m-notice--dismissible { align-items: center; padding-right: 0; cursor: pointer; }
 .m-notice__text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-/* What can be done about it, at the end of the notice: 48 tall without making the notice taller. */
-.m-notice__action { flex: none; align-self: center; min-height: 48px; margin: -14px -12px -14px 0; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; -webkit-tap-highlight-color: transparent; }
-.m-notice__action:active { background: color-mix(in srgb, currentColor 12%, transparent); }
-.m-notice__action:disabled { opacity: 0.5; }
-.m-notice__close { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin: -10px 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; -webkit-tap-highlight-color: transparent; }
-.m-notice__close:active { background: color-mix(in srgb, currentColor 12%, transparent); }
 
 .m-actions-row { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
 .m-actions-row > .m-button { flex: 1 1 140px; }
@@ -2072,60 +2064,12 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 
 /* ---------- A thread's background work above its composer (BackgroundRail.tsx; the desktop's BackgroundWorkIsland) ---------- */
 /* The ring tones, as the desktop's island: a subagent, one that needs you, a command, a monitor or hold, a wake-up, a job. */
-:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='agent'] { --bg-tone: var(--accent); }
-:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='attention'] { --bg-tone: var(--warning); }
-:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='command'] { --bg-tone: var(--success); }
-:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='monitor'] { --bg-tone: var(--hue-1); }
-:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='wake'] { --bg-tone: var(--hue-4); }
-:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='schedule'] { --bg-tone: var(--text-secondary); }
-/* Out to the screen's edges (the composer pads 8), the pills 16 in; the 48-tall taps overlap the gaps around the row. */
-.m-bg-rail { margin: -8px -8px -8px; }
-.m-bg-rail[data-enter] { animation: m-bg-rail-in 200ms cubic-bezier(.2, .8, .2, 1); }
-.m-bg-rail[data-state='leaving'] { animation: m-bg-rail-out 160ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
-@keyframes m-bg-rail-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes m-bg-rail-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px); } }
-.m-bg-rail__list {
-  list-style: none;
-  margin: 0;
-  padding: 0 16px;
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  scroll-padding-inline: 16px;
-}
-.m-bg-rail__list::-webkit-scrollbar { display: none; }
-.m-bg-rail__list > li { flex: none; }
-/* A 48-tall tap around a filled pill: 32 tall at the usual text size, and taller, never cut, when the text is larger. */
-.m-bg-pill { display: flex; align-items: center; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
-.m-bg-pill__face {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  /* About 17 characters wide at any text size, never wider than the screen, and nothing in it ever shows outside it. */
-  max-width: min(17em, calc(100vw - 32px));
-  padding: 4px 12px 4px 9px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--bg-tone) 14%, var(--surface-strong, var(--app-window-bg)));
-  color: var(--text-primary);
-  font-size: 13px;
-}
-/* A subagent's pill leads with its provider's logo in a larger ring, 4 in from the pill's round end. */
-.m-bg-pill__face[data-logo] { padding-left: 4px; }
-.m-bg-pill:active .m-bg-pill__face { background: color-mix(in srgb, var(--bg-tone) 22%, var(--surface-strong, var(--app-window-bg))); }
-.m-bg-pill:focus-visible { outline: none; }
-.m-bg-pill:focus-visible .m-bg-pill__face { box-shadow: 0 0 0 2px var(--accent); }
-/*
- * Short of room, the title gives way first and ends in "…" (it shrinks a thousand times faster). The time or wait beside
- * it keeps its width up to a cap, past which it ends in "…" too: a long wait ("when acme/app#12 merges") never pushes
- * the title out or itself out of the pill.
- */
-.m-bg-pill__title { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-bg-pill__meta { flex: 0 1 auto; min-width: 0; max-width: min(9em, 30vw); overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.m-bg-pill__paused { flex: none; color: var(--text-secondary); }
+:is(.m-bg-ring, .m-bg-row)[data-tone='agent'] { --bg-tone: var(--accent); }
+:is(.m-bg-ring, .m-bg-row)[data-tone='attention'] { --bg-tone: var(--warning); }
+:is(.m-bg-ring, .m-bg-row)[data-tone='command'] { --bg-tone: var(--success); }
+:is(.m-bg-ring, .m-bg-row)[data-tone='monitor'] { --bg-tone: var(--hue-1); }
+:is(.m-bg-ring, .m-bg-row)[data-tone='wake'] { --bg-tone: var(--hue-4); }
+:is(.m-bg-ring, .m-bg-row)[data-tone='schedule'] { --bg-tone: var(--text-secondary); }
 /* The ring: a faint track and the tone's arc, turning while the job works. */
 .m-bg-ring { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--bg-tone); }
 .m-bg-ring__svg { display: block; transform: rotate(-90deg); }
@@ -2151,7 +2095,7 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-bg-row__actions { flex: none; display: flex; }
 .m-bg-row__stop { color: var(--danger); }
 @media (prefers-reduced-motion: reduce) {
-  .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
+  .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
 }
 /* Touch on the live page (PageTouchLayer.tsx): a mark where a tap went. */
 .m-browser__mark { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; transition: opacity 300ms ease, transform 300ms ease; }
@@ -2174,10 +2118,3 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__key:disabled { opacity: .4; }
 .m-browser__key-lock { position: absolute; right: 7px; bottom: 2px; padding: 1px; border-radius: 4px; background: var(--floating-surface); color: var(--accent-text); }
 .m-browser__keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; resize: none; pointer-events: none; }
-/* A needs-you chip (needsYou.ts): the rail's own pill, first, with a thin accent outline, an accent icon and its action
-   word in accent at the chip's text size. Never capped in width like a long work title, and never red. */
-.m-bg-pill__face[data-needs-you] { max-width: none; box-shadow: inset 0 0 0 1px var(--accent); }
-.m-bg-pill__face[data-needs-you] .m-bg-pill__title { flex: none; }
-.m-bg-pill__needs-icon { flex: none; color: var(--accent); }
-.m-bg-pill__action { flex: none; color: var(--accent); font-weight: 600; white-space: nowrap; }
-.m-bg-pill:focus-visible .m-bg-pill__face[data-needs-you] { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px var(--accent); }

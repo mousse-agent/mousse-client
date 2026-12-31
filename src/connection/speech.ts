@@ -105,6 +105,15 @@ export interface SpeechConfig {
   language?: string
 }
 
+/** An online provider a computer can listen or speak with, as it lists them. Never says anything of a key. */
+export interface SpeechConnection {
+  id: string
+  label: string
+  use: 'listen' | 'speak' | 'both'
+  /** It has a key of its own for speech, which this phone can replace or take away. Without it, it is set up under Providers there. */
+  own?: boolean
+}
+
 /** One clip of speech, ready to play: clips play in order. */
 export interface SpeechClip {
   index: number
@@ -193,6 +202,13 @@ export interface ComputerSpeech {
   remove?(kind: SpeechKind, modelId: string): Promise<LocalModelState>
   /** Changes the computer's own voice, speed or language. */
   configure?(change: SpeechConfig): Promise<void>
+  /** The online providers it can use for speech. */
+  connections?(): Promise<SpeechConnection[]>
+  /**
+   * Gives the computer a provider's API key for speech, or with `replace` another one; null disconnects the provider. The
+   * key goes to that computer in this one call: the phone keeps none of it, and no answer has it.
+   */
+  setKey?(providerId: string, apiKey: string | null, replace: boolean): Promise<void>
   /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
   startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
   /**
@@ -553,6 +569,18 @@ export class LeafComputerSpeech implements ComputerSpeech {
 
   async configure(change: SpeechConfig): Promise<void> {
     answer(await this.rpc('speech.configure', change, { idem: crypto.randomUUID() }).catch(unsupported), 'speech.configure')
+  }
+
+  async connections(): Promise<SpeechConnection[]> {
+    const value = answer(await this.rpc('providers.speechConnections', {}), 'providers.speechConnections')
+    return (Array.isArray(value.connections) ? value.connections : []).flatMap((row): SpeechConnection[] =>
+      isObject(row) && typeof row.id === 'string' && row.id
+        ? [{ id: row.id, label: text(row.label) || row.id, use: row.use === 'listen' || row.use === 'speak' ? row.use : 'both', ...(row.own === true ? { own: true } : {}) }]
+        : [])
+  }
+
+  async setKey(providerId: string, apiKey: string | null, replace: boolean): Promise<void> {
+    answer(await this.rpc('providers.setSpeechKey', { providerId, apiKey, replace }, { idem: crypto.randomUUID() }), 'providers.setSpeechKey')
   }
 
   whose(): Access | undefined {

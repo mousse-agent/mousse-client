@@ -1332,11 +1332,11 @@ describe('read aloud on the phone', () => {
     const replies = (await screen.findAllByTestId('chat-item')).filter((item) => item.dataset.role === 'assistant')
     fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
 
-    const bar = await screen.findByRole('region', { name: 'Read aloud' })
+    const bar = await screen.findByRole('group', { name: 'Read aloud' })
     expect(bar).toHaveTextContent(/The working tree is clean/)
     await waitFor(() => expect(within(bar).getByRole('status')).toHaveTextContent('Reading aloud'))
     fireEvent.click(within(bar).getByRole('button', { name: 'Pause reading' }))
-    expect(within(bar).getByRole('status')).toHaveTextContent('Paused')
+    expect(within(bar).getByRole('status')).toHaveTextContent('Reading paused')
     expect(pause).toHaveBeenCalled()
     play.mockClear()
     fireEvent.click(within(bar).getByRole('button', { name: 'Resume reading' }))
@@ -1344,11 +1344,11 @@ describe('read aloud on the phone', () => {
 
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    expect(within(bar).getByRole('status')).toHaveTextContent('Paused')
+    expect(within(bar).getByRole('status')).toHaveTextContent('Reading paused')
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 
     fireEvent.click(within(bar).getByRole('button', { name: 'Stop reading' }))
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Read aloud' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Read aloud' })).not.toBeInTheDocument())
   })
 
   it('goes on reading when the app is hidden on a phone that keeps it going, controlled from the notification', async () => {
@@ -1377,6 +1377,25 @@ describe('read aloud on the phone', () => {
 describe('voice chat on the phone', () => {
   let microphone: ReturnType<typeof stubMicrophoneSound>
   beforeEach(() => { microphone = stubMicrophoneSound() })
+
+  it('shows which message of a bot the next spoken words reply to, and lets go of it', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    await screen.findByPlaceholderText('Message Juno')
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
+    const { speech } = (connection as FakeMousseConnection).lastSession as FakeSession
+    speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Reply' })).at(-1)!)
+    const strip = await screen.findByRole('status', { name: /^Replying to Juno's message/ })
+    // It is in the message box, and one strip in either place.
+    expect(strip.closest('form.m-composer')).not.toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(screen.getAllByRole('status', { name: /^Replying to Juno's message/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Don\'t reply to this message' }))
+    expect(screen.queryByRole('status', { name: /^Replying to/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+  })
 
   it('starts from the empty composer, sends what was said after a pause, reads the reply aloud and ends', async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())

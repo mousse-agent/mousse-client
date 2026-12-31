@@ -22,7 +22,7 @@ const working: ListBot = {
 const bots = { ...fakeFollow, chat: async () => ({ messages: [] }), markRead: async () => undefined } as unknown as ComputerBots
 
 /** A computer with a bot, as this phone's calls and its live view of the bot's chat see it. */
-function computer(refuses?: string) {
+function computer(refuses?: string, answers?: string) {
   const open: Array<typeof asked & { detached?: true }> = []
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
   const heard = new Map<string, Set<(note: { type: string; data: unknown }) => void>>()
@@ -31,6 +31,7 @@ function computer(refuses?: string) {
     if (method === 'net.info') return { remote: [], bots: { 'bots.secrets.requests.list': 1 } }
     if (refuses) throw new NetError(refuses as 'bad_request')
     if (method === 'bots.secrets.requests.list') return { requests: [...open] }
+    if (answers) return { ok: false, code: answers, error: 'Answer it there.' }
     if (!open.length) return { ok: false, code: 'not_found', error: 'This request has ended.' }
     open.length = 0
     return { ok: true, name: asked.name }
@@ -111,6 +112,34 @@ describe('a secret the bot asks for', () => {
     expect(await screen.findByTestId('secret-request-done')).toHaveTextContent('Weather API key · no longer waiting')
     await pip.tell('secrets.requests.changed')
     expect(screen.getByTestId('secret-request-done')).toHaveTextContent('no longer waiting')
+  })
+
+  it('keeps an answer that did not arrive in front of the running work, until it is put away; one that is saved goes behind it', async () => {
+    const work = { ...working, work: [{ id: 'w', title: 'Tidy up', status: 'running' as const, startedAt: new Date().toISOString() }] }
+    const inFront = () => document.querySelector('.m-box-bar__row:not([hidden])')?.textContent
+    const enter = async () => {
+      fireEvent.click(await card())
+      fireEvent.change(box(), { target: { value: VALUE } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await screen.findByTestId('secret-request-done')
+    }
+    const pip = computer(undefined, 'forbidden')
+    pip.open.push(asked)
+    const view = render(pip.chat({ bot: work }))
+    await enter()
+    expect(inFront()).toContain('Weather API key · Answer it on studio.')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('secret-request-done')).toBeNull()
+    expect(inFront()).toContain('Tidy up')
+    view.unmount()
+
+    const juno = computer()
+    juno.open.push(asked)
+    render(juno.chat({ bot: work }))
+    await enter()
+    expect(inFront()).toContain('Tidy up')
+    expect(screen.getByTestId('secret-request-done')).toHaveTextContent('Weather API key saved')
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
   })
 
   it('shows the card in a chat opened while the bot already waits', async () => {
