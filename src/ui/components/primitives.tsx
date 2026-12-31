@@ -51,6 +51,12 @@ export function Spinner({ size = 18, label }: { size?: number; label?: string })
   return <Loader2 size={size} className="m-spinner" role={label ? 'status' : undefined} aria-label={label} />
 }
 
+/** Older messages on their way, above the oldest shown: a small spinner that fades in, so a page that comes at once
+ *  barely shows it. Its words are for screen readers; the caller puts it in a status line. */
+export function LoadingEarlier() {
+  return <span className="m-loading-earlier"><Loader2 size={14} className="m-spinner" aria-hidden /><span className="m-sr-only">Loading earlier messages…</span></span>
+}
+
 export type DotState = 'online' | 'offline' | 'running' | 'waiting' | 'error'
 
 export function StatusDot({ state, label }: { state: DotState; label?: string }) {
