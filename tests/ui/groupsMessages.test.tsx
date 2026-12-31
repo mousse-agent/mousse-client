@@ -358,6 +358,30 @@ it('reads only the counts of the Group for a message elsewhere, and leaves the o
   expect(screen.getByLabelText('5 unread')).toBeVisible()
 })
 
+it('counts the replies that are for this person with the messages, also those that come under the open channel', async () => {
+  const { state, page, tell, came, since, openGeneral } = await mount()
+  const marked = (name: string) => within(within(screen.getByRole('region', { name: 'Atlas' })).getByRole('button', { name })).queryByLabelText(/unread$/)?.textContent
+  const [general, plans] = state.groups[0].channels
+  Object.assign(plans, { unread: 1, unreadReplies: 2 })
+  await tell(came('p'))
+  expect(marked('Open #plans')).toBe('3')
+  await openGeneral()
+  since()
+  // One for this person, which stays unread until they open it, and one for others.
+  general.unreadReplies = 1
+  const [message] = page().messages, replied = (unread?: number) => ({ ...came(), messages: [{ ...message!, clock: '9', replies: { count: 1, lastSequence: '9', lastAt: 9, writers: [], ...(unread ? { following: true, unread } : {}) } }] })
+  await tell(replied())
+  expect(since()).toEqual([])
+  await tell(replied(1))
+  expect(since()).toEqual(['info atlas'])
+  fireEvent.click(screen.getByLabelText('Back'))
+  expect(marked('Open #general')).toBe('1')
+  // Read on another device.
+  delete general.unreadReplies
+  await tell({ reason: 'read', channelId: 'g', parentId: 'one', maxRead: '9', unread: 0, place: 'r' })
+  expect(marked('Open #general')).toBeUndefined()
+})
+
 it('takes the counts after the read of a message, and not the list', async () => {
   const { state, tell, message, since, openGeneral } = await mount()
   state.groups[0].channels[0].unread = 3

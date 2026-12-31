@@ -9,8 +9,8 @@ const LOCAL = 'local:'
 
 type Row = { id: string; element: Element; top: number }
 /** The rows from the first in view on, then those above it, nearest first. Placed by their words: a name can come or go above those. */
-function rowsFrom(box: HTMLElement): { inView: Row[]; above: Row[] } {
-  const all = [...box.querySelectorAll<HTMLElement>('[data-message-id]')].filter(row => !row.dataset.messageId!.startsWith(LOCAL))
+function rowsFrom(box: HTMLElement, parentId?: string): { inView: Row[]; above: Row[] } {
+  const all = [...box.querySelectorAll<HTMLElement>('[data-message-id]')].filter(({ dataset: { messageId } }) => messageId !== parentId && !messageId!.startsWith(LOCAL))
   const top = box.getBoundingClientRect().top
   const first = all.findIndex(row => row.getBoundingClientRect().bottom > top)
   const at = (row: HTMLElement): Row => {
@@ -20,7 +20,8 @@ function rowsFrom(box: HTMLElement): { inView: Row[]; above: Row[] } {
   return first < 0 ? { inView: [], above: [] } : { inView: all.slice(first).map(at), above: all.slice(0, first).reverse().map(at) }
 }
 
-export function useKeptPlace(timeline: RefObject<HTMLElement>) {
+/** `parentId`: the message its rows reply to, first among them. Older replies come in between, so it holds nothing in place. */
+export function useKeptPlace(timeline: RefObject<HTMLElement>, parentId?: string) {
   /** The messages selected now, set at each drawing. Someone who selects reads, also at the end. */
   const selected = useRef<readonly string[]>([])
   // At the end, or never left it.
@@ -48,6 +49,19 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>) {
     pinned.current = true
     toEnd()
   }, [toEnd])
+  /** Shows a row. Whoever does not see the end with it does not follow the newest from there. */
+  const goTo = useCallback((row: Element, block: ScrollLogicalPosition) => {
+    const box = timeline.current
+    if (!box) return
+    letGo.current?.()
+    row.scrollIntoView({ block })
+    scrolledTo.current = box.scrollTop
+    pinned.current = atEnd(box)
+  }, [timeline])
+  /** Someone at the end reads on from this row, when it is further up than fits. */
+  const startAt = useCallback((row?: Element | null) => {
+    if (row && pinned.current && row.getBoundingClientRect().top < timeline.current!.getBoundingClientRect().top) goTo(row, 'start')
+  }, [timeline, goTo])
   const look = useCallback((box: HTMLElement) => {
     // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
     if (atEnd(box)) pinned.current = true
@@ -69,9 +83,9 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>) {
     if (!box) return
     look(box)
     if (pinned.current && !selected.current.length) return
-    const { inView, above } = rowsFrom(box)
+    const { inView, above } = rowsFrom(box, parentId)
     if (inView.length) place.current = { rows: [...inView, ...above], from: markScroll(box) }
-  }, [timeline, look])
+  }, [timeline, look, parentId])
   /** Puts what is looked at back where it was. Before the screen is drawn, so nobody sees it move. */
   const keep = useCallback(() => {
     const box = timeline.current, was = place.current
@@ -94,9 +108,9 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>) {
     const box = timeline.current
     if (!box) return selected.current
     look(box)
-    const first = pinned.current ? undefined : rowsFrom(box).inView[0]?.id
+    const first = pinned.current ? undefined : rowsFrom(box, parentId).inView[0]?.id
     return [...(first === undefined ? [] : [first]), ...selected.current]
-  }, [timeline, look])
+  }, [timeline, look, parentId])
 
-  return { selected, land, goToEnd, hold, keep, reading }
+  return { selected, land, goToEnd, goTo, startAt, hold, keep, reading }
 }

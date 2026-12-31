@@ -1,6 +1,6 @@
 // What people reacted with, under a channel's message: each emoji with how many chose it. A tap adds this person's or
 // takes it away, and holding one names who reacted. The message carries them (`ChannelMessage`).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { Sheet } from '../components/Sheet'
 import { useLongPress } from '../hooks/useLongPress'
@@ -34,22 +34,20 @@ const NONE: readonly Reaction[] = [], NO_PICKS: ReadonlyMap<string, boolean> = n
 
 /**
  * The reactions under a channel's messages. One this person gives shows at once, and its server's answer, the whole
- * message, goes to `put`. When it fails, what the server has shows again, and it is said. `hold` and `keep` leave what is
- * looked at where it is as they come and go.
+ * message, goes to `put`. When it fails, what the server has shows again, and it is said. `hold` is told before they
+ * come and go.
  */
-export function useChannelReactions({ groupId, channelId, me, request, may, put, hold, keep }: {
+export function useChannelReactions({ groupId, channelId, me, request, may, put, hold }: {
   groupId: string; channelId: string; me: string; request: Request
   /** Whether this person can give one now. */
   may: boolean
   put(messages: readonly ChannelMessage[]): void
   hold(): void
-  keep(): void
 }): RowReactions {
   /** What this person picked, by message, until the server has it. */
   const [picks, setPicks] = useState<ReadonlyMap<string, ReadonlyMap<string, boolean>>>(new Map())
   const latest = useRef({ request, picks })
   latest.current.request = request
-  useLayoutEffect(keep, [picks, keep])
   const [picked, setPicked] = useState<RowReactions['picked']>()
   const react = useCallback(async (messageId: string, emoji: string, on: boolean) => {
     const pickOf = () => latest.current.picks.get(messageId)?.get(emoji)

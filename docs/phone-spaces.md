@@ -89,7 +89,29 @@ open channel up to date with it:
   counts of the Group are read when the watch says so (`read`).
 - A live message too large for one event comes as a part (`partial`), shows as
   far as it goes, and is read whole with `groups.messages.get`.
-- Up to 100 messages of a channel are saved, in 400 KB, with the place.
+- Up to 100 messages of a channel are saved, in 400 KB, with the place. So are
+  those of the 8 replies lists read last.
+
+### Replies
+
+The channel and the replies to a message are both a `ChatPane`
+(`ChannelChat.tsx`): one list with its own box, draft, picked files and place.
+The replies are a page over the channel, one Back away, with the rules of the
+desktop:
+
+- A message with replies has a line under it: who replied last, how many there
+  are and how many are new. Reply on a message, or a swipe, opens the same page
+  with the box ready. A reply can't be replied to on its own.
+- The box says whom it answers. "Also in #channel" is off again after each
+  send. The reply then stands in both lists, as the same message, and says in
+  the channel what it answers.
+- The first message that is new has a line over it, "New" with their number,
+  and the list opens there when they are more than fit. The number is left out
+  while more of them may come before what is read.
+- New replies to messages out of sight show as a button over the channel's box
+  (`NewReplies`), which opens those with the newest one.
+- Replies are read, and marked as read, only while their page shows. New ones
+  count for a Group's unread number only under messages one follows.
 
 ## Prepare the sources
 

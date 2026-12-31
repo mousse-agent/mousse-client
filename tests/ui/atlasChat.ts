@@ -1,11 +1,8 @@
 import { base64ToBytes, bytesToBase64 } from '../../src/connection/speech'
 import { sha256 } from '../../src/net/crypto'
-import { FILE_METHODS, FILE_PIECE, type Changed, type ChannelMessage, type GroupAudience, type GroupsSource, type Input, type Message, type Method, type Request, type Session } from '../../src/ui/groups/contract'
+import { FILE_METHODS, FILE_PIECE, type Changed, type GroupAudience, type GroupsSource, type Input, type Method, type Request, type Session } from '../../src/ui/groups/contract'
 import { atlasPreview } from './atlasPreview'
-import { cameLive, whole, wholePage } from './whole'
-
-/** A sample message: `replyTo` for a reply also sent to the channel, which no message the app gets carries. */
-export type SampleMessage = Message & Partial<ChannelMessage> & { replyTo?: string }
+import { newChannel, World, type KeptChannel, type KeptGroup } from './groupWorld'
 
 // Who, on which day (0 is today), at what time, and what they wrote. The desktop's sample tells the same story.
 type Line = [memberId: string, day: number, time: string, text: string]
@@ -35,7 +32,7 @@ export type SampleFile = { of: string; alone?: boolean; name: string; type: stri
 
 /**
  * Atlas with a #design channel one can open, read and write in: Jo (you), Sam and Lee plan a poster for a Saturday
- * workshop, with replies under Sam's question (atlasReplies.tsx). `readers`: the Group says who can read its channels, or
+ * workshop, with replies under Sam's question, on a made-up server (`groupWorld.ts`). `readers`: the Group says who can read its channels, or
  * cannot just now. `reactions`: people react to messages. `files`: messages have these, and one can send some. In memory,
  * for the browser walkthrough and UI tests only.
  */
@@ -62,60 +59,31 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
   }
   for (const channel of channels) Object.assign(channel, { memberIds: channel.isGeneral ? [] : ['jo', 'lee', 'sam'], botIds: group.bots.map(bot => bot.botId) })
 
-  const told = (channelId: string, lines: Line[], first = 1): SampleMessage[] => lines.map(([memberId, day, time, text], index) => {
-    const [hours, minutes] = time.split(':').map(Number)
-    const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hours, minutes)
-    return { messageId: `${channelId}-${index + first}`, sequence: String(index + first), memberId, text, committed: at.getTime() }
-  })
   // What is written here comes after the story, also when the sample is opened before that time of day.
   const early = Math.max(0, new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 40).getTime() - now.getTime())
   const clock = () => Date.now() + early
 
-  // Each conversation's messages, and those written here by their client message ID. The replies are a conversation of
-  // their own beside the channels, which starts with the message they are under.
-  const talk = told('d', TALK)
-  const parent = talk.find(message => message.text === QUESTION)!
-  const thread = `d:${parent.messageId}`
-  const logs = new Map([
-    ['d', { messages: talk, receipts: new Map<string, SampleMessage>() }],
-    [thread, { messages: [{ ...parent, sequence: '1' }, ...told(thread, REPLIES, 2)], receipts: new Map<string, SampleMessage>() }],
-  ])
-  const logOf = (channelId: string) => {
-    if (!logs.has(channelId)) logs.set(channelId, { messages: [], receipts: new Map() })
-    return logs.get(channelId)!
+  const world = new World({ now: clock })
+  const kept: KeptGroup = { groupId: group.groupId, name: group.name, revision: 7, retentionDays: 0, members: group.members, bots: group.bots, channels: [] }
+  world.groups.push(kept)
+  const channelOf = (channelId: string): KeptChannel => {
+    let channel = kept.channels.find(one => one.channelId === channelId)
+    if (!channel) kept.channels.push(channel = newChannel(channelId, group.channels.find(one => one.channelId === channelId)?.name ?? channelId))
+    return channel
   }
-  /** The clock of a message that is written or changed here: later than all of the story. */
-  let changes = 100
-  /** Writes one of Jo's messages, once for each client message ID. */
-  function write(channelId: string, clientMessageId: string, text: string, extra?: Pick<SampleMessage, 'replyTo' | 'mentions' | 'files' | 'fallback'>) {
-    const { messages, receipts } = logOf(channelId)
-    let message = receipts.get(clientMessageId)
-    if (!message) {
-      const sequence = String(messages.length + 1)
-      message = { messageId: `${channelId}-${sequence}`, sequence, clock: String(++changes), memberId: 'jo', text, committed: clock(), ...extra }
-      messages.push(message)
-      receipts.set(clientMessageId, message)
+  const design = channelOf('d'), talk = design.messages
+  function tell(lines: Line[], parentId?: string) {
+    for (const [memberId, day, time, text] of lines) {
+      const [hours, minutes] = time.split(':').map(Number), at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hours, minutes).getTime()
+      world.write(kept, design, { messageId: `d-${design.head + 1}`, memberId, text, created: at, committed: at, version: '0', ...(parentId ? { parentId } : {}) })
     }
-    return message
   }
+  tell(TALK)
+  tell(REPLIES, talk.find(message => message.text === QUESTION)!.messageId)
+  world.ask('jo', 'groups.messages.read', { groupId: group.groupId, channelId: 'd', sequence: String(design.head) })
 
   const sending: { send: SampleSend; upload: SampleSend } = { send, upload: 'now' }
   let changed: ((event: Changed) => void) | undefined
-  const watchers = new Set<() => void>()
-  // Whether each reply also goes to the channel, as asked when it was first sent: Retry keeps it.
-  const alsoFor = new Map<string, boolean>()
-  let state = { count: REPLIES.length, people: [...new Set(REPLIES.map(([memberId]) => memberId))], also: false }
-  function update(next: Partial<typeof state>) {
-    state = { ...state, ...next }
-    for (const watcher of [...watchers]) watcher()
-  }
-  const replies = {
-    channelId: thread,
-    parent,
-    state: () => state,
-    watch: (watcher: () => void) => { watchers.add(watcher); return () => { watchers.delete(watcher) } },
-    setAlso: (also: boolean) => update({ also }),
-  }
 
   // Scout is Sam's bot, and Kim is not in #design but owns Notes, which is. `told`: the phone hears of changes.
   const audience = (channelId: string): GroupAudience => ({
@@ -163,62 +131,38 @@ export function atlasChat({ send = 'now', now = new Date(), readers, reactions =
     }
     if (files && method === 'groups.files.read') {
       const { messageId, index, offset, channelId } = input as Input<'groups.files.read'>
-      const file = logOf(channelId).messages.find(message => message.messageId === messageId)!.files![index]!
+      const file = world.find(channelOf(channelId), messageId)!.files![index]!
       const bytes = stored.get(file.sha256)!, at = Number(offset)
       return { offset, size: file.size, sha256: file.sha256, data: bytesToBase64(bytes.subarray(at, at + FILE_PIECE)), more: at + FILE_PIECE < bytes.length }
-    }
-    if (method === 'groups.react') {
-      const { messageId, emoji, on, ...place } = input as Input<'groups.react'>
-      const message = logOf(place.channelId).messages.find(one => one.messageId === messageId)!, others = message.reactions ?? []
-      const memberIds = [...others.find(one => one.emoji === emoji)?.memberIds.filter(id => id !== 'jo') ?? [], ...on ? ['jo'] : []]
-      message.reactions = (others.some(one => one.emoji === emoji) ? others : [...others, { emoji, memberIds }])
-        .map(one => (one.emoji === emoji ? { emoji, memberIds } : one)).filter(one => one.memberIds.length)
-      message.clock = String(++changes)
-      return { ...place, message: structuredClone(whole(message)) }
-    }
-    if (method === 'groups.messages.read') {
-      const { groupId, channelId, sequence } = input as Input<'groups.messages.read'>
-      return { groupId, channelId, maxRead: sequence, unread: 0 }
     }
     if (method === 'groups.features') return { methods: [...readers ? ['groups.audience'] : [], ...files ? FILE_METHODS : []] }
     if (method === 'groups.audience') {
       if (readers === 'unknown') throw { code: 'cannot_check' }
       return audience((input as Input<'groups.audience'>).channelId)
     }
-    if (method === 'groups.open' || method === 'groups.history') {
-      const { groupId, channelId, before } = input as Input<'groups.history'>
-      const known = logOf(channelId).messages
-      const page = before ? known.filter(message => BigInt(message.sequence) < BigInt(before)).slice(-12) : known
-      return structuredClone(wholePage({ groupId, channelId, head: known.at(-1)?.sequence ?? '0', messages: page }))
-    }
     if (method === 'groups.send') {
-      const { groupId, channelId, clientMessageId, text, mentions, files: sent } = input as Input<'groups.send'>
-      if (channelId === thread && !alsoFor.has(clientMessageId)) {
-        alsoFor.set(clientMessageId, state.also)
-        update({ also: false })
-      }
+      const { files: sent, ...message } = input as Input<'groups.send'>
       if (sending.send === 'fail') throw { code: 'timeout' }
       if (sending.send === 'slow') await new Promise(resolve => setTimeout(resolve, 5000))
-      const message = write(channelId, clientMessageId, text || 'Sent a file. Update Mousse to see it.', {
-        mentions, ...(text ? {} : { fallback: true }),
+      channelOf(message.channelId)
+      return world.ask('jo', method, {
+        ...message, ...(message.text ? {} : { text: 'Sent a file. Update Mousse to see it.', fallback: true }),
         ...(sent ? { files: sent.map((id, index) => { const { name, type, size } = uploads.get(id)!; return { index, name, type, size, sha256: id } }) } : {}),
       })
-      if (channelId === thread) {
-        const written = logOf(thread).messages.slice(1)
-        update({ count: written.length, people: [...new Set(written.map(reply => reply.memberId))] })
-        if (alsoFor.get(clientMessageId)) {
-          // The channel under the replies is told of it, as of any message.
-          changed?.(cameLive({ groupId, channelId: 'd' }, write('d', clientMessageId, text, { replyTo: parent.messageId })))
-        }
-      }
-      return { groupId, channelId, clientMessageId, messageId: message.messageId, sequence: message.sequence }
+    }
+    if (['groups.open', 'groups.history', 'groups.messages.get', 'groups.messages.read', 'groups.react'].includes(method)) {
+      const place = input as Input<'groups.history'>
+      channelOf(place.channelId)
+      return structuredClone(world.ask('jo', method, place))
     }
     return preview.session.request(method, input)
   }
-  const watch: Session['watch'] = async (groupId, channelIds) => {
-    changed?.({ groupId, reason: 'coverage', channels: channelIds.map(channelId => ({ channelId, place: 'live', head: '0' })) })
+  const watch: Session['watch'] = async (groupId, channelIds, places) => {
+    channelIds.forEach(channelOf)
+    const { ack, missed } = world.watch('jo', { groupId, channelIds, places }, event => changed?.(event))
+    for (const event of [{ groupId, reason: 'coverage', channels: ack.channels } as const, ...missed]) changed?.(event)
   }
   const session: Session = { ...preview.session, chat: true, request: request as Request, ...(readers && readers !== 'told' ? {} : { watch }) }
   const source: GroupsSource = { session: async () => session, listen: async change => { changed = change; return () => { changed = undefined } } }
-  return { session, source, group, replies, sending }
+  return { session, source, group, sending, world }
 }

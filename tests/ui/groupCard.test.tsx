@@ -43,6 +43,8 @@ function sampleOf(hold: (method: Method) => Promise<unknown> | undefined = () =>
     session: sample.session, sessionVersion: 1, signInCheck: 1, version: 1, groups: [sample.group as GroupSummary], status: 'ready',
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
   } as unknown as Directory)
+  // As the phone's own client, which names a channel's readers with nothing asked first.
+  sample.session.namesReaders = true
   return { ...sample, directory }
 }
 /** Only admins write in the channel, and Jo is none. */
@@ -331,7 +333,9 @@ it('says of a bot that is off, or whose rights can’t be read, only whose it is
 })
 
 it('opens from the list of who can read, in its place', async () => {
-  await open()
+  // In the channel's info, where who can read it is said.
+  const sample = sampleOf()
+  render(<GroupSheet directory={sample.directory()} summary={sample.group} target={{ groupId: 'atlas', channelId: 'd' }} show={vi.fn()} reload={vi.fn()} create={vi.fn()} />)
   fireEvent.click(await screen.findByRole('button', { name: /^Can read/ }))
   fireEvent.click(within(await screen.findByRole('dialog', { name: 'Who can read' })).getByRole('button', { name: /^Kim/ }))
   await waitFor(() => expect(says()).toEqual(['Kim', 'Member', '[Message]']))

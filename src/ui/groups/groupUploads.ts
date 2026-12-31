@@ -59,8 +59,11 @@ export function subscribeUploads(listener: () => void) {
   return () => { listeners.delete(listener) }
 }
 const slotOf = ({ groupId, channelId }: Place) => `${groupId}/${channelId}`
-/** The files in a channel's message box. */
-export const boxFiles = (slot: string) => boxes.get(slot) ?? NONE
+/** The box under the replies to a message, with a draft and files of its own. That of the channel itself is its slot. */
+export const repliesBox = (slot: string, parentId: string) => `${slot}/${parentId}`
+export const channelOf = (box: string) => box.split('/', 2).join('/')
+/** The files in a message box. */
+export const boxFiles = (box: string) => boxes.get(box) ?? NONE
 export const stepOf = (upload: Upload) => upload.step
 /** How much of a file is there, also while it waits to go on. */
 export const percentOf = ({ sent = 0, size }: Upload) => (size ? Math.floor(sent / size * 100) : 0)
@@ -75,9 +78,9 @@ function setStep(upload: Upload, step: UploadStep) {
   upload.step = step
   tell()
 }
-function setBox(slot: string, files: readonly Upload[]) {
-  if (files.length) boxes.set(slot, files)
-  else boxes.delete(slot)
+function setBox(box: string, files: readonly Upload[]) {
+  if (files.length) boxes.set(box, files)
+  else boxes.delete(box)
   tell()
 }
 
@@ -209,9 +212,8 @@ export function keptUpload(place: Place, about: Pick<Upload, 'name' | 'type' | '
   return upload
 }
 
-/** Puts picked files into a channel's box and begins to send them. */
-export function addFiles(place: Place, picked: readonly File[]) {
-  const slot = slotOf(place)
+/** Puts picked files into a box of a channel and begins to send them. */
+export function addFiles(place: Place, picked: readonly File[], box = slotOf(place)) {
   const added = picked.map((file): Upload => {
     const name = nameOf(file.name || 'file'), type = isType(file.type) ? file.type : openTypeOf(name)
     const upload: Upload = {
@@ -221,8 +223,8 @@ export function addFiles(place: Place, picked: readonly File[]) {
     upload.copied.catch(() => {})
     return upload
   })
-  setBox(slot, [...boxFiles(slot), ...added])
-  if (links.get(slot)?.ready) for (const upload of added) void start(upload)
+  setBox(box, [...boxFiles(box), ...added])
+  if (links.get(slotOf(place))?.ready) for (const upload of added) void start(upload)
 }
 
 export const linkOf = (slot: string) => links.get(slot)
@@ -234,7 +236,7 @@ export function linkUploads(slot: string, request: Request, ready: boolean) {
   const before = links.get(slot)
   links.set(slot, { request, ready })
   if (!ready || before?.ready) return false
-  for (const upload of boxFiles(slot)) {
+  for (const [box, uploads] of boxes) if (channelOf(box) === slot) for (const upload of uploads) {
     const { step } = upload
     if (step.at === 'waiting' || (step.at === 'failed' && !FINAL.has(step.code))) void start(upload)
   }
@@ -257,14 +259,14 @@ export function letGoOfFiles(uploads: readonly Upload[] = NONE) {
     upload.gone = true
   }
 }
-export function removeFile(slot: string, upload: Upload) {
-  setBox(slot, boxFiles(slot).filter(one => one !== upload))
+export function removeFile(box: string, upload: Upload) {
+  setBox(box, boxFiles(box).filter(one => one !== upload))
   letGoOfFiles([upload])
 }
 /** Takes the files out of a box, for the message they go with. */
-export function takeFiles(slot: string): readonly Upload[] {
-  const files = boxFiles(slot)
-  setBox(slot, NONE)
+export function takeFiles(box: string): readonly Upload[] {
+  const files = boxFiles(box)
+  setBox(box, NONE)
   return files
 }
 
@@ -277,8 +279,8 @@ export async function arrived(uploads: readonly Upload[], anew = false): Promise
   return uploads.map(upload => upload.uploadId!)
 }
 
-/** These boxes (`groupId/channelId`) are no longer this person's to write in. */
+/** These channels (`groupId/channelId`) are no longer this person's to write in. */
 export function dropUploads(gone: (slot: string) => boolean = () => true) {
-  for (const [slot, files] of [...boxes]) if (gone(slot)) { setBox(slot, NONE); letGoOfFiles(files) }
+  for (const [box, files] of [...boxes]) if (gone(channelOf(box))) { setBox(box, NONE); letGoOfFiles(files) }
   for (const slot of [...links.keys()]) if (gone(slot)) links.delete(slot)
 }

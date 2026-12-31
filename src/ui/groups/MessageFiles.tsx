@@ -233,8 +233,8 @@ function SendingLine({ upload, onStop }: { upload: Upload; onStop?(): void }) {
   )
 }
 
-/** The files in a channel's message box: how far each is, a tap to open it, and Remove. One that did not arrive says so under them, with Retry. */
-export function BoxFiles({ slot, files }: { slot: string; files: readonly Upload[] }) {
+/** The files in a message box: how far each is, a tap to open it, and Remove. One that did not arrive says so under them, with Retry. */
+export function BoxFiles({ box, files }: { box: string; files: readonly Upload[] }) {
   // Each on its own draws its progress; what there is to say of them is drawn here.
   useSyncExternalStore(subscribeUploads, () => files.map(one => (one.step.at === 'failed' ? one.id + one.step.code : '') + (one.located ? 'located' : '')).join())
   const [viewing, setViewing] = useState<GalleryImage>()
@@ -244,7 +244,7 @@ export function BoxFiles({ slot, files }: { slot: string; files: readonly Upload
   const tried = stopped.filter(mayGoOn)
   return (
     <>
-      <div className="m-composer__attachments" data-tiles>{files.map(upload => <BoxFile key={upload.id} slot={slot} upload={upload} onView={setViewing} />)}</div>
+      <div className="m-composer__attachments" data-tiles>{files.map(upload => <BoxFile key={upload.id} box={box} upload={upload} onView={setViewing} />)}</div>
       {viewing && <ImageGalleryContext.Provider value={files.flatMap(one => (one.url ? [{ src: one.url, name: one.name }] : []))}><ImageLightbox src={viewing.src} name={viewing.name} onClose={() => setViewing(undefined)} /></ImageGalleryContext.Provider>}
       {lost && <p className="mg-not-sent mg-not-up" role="alert">{lost.name} can’t be read any more.</p>}
       {tried.length > 0 && <p className="mg-not-sent mg-not-up" role="alert">{tried.length === 1 ? tried[0]!.name : `${tried.length} files`} didn’t upload · <button type="button" onClick={() => goOn(tried)}>Retry</button></p>}
@@ -252,11 +252,11 @@ export function BoxFiles({ slot, files }: { slot: string; files: readonly Upload
     </>
   )
 }
-function BoxFile({ slot, upload, onView }: { slot: string; upload: Upload; onView(picture: GalleryImage): void }) {
+function BoxFile({ box, upload, onView }: { box: string; upload: Upload; onView(picture: GalleryImage): void }) {
   const step = useStep(upload), url = useUrl(upload), { name } = upload, picture = isPicture(upload)
   return (
     <AttachmentTile kind={picture ? 'picture' : /^video\//.test(upload.type) ? 'video' : 'file'} name={name} src={url} {...(picture ? {} : { size: upload.size })}
-      onOpen={picture && !url ? undefined : () => (url ? onView({ src: url, name }) : void openDraftFile(name, upload.picked))} onRemove={() => removeFile(slot, upload)}
+      onOpen={picture && !url ? undefined : () => (url ? onView({ src: url, name }) : void openDraftFile(name, upload.picked))} onRemove={() => removeFile(box, upload)}
       mark={step.at === 'waiting' ? <UploadMark phase={{ kind: 'waiting' }} name={name} />
         : step.at === 'sending' ? <UploadMark phase={{ kind: 'sending', percent: step.percent }} name={name} />
         : step.at === 'failed' && <UploadMark phase={{ kind: 'failed', ...(mayGoOn(upload) ? { onRetry: () => goOn([upload]) } : {}) }} name={name} />} />

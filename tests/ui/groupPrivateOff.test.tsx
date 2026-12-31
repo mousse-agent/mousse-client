@@ -65,13 +65,24 @@ describe('with what the phone’s engine can do today', () => {
     render(<ChannelScreen directory={await directory()} summary={group} target={place} show={() => {}} reload={() => {}} />)
     await screen.findByText('Hello Jo')
     await settle()
-    if (audienceV1) expect(screen.getByRole('button', { name: /Can read/ }).textContent).toBe('Can read: you, Scout and Sam, and people added later')
-    else expect(screen.queryByText(/an read/)).toBeNull()
+    // Who can read it is in the channel's info, not over its chat.
+    expect(screen.queryByText(/an read/)).toBeNull()
     expect(screen.queryByRole('button', { name: /private/i })).toBeNull()
     expect(screen.queryByRole('region', { name: /needs your OK/ })).toBeNull()
     fireEvent.click(screen.getAllByRole('button', { name: /^Select message/ })[0]!)
     expect(screen.getByRole('button', { name: 'Copy' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Ask privately' })).toBeNull()
+    nothingElse()
+    expect(engine.asked.includes('groups.audience')).toBe(false)
+  })
+
+  it.each([true, false])('a channel’s info says who can read it where the engine can (readers known: %s)', async audienceV1 => {
+    engine.audienceV1 = audienceV1
+    render(<GroupSheet directory={await directory()} summary={group} target={place} create={vi.fn()} show={() => {}} reload={() => {}} />)
+    await screen.findByRole('switch', { name: 'Mute notifications' })
+    await settle()
+    if (audienceV1) expect(screen.getByRole('button', { name: /Can read/ }).textContent).toBe('Can read: you, Scout and Sam, and people added later')
+    else expect(screen.queryByText(/an read/)).toBeNull()
     nothingElse()
     expect(engine.asked.includes('groups.audience')).toBe(audienceV1)
   })

@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
+import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import type { ChannelInfo, GroupAudience, GroupInfo, GroupReader, GroupSummary, Session } from '../../src/ui/groups/contract'
 import { everyoneWords, isAudience, readersWords } from '../../src/ui/groups/audience'
 import type { Directory } from '../../src/ui/groups/useGroups'
@@ -24,21 +25,25 @@ const kim: GroupReader = { memberId: 'kim', name: 'Kim', why: 'bot_owner', botId
 const audience = (readers = [me, sam], more: Partial<GroupAudience> = {}): GroupAudience => ({ version: 1, everyone: false, laterReadEarlier: true, readers, bots: [], ...more })
 
 type Pending = { resolve(value: unknown): void; reject(reason: unknown): void }
-/** The audience is answered by hand; everything else at once. */
-function setup(methods: string[] | { code: string } = ['groups.audience'], watched = true) {
+/** The audience is answered by hand; everything else at once. In the channel's info, unless `chat`. */
+function setup(methods: string[] | { code: string } = ['groups.audience'], watched = true, chat = false) {
   const asked: Pending[] = []
   const request = vi.fn((method: string) => {
     if (method === 'groups.audience') return new Promise((resolve, reject) => { asked.push({ resolve, reject }) })
     if (method === 'groups.features') return Array.isArray(methods) ? Promise.resolve({ methods }) : Promise.reject(methods)
     if (method === 'groups.info') return Promise.resolve(info)
     if (method === 'groups.channels.info') return Promise.resolve(channel)
+    if (method === 'groups.channels.mute') return Promise.resolve({ groupId: 'g1', channelId: 'd', revision: '2' })
     return Promise.resolve(wholePage({ groupId: 'g1', channelId: 'd', messages: [] }))
   }) as unknown as Session['request']
   const directory = (more: object = {}): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request, ...(watched ? { watch: async () => undefined } : {}) }, sessionVersion: 1, signInCheck: 1, version: 1,
     groups: [summary], status: 'ready', current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined, ...more,
   } as Directory)
-  const element = (more?: object) => <ChannelScreen directory={directory(more)} summary={summary} target={{ groupId: 'g1', channelId: 'd' }} show={() => {}} reload={() => {}} />
+  const target = { groupId: 'g1', channelId: 'd' }
+  const element = (more?: object) => chat
+    ? <ChannelScreen directory={directory(more)} summary={summary} target={target} show={() => {}} reload={() => {}} />
+    : <GroupSheet directory={directory(more)} summary={summary} target={target} create={vi.fn()} show={() => {}} reload={() => {}} />
   const view = render(element())
   return { asked, request, update: (more: object) => act(async () => { view.rerender(element(more)) }) }
 }
@@ -46,6 +51,15 @@ const flush = () => act(async () => { await new Promise(resolve => setTimeout(re
 const unknown = 'Can’t check who can read this right now.'
 
 describe('who can read a channel', () => {
+  it('is said in the channel’s info, not over its chat, which does not ask', async () => {
+    const { request } = setup(undefined, true, true)
+    await screen.findByRole('textbox', { name: 'Message' })
+    await flush()
+    expect(vi.mocked(request).mock.calls.some(([method]) => method === 'groups.features')).toBe(true)
+    expect(screen.queryByText(/Can read|who can read this/)).toBeNull()
+    expect(vi.mocked(request).mock.calls.some(([method]) => method === 'groups.audience')).toBe(false)
+  })
+
   it('names the readers, and why, and says that people added later read it too', async () => {
     const { asked } = setup()
     await flush()
@@ -155,6 +169,19 @@ describe('who can read a channel', () => {
     expect(screen.getByText(/you and Sam/)).toBeTruthy()
   })
 
+  it('names nobody once a change saved here makes the details on screen older, while the list is not read again', async () => {
+    const { asked } = setup()
+    await flush()
+    await act(async () => asked[0]!.resolve(audience()))
+    expect(screen.getByText(/you and Sam/)).toBeTruthy()
+    // Saved as revision 2. The list is never read again here, as when that read hangs or fails.
+    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' })) })
+    await flush()
+    expect(screen.queryByText(/you and Sam/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Can read/ })).toBeNull()
+    expect(asked).toHaveLength(1)
+  })
+
   it('keeps the names while the live watch comes up, and does not ask for them again', async () => {
     const { asked, update } = setup()
     await flush()
@@ -196,7 +223,7 @@ it('says you for this person, also when the client names everybody alike', async
   await act(async () => asked[0]!.resolve(audience([{ ...me, why: 'member' }, sam])))
   const line = screen.getByRole('button', { name: /^Can read: you and Sam/ })
   fireEvent.click(line)
-  expect(screen.getByText(/^Me \(you\)/)).toBeTruthy()
+  expect(within(screen.getByRole('dialog', { name: 'Who can read' })).getByText(/^Me \(you\)/)).toBeTruthy()
 })
 
 it('counts readers it has no room for, and names first those who read it for another reason', () => {

@@ -62,12 +62,12 @@ it('replies to a question as words that name no bot', async () => {
   await readable()
   fireEvent.click(within(row('q1')!).getByRole('button', { name: /select/i }))
   fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
-  const box = await screen.findByRole('textbox', { name: 'Message' })
-  // With the question and its choices, so the bot knows what is answered.
-  await waitFor(() => expect(screen.getByRole('list', { name: 'Replying to' })).toHaveTextContent('Which colour? 1. Blue 2. Red'))
-  fireEvent.change(box, { target: { value: 'Blue' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({ text: expect.stringMatching(/^> Notes: Sure\.[^]*Blue$/), mentions: [] })))
+  // With the question and its choices over it.
+  const replies = within(await screen.findByRole('dialog', { name: 'Replies' }))
+  expect(replies.getByText('Which colour?')).toBeInTheDocument()
+  fireEvent.change(replies.getByRole('textbox', { name: 'Message' }), { target: { value: 'Blue' } })
+  fireEvent.click(replies.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({ text: 'Blue', parentId: 'q1', mentions: [] })))
 })
 
 it('says which question was asked again, and settles only the bot\'s own', () => {
