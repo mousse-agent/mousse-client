@@ -43,7 +43,7 @@ import { botRetryOf } from '../../src/ui/bots/botRetry'
 import { shuffleLook } from '../../src/ui/bots/face/BotLookPicker'
 import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../../src/ui/bots/look'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
-import { Sidebar } from '../../src/ui/sidebar/Sidebar'
+import { Sidebar, type RowComputer } from '../../src/ui/sidebar/Sidebar'
 import { botWorkJobs } from '../../src/ui/bots/botWorkJobs'
 import { jobLabel } from '../../src/ui/components/BackgroundRail'
 
@@ -387,6 +387,47 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(foldBtn).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: 'Message Pip' })).not.toBeInTheDocument()
     expect(localStorage.getItem('mousse.sidebar.chatsCollapsed')).toContain('"bots":true')
+  })
+
+  it('puts the computer on a line of its own under the message, with an icon for what it runs', () => {
+    const where: Record<string, RowComputer> = {
+      'b-mac': { name: 'Studio Mac', system: 'mac' },
+      'b-win': { name: 'Office PC', system: 'windows' },
+      'b-linux': { name: 'workshop-tower', system: 'linux' },
+      'b-none': { name: 'Attic computer' },
+    }
+    const bots = Object.keys(where).map((id) => stubBot({ id, name: id, lastReply: `Reply of ${id}.` }))
+    render(<Sidebar lists={{ ...EMPTY_LISTS, bots }} tab="chats" order="recent" computerOf={(id) => where[id]} onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
+    const drawn = Object.keys(where).map((id) => {
+      const row = screen.getByRole('button', { name: `Message ${id}` })
+      // The message has its line to itself.
+      expect(row.querySelector('.bot-row-state')).toHaveTextContent(new RegExp(`^Reply of ${id}\\.$`))
+      const line = row.querySelector('.bot-row-state')!.nextElementSibling!
+      expect(line).toHaveTextContent(new RegExp(`^${where[id]!.name}$`))
+      return line.querySelector('svg')!.innerHTML
+    })
+    // A Mac and a Windows PC have marks of their own; Linux and a computer that never said share the monitor.
+    expect(new Set(drawn).size).toBe(3)
+    expect(drawn[2]).toBe(drawn[3])
+  })
+
+  it('says Offline beside the computer, and keeps the last reply in the message line', () => {
+    const at = { name: 'Studio Mac', system: 'mac' as const, offline: true }
+    const bots = [
+      stubBot({ id: 'b-said', name: 'Pip', state: 'working', stateText: 'Checking mail', lastReply: 'CI is green.' }),
+      stubBot({ id: 'b-new', name: 'Otto', lastReply: undefined }),
+    ]
+    render(<Sidebar lists={{ ...EMPTY_LISTS, bots }} tab="chats" order="recent" computerOf={() => at} onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
+    const pip = screen.getByRole('button', { name: 'Message Pip' })
+    expect(within(pip).getByText('CI is green.')).toHaveAttribute('data-tone', 'idle')
+    expect(within(pip).getByText('Offline')).toHaveClass('bot-row-computer__offline')
+    // A bot that never replied has nothing else to say there.
+    expect(within(screen.getByRole('button', { name: 'Message Otto' })).getByText('Computer offline')).toBeInTheDocument()
+  })
+
+  it('has no computer line where rows do not name theirs', () => {
+    render(<Sidebar lists={{ ...EMPTY_LISTS, bots: [stubBot({ name: 'Pip' })] }} tab="chats" order="recent" onOpenThread={vi.fn()} onOpenChat={vi.fn()} onOpenBot={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Message Pip' }).querySelector('.bot-row-computer')).toBeNull()
   })
 
   it('derives row state text and presence cleanly', () => {

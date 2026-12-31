@@ -14,6 +14,8 @@ export interface BootComputer {
   online?: boolean
   /** What its owner gave this phone when it last said. */
   access?: Access
+  /** What it runs (`Computer.platform`), so its icon is right from the first frame. */
+  platform?: string
 }
 
 export interface BootThread {
@@ -63,7 +65,7 @@ export function readBootCache(storage: BootStorage | undefined = defaultStorage(
     return {
       version: 1,
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
-      computers: parsed.computers.filter((c) => c && typeof c.nodeId === 'string' && typeof c.name === 'string').map((c) => ({ ...c, access: accessOf(c.access) })),
+      computers: parsed.computers.filter((c) => c && typeof c.nodeId === 'string' && typeof c.name === 'string').map(({ platform, ...c }) => ({ ...c, access: accessOf(c.access), ...(typeof platform === 'string' ? { platform } : {}) })),
       threads: parsed.threads && typeof parsed.threads === 'object' ? parsed.threads : {},
     }
   } catch {

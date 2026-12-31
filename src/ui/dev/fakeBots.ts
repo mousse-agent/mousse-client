@@ -313,13 +313,13 @@ export class FakeBots implements ComputerBots {
   readonly follow = fakeFollow.follow
   private readonly changed: () => void
 
-  /** `none`: a computer with no bots. */
-  constructor(changed: () => void, private readonly replyMs = 1200, none = false) {
+  /** `listed`: the computer's bots in place of the demo's own; empty for a computer with none. */
+  constructor(changed: () => void, private readonly replyMs = 1200, listed?: readonly ListBot[]) {
     this.changed = () => {
       changed()
       void refreshChats()
     }
-    this.bots = none ? [] : initialBots()
+    this.bots = listed?.map((bot) => ({ bot, messages: [], reminders: [], memory: [], schedules: [], permissions: [] })) ?? initialBots()
   }
 
   list(): ListBot[] {

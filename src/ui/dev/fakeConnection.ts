@@ -10,6 +10,7 @@ import { registerQuote } from '../lib/composerQuotes'
 import { FakeLinkPreviews } from './fakeLinkPreviews'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
+import { demoBotComputers, demoBotsOn } from './fakeBotComputers'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
 import type {
   ChatItem,
@@ -118,6 +119,8 @@ export interface FakeConnectionOptions {
   speakMsPerChar?: number
   /** The Usage limits demo: more computers, one without bots (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
+  /** The Bots tab with several computers of each kind, in place of the demo's own (`fakeBotComputers.ts`). */
+  botComputers?: boolean
   /** Each computer has 14 projects, for a long Project sheet. */
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
@@ -457,7 +460,7 @@ export class FakeSession implements ComputerSession {
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar, opts.speechSet)
-    this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
+    this.bots = new FakeBots(() => this.emitLists(), undefined, opts.botComputers ? demoBotsOn(nodeId, BASE_TIME) : opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId) ? [] : undefined)
     this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId), (threadId) => this.background.blockers(threadId))
@@ -1245,7 +1248,7 @@ export class FakeMousseConnection implements MousseConnection {
   constructor(options: FakeConnectionOptions = {}) {
     BASE_TIME = options.now ?? Date.now()
     if (options.accounts) this.accounts = options.accounts
-    this.computers = initialComputers()
+    this.computers = options.botComputers ? demoBotComputers(BASE_TIME) : initialComputers()
     this.opts = {
       signedIn: options.signedIn ?? false,
       stageDelayMs: options.stageDelayMs ?? 1200,
@@ -1259,6 +1262,7 @@ export class FakeMousseConnection implements MousseConnection {
       steerWaitsFor: options.steerWaitsFor ?? '',
       speakMsPerChar: options.speakMsPerChar ?? 0,
       usageDemo: options.usageDemo ?? false,
+      botComputers: options.botComputers ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
       speechSet: options.speechSet ?? false,

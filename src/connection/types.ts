@@ -40,6 +40,8 @@ export interface Computer {
   /** The computer that adds devices for the account's computers (the roster authority). */
   authority?: boolean
   lastSeenAt?: number
+  /** What it runs, as the Plus account's device list says (`macOS arm64`); absent for a computer that is not on it. */
+  platform?: string
 }
 
 export interface Project {
