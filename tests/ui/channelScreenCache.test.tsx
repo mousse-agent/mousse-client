@@ -885,3 +885,75 @@ it('a chat closed before what was saved is read asks the computer nothing', asyn
   expect(methods(request)).not.toContain('groups.info')
   expect(methods(request)).not.toContain('groups.channels.info')
 })
+
+it('lists read again while what was saved is still being read do not put off the details', async () => {
+  const backend = memoryThreadCacheBackend()
+  const { request, scope, asked } = await restarted(backend)
+  backend.get = () => new Promise<never>(() => {})
+  vi.useFakeTimers()
+  try {
+    // Each list read gives the screen a new request function, as useGroups does; the rest stays the same.
+    const current = () => true
+    const at = (req: Session['request']) => <ChannelScreen target={{ groupId: 'g1', channelId: 'general' }} show={() => {}} reload={vi.fn()} summary={summary}
+      directory={{ session: { profileId: 'me', sessionId: 's', writable: true, request: req }, sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
+        current, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined }} />
+    const again = () => {
+      const next = vi.fn(request) as unknown as Session['request']
+      bindGroupsScope(next, scope)
+      return next
+    }
+    const view = render(at(request))
+    for (const ms of [100, 100, 50]) {
+      await act(async () => { vi.advanceTimersByTime(ms) })
+      view.rerender(at(again()))
+    }
+    expect(asked.get('groups.info')).toBeUndefined()
+    await act(async () => { vi.advanceTimersByTime(60) })
+    expect(asked.get('groups.info')).toHaveLength(1)
+    expect(asked.get('groups.channels.info')).toHaveLength(1)
+    view.rerender(at(again()))
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(asked.get('groups.info')).toHaveLength(1)
+    expect(asked.get('groups.channels.info')).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['answered', 'refused'])('saved details read back after the live ones %s change nothing', async how => {
+  const backend = memoryThreadCacheBackend()
+  const { request, scope, answer, asked, asking } = await restarted(backend)
+  // Reading what was saved takes longer than the wait for it.
+  const read = backend.get, held: (() => void)[] = []
+  backend.get = key => new Promise(resolve => { held.push(() => resolve(read(key))) })
+  const { reload } = screenFor(request)
+  await asking()
+  if (how === 'answered') {
+    await act(async () => {
+      answer('groups.info')!.resolve(info)
+      answer('groups.channels.info')!.resolve(channel)
+    })
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeTruthy())
+    typed()
+    expect(send().disabled).toBe(false)
+  } else {
+    await act(async () => answer('groups.info')!.reject({ code: 'access_denied' }))
+    await waitFor(() => expect(reload).toHaveBeenCalled())
+  }
+  await act(async () => {
+    backend.get = read
+    for (const release of held.splice(0)) release()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(asked.get('groups.info')).toHaveLength(1)
+  expect(asked.get('groups.channels.info')).toHaveLength(1)
+  if (how === 'answered') {
+    // Live details stay: saved ones would only read.
+    expect(send().disabled).toBe(false)
+  } else {
+    expect(screen.queryByLabelText('Message')).toBeNull()
+    expect(screen.queryByText('m1')).toBeNull()
+    expect(await scope.read(details)).toBeUndefined()
+    expect(await scope.read(chat)).toBeUndefined()
+  }
+})
