@@ -3,11 +3,8 @@ import { sha256 } from '../../src/net/crypto'
 import { FILE_METHODS, FILE_PIECE, type Changed, type GroupAudience, type GroupsSource, type Input, type Message, type Method, type Request, type Session } from '../../src/ui/groups/contract'
 import { atlasPreview } from './atlasPreview'
 
-/**
- * A sample message with a time, and `replyTo` for a reply also sent to the channel. Only samples have them: the messages
- * the app gets carry neither.
- */
-export type SampleMessage = Message & { at?: string; replyTo?: string }
+/** A sample message: `replyTo` for a reply also sent to the channel, which no message the app gets carries. */
+export type SampleMessage = Message & { replyTo?: string }
 
 // Who, on which day (0 is today), at what time, and what they wrote. The desktop's sample tells the same story.
 type Line = [memberId: string, day: number, time: string, text: string]
@@ -37,11 +34,11 @@ export type SampleFile = { of: string; alone?: boolean; name: string; type: stri
 
 /**
  * Atlas with a #design channel one can open, read and write in: Jo (you), Sam and Lee plan a poster for a Saturday
- * workshop, with replies under Sam's question (atlasReplies.tsx). `dated: false` leaves the times out, as real Groups
- * have none. `readers`: the Group says who can read its channels, or cannot just now. `reactions`: people react to messages.
- * `files`: messages have these, and one can send some. In memory, for the browser walkthrough and UI tests only.
+ * workshop, with replies under Sam's question (atlasReplies.tsx). `readers`: the Group says who can read its channels, or
+ * cannot just now. `reactions`: people react to messages. `files`: messages have these, and one can send some. In memory,
+ * for the browser walkthrough and UI tests only.
  */
-export function atlasChat({ dated = true, send = 'now', now = new Date(), readers, reactions = false, files }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown'; reactions?: boolean; files?: SampleFile[] } = {}) {
+export function atlasChat({ send = 'now', now = new Date(), readers, reactions = false, files }: { send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown'; reactions?: boolean; files?: SampleFile[] } = {}) {
   const preview = atlasPreview()
   const { group, groups, channels } = preview
   // One Group, with its people's places in the story.
@@ -67,11 +64,11 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
   const told = (channelId: string, lines: Line[], first = 1): SampleMessage[] => lines.map(([memberId, day, time, text], index) => {
     const [hours, minutes] = time.split(':').map(Number)
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hours, minutes)
-    return { messageId: `${channelId}-${index + first}`, sequence: String(index + first), memberId, text, ...(dated ? { at: at.toISOString() } : {}) }
+    return { messageId: `${channelId}-${index + first}`, sequence: String(index + first), memberId, text, committed: at.getTime() }
   })
   // What is written here comes after the story, also when the sample is opened before that time of day.
   const early = Math.max(0, new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 40).getTime() - now.getTime())
-  const clock = () => new Date(Date.now() + early).toISOString()
+  const clock = () => Date.now() + early
 
   // Each conversation's messages, and those written here by their client message ID. The replies are a conversation of
   // their own beside the channels, which starts with the message they are under.
@@ -92,7 +89,7 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     let message = receipts.get(clientMessageId)
     if (!message) {
       const sequence = String(messages.length + 1)
-      message = { messageId: `${channelId}-${sequence}`, sequence, memberId: 'jo', text, ...(dated ? { at: clock() } : {}), ...extra }
+      message = { messageId: `${channelId}-${sequence}`, sequence, memberId: 'jo', text, committed: clock(), ...extra }
       messages.push(message)
       receipts.set(clientMessageId, message)
     }

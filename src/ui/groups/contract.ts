@@ -99,7 +99,7 @@ type Methods = GroupPermissionCalls & {
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, Page]
   // Up to 12 messages just below `before`, oldest first. Read marks do not move.
   'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
-  'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string }]
+  'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string; created?: number; committed?: number }]
   // Up to `REACTION_IDS` messages, each once. One left out of the answer is gone.
   'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: Reactions[] }]
   // Sets this person's one reaction to a message, or takes it away. The same again changes nothing, from any device.
@@ -122,7 +122,8 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
 
 // `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
 // `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
-export type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string; mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean }
+// `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
+export type Message = { messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string; mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean }
 // `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
@@ -182,6 +183,8 @@ export type Session = Availability & {
   reactions?: boolean
   /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
   asksOwner?: boolean
+  /** This build of the client says who can read a channel. That is no question for the Group: it does so in each. */
+  namesReaders?: boolean
   /**
    * This build of the client can list private conversations, and the live watch of this Group is up. Whether the Group
    * offers them is another question, for `groups.features`.
@@ -211,6 +214,7 @@ export type Changed = Group & {
   revision?: string
   unread?: number
   channelId?: string
+  /** `watched` is this app's own word: the live watch of the Group came up, and more may be offered there now. */
   reason?: string
   /** Permission events invalidate a view. They never carry the content of the change. */
   what?: GroupPermissionEvent['what']

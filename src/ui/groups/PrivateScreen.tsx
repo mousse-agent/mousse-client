@@ -10,6 +10,8 @@ import { draftBody, draftPicks, dropDraft, takeDraft, useLockedDraft } from './p
 import { Sheet } from '../components/Sheet'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import { ChannelPage } from './ChannelPage'
+import { GroupMessageText } from './GroupMessageText'
+import { groupLine } from './groupWords'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type Message, type PrivateConversation } from './contract'
 import { Branches, GroupMessages, messageWords, senderName, UnderMessage } from './GroupMessages'
 import { joinHistory } from './history'
@@ -47,7 +49,7 @@ export function PrivateRow({ conversation, group, open }: { conversation: Privat
     <button type="button" className="mg-private-row" onClick={open}>
       <Lock size={14} aria-hidden />
       <span className="mg-private-row__words" dir="auto">
-        <b>Private</b>{' '}{last ? `${senderName({ ...last, messageId: '', sequence: '' }, group)}: ${last.text}` : `${audience.readers.length + audience.bots.length} can read`}
+        <b>Private</b>{' '}{last ? `${senderName({ ...last, messageId: '', sequence: '' }, group)}: ${groupLine(last.text)}` : `${audience.readers.length + audience.bots.length} can read`}
       </span>
       {unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
       <ChevronRight size={14} aria-hidden />
@@ -181,7 +183,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
         <div className="mg-chat__timeline" ref={timeline}>
           {unsure ? <Notice tone="info">Can’t check who may read this right now.{(text || sendingOf(slot)) && ' What you wrote is saved.'}</Notice> : gone ? <NotAvailable /> : (
             <>
-              {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{messageWords(about)}</blockquote>}
+              {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b><GroupMessageText text={messageWords(about)} by="bot" messageId={about.messageId} /></blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
               {since && <p className="mg-since">{since.reason === 'added' ? 'You were added here. You read what came after that.' : 'You own the Group now. Earlier private messages aren’t shown to you.'}</p>}
               {first && /^[1-9]\d*$/.test(first) && BigInt(first) > 1n && !since && features.has('groups.private.history')

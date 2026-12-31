@@ -56,6 +56,12 @@ changed while none ran. The open chat then reads `groups.reactions` for that
 message, or for those it shows again. A channel that opens asks for them once,
 after its messages.
 
+The embedded client keeps the connection of a request for the next one to the
+same Group, so only the first has to sign in. Each profile does so only while
+the app is in front: its kept connections close as the app leaves, and one in
+use closes after its answer. They also close when the phone changes networks,
+as the first request on one from before would wait 3 seconds to find it lost.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.
@@ -329,7 +335,9 @@ client does, and the Group's server. The screens show what they are told and sen
   makes the contract of them, as `src/mms/groups/private` does on the desktop: the page with its readers and where this
   person's reading starts, and each change with what became of it. They are offered only with all nine
   calls (`PRIVATE_NATIVE`), from the build and from the Group, and only while the Group's live watch is up: from
-  `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. A
+  `coverage` or `resumed` until `ended`. Without it the phone would not hear at once that somebody may no longer read. When
+  the watch comes up, more may be offered and nothing is taken away: the app tells its screens `watched`, and they ask only
+  `groups.features` again and what stays open. What changed in the Group just before is the watch's to tell. A
   lost answer is looked up by its ID (`groups.private.status`). The last words of a conversation are never passed on.
 - **The Group's server must be updated** before it has private conversations, on Plus and on a private server alike: one
   that does not offer `private-v0` names none of the nine calls. The phone then shows nothing of them. Channels, roles and

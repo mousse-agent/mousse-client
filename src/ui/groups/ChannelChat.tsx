@@ -6,6 +6,7 @@ import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/con
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Page, type Reply, type Request } from './contract'
 import { GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
+import { groupLine } from './groupWords'
 import { replyQuote } from './replyQuote'
 import { namedBots, type BotToken } from '../lib/composerText'
 import type { ChatDoor } from './ChannelPrivacy'
@@ -869,9 +870,9 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     && !(messages?.length && counter(messages.at(copy ? -1 : 0)!.sequence) > counter(sequence))
   useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [messages, sent])
   const outgoing: Outgoing[] = [
-    ...sent.filter(waits).map(({ input, files, messageId, sequence }): Outgoing => ({ id: input.clientMessageId, messageId, text: input.text, mentions: input.mentions, files, state: 'sent', at: sequence })),
-    ...unsent.map(({ input, files, state, maybe, before }): Outgoing => ({
-      id: input.clientMessageId, text: input.text, mentions: input.mentions, files, state, maybe, at: before,
+    ...sent.filter(waits).map(({ input, files, since, messageId, sequence }): Outgoing => ({ id: input.clientMessageId, messageId, text: input.text, mentions: input.mentions, files, since, state: 'sent', at: sequence })),
+    ...unsent.map(({ input, files, since, state, maybe, before }): Outgoing => ({
+      id: input.clientMessageId, text: input.text, mentions: input.mentions, files, since, state, maybe, at: before,
       ...(files && state === 'sending' ? { stop: () => outbox.stop(slot, input.clientMessageId) } : {}),
     })),
   ]
@@ -884,7 +885,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   const [, repicked] = useState(0)
   const wordsOf = (id: string) => {
     const message = messages?.find(m => m.messageId === id)
-    return message && messageWords(message).replace(/\s+/g, ' ').slice(0, 80)
+    return message && groupLine(messageWords(message)).slice(0, 80)
   }
   const secret = usePrivateBox(privacy, {
     group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,

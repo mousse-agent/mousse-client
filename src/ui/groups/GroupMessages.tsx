@@ -1,7 +1,7 @@
 import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
-import { ReplyChip, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
+import { QuoteWordsContext, ReplyChip, ShowQuotedContext } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { DayLine } from '../bots/DayLine'
 import { BOT_COLOUR_HEX } from '../bots/look'
@@ -17,14 +17,13 @@ import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQue
 import { readGroupQuestion } from './groupQuestions'
 import { filesAlone, filesOf } from './groupFiles'
 import type { Upload } from './groupUploads'
+import { GroupMessageText } from './GroupMessageText'
+import { groupLine } from './groupWords'
 import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
 import { Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
-
-/** A message as the chat shows it. `at`: when it was sent. Spaces sends no time yet, so only sample messages have one. */
-type TimedMessage = Message & { at?: string }
 
 /** What goes under a message, such as how many replies it has. Nothing does unless a screen around the chat says so. */
 export const UnderMessage = createContext<((message: Message) => ReactNode) | undefined>(undefined)
@@ -39,6 +38,8 @@ export const Branches = createContext<((message: Message) => ReactNode) | undefi
  */
 export type Outgoing = {
   id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean
+  /** When it was written, by this phone's clock, and once the server took it, by the server's (Unix ms). */
+  since: number
   files?: readonly Upload[]
   /** The sequence it stands at among the page's: its own, or that of one that arrived before it. Without one it is last. */
   at?: string
@@ -68,7 +69,9 @@ export function messageWords(message: Message): string {
 function quotedMessage(quote: string, earlier: readonly Message[], people: People): Message | undefined {
   const words = quote.trim().replace(/…$/, '')
   const newestFirst = [...earlier].reverse()
-  const says = (message: Message, part: string) => !!looseWords(part) && looseWords(messageWords(message)).includes(looseWords(part))
+  // The words may have been quoted as they were written, or as the message shows them.
+  const says = (message: Message, part: string) => !!looseWords(part)
+    && [messageWords(message), groupLine(messageWords(message))].some(said => looseWords(said).includes(looseWords(part)))
   return newestFirst.find(message => {
     const by = senderName(message, people) + ': '
     return words.startsWith(by) && says(message, words.slice(by.length))
@@ -81,7 +84,10 @@ export const isOwn = (message: Message, myMemberId: string) => !botOf(message) &
 const senderKey = (message: Message) => (botOf(message) ? 'bot:' + botOf(message) : 'member:' + message.memberId)
 
 /** When a message was sent, if it has a time that can be read. */
-const sentAt = ({ at }: TimedMessage) => (typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : undefined)
+function sentAt({ committed }: Message) {
+  const at = new Date(typeof committed === 'number' ? committed : Number.NaN)
+  return Number.isNaN(at.getTime()) ? undefined : at.toISOString()
+}
 
 const TRANSFER_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 const HEX16 = /^[0-9a-f]{32}$/
@@ -154,7 +160,7 @@ function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; 
   )
 }
 
-type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: Message; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
 function MessageRow({ message, people, starts, under, branches, files, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
@@ -192,7 +198,7 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
-        {words && <div className="mg-msg__text" dir="auto">{botId ? words : <WithSentQuotes text={words} messageId={message.messageId} render={part => part} />}</div>}
+        {words && <div className="mg-msg__text" dir="auto"><GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} /></div>}
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
         {files}
         <MentionChips ids={mentionsOf(message)} people={people} />
@@ -227,11 +233,11 @@ function useArrivals(keys: string[]) {
 /**
  * A channel's messages as the desktop's Group chat shows them: rows across the whole screen, one's own too. The first of
  * a run has the sender's face (a bot) or initial (a person), their name and its time; the others only their words. The
- * bots a message names are under its words. Messages that have a time are grouped by it, with day lines, as in a bot's
- * chat; the others by who wrote them.
+ * bots a message names are under its words. They are grouped by who wrote them and when, with day lines, as in a bot's
+ * chat.
  */
 export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions }: {
-  messages: readonly TimedMessage[]
+  messages: readonly Message[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
   outgoing?: readonly Outgoing[]
@@ -253,13 +259,13 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   const branches = useContext(Branches)
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
-  const shown: { message: TimedMessage; outgoing?: Outgoing }[] = messages
+  const shown: { message: Message; outgoing?: Outgoing }[] = messages
     .filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message }))
   for (const entry of local) {
     const next = entry.at ? shown.findIndex(({ message }) => message.sequence && BigInt(message.sequence) >= BigInt(entry.at!)) : -1
     shown.splice(next < 0 ? shown.length : next, 0, {
       outgoing: entry,
-      message: { messageId: 'local:' + entry.id, sequence: (entry.state === 'sent' && entry.at) || '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
+      message: { messageId: 'local:' + entry.id, sequence: (entry.state === 'sent' && entry.at) || '', memberId: people.myMemberId, text: entry.text, committed: entry.since, mentions: entry.mentions },
     })
   }
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender.
@@ -279,6 +285,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   }
   return (
     <ShowQuotedContext.Provider value={showQuoted}>
+    <QuoteWordsContext.Provider value={groupLine}>
     <ol ref={list} className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
       {shown.map(({ message, outgoing: own }, index) => {
@@ -305,6 +312,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
       })}
     </ol>
     {reactions && <ReactedSheet held={held} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
+    </QuoteWordsContext.Provider>
     </ShowQuotedContext.Provider>
   )
 }

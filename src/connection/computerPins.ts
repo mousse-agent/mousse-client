@@ -5,6 +5,9 @@
 // A pin is taken at a pairing's first proven hello and holds for the enrollment it was proven under: after that, a
 // plain answer from that computer is refused (never downgraded), and a proof of another id is refused. A new pairing
 // ceremony gives the pairing a new enrollment (native `enrollments.rs`), which starts it unpinned.
+//
+// A computer reached through the account proves nothing: its hello is plain and only says its id. That id is kept apart
+// from the pins (`said`), names the computer in references alone, and gives way to any proof.
 import { isComputerId, type ComputerId } from '../net/ref'
 
 const VERSION = 1
@@ -22,6 +25,8 @@ interface Pin {
 
 export class ComputerPins {
   private pins = new Map<string, Pin>()
+  /** The id each computer that proved none said it has, by its identity. */
+  private readonly said = new Map<string, ComputerId>()
   private loading?: Promise<void>
   /** The saved pins were read (or there were none). Until then nothing is written: a write would drop them. */
   private loaded = false
@@ -43,12 +48,14 @@ export class ComputerPins {
       try {
         const text = await this.store.read()
         if (text !== null) {
-          const saved = JSON.parse(text) as { v?: unknown; pins?: Record<string, Pin> }
+          const saved = JSON.parse(text) as { v?: unknown; pins?: Record<string, Pin>; said?: Record<string, unknown> }
           if (saved?.v !== VERSION || typeof saved.pins !== 'object' || !saved.pins) throw new Error('unreadable pins')
           for (const [identity, pin] of Object.entries(saved.pins))
             // A pin taken in memory while the read was pending is newer than the saved one.
             if (!this.pins.has(identity) && isComputerId(pin?.computer) && typeof pin.enrollment === 'string')
               this.pins.set(identity, { computer: pin.computer, enrollment: pin.enrollment })
+          for (const [identity, computer] of Object.entries(saved.said ?? {}))
+            if (!this.said.has(identity) && isComputerId(computer)) this.said.set(identity, computer)
         }
         this.loaded = true
         this.changed()
@@ -99,10 +106,20 @@ export class ComputerPins {
     await this.save()
   }
 
-  /** Drops the pin of a pairing that is gone. */
+  /** Keeps the id a computer said in a plain hello. */
+  async say(identity: string, computer: ComputerId): Promise<void> {
+    await this.load()
+    if (this.said.get(identity) === computer && !this.dirty) return
+    this.said.set(identity, computer)
+    this.changed()
+    await this.save()
+  }
+
+  /** Drops the pin of a pairing that is gone, and what it said. */
   async forget(identity: string): Promise<void> {
     await this.load()
-    if (!this.pins.delete(identity)) return
+    const pinned = this.pins.delete(identity)
+    if (!this.said.delete(identity) && !pinned) return
     this.changed()
     await this.save()
   }
@@ -110,6 +127,17 @@ export class ComputerPins {
   /** The computer id a pairing proved. */
   computerOf(identity: string): ComputerId | undefined {
     return this.pins.get(identity)?.computer
+  }
+
+  /**
+   * The id a reference names the computer by: the one it proved, else the one it said, unless another computer proved
+   * that one. Never a reason to trust it with more.
+   */
+  knownAs(identity: string): ComputerId | undefined {
+    const proven = this.computerOf(identity)
+    if (proven) return proven
+    const said = this.said.get(identity)
+    return said && ![...this.pins.values()].some((pin) => pin.computer === said) ? said : undefined
   }
 
   /** The pairing that proved `computer`, when exactly one did. */
@@ -139,7 +167,7 @@ export class ComputerPins {
       if (!this.dirty) return
       this.dirty = false
       try {
-        await this.store.write(JSON.stringify({ v: VERSION, pins: Object.fromEntries(this.pins) }))
+        await this.store.write(JSON.stringify({ v: VERSION, pins: Object.fromEntries(this.pins), said: Object.fromEntries(this.said) }))
       } catch {
         this.dirty = true
       }

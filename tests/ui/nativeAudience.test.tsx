@@ -23,7 +23,8 @@ const roster = {
 }
 
 it.each([false, true])('only reports the channel readers confirmed by native (linked %s)', async linked => {
-  const { request } = (await nativeGroups(linked)!.session())!
+  const { request, namesReaders } = (await nativeGroups(linked)!.session())!
+  expect(namesReaders).toBe(true)
   const ask = linked ? plugin.hostedRequest : plugin.request
   ask.mockImplementation(async ({ method, inputJson, input, sessionId }) => {
     if (method !== 'groups.audience' || sessionId !== (linked ? 'linked' : 'local')) throw Error()
@@ -41,7 +42,8 @@ it.each([false, true])('only reports the channel readers confirmed by native (li
 it.each([false, true])('chat support alone never grants an audience read (linked %s)', async linked => {
   plugin.session.mockResolvedValueOnce({ profileId: 'p', sessionId: 'local', channelsV1: true, chatV1: true, manageV1: true, audienceV1: false })
   plugin.hostedSession.mockResolvedValueOnce({ profileId: 'p', sessionId: 'linked', pending: null, audienceV1: false })
-  const { request } = (await nativeGroups(linked)!.session())!
+  const { request, namesReaders } = (await nativeGroups(linked)!.session())!
+  expect(namesReaders).toBe(false)
   expect((await request('groups.features', { groupId: 'club' })).methods).toEqual([])
   await expect(request('groups.audience', channel)).rejects.toMatchObject({ code: 'not_available' })
 })

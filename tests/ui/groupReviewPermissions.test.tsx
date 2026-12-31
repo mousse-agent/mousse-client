@@ -49,7 +49,7 @@ function setup() {
     return { ...view, again }
   }
   const approval = (first: Partial<Card> = {}) => {
-    const element = (over: Partial<Card>) => <ApprovalCard card={{ ...sample.card, ...over }} group={group} directory={directory()} features={{ known: true, has: () => true }} changed={() => {}} />
+    const element = (over: Partial<Card>) => <ApprovalCard card={{ ...sample.card, ...over }} group={group} directory={directory()} features={{ known: true, has: () => true, had: () => true }} changed={() => {}} />
     const view = render(element(first))
     return { ...view, becomes: (over: Partial<Card>) => view.rerender(element(over)) }
   }

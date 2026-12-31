@@ -7,14 +7,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Voice chat keeps the phone's sound output awake while a reply is on its way.
+- Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - Save or share a picture you opened in a Group, with the buttons under it.
+- Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
+- Who can read a Group channel, and the plus for files, show much sooner after you open it.
+- Writing privately in a Group no longer says it can't check who may read it before it has asked.
+- Messages in a Group show when they were sent, with a line for each day.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
+- In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.
+- In voice chat, a noise written down as a sound, or an "mm-hmm", no longer stops a reply or goes as a message.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
+- Voice chat makes no waiting sound when it is turned off on your computer, once the computer is updated.
 - A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
 - Set labels, reviewers and assignees, comment on lines of code, review and merge a pull request from your phone.
 - Links to GitHub issues in a thread open in the app too.
@@ -343,6 +351,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A button in an applet at the end of a chat stays under your finger when the applet grows.
 - A bot chat that opens on an applet no longer jumps right after it shows.
 - Scroll up with your finger on an applet and the chat stays there. Before, the next words took you back to the end.
+- A thread reference in the message box is now a chip with the thread's name, not plain text or a long link.
+- Copy reference now also opens from chats on your other computers. Update Mousse on the computer too.
 
 ## 0.5.3 (2026-12-30)
 

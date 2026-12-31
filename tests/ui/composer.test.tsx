@@ -1,3 +1,4 @@
+import { threadMention } from '../../src/ui/lib/composerText'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
@@ -1176,14 +1177,16 @@ describe('composer emoji, mentions and recents', () => {
 
   describe('a thread’s link in the box', () => {
     const LINK = 'mousse://thread/t-relay'
+    const CHIP = threadMention('Relay reconnect backoff')
     const box = () => screen.getByLabelText('Message') as HTMLTextAreaElement
 
     it('shows the thread’s name and sends the link', async () => {
       const { session } = await open()
       type(`Continue ${LINK}`)
-      expect(box().value).toBe('Continue #Relay reconnect backoff ')
-      expect(document.querySelector('.m-composer__marks mark')).toHaveTextContent('#Relay reconnect backoff')
-      type('Continue #Relay reconnect backoff today')
+      expect(box().value).toBe(`Continue ${CHIP} `)
+      expect(document.querySelector('.m-composer__marks mark')).toHaveTextContent('Relay reconnect b…')
+      expect(document.querySelector('.m-composer__marks mark svg')).toBeTruthy()
+      type(`Continue ${CHIP} today`)
       const send = vi.spyOn(session(), 'send')
       fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message|Steer message)$/ }))
       await waitFor(() => expect(send).toHaveBeenCalled())
@@ -1197,7 +1200,7 @@ describe('composer emoji, mentions and recents', () => {
       await waitFor(() => expect(localStorage.getItem('mousse.composer.draft.node-studio.t-voices')).toBe(`Continue ${LINK} today`))
       cleanup()
       await open()
-      expect(box().value).toBe('Continue #Relay reconnect backoff today')
+      expect(box().value).toBe(`Continue ${CHIP} today`)
     })
 
     it('goes whole with one Backspace, and is copied as the link', async () => {
@@ -1207,7 +1210,7 @@ describe('composer emoji, mentions and recents', () => {
       const setData = vi.fn()
       fireEvent.copy(box(), { clipboardData: { setData } })
       expect(setData).toHaveBeenCalledWith('text/plain', `Continue ${LINK} today`)
-      type('Continue #Relay reconnect backof today')
+      type(`Continue ${CHIP.slice(0, -1)} today`)
       expect(box().value).toBe('Continue  today')
       expect(document.querySelector('.m-composer__marks')).toBeNull()
     })

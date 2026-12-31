@@ -10,6 +10,15 @@ describe('words heard over a paused reply', () => {
     ['um', 'resume'],
     ['Yeah.', 'resume'],
     ['okay', 'resume'],
+    // A sound written as a tag, or a listener's sound, of two words or more.
+    ['[BLANK_AUDIO]', 'resume'],
+    ['(background noise)', 'resume'],
+    ['[Music playing] [applause]', 'resume'],
+    ['Mm-hmm.', 'resume'],
+    ['uh huh', 'resume'],
+    ['okay okay', 'resume'],
+    // Words beside a tag are the person's.
+    ['[music] tell me more', 'send'],
     // A stop phrase alone stops the voice and sends nothing.
     ['Stop.', 'stop'],
     ['stop please', 'stop'],
