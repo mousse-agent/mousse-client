@@ -1,4 +1,4 @@
-# mousse-client#564: packages the reviewed verification report with the pictures and data of timing run 52919811184
+# mousse-client#564: packages the reviewed verification report with the pictures and data of timing run 52932795644
 # (groups-fresh-live.yml on this branch) into one artifact. Runs no emulator and builds nothing.
 name: Groups 564 report
 
@@ -15,11 +15,11 @@ permissions:
 
 jobs:
   report:
-    name: Report and pictures of timing run 52919811184
+    name: Report and pictures of timing run 52932795644
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      TIMING_RUN: '52919811184'
+      TIMING_RUN: '52932795644'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,16 +29,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$TIMING_RUN" -R "$GITHUB_REPOSITORY" -n groups-564-timing -D "$RUNNER_TEMP/run"
+          gh run download "$TIMING_RUN" -R "$GITHUB_REPOSITORY" -n groups-564-verification-931c67b7 -D "$RUNNER_TEMP/run"
           mkdir -p "$RUNNER_TEMP/out"
-          cp scripts/groups-fresh-live/564-report/report.md "$RUNNER_TEMP/out/"
-          cd "$RUNNER_TEMP/run/phone"
-          cp before-group-info.gif after-group-info.gif before-group-info-loaded.png after-group-info-loaded.png \
+          cp "$RUNNER_TEMP"/run/* "$RUNNER_TEMP/out/"
+          cp scripts/groups-fresh-live/564-report/report.md "$RUNNER_TEMP/out/report.md"
             before-general-open.png after-general-open.png before-channel-info.png after-channel-info.png timing.json "$RUNNER_TEMP/out/"
           ls -la "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         with:
-          name: groups-564-verification
+          name: groups-564-verification-931c67b7
           path: ${{ runner.temp }}/out
           retention-days: 14
           if-no-files-found: error

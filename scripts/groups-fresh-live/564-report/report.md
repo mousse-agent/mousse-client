@@ -1,88 +1,76 @@
-## Verification report: Group info reads before its live watch starts (#564)
+## Verification report: Group info reads before its live watch starts (#564, head 931c67b7)
 
-**Emulator only, no physical device.** Measured on a GitHub-hosted Android emulator against a private Groups server on the same runner's LAN. Network time is small here, so a before/after difference comes mostly from the page's read waiting behind the live watch as it starts.
+**Emulator only, no physical device.** Measured on a GitHub-hosted Android emulator against a private Groups server on the same runner's LAN. Network time is small, so a before/after difference comes mostly from the page's read waiting behind the live watch as it starts.
 
-**Result:** on this emulator, #564 does what it says. Before, Group info and Channel info asked for the live watch about 5–40 ms after their read, while the read was still waiting (6 of 6 each). After, they asked for it only once the read had answered (6 of 6 each). Channel info from a chat became usable clearly sooner (median 1805 → 1149 ms). Group info from the Groups list gained less, and its ranges overlap heavily (median 1383 → 1251 ms). Opening #general did not change, as expected.
+**In short:** the watch was asked while the read still waited in 6 of 6 Group info rounds before and 0 of 6 after; for Channel info, 3 of 6 before and 0 of 6 after. Median first usable: Group info 446 → 478 ms, Channel info 655 → 579 ms, #general first messages 53 → 86 ms.
+
+**Result:** #564 still does what it says on this main: Group info no longer asks for its live watch while its read waits (6 of 6 rounds before, 0 of 6 after), and Channel info neither (3 of 6 before, 0 of 6 after). The time gain measured on the earlier head (71ae59c3, base 5bb16822: Group info 1383 → 1251 ms, Channel info 1805 → 1149 ms) is mostly gone here. This main includes #580, one connection per Group, and Groups calls now answer in about 0.4 s and overlap, so the read hardly waits behind the watch: Group info first usable 446 → 478 ms, Channel info 655 → 579 ms, with overlapping ranges. "No Loading… left" fell 1919 → 964 ms (median), but its ranges are wide (861–4029 and 687–3288 ms, bound by Your devices), so that is not shown to be a real change.
 
 ### What was built
 
-- **After:** #564 head `71ae59c3d615f75082b15e01c1e1d4be8ce34e12`, CI debug APK (`android-debug-apk`) of pull_request run [52906482489](https://github.com/mousse-agent/mousse-client/actions/runs/52906482489). That run built merge commit `49b11a418a76a912e6391c9cb0eb8130d79aa588`, read from its own checkout log. The timing run checked that its tree equals the head's. APK sha256 `d16e2a9c2a268fe232da086532d57643ff7a2217647abb964e46ccf4f6e08ccb`.
-- **Before:** main at `5bb168223c1067ab6f63e7b865df240f8b1e4e35` (the PR's base), CI debug APK of push run [52904088931](https://github.com/mousse-agent/mousse-client/actions/runs/52904088931). APK sha256 `01deb8103a9b73c9f3a0e9dab15d6120b1e3538f91b0902798e6a2c9c211ec26`. The two differ only by #564: `src/ui/groups/GroupSheet.tsx`, its tests and the changelog.
+- **After:** #564 head `931c67b701f68dda5f2f504b02c0cb1e6f9a9512`, CI debug APK (`android-debug-apk`) of pull_request run [52926314608](https://github.com/mousse-agent/mousse-client/actions/runs/52926314608). That run built merge commit `c09f824e291533323abf0166152de518f295e1c9`, read from its own checkout log; this run checked that its tree equals the head's. APK sha256 `521433a933e1c658559aa49bb4281f20e9ba2f3cbe36baf28002f6c6ce578c8b`.
+- **Before:** main at `7bfbe743d13353b978b3b84452c4a1b8b3adcc34` (the head's base), CI debug APK of push run [52923040509](https://github.com/mousse-agent/mousse-client/actions/runs/52923040509). APK sha256 `ea64d658d0bea39a84f7fcb61c06be370ffd8e831ec6e5464bb82fa39007d1f0`. The two differ only by #564: `src/ui/groups/GroupSheet.tsx`, its tests and the changelog.
 - **Build type:** debug APKs built by CI. No APK was built for this check.
-- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, `system-images;android-35;google_apis;x86_64` (Android 15), pixel_6 profile, 4 GB, 3 cores, `-gpu swangle_indirect`. One boot for the whole run.
-- **Groups server:** open-source mousse-spaces at the revision the app pins (`148c0d6b…`, mousse-net `dc7b0ee5…`), on the runner's private address. The other members are its native client.
-- **Run:** [52919811184](https://github.com/mousse-agent/mousse-client/actions/runs/52919811184) on branch `ci/groups-564-timing` (harness from `ci/groups-539-check`).
+- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, `system-images;android-35;google_apis;x86_64` (Android 15), pixel_6 profile, 4 GB, 3 cores. One boot for the whole run, shared with the other pull request's check (three APKs in turn).
+- **Groups server:** open-source mousse-spaces `148c0d6b456e…`, the revision the app pins, on the runner's private address.
+- **Run:** https://github.com/mousse-agent/mousse-client/actions/runs/52932795644. `timing.json` (every measured round) is in this run's workflow artifact.
 
 ### Steps
 
-1. The server starts with a made-up Group, "Harbour Bakery". Mina (owner) writes 100 numbered messages and a welcome in #general. Kit (a native client) joins by link. Mina makes #orders and #deliveries and writes in each.
-2. Four blocks in this order: before, after, before, after. Each block does the same for both APKs:
-   - Uninstall the app and install that block's APK fresh. A debug APK signed on another runner won't install over the other one.
-   - Join by a new link: "Check this server", "Trust this server" (with the screen-lock PIN), then "Ask to join" as Jo. Mina approves.
-   - Mina adds Jo to #orders and #deliveries, and the app restarts at the Groups list.
-   - At the end of the block, Jo leaves from the phone's own client (the call behind the app's Leave Group), and the app is uninstalled.
-
-   Every block measured the same Group: Mina, Kit and Jo, 3 channels.
-3. Each block runs one warm-up round, not counted, then 3 measured rounds. That gives n = 6 per APK. A round:
-   - Tap "Group info for Harbour Bakery" on the Groups list, then go back.
-   - Mina writes "Live check #N ok" in #general from the runner. Tap "Open #general".
-   - In that chat, tap "Channel info for #general", then go back.
-4. Before each tap, the page settles: no Groups plugin call started or ended for 2 s, and none still waiting.
+1. The server starts with a made-up Group, "Harbour Bakery". Mina (owner) writes 100 numbered messages and a welcome in #general. Kit (a native client) joins by link. Mina makes #orders and #deliveries.
+2. Each block: uninstall the app and install that block's APK fresh (a debug APK signed on another runner won't install over another). Join by a new link as Jo ("Check this server", "Trust this server" with the screen-lock PIN, "Ask to join"; Mina approves). Mina adds Jo to #orders and #deliveries; the app restarts at the Groups list. At the end, Jo leaves from the phone's own client and the app is uninstalled, so every block measures the same Group.
+3. Blocks in this order, each a fresh install and join of one APK: 1. before (Group info rounds; members Mina, Kit, Jo); 2. after564 (Group info rounds; members Mina, Kit, Jo); 3. before (restart rounds; members Mina, Kit, Jo); 4. after577 (restart rounds; members Mina, Jo, Kit); 5. before (Group info rounds; members Mina, Jo, Kit); 6. after564 (Group info rounds; members Mina, Kit, Jo); 7. before (restart rounds; members Mina, Jo, Kit); 8. after577 (restart rounds; members Mina, Jo, Kit).
+4. Each Group info block: one warm-up round (not counted; filmed for the GIF in the first block of each APK), then 3 measured rounds. A round: tap "Group info for Harbour Bakery" on the Groups list, back; Mina writes "Live check #N ok" in #general, tap "Open #general"; in that chat tap "Channel info for #general", back. Before each tap the page settles: no Groups plugin call started or ended for 2 s, none waiting.
 
 ### How each point was detected
 
-- **Clock:** the app page's own clock (`performance.now`), from the tap to the first animation frame where the DOM shows the thing. The tap is the page's `pointerdown` for adb `input tap`. Read through the WebView's DevTools socket, which a debug build has. Each tap target was found first in Android's accessibility tree.
-- **First usable (Group info, Channel info):** the sheet's header (`.mg-hero`) is in the DOM and the sheet's own "Loading…" is gone.
-- **No "Loading…" left:** no `role=status` in the sheet starts with "Loading". This includes devices, join requests and roles.
-- **Live read answered:** the page's calls to the native MousseGroups plugin were timed by wrapping `Capacitor.nativePromise` on the page. This is when the first `groups.info` started after the tap resolved, plus `groups.channels.info` for Channel info. Only operation names and times were kept.
-- **#general:** "first messages" is when the timeline shows any message. "Newest message" is when it shows the "Live check #N ok" Mina wrote just before the tap.
+- **Clock:** the app page's own clock (`performance.now`), from the tap (the page's `pointerdown` for adb `input tap`) to the first animation frame where the DOM shows the thing, read through the WebView's DevTools socket (a debug build's).
+- **First usable:** the sheet's header (`.mg-hero`) is in the DOM and the sheet's own "Loading…" is gone. **No "Loading…" left:** no `role=status` in the sheet starts with "Loading".
+- **Live read answered, and the watch order:** the page's calls to the native MousseGroups plugin, timed by wrapping `Capacitor.nativePromise` on the page (operation names and times only).
+- **#general:** first messages = any message in the timeline; newest = the "Live check #N ok" written just before the tap.
 
-### What happened (ms from the tap: median (range), n = 6 each)
+### What happened (ms from the tap: median (range, n))
 
 | Measured | Before (main) | After (#564) | Median change |
 | --- | --- | --- | --- |
-| Group info from the Groups list: first usable | 1383 (682–2425) | 1251 (617–2074) | −132 |
-| Group info: its live read answered | 1061 (636–2414) | 943 (604–1588) | −118 |
-| Group info: no "Loading…" left in the sheet | 3554 (2784–3867) | 3032 (2614–3865) | −522 |
-| Channel info from the chat: first usable | 1805 (1245–2367) | 1149 (607–1547) | −656 |
-| Channel info: both live reads answered | 1785 (1239–2354) | 818 (605–1486) | −967 |
-| #general from the Groups list: first messages shown | 77 (37–101) | 83 (39–114) | +6 |
-| #general: newest message shown | 703 (658–724) | 683 (655–845) | −20 |
+| Group info from the Groups list: first usable (hero, members or settings shown, top "Loading…" gone) | 446 (393–1297, n=6) | 478 (388–1261, n=6) | +32 |
+| Group info: its live read answered (`groups.info` resolved on the page) | 390 (85–407, n=6) | 391 (91–440, n=6) | +1 |
+| Group info: no "Loading…" left anywhere in the sheet (roles, devices, join requests too) | 1919 (861–4029, n=6) | 964 (687–3288, n=6) | -955 |
+| Channel info from the chat: first usable | 655 (535–1458, n=6) | 579 (555–664, n=6) | -76 |
+| Channel info: both live reads answered (`groups.info` and `groups.channels.info`) | 628 (523–1448, n=6) | 571 (546–656, n=6) | -57 |
+| #general from the Groups list: first messages shown | 53 (34–88, n=6) | 86 (35–93, n=6) | +33 |
+| #general: the newest message (written just before the tap) shown | 141 (106–161, n=6) | 140 (119–154, n=6) | -1 |
 
-**Order of plugin calls after the tap:**
-
-| | Before | After |
+| Watch order after the tap | Before | After |
 | --- | --- | --- |
-| Group info: watch asked while its read was still waiting | 6 of 6 | 0 of 6 (asked after the read answered) |
-| Channel info: watch asked while its reads were still waiting | 6 of 6 | 0 of 6 |
+| Group info: watch asked while its read was still waiting | 6 of 6 | 0 of 6 |
+| Channel info: watch asked while its reads were still waiting | 3 of 6 | 0 of 6 |
 
-`plugin.watch` returns to the page within a few ms. The watch's native start continues after that, which is why the wait shows up in the reads' times, not in the watch call.
+`plugin.watch` returns to the page within a few ms; the watch's native start goes on after that, so a wait shows in the reads' times, not in the watch call.
 
 ### What bounds each number
 
-- **Resolution:** one frame (about 16 ms) for the DOM marks. Plugin times are exact in the page's clock. The adb delay before the page sees the tap is not counted; it is the same for both APKs.
-- **Group info from the list:** its read was bimodal in both APKs.
-  - Before: 636, 678, 692 ms, or 1430, 1867, 2414 ms.
-  - After: 604, 631, 928, 958 ms, or 1502, 1588 ms.
-
-  So after #564 it still sometimes waited behind other Groups work. That work is native and the page cannot see it (for example, the previous screen's watch closing). The settle step only waits for the page's own calls. With n = 6, this difference is within the noise.
-- **Channel info** opens from a chat whose watch is still running. Before, its `groups.channels.info` waited behind the new watch every time. After, it no longer does. This is the clearest effect.
-- **"No Loading… left"** is bound by `groups.devices` (Your devices). It starts after the read and takes about 2.2 s (median) in both APKs. #564 does not change it.
-- **#general** is unaffected: the chat already started its watch only after loading.
-- **Network:** the server is on the runner's LAN, but each Groups call still opens its own connection (TCP, TLS, WebSocket, sign-in) from an emulated phone. On a real phone over the internet, each call, and any wait behind a watch start, would take longer.
-- **Build type:** debug builds are slower than release builds. Both APKs are equally so.
+- **Resolution:** one frame (about 16 ms) for DOM marks; plugin times are exact in the page's clock. The adb delay before the page sees the tap is not counted (the same for both).
+- **Native work the page cannot see:** the settle step waits only for the page's own calls; Groups work still running natively (for example a watch closing) can still delay a read.
+- **"No Loading… left"** is bound by `groups.devices` (Your devices), which starts after the read and is not changed by #564.
+- **Network:** private server on the runner's LAN. Since #580 (in this main) the phone keeps one connection for each Group while the app is in front, so calls no longer each connect and sign in, and several can be in flight. A real phone over the internet would show larger numbers. Debug builds are slower than release builds; both APKs equally so.
 
 ### Pictures (made-up data only)
 
-- `before-group-info.gif`, `after-group-info.gif`: Group info opening from the tap, filmed with adb screen captures during each APK's first warm-up round. They show what opening looks like, **not how fast it is.** The captures slow the emulator, which is why those rounds are not counted. In the "after" one, the page's read answered at 693 ms, but the sheet only reached the screen at about 2.2 s.
-- `before-group-info-loaded.png`, `after-group-info-loaded.png`: Group info once loaded.
-- `before-general-open.png`, `after-general-open.png`: #general open, with the newest message.
-- `before-channel-info.png`, `after-channel-info.png`: Channel info for #general, opened from the chat.
-- `timing.json`: every measured round, with its marks and plugin-call times.
+- `before-group-info.gif`: before: Group info opening from the tap, 4 screen captures, each shown as long as it was on screen
+- `after564-group-info.gif`: after564: Group info opening from the tap, 3 screen captures, each shown as long as it was on screen
+- `before-group-info-loaded.png`: before: Group info loaded, opened from the Groups list
+- `before-general-open.png`: before: #general open, with "Live check #1 ok" (made-up data)
+- `before-channel-info.png`: before: Channel info for #general, opened from the chat
+- `after564-group-info-loaded.png`: after564: Group info loaded, opened from the Groups list
+- `after564-general-open.png`: after564: #general open, with "Live check #5 ok" (made-up data)
+- `after564-channel-info.png`: after564: Channel info for #general, opened from the chat
+- The GIFs show what opening looks like, **not how fast it is**: they are filmed with adb screen captures in a warm-up round, which slows the emulator (that round is not counted).
 
 ### What could not be checked
 
-- No physical device, no release build, and no Groups server across the internet: only a private server on the runner's LAN.
-- Mousse Plus (hosted Groups) was not used.
-- Not in these numbers: the time from a finger to the page's `pointerdown`, and from the DOM frame to the pixels.
-- Not caused by #564 and the same in both APKs: Group info and Channel info show "Reconnect to make changes." on this emulator (the private-server session reported itself not writable). `groups.devices` takes about 2 s on a LAN server.
+- Seen in both APKs, not caused by this pull request (to file separately): in the chat pictures the Groups list (the "orders" row) shows through the bottom of the chat, which stops a few messages above the newest. The newest message is confirmed by the DOM (see the timings), not by these pictures.
+- The earlier report (head 71ae59c3, base 5bb16822) measured the same rounds before #580; its numbers are not comparable with these.
+
+- No physical device, no release build, no Groups server across the internet; Mousse Plus not used.
+- The time from a finger to `pointerdown`, and from the DOM frame to the pixels, is not in these numbers.

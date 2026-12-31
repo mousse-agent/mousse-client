@@ -1,98 +1,89 @@
-## Verification report: after a restart, the chat asks for its messages first (#577)
+## Verification report: after a restart, the chat asks for its messages first (#577, head 9afe7aff)
 
-**Emulator only.** Measured on a GitHub-hosted Android emulator; no physical device. The Groups server is private and runs on the same runner's LAN.
+**Emulator only, no physical device.** Measured on a GitHub-hosted Android emulator against a private Groups server on the same runner's LAN.
 
-**Result:** #577 works as described.
+**In short:** `groups.open` asked before the details reads in 0 of 6 rounds before and 6 of 6 after. Median newest message 694 → 693 ms; Send enabled 673 → 727 ms; saved messages 341 → 153 ms.
 
-- **Call order:** after an app restart, with #general's details saved on disk, the chat now asks for `groups.open` before `groups.info` and `groups.channels.info` (8 of 8; before: 0 of 8).
-- **Newest message:** it shows about 2.5 s sooner (median 3161 → 686 ms).
-- **Saved messages:** still show at once (about 65 ms), as before.
-- **Trade-off:** Send now enables about 0.6 s later (median 2641 → 3268 ms). The phone answers Groups calls one at a time, so the live details now wait behind `groups.open`.
-- **Recovery check, all 8 "after" rounds:** a message written while the app was stopped replaced the saved data, and Send stayed off until the live details answered.
+**Result:** #577 does what it says on this main: after a restart, with #general's details saved, the chat asks `groups.open` before `groups.info` and `groups.channels.info` (6 of 6 rounds; before, 0 of 6). Saved messages show sooner (median 341 → 153 ms): before, they mostly appeared only once the live details answered. The newest message shows at the same time (694 → 693 ms), and Send turns on slightly later (673 → 727 ms; ranges overlap). Failure and recovery held in all 6 "after" rounds: the message written while the app was stopped replaced the saved data, and Send stayed off until the live details answered. This main includes #580 (one connection per Group), so calls answer in about 0.4 s and overlap; the 2.5 s gain measured on the earlier head (27b18e4c, base 5bb16822) does not apply here.
 
 ### What was built
 
-- **After:** #577 head `27b18e4c2231b06605a4da1339c455bd6efe3ab9`, CI debug APK (`android-debug-apk`) of pull_request run [52907065345](https://github.com/mousse-agent/mousse-client/actions/runs/52907065345). That run built merge commit `a5301cd687a957076a5fb21f18e2782f0935b8a4` ("Merge 27b18e4c… into 5bb16822…"), read from its own checkout log. The timing run checked that its tree equals the head's. APK sha256 `2634affcb5ccac6500bb4dc5ea217fdf73f6b27a47ed9a1e06ac53c391fe4707`. The head contains main `5bb16822` and differs from it only by #577: `src/ui/groups/ChannelScreen.tsx`, its tests and the changelog.
-- **Before:** main at `5bb168223c1067ab6f63e7b865df240f8b1e4e35`, CI debug APK of push run [52904088931](https://github.com/mousse-agent/mousse-client/actions/runs/52904088931). This is the same "before" APK as for #564. APK sha256 `01deb8103a9b73c9f3a0e9dab15d6120b1e3538f91b0902798e6a2c9c211ec26`.
+- **After:** #577 head `9afe7affb68ebaab8989953c7306ec20d7c536ea`, CI debug APK (`android-debug-apk`) of pull_request run [52926650274](https://github.com/mousse-agent/mousse-client/actions/runs/52926650274). That run built merge commit `02b686ffaae76860172e57adfe14dfa393d50eb7`, read from its own checkout log; this run checked that its tree equals the head's. APK sha256 `27eb488efab9d44e430d39a0a6dc551f7a84a81c86437dc18ae08115ccee7268`.
+- **Before:** main at `7bfbe743d13353b978b3b84452c4a1b8b3adcc34` (the head's base), CI debug APK of push run [52923040509](https://github.com/mousse-agent/mousse-client/actions/runs/52923040509). APK sha256 `ea64d658d0bea39a84f7fcb61c06be370ffd8e831ec6e5464bb82fa39007d1f0`. The two differ only by #577: `src/ui/groups/ChannelScreen.tsx`, its tests and the changelog.
 - **Build type:** debug APKs built by CI. No APK was built for this check.
-- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, `system-images;android-35;google_apis;x86_64` (Android 15), pixel_6 profile, 4 GB, 3 cores. One boot for the whole run.
-- **Groups server:** open-source mousse-spaces at the revision the app pins (`148c0d6b…`), on the runner's private address.
-- **Run:** [52926547507](https://github.com/mousse-agent/mousse-client/actions/runs/52926547507) on branch `ci/groups-564-timing`, the same harness and conditions as #564's report.
+- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, `system-images;android-35;google_apis;x86_64` (Android 15), pixel_6 profile, 4 GB, 3 cores. One boot for the whole run, shared with the other pull request's check (three APKs in turn).
+- **Groups server:** open-source mousse-spaces `148c0d6b456e…`, the revision the app pins, on the runner's private address.
+- **Run:** https://github.com/mousse-agent/mousse-client/actions/runs/52932795644. `timing.json` (every measured round) is in this run's workflow artifact.
 
 ### Steps
 
-1. The server starts with the same made-up Group, "Harbour Bakery". Mina (owner) writes 100 numbered messages and a welcome in #general. Kit joins. There are three channels.
-2. Four blocks in this order: before, after, before, after. Each block does the same for both APKs:
-   - Uninstall the app, install that block's APK fresh, and join by a new link as Jo (Mina approves).
-   - Open #general once and close it, so its details and messages are saved.
-   - At the end of the block, Jo leaves the Group and the app is uninstalled.
-
-   Every block measured the same Group: Mina, Kit, Jo.
-3. Each block runs one warm-up round, not counted (filmed for the GIF in the first block of each APK), then 4 measured rounds. That gives n = 8 per APK. A round:
-   - Force-stop the app (`am force-stop`, a real process restart).
-   - While the app is stopped, Mina writes "Live check #N ok" in #general from the runner.
-   - Start the app. It opens at the Groups list; wait 3 s.
-   - Tap "Open #general" and measure, then go back.
+1. The same made-up Group as #564's check: "Harbour Bakery", 100 numbered messages and a welcome in #general, Kit, three channels.
+2. Each block: uninstall, install that block's APK fresh, join by a new link as Jo (Mina approves), and open #general once and close it so its details and messages are saved. At the end, Jo leaves and the app is uninstalled.
+3. Blocks in this order, each a fresh install and join of one APK: 1. before (Group info rounds; members Mina, Kit, Jo); 2. after564 (Group info rounds; members Mina, Kit, Jo); 3. before (restart rounds; members Mina, Kit, Jo); 4. after577 (restart rounds; members Mina, Jo, Kit); 5. before (Group info rounds; members Mina, Jo, Kit); 6. after564 (Group info rounds; members Mina, Kit, Jo); 7. before (restart rounds; members Mina, Jo, Kit); 8. after577 (restart rounds; members Mina, Jo, Kit).
+4. Each restart block: one warm-up round (not counted; filmed for the GIF in the first block of each APK), then 3 measured rounds. A round: force-stop the app (`am force-stop`, a real process restart); while it is stopped Mina writes "Live check #N ok" in #general; start the app at the Groups list, wait 3 s; tap "Open #general" and measure; back.
 
 ### How each point was detected
 
-- **Clock:** the app page's own clock (`performance.now`), from the tap to the first animation frame where the DOM shows the thing. The tap is the page's `pointerdown` for adb `input tap`. Read through the WebView's DevTools socket, which a debug build has.
-- **(a) First usable:** the timeline shows any message. In every round this came before `groups.open` answered, so these were the saved messages.
-- **(b) Newest message:** the timeline shows the "Live check #N ok" written while the app was stopped.
-- **(b) Send enabled:** Send needs text, so the probe put "A draft, never sent" in the box as soon as it appeared. It then timed when the Send button lost `disabled`. The draft was never sent and was cleared after each round.
-- **Order and answer times of the plugin calls:** the page's calls to the native MousseGroups plugin were timed by wrapping `Capacitor.nativePromise` on the page. Only operation names and times were kept.
+- **Clock:** the app page's own clock (`performance.now`), from the tap (`pointerdown` for adb `input tap`) to the first animation frame where the DOM shows the thing, read through the WebView's DevTools socket (a debug build's).
+- **(a) Saved messages:** the timeline shows any message (checked to be before `groups.open` answered). **(b) Newest:** the timeline shows the message written while the app was stopped.
+- **Send:** Send needs text, so the probe put "A draft, never sent" in the box as soon as it appeared, and timed when the Send button lost `disabled`. Never sent; cleared after each round.
+- **Order and answers of the plugin calls:** timed by wrapping `Capacitor.nativePromise` on the page (operation names and times only).
 
-### What happened (ms from the tap: median (range), n = 8 each)
+### What happened (ms from the tap: median (range, n))
 
 | Measured | Before (main) | After (#577) | Median change |
 | --- | --- | --- | --- |
-| (a) Saved messages shown | 72 (64–130) | 63 (54–270) | −9 |
-| (b) Newest message shown | 3161 (2664–3443) | 686 (625–854) | −2475 |
-| (b) Send enabled | 2641 (2141–2748) | 3268 (2819–3446) | +627 |
-| `groups.open` answered | 3152 (2654–3430) | 661 (609–824) | −2491 |
-| Live details answered (`groups.info` and `groups.channels.info`) | 2632 (2132–2730) | 3258 (2800–3441) | +626 |
+| (a) Saved messages shown | 341 (124–388, n=6) | 153 (99–420, n=6) | -188 |
+| (b) Newest message (written while the app was stopped) shown | 694 (389–1052, n=6) | 693 (166–726, n=6) | -1 |
+| (b) Send enabled (a draft in the box; needs live details) | 673 (389–702, n=6) | 727 (650–1277, n=6) | +54 |
+| `groups.open` answered | 377 (343–1018, n=6) | 359 (108–421, n=6) | -18 |
+| Live details answered (`groups.info` and `groups.channels.info`) | 364 (327–376, n=6) | 560 (362–1115, n=6) | +196 |
 
 | Check | Before | After |
 | --- | --- | --- |
-| `groups.open` asked before `groups.info` and `groups.channels.info` | 0 of 8 | 8 of 8 |
-| Saved messages shown before `groups.open` answered | 8 of 8 | 8 of 8 |
-| The message written while the app was stopped shown (saved data replaced) | 8 of 8 | 8 of 8 |
-| Send off when first seen | 8 of 8 | 8 of 8 |
-| Send enabled only after the live details answered | 8 of 8 | 8 of 8 |
-
-**Order of the calls after the tap:**
-
-- **Before (every round):** `groups.info` and `groups.channels.info` at about 9 ms, then `groups.open` at about 30 ms.
-- **After (every round):** `groups.open` first at about 28 ms, then the two details reads in the same millisecond.
-
-After #577 the details read waits up to 300 ms for the saved details. On this emulator they were found within about 20 ms. Each round's order is in `timing.json`.
+| `groups.open` asked before `groups.info` and `groups.channels.info` | 0 of 6 | 6 of 6 |
+| Saved messages shown before `groups.open` answered | 5 of 6 | 5 of 6 |
+| The message written while stopped shown (saved data replaced) | 6 of 6 | 6 of 6 |
+| Send off when the box first showed | 6 of 6 | 6 of 6 |
+| Send enabled only after the live details answered | 6 of 6 | 6 of 6 |
 
 ### Failure and recovery (the "after" APK)
 
-Every measured round was this check, because each time Mina wrote a new message while the app was stopped. In all 8 "after" rounds:
+Every measured round is this check: a message was written while the app was stopped. After #577, it showed in 6 of 6 rounds; Send was off when the box showed in 6 of 6, and turned on 28–366 ms after the live details answered.
 
-- the saved messages showed first;
-- the new message replaced the saved data, 625–854 ms after the tap;
-- Send was off when the box first appeared, and enabled only 5–19 ms after the live details answered (2819–3446 ms).
+Order of the calls after the tap, each round:
+
+- before block 3 round 1: groups.info@12 < groups.channels.info@12 < groups.open@62
+- before block 3 round 2: groups.info@11 < groups.channels.info@12 < groups.open@47
+- before block 3 round 3: groups.info@14 < groups.channels.info@14 < groups.open@60
+- after577 block 4 round 1: groups.open@40 < groups.info@40 < groups.channels.info@40
+- after577 block 4 round 2: groups.open@64 < groups.info@64 < groups.channels.info@64
+- after577 block 4 round 3: groups.open@45 < groups.info@45 < groups.channels.info@45
+- before block 7 round 1: groups.info@18 < groups.channels.info@18 < groups.open@60
+- before block 7 round 2: groups.info@13 < groups.channels.info@13 < groups.open@48
+- before block 7 round 3: groups.info@13 < groups.channels.info@13 < groups.open@51
+- after577 block 8 round 1: groups.open@42 < groups.info@42 < groups.channels.info@42
+- after577 block 8 round 2: groups.open@35 < groups.info@35 < groups.channels.info@35
+- after577 block 8 round 3: groups.open@48 < groups.info@48 < groups.channels.info@48
 
 ### What bounds each number
 
-- **Resolution:** one frame (about 16 ms) for the DOM marks. Plugin times are exact in the page's clock. The adb delay before the page sees the tap is not counted.
-- **Total time is about the same:** from tap to both live reads answered, about 3.3 s either way. #577 changes which answer comes first, not the total. That fits a phone that answers one Groups call at a time.
-- **The 2.5 s gain and the 0.6 s Send delay are the same reordering.** The details read takes most of that time: about 2.1–2.7 s right after a restart, against about 0.6 s for `groups.open`. A real phone over the internet would show larger absolute numbers.
-- **Network:** the server is on the runner's LAN, so network time is small. Each Groups call still opens its own connection from an emulated phone.
-- **Build type:** debug builds are slower than release builds. Both APKs are equally so.
+- **Resolution:** one frame (about 16 ms) for DOM marks; plugin times exact in the page's clock.
+- **One call at a time:** the phone answers Groups calls in turn, so asking `groups.open` first moves the newest message forward and the live details (and Send) back by about the time of the other call.
+- **Network:** private server on the runner's LAN. Since #580 (in this main) the phone keeps one connection for each Group while the app is in front, so calls no longer each connect and sign in, and several can be in flight. A real phone over the internet would show larger numbers. Debug builds are slower than release builds; both APKs equally so.
 
 ### Pictures (made-up data only)
 
-- `before-restart-open.gif`, `after-restart-open.gif`: #general opened from the Groups list after a restart, from the tap. Filmed with adb screen captures in each APK's first warm-up round. They show what opening looks like, not how fast it is; the captures slow the emulator.
-- `before-restart-open.png`, `after-restart-open.png`: #general once loaded after a restart. The newest message is below the visible part. The DOM shows it was there (see the timings), but this picture does not.
+- `before-restart-open.gif`: before: #general opened from the Groups list after a restart, from the tap (filmed warm-up: screen captures slow the emulator)
+- `after577-restart-open.gif`: after577: #general opened from the Groups list after a restart, from the tap (filmed warm-up: screen captures slow the emulator)
+- `before-restart-open.png`: before: #general after a restart, with "Live check #9 ok" written while the app was stopped (made-up data)
+- `after577-restart-open.png`: after577: #general after a restart, with "Live check #13 ok" written while the app was stopped (made-up data)
+- The GIFs show what opening looks like, **not how fast it is** (filmed in a warm-up round; screen captures slow the emulator).
 
 ### What could not be checked
 
-- No physical device, no release build, and no Groups server across the internet.
-- Hanging saved-details reads (the 300 ms limit) were not tested on the emulator; on disk they answered at once.
-- Not in these numbers: the time from a finger to `pointerdown`, and from the DOM frame to the pixels.
-- **Seen in both APKs, not caused by #577 (to file separately):**
-  - In both pictures, the Groups list (the "orders" row) shows through the bottom of the chat, and the chat stops a few messages above the newest.
-  - #general says "Can't check who can read this right now." on this emulator.
+- Seen in both APKs, not caused by this pull request (to file separately): in the chat pictures the Groups list (the "orders" row) shows through the bottom of the chat, which stops a few messages above the newest. The newest message is confirmed by the DOM (see the timings), not by these pictures.
+- The earlier report (head 27b18e4c, base 5bb16822) measured before #580; its numbers are not comparable with these.
+
+- No physical device, no release build, no Groups server across the internet.
+- A saved-details read that hangs (the 300 ms limit) was not exercised: on disk it answered at once.
