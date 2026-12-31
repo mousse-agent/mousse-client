@@ -4,8 +4,6 @@ import { App } from '../../src/ui/App'
 import { ConnectionRoutes } from '../../src/ui/screens/ConnectionRoutes'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { resetVoicePrefs, setSpeechComputer, speechComputer, voicePill } from '../../src/ui/lib/voicePrefs'
-import { resetBackgroundVoice, type PillAccess } from '../../src/ui/speech/backgroundVoice'
 import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
@@ -13,28 +11,51 @@ import { installMatchMedia, renderApp } from './helpers'
 describe('settings', () => {
   beforeEach(() => installMatchMedia())
 
-  it('has no account card without Mousse ID, and Advanced is a closed fold with no old Mousse ID server field', () => {
+  it('is one short page: a card only for an account, no list of devices, and the rare things behind About', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
+    // This build has no Mousse ID: no account card.
     expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 2, name: 'Account' })).not.toBeInTheDocument()
-    // Advanced is a closed fold at the end of the page, like the desktop's settings pages.
-    const advanced = screen.getByRole('button', { name: 'Advanced' })
-    expect(advanced).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(advanced)
-    expect(advanced).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByRole('region', { name: 'Account' })).not.toBeInTheDocument()
+    // The devices are one row with how many are there; they open on a page of their own.
+    fireEvent.click(await screen.findByRole('button', { name: 'Devices 2 online' }))
+    const devices = await screen.findByRole('region', { name: 'Devices' })
+    expect(within(devices).getByText('Studio Mac')).toBeInTheDocument()
+    expect(screen.queryByText('Travel laptop')).not.toBeInTheDocument()
+    const offline = screen.getByRole('button', { name: '1 offline' })
+    expect(offline).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(offline)
+    expect(within(await screen.findByRole('region', { name: 'Offline' })).getByRole('button', { name: 'Travel laptop 3 days ago' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: /^About/ }))
+    expect(await screen.findByRole('button', { name: 'Your reports' })).toBeInTheDocument()
     expect(screen.queryByText(/Mousse Plus|Mousse ID server|Account id/)).not.toBeInTheDocument()
   })
 
-  it('groups the page under headings, with the theme and accent under Colors', () => {
+  it('changes the theme on its row, and the accent in a small menu that Escape and a tap outside close', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    for (const name of ['Devices', 'Appearance', 'About']) expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
-    const colors = screen.getByRole('region', { name: 'Appearance' })
-    expect(within(colors).getByRole('tablist', { name: 'Theme' })).toBeInTheDocument()
-    const accents = within(colors).getByRole('radiogroup', { name: 'Accent' })
-    fireEvent.click(within(accents).getByRole('radio', { name: 'Teal' }))
-    expect(within(accents).getByRole('radio', { name: 'Teal' })).toHaveAttribute('aria-checked', 'true')
+    const theme = screen.getByRole('radiogroup', { name: 'Theme' })
+    fireEvent.click(within(theme).getByRole('radio', { name: 'Light' }))
+    expect(within(theme).getByRole('radio', { name: 'Light' })).toBeChecked()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    fireEvent.click(within(theme).getByRole('radio', { name: 'Dark' }))
+
+    const accent = screen.getByRole('button', { name: 'Accent Purple' })
+    accent.focus()
+    fireEvent.click(accent)
+    const colours = screen.getByRole('radiogroup', { name: 'Accent' })
+    fireEvent.click(within(colours).getByRole('radio', { name: 'Teal' }))
+    expect(within(colours).getByRole('radio', { name: 'Teal' })).toBeChecked()
+    // It stays open, to try another; Escape closes it, and the row has the focus again.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('radiogroup', { name: 'Accent' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Accent Teal' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Accent Teal' }))
+    fireEvent.click(document.querySelector('.s-veil')!)
+    expect(screen.queryByRole('radiogroup', { name: 'Accent' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
   })
 
   it('opens offline connection details and manages routes there', async () => {
@@ -78,9 +99,9 @@ describe('settings', () => {
         ? peer.routes.filter((route) => route.id !== id)
         : peer.routes.map((route) => route.id === id ? { ...route, enabled: action === 'enable' } : route))
     })
-    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings', page: 'devices' }]} />)
 
-    const speed = await screen.findByRole('button', { name: 'Connection to Studio' })
+    const speed = await screen.findByRole('button', { name: 'Studio Offline' })
     expect(screen.queryByRole('button', { name: /forget/i })).not.toBeInTheDocument()
     fireEvent.click(speed)
     const routes = await screen.findByRole('region', { name: 'Routes' })
@@ -130,7 +151,7 @@ describe('settings', () => {
     }
   })
 
-  it('explains Direct QUIC from an info button on its row and in its routes, and says End-to-end encrypted once', async () => {
+  it('says how each computer is reached and what is wrong, explains Direct QUIC in its routes, and says End-to-end encrypted once', async () => {
     const plugin = {
       listComputers: vi.fn(),
       addListener: vi.fn(async () => ({ remove: async () => undefined })),
@@ -155,16 +176,20 @@ describe('settings', () => {
     ])
     vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
     vi.spyOn(connection, 'onPeerStatesChange').mockImplementation(() => () => undefined)
-    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings', page: 'devices' }]} />)
 
-    const devices = screen.getByRole('region', { name: 'Devices' })
+    const devices = await screen.findByRole('region', { name: 'Devices' })
     expect(screen.getAllByText('End-to-end encrypted')).toHaveLength(1)
-    expect(within(devices).getByText('End-to-end encrypted')).toBeInTheDocument()
-    await within(devices).findByText('Online · Relay')
-    expect(within(devices).getByText('Not allowed over this route')).toBeInTheDocument()
-    // Only the Direct QUIC row has the button, so the relay reads as a normal way to connect.
-    const info = within(devices).getByRole('button', { name: 'About Direct QUIC' })
-    expect(within(devices).getAllByRole('button', { name: 'About Direct QUIC' })).toHaveLength(1)
+    expect(within(devices).getByRole('button', { name: 'Laptop Relay' })).toBeInTheDocument()
+    // One that is off only because of its route stays in sight, not behind the offline ones.
+    expect(within(devices).getByRole('button', { name: 'Tower Route not allowed' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /offline$/ })).not.toBeInTheDocument()
+
+    fireEvent.click(within(devices).getByRole('button', { name: 'Studio Direct QUIC' }))
+    const routes = await screen.findByRole('region', { name: 'Routes' })
+    const [quic, relay] = within(routes).getAllByRole('listitem')
+    expect(within(relay).queryByRole('button', { name: 'About Direct QUIC' })).not.toBeInTheDocument()
+    const info = within(quic).getByRole('button', { name: 'About Direct QUIC' })
     expect(info).toHaveAttribute('aria-haspopup', 'dialog')
 
     info.focus()
@@ -176,113 +201,31 @@ describe('settings', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Direct QUIC' })).not.toBeInTheDocument())
     expect(info).toHaveFocus()
-
-    fireEvent.click(within(devices).getByRole('button', { name: 'Connection to Studio' }))
-    const routes = await screen.findByRole('region', { name: 'Routes' })
-    const [quic, relay] = within(routes).getAllByRole('listitem')
-    expect(within(relay).queryByRole('button', { name: 'About Direct QUIC' })).not.toBeInTheDocument()
-    fireEvent.click(within(quic).getByRole('button', { name: 'About Direct QUIC' }))
-    expect(screen.getByRole('dialog', { name: 'Direct QUIC' })).toHaveTextContent('end-to-end encrypted')
   })
 
-  it('has no Interrupt by voice choice, even with one saved by an older app, since speaking over a reply always pauses it', async () => {
-    localStorage.setItem('mousse.voice.interruptByVoice', '1')
-    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-
-    const voice = await screen.findByRole('region', { name: 'Voice' })
-    await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
-    expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
-    expect(screen.queryByRole('tablist', { name: 'Interrupt by voice' })).not.toBeInTheDocument()
-    localStorage.removeItem('mousse.voice.interruptByVoice')
-  })
-
-  it('leaves out the Voice group when there is no computer to pick for speech', async () => {
+  it('has no Voice row when there is no computer to pick for speech and no floating pill', async () => {
     vi.spyOn(FakeMousseConnection.prototype, 'listComputers').mockResolvedValue([])
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    await screen.findByRole('heading', { level: 2, name: 'Appearance' })
-    await act(async () => { await Promise.resolve() })
-    expect(screen.queryByRole('region', { name: 'Voice' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 2, name: 'Voice' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Devices None' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Voice/ })).not.toBeInTheDocument()
     vi.restoreAllMocks()
   })
 
-  it('picks the computer for speech under Voice from the paired computers, the thread\'s computer by default, and remembers it', async () => {
-    setSpeechComputer(null)
-    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-
-    const voice = await screen.findByRole('region', { name: 'Voice' })
-    const group = await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
-    expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
-    // Only computers this phone can open: not phones, not computers it was not added to.
-    expect(within(group).getByRole('radio', { name: /Studio Mac/ })).toBeInTheDocument()
-    expect(within(group).queryByRole('radio', { name: /Linux workstation/ })).not.toBeInTheDocument()
-
-    fireEvent.click(within(group).getByRole('radio', { name: /Studio Mac/ }))
-    expect(within(group).getByRole('radio', { name: /Studio Mac/ })).toHaveAttribute('aria-checked', 'true')
-    expect(speechComputer()).toBe('node-studio')
-    setSpeechComputer(null)
-  })
-
-  it('turns voice chat\'s floating pill on and off under Voice, asking Android when it is not allowed yet', async () => {
-    let access: PillAccess = { supported: true, allowed: false, restricted: true }
-    const allowPill = vi.fn(async () => access)
-    const openAppInfo = vi.fn(async () => access)
-    resetBackgroundVoice({ prepare: async () => undefined, show: async () => true, hide: () => undefined, pillAccess: async () => access, allowPill, openAppInfo, onAction: () => undefined })
-    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-
-    const pill = await screen.findByRole('tablist', { name: 'Floating pill' })
-    const on = () => within(pill).getByRole('tab', { name: 'On' }).getAttribute('aria-selected')
-    // Android has not allowed it, so it is off; coming back without allowing it leaves it off.
-    expect(on()).toBe('false')
-    fireEvent.click(within(pill).getByRole('tab', { name: 'On' }))
-    await waitFor(() => expect(allowPill).toHaveBeenCalledTimes(1))
-    // It says how to unlock the switch, in the same sheet as before the first voice chat.
-    const help = await screen.findByRole('dialog', { name: 'Android has not allowed the pill' })
-    expect(within(help).getByText(/Allow restricted settings/)).toBeInTheDocument()
-    expect(on()).toBe('false')
-    access = { supported: true, allowed: true, restricted: true }
-    fireEvent.click(within(help).getByRole('button', { name: 'Open App info' }))
-    await waitFor(() => expect(on()).toBe('true'))
-    expect(openAppInfo).toHaveBeenCalledTimes(1)
-    expect(allowPill).toHaveBeenCalledTimes(1)
-
-    fireEvent.click(within(pill).getByRole('tab', { name: 'Off' }))
-    expect(on()).toBe('false')
-    expect(voicePill()).toBe(false)
-    resetBackgroundVoice()
-    localStorage.removeItem('mousse.voice.pill')
-    resetVoicePrefs()
-  })
-
-  it('has no floating pill where the phone cannot show one', async () => {
-    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-    await screen.findByRole('radiogroup', { name: 'Speech runs on' })
-    expect(screen.queryByText('Floating pill')).not.toBeInTheDocument()
-  })
-
-  it('shows a removed speech computer as the thread\'s computer', async () => {
-    setSpeechComputer('node-gone')
-    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-
-    const group = await within(await screen.findByRole('region', { name: 'Voice' })).findByRole('radiogroup', { name: 'Speech runs on' })
-    expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
-    setSpeechComputer(null)
-  })
-
-  it('keeps where messages go while the agent replies under Messages, Queue by default, and remembers the choice', () => {
+  it('steers replies with one switch, off by default, says what it does now, and remembers it', async () => {
     setSendModeWhileReplying('queue')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const messages = screen.getByRole('region', { name: 'Messages' })
-    const control = within(messages).getByRole('tablist', { name: 'While the agent replies, send messages to' })
-    expect(within(control).getByRole('tab', { name: 'Queue' })).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(within(control).getByRole('tab', { name: 'Steer' }))
-    expect(within(control).getByRole('tab', { name: 'Steer' })).toHaveAttribute('aria-selected', 'true')
+    const steer = screen.getByRole('switch', { name: 'Steer replies' })
+    expect(steer).not.toBeChecked()
+    fireEvent.click(steer)
+    expect(steer).toBeChecked()
+    expect(await screen.findByText('New messages join the reply')).toBeInTheDocument()
     expect(sendModeWhileReplying()).toBe('steer')
     // Kept on the phone for every thread, across restarts.
     expect(localStorage.getItem('mousse.composer.sendMode.v1')).toBe('steer')
-    fireEvent.click(within(control).getByRole('tab', { name: 'Queue' }))
+    fireEvent.click(steer)
+    expect(await screen.findByText('New messages wait for the reply')).toBeInTheDocument()
     expect(sendModeWhileReplying()).toBe('queue')
     expect(localStorage.getItem('mousse.composer.sendMode.v1')).toBeNull()
   })

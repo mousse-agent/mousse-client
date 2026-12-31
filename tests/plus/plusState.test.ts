@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { checkPlusAddress, DEFAULT_PLUS_URL, isHostedPlus, plusAddress, plusUrl, resetPlusAddressCache, setPlusAddress } from '../../src/plus/plusAddress'
 import { plusErrorText } from '../../src/plus/plusApi'
 import { cleanCode, codeReady, initialSignIn, signInReducer, type SignInStep } from '../../src/plus/signIn'
-import { plusPlanText } from '../../src/ui/screens/SettingsScreen'
+import { plusPlanText } from '../../src/ui/settings/AccountPage'
 import type { PlusLinkStart } from '../../src/net/engine/contract'
 
 const link: PlusLinkStart = { userCode: 'BCDF-GHJK', verifyUrl: 'https://dash.mousse.work/link', expiresAt: 2_000_000_000, browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }

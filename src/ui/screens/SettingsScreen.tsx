@@ -1,70 +1,153 @@
-import { ProfileAvatar } from '../components/ProfileAvatar'
-import { isLimited, refusalText } from '../../net/accessByPerson'
-import { HiddenEmail } from '../components/HiddenEmail'
-import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { isEngineConnection } from '../../connection/createEngineConnection'
-import type { Computer } from '../../connection/types'
-import { speechComputerIn, useComputers, useComputerStores, useComputerViews, useConnection } from '../hooks/connection'
-import { ConnectionNotice, connectionProblem } from '../components/ConnectionNotice'
-import { threadComputers } from '../lib/newThread'
-import { useAppearance } from '../hooks/useAppearance'
-import { useRouter } from '../state/router'
-import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, Lock, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
-import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
-import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
+// Settings: one short page. What has more to it than a value (the account, devices, voice, about) opens a page of its
+// own (src/ui/settings), so nothing here takes over the list.
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { SpeechKind } from '../../connection/speech'
+import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
-import { setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
-import { SendModeChoice } from '../components/SendModeChoice'
-import { useVoicePill } from '../speech/backgroundVoice'
-import { Collapse } from '../components/Collapse'
-import { DirectQuicInfo } from '../components/DirectQuicInfo'
-import { showToast } from '../toast/toastStore'
-import { MEDIA_CACHE_LIMIT, clearMediaCache, mediaCacheBytes, onMediaCacheChange } from '../lib/mediaCache'
+import { AlertTriangle, BotActive, Check, Folder, Monitor, MonitorCog, Moon, Palette, Sun, VolumeHigh, type IconComponent } from '../components/icons'
+import { Button, MousseLogo } from '../components/primitives'
+import { SteerRow } from '../components/SteerRow'
+import { usePlus } from '../hooks/plus'
+import { useAppearance } from '../hooks/useAppearance'
+import { clearMediaCache, mediaCacheBytes, onMediaCacheChange } from '../lib/mediaCache'
 import { clearMediaThumbs, mediaThumbBytes } from '../lib/mediaThumbs'
 import { fileSizeText } from '../lib/replyFiles'
-import { BUNDLED_CHANGELOG } from '../lib/changelog'
-import { usePlus } from '../hooks/plus'
-import { PlusAddressField } from '../components/PlusAddressField'
-import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
-import { plusErrorText } from '../../plus/plusApi'
-import type { AccountDevice, PeerConnectionState, PlusStatus } from '../../net/engine/contract'
-import { plusLinked } from '../../net/engine/contract'
-import { openLink } from '../timeline/actions'
-import { useAccountComputers } from './AccountComputersScreen'
-import { accountComputerLabel } from '../../connection/engineConnection'
 import { reportProblem } from '../reports/reportStore'
-import { ANONYMOUS_LINE } from '../reports/ReportSheet'
-import '../theme/plus.css'
+import { AboutPage } from '../settings/AboutPage'
+import { AccountCard, AccountPage } from '../settings/AccountPage'
+import { DevicesPage, devicesValue, useDevices } from '../settings/DevicesPage'
+import { ModelsPage } from '../settings/ModelsPage'
+import { Group, Row, SettingsPage, SwitchRow, Tile } from '../settings/parts'
+import { PopMenu } from '../settings/PopMenu'
+import { useSpeechComputers, VoicePage } from '../settings/VoicePage'
+import { useVoicePill } from '../speech/backgroundVoice'
+import { useRouter, type SettingsPageName } from '../state/router'
+import { ACCENT_COLORS, resolveTheme, type ThemePreference } from '../theme/appearance'
+import { showToast } from '../toast/toastStore'
 
-/** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
-function BotFacesSection() {
-  const mode = useSyncExternalStore(subscribeFaceGuard, faceMode, faceMode)
-  const tripped = useSyncExternalStore(subscribeFaceGuard, faceGuardTripped, faceGuardTripped)
+export function SettingsScreen({ page, nodeId, kind }: { page?: SettingsPageName; nodeId?: string; kind?: SpeechKind }) {
+  switch (page) {
+    case 'account': return <AccountPage />
+    case 'devices': return <DevicesPage />
+    case 'voice': return <VoicePage nodeId={nodeId} />
+    case 'models': return nodeId ? <ModelsPage nodeId={nodeId} kind={kind ?? 'dictation'} /> : <VoicePage />
+    case 'about': return <AboutPage />
+    default: return <MainPage />
+  }
+}
+
+function MainPage() {
+  const router = useRouter()
+  const plus = usePlus()
+  const status = plus.api ? plus.status ?? undefined : undefined
+  const { entries } = useDevices()
+  const devices = devicesValue(entries)
+  const open = (page: SettingsPageName) => () => router.push({ name: 'settings', page })
   return (
-    <SettingsGroup title="Bots" icon={Bot}>
-      <SettingsRow
-        title="Bot faces"
-        description={tripped
-          ? 'Turned off because the 3D faces stopped the app on this phone. Bots show their last 3D picture instead; an update tries again.'
-          : 'Off shows each bot’s last 3D picture and uses less of the phone.'}
-      >
-        <Segmented<FaceMode>
-          label="Bot faces"
-          value={mode}
-          onChange={(next) => void setFaceMode(next)}
-          options={[{ value: 'live', label: '3D' }, { value: 'still', label: 'Off' }]}
-        />
-      </SettingsRow>
-    </SettingsGroup>
+    <SettingsPage title="Settings">
+      {/* The Plus status is read at start; until then no account card flashes. A build with no Plus has none. */}
+      {status && <AccountCard status={status} />}
+      <Group label="Computers">
+        <Row lead={<Tile icon={Monitor} hue={2} />} name="Devices" value={devices.value} valueTone={devices.warn ? 'warning' : undefined} onClick={open('devices')} />
+        <VoiceRow onClick={open('voice')} />
+      </Group>
+      <Group label="Appearance and replies">
+        <ThemeRow />
+        <AccentRow />
+        <SteerRow />
+        {LIVE_FACES && <FacesRow />}
+      </Group>
+      <Group label="App">
+        <CacheRow />
+        <Row lead={<Tile icon={AlertTriangle} hue={4} />} name="Report a problem" onClick={reportProblem} />
+        <Row lead={<span className="s-tile s-tile--app" aria-hidden="true"><MousseLogo size={19} /></span>} name="About" value={__APP_VERSION__} onClick={open('about')} />
+      </Group>
+    </SettingsPage>
   )
 }
 
-/**
- * The pictures, videos and files kept on this phone so they open without downloading again (`mediaCache.ts`): how much
- * room they take, and Clear to let them all go.
- */
-function StorageSection() {
+/** Voice, with the computer it runs on. Not there while there is nothing to set: no computer, and no floating pill. */
+function VoiceRow({ onClick }: { onClick(): void }) {
+  const { computers, picked } = useSpeechComputers()
+  const pill = useVoicePill()
+  if (!computers.length && !pill.supported) return null
+  const one = computers.length > 1 ? computers.find((device) => device.nodeId === picked) : computers[0]
+  return <Row lead={<Tile icon={VolumeHigh} hue={3} />} name="Voice" value={one?.name ?? (computers.length ? 'Thread’s computer' : '')} onClick={onClick} />
+}
+
+const THEMES: Array<{ value: ThemePreference; name: string; icon: IconComponent }> = [
+  { value: 'mousse-dark', name: 'Dark', icon: Moon },
+  { value: 'light', name: 'Light', icon: Sun },
+  { value: 'system', name: 'System', icon: MonitorCog },
+]
+
+function ThemeRow() {
+  const { appearance, setAppearance } = useAppearance()
+  return (
+    <Row
+      lead={<Tile icon={resolveTheme(appearance.theme) === 'light' ? Sun : Moon} hue={5} />}
+      name="Theme"
+      end={
+        <span className="s-seg" role="radiogroup" aria-label="Theme">
+          {THEMES.map(({ value, name, icon: Icon }) => (
+            <button key={value} type="button" role="radio" aria-checked={appearance.theme === value} aria-label={name} title={name} className="s-seg__option" onClick={() => setAppearance({ theme: value })}>
+              <Icon size={17} />
+            </button>
+          ))}
+        </span>
+      }
+    />
+  )
+}
+
+function AccentRow() {
+  const { appearance, setAppearance } = useAppearance()
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLDivElement>(null)
+  const now = ACCENT_COLORS.find((color) => color.value.toLowerCase() === appearance.accentColor.toLowerCase())
+  return (
+    <div ref={anchor} className="s-menurow">
+      <Row lead={<Tile icon={Palette} hue={1} />} name="Accent" value={<><span className="m-sr-only">{now?.label ?? 'Custom'}</span><i className="s-dot" /></>} menu expanded={open} onClick={() => setOpen(true)} />
+      <PopMenu open={open} label="Accent" anchor={anchor} onClose={() => setOpen(false)}>
+        <div className="s-swatches" role="radiogroup" aria-label="Accent">
+          {ACCENT_COLORS.map((color) => (
+            <button
+              key={color.id}
+              type="button"
+              role="radio"
+              aria-checked={color === now}
+              aria-label={color.label}
+              title={color.label}
+              className="m-swatch"
+              style={{ ['--swatch' as string]: color.value }}
+              onClick={() => setAppearance({ accentColor: color.value })}
+            >
+              {color === now && <Check size={14} strokeWidth={2.4} />}
+            </button>
+          ))}
+        </div>
+      </PopMenu>
+    </div>
+  )
+}
+
+/** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
+function FacesRow() {
+  const mode = useSyncExternalStore(subscribeFaceGuard, faceMode, faceMode)
+  const tripped = useSyncExternalStore(subscribeFaceGuard, faceGuardTripped, faceGuardTripped)
+  return (
+    <SwitchRow
+      lead={<Tile icon={BotActive} hue={6} />}
+      name="3D bot faces"
+      on={mode === 'live'}
+      onChange={(on) => void setFaceMode(on ? 'live' : 'still')}
+      below={tripped && <p className="s-row__note">Off because they stopped the app on this phone. An update tries again.</p>}
+    />
+  )
+}
+
+/** The pictures, videos and files kept on this phone so they open without downloading again (`mediaCache.ts`). */
+function CacheRow() {
   const [bytes, setBytes] = useState<number>()
   const [clearing, setClearing] = useState(false)
   useEffect(() => {
@@ -88,499 +171,13 @@ function StorageSection() {
       setClearing(false)
     }
   }
-  const used = bytes === undefined ? '' : ` Using ${fileSizeText(bytes)} of ${Math.round(MEDIA_CACHE_LIMIT / 1024 / 1024)} MB.`
   return (
-    <SettingsGroup title="Storage" icon={Folder}>
-      <SettingsRow
-        title="Media cache"
-        description={`Pictures, videos and files you sent or opened, kept so they open without downloading again.${used}`}
-        testId="media-cache"
-        control={<Button variant="secondary" icon={<Trash2 size={16} />} busy={clearing} disabled={bytes === 0} aria-label="Clear media cache" onClick={() => void clear()}>Clear</Button>}
-      />
-    </SettingsGroup>
-  )
-}
-
-/**
- * Where a message sent while the agent replies goes, for every thread on this phone: the composer has no switch of its
- * own. Voice chat and dictated words follow it too. A thread's list of panels shows the same choice.
- */
-function MessagesSection() {
-  return (
-    <SettingsGroup title="Messages" icon={MessageSquare}>
-      <SettingsRow
-        title="While the agent replies, send messages to"
-        description="Queue waits for the reply to end. Steer joins it."
-      >
-        <SendModeChoice label="While the agent replies, send messages to" />
-      </SettingsRow>
-    </SettingsGroup>
-  )
-}
-
-/**
- * Voice on this phone: which computer turns speech into text and reads aloud, and on Android voice chat's floating
- * pill. A computer that is gone shows as the thread's computer. With nothing to set the group is not shown.
- */
-function VoiceSection({ computers }: { computers?: Computer[] }) {
-  const picked = speechComputerIn(useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer), computers)
-  const connection = useConnection()
-  const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled && !isLimited(connection.accessTo?.(device.nodeId)))
-  const options = [{ nodeId: null as string | null, name: 'Thread’s computer', detail: 'The computer of the open thread or bot.' }, ...choices.map((device) => ({ nodeId: device.nodeId as string | null, name: device.name, detail: lastSeen(device) }))]
-  const pill = useVoicePill()
-  if (choices.length === 0 && !pill.supported) return null
-  return (
-    <SettingsGroup title="Voice" icon={Mic}>
-      {choices.length > 0 && <SettingsRow
-        title="Speech runs on"
-        description="Dictation, read aloud and voice chat use this computer. If it can’t help, the thread’s computer does."
-      >
-        <div className="m-set-choices" role="radiogroup" aria-label="Speech runs on">
-          {options.map((option) => {
-            const selected = option.nodeId === picked
-            return (
-              <button
-                key={option.nodeId ?? 'thread'}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className="m-set-choice"
-                onClick={() => setSpeechComputer(option.nodeId)}
-              >
-                <span className="m-set-choice__text">
-                  <span className="m-set-choice__name">{option.name}</span>
-                  <span className="m-set-choice__detail">{option.detail}</span>
-                </span>
-                {selected && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
-              </button>
-            )
-          })}
-        </div>
-      </SettingsRow>}
-      {pill.supported && (
-        <SettingsRow
-          title="Floating pill"
-          description="Shows voice chat over other apps, with Mute and End. Off leaves only the notification."
-        >
-          <Segmented<'on' | 'off'>
-            label="Floating pill"
-            value={pill.on ? 'on' : 'off'}
-            onChange={(next) => pill.set(next === 'on')}
-            options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
-          />
-        </SettingsRow>
-      )}
-    </SettingsGroup>
-  )
-}
-
-/** Settings → Advanced: what the 3D bot faces are doing on this phone, and why, in a screenshot-ready form. */
-function BotFacesDiagnosticsRow() {
-  // The renderer's code loads with the row, never with Settings itself (it is in a chunk of its own).
-  const [text, setText] = useState('Reading…')
-  useEffect(() => {
-    let live = true
-    let stop: (() => void) | undefined
-    void import('../bots/face/faceDiagnosticsText').then((module) => {
-      if (!live) return
-      const update = () => setText(module.currentFaceDiagnosticsLines().join('\n'))
-      update()
-      stop = module.subscribeFaceDiagnosticsLines(update)
-    })
-    return () => { live = false; stop?.() }
-  }, [])
-  return (
-    <SettingsRow
-      title="Bot faces"
-      description={<span className="font-mono" style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{text}</span>}
+    <Row
+      lead={<Tile icon={Folder} />}
+      name="Media cache"
+      value={bytes === undefined ? '' : bytes ? fileSizeText(bytes) : 'Empty'}
+      testId="media-cache"
+      end={<Button busy={clearing} disabled={bytes === 0} aria-label="Clear media cache" onClick={() => void clear()}>Clear</Button>}
     />
-  )
-}
-
-/** A row that opens a page or sheet of its own: the whole row is the button, with a chevron at its end. */
-function SettingsLinkRow({ title, description, onClick }: { title: string; description: string; onClick(): void }) {
-  return (
-    <button type="button" className="m-set-row m-set-row--link" onClick={onClick}>
-      <span className="m-set-row__main">
-        <span className="m-set-row__text">
-          <span className="m-set-row__title">{title}</span>
-          <span className="m-set-row__desc">{description}</span>
-        </span>
-        <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
-      </span>
-    </button>
-  )
-}
-
-/** Report a problem (a draft the person writes and sees before it goes), and the reports filed from this phone. */
-function ErrorReportsSection() {
-  const router = useRouter()
-  return (
-    <SettingsGroup title="Error reports" icon={AlertTriangle}>
-      <SettingsLinkRow title="Report a problem" description={ANONYMOUS_LINE} onClick={reportProblem} />
-      <SettingsLinkRow title="Your reports" description="Reports sent from this phone. Revoke closes the issue." onClick={() => router.push({ name: 'reports' })} />
-    </SettingsGroup>
-  )
-}
-
-/** Online, or when the device was last seen. */
-export function lastSeen(device: Computer, now = Date.now()): string {
-  if (device.online) return 'Online'
-  if (!device.lastSeenAt) return 'Offline'
-  const days = Math.floor((now - device.lastSeenAt) / 86_400_000)
-  if (days < 1) return 'Offline · seen today'
-  if (days === 1) return 'Offline · seen yesterday'
-  return `Offline · seen ${days} days ago`
-}
-
-/**
- * Settings, laid out like the desktop's settings pages (mousse/src/renderer/styles/settings.css): a
- * heading per group, its rows on one subtle surface (title left, one control right, hairlines between),
- * buttons outside the surface, and the rarely needed rows behind one Advanced fold at the end.
- */
-function SettingsGroup({ title, icon: Icon, label, note, children, after }: { title: string; icon?: IconComponent; label?: string; note?: ReactNode; children?: ReactNode; after?: ReactNode }) {
-  const headingId = useId()
-  return (
-    <section className="m-set-group" aria-labelledby={headingId}>
-      <h2 id={headingId} className="m-set-group__title">{Icon && <Icon size={16} strokeWidth={1.8} aria-hidden="true" />}{title}</h2>
-      {note && <p className="m-set-group__note">{note}</p>}
-      {children && <div className="m-set-rows" aria-label={label}>{children}</div>}
-      {after && <div className="m-set-after">{after}</div>}
-    </section>
-  )
-}
-
-/** One setting: a title (and a quieter line under it) on the left, one control on the right, or full width under the title. */
-function SettingsRow({ title, description, leading, control, children, testId }: {
-  title: ReactNode
-  description?: ReactNode
-  leading?: ReactNode
-  control?: ReactNode
-  children?: ReactNode
-  testId?: string
-}) {
-  return (
-    <div className={`m-set-row${children ? ' m-set-row--stack' : ''}`}>
-      <div className="m-set-row__main">
-        {leading && <span className="m-set-row__leading">{leading}</span>}
-        <span className="m-set-row__text">
-          <span className="m-set-row__title">{title}</span>
-          {description && <span className="m-set-row__desc" data-testid={testId}>{description}</span>}
-        </span>
-        {control && <span className="m-set-row__control">{control}</span>}
-      </div>
-      {children}
-    </div>
-  )
-}
-
-const noPeerSnapshot = () => undefined
-const noPeerSubscription = () => () => undefined
-
-const connectionPaths: Record<NonNullable<PeerConnectionState['path']>, string> = {
-  lan: 'Local network',
-  tailnet: 'Private network',
-  public: 'Direct address',
-  tunnel: 'Tunnel',
-  quic: 'Direct QUIC',
-  relay: 'Relay',
-}
-
-/**
- * The paired computers and, signed in to Mousse ID, the account's computers this phone hasn't connected to yet (with
- * Connect on each), with Pair a computer as the way to add one.
- */
-function DevicesSection({ computers }: { computers: ReturnType<typeof useComputers> }) {
-  const connection = useConnection()
-  const router = useRouter()
-  const plus = usePlus()
-  const engine = isEngineConnection(connection)
-  const account = useAccountComputers(plusLinked(plus.status) ? connection.accounts : undefined)
-  const peers = useSyncExternalStore(
-    engine ? connection.onPeerStatesChange : noPeerSubscription,
-    engine ? connection.peerSnapshot : noPeerSnapshot,
-  )
-  useEffect(() => connection.onComputersChange?.(computers.reload), [connection, computers.reload])
-  const list = computers.data ?? []
-  const desktops = list.filter((device) => device.kind === 'computer')
-  const phones = list.filter((device) => device.kind === 'phone')
-  const views = useComputerViews(useMemo(() => threadComputers(computers.data ?? []).map(({ nodeId }) => ({ nodeId, connect: false })), [computers.data]))
-  const stores = useComputerStores()
-  // An account computer this phone connected to is in the list above already.
-  const notConnected = (account.devices ?? []).filter((device) => !list.some((computer) => computer.nodeId === device.identity))
-  const accountRow = (device: AccountDevice) => {
-    const name = accountComputerLabel(device)
-    const platform = device.platform.trim()
-    return (
-      <SettingsRow
-        key={device.identity}
-        leading={<span className="m-row__icon"><Monitor /></span>}
-        title={name}
-        description={[platform, 'Not connected'].filter(Boolean).join(' · ')}
-        control={
-          <Button variant="primary" onClick={() => router.push({ name: 'accountConnect', identity: device.identity, computerName: name })} aria-label={`Connect to ${name}`}>Connect</Button>
-        }
-      />
-    )
-  }
-  const row = (device: Computer) => {
-    const Icon = device.kind === 'phone' ? Smartphone : Monitor
-    const peer = peers?.get(device.nodeId)
-    const online = peer ? peer.state === 'connected' : device.online
-    const detail = peer?.path ? `Online · ${connectionPaths[peer.path]}`
-      : peer?.state === 'connecting' ? 'Connecting…'
-      : peer?.reason === 'awaiting_approval' ? 'Waiting for Allow'
-      : peer?.reason === 'update_needed' ? 'Update needed'
-      : peer?.reason === 'access_denied' ? 'Doesn’t let this phone in'
-      : peer?.reason === 'route_not_allowed' ? 'Not allowed over this route'
-      : device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
-    // Why this phone couldn't open a computer that is there, with a way to try again: the lists only mark its rows.
-    const view = device.online ? views.get(device.nodeId) : undefined
-    const lost = view && connectionProblem(device.name, view)
-    const access = connection.accessTo?.(device.nodeId)
-    return (
-      <div key={device.nodeId}>
-        <SettingsRow
-          leading={<span className="m-row__icon"><Icon /><StatusDot state={online ? 'online' : 'offline'} /></span>}
-          title={device.name}
-          description={<>{detail}{peer?.path === 'quic' && <DirectQuicInfo />}{access?.level === 'read' && ' · Read-only'}</>}
-          control={engine && device.kind === 'computer' && (
-            <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
-              <CircleGauge size={20} />
-            </IconButton>
-          )}
-        >
-          {lost && <ConnectionNotice name={device.name} view={view} onRetry={() => stores?.(device.nodeId).retry()} />}
-          {access?.level === 'off' && <p className="m-settings__note">{refusalText(access)}</p>}
-        </SettingsRow>
-      </div>
-    )
-  }
-  return (
-    <SettingsGroup
-      title="Devices"
-      icon={Monitor}
-      // Said once here, not on each row: every connection Mousse makes is end-to-end encrypted.
-      note={<><Lock size={14} />End-to-end encrypted</>}
-      after={
-        <>
-          {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
-          {computers.data && !list.length && !notConnected.length && <p className="m-muted">No paired computers yet.</p>}
-          {/* Pairing runs in the engine: a build without it (the demo) has none to offer. */}
-          {engine && <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>}
-        </>
-      }
-    >
-      {list.length > 0 && (
-        <>
-          {desktops.length > 0 && <div className="m-set-subrows" role="group" aria-label="Computers">{desktops.map(row)}</div>}
-          {phones.length > 0 && <div className="m-set-subrows" role="group" aria-label="Phones">{phones.map(row)}</div>}
-        </>
-      )}
-      {notConnected.length > 0 && <div className="m-set-subrows" role="group" aria-label="On your Mousse ID account">{notConnected.map(accountRow)}</div>}
-    </SettingsGroup>
-  )
-}
-
-/** A Plus plan in a few words, with its date when it has one (`Active · renews 1 Jan`). */
-export function plusPlanText(status: Pick<PlusStatus, 'plan' | 'periodEndsAt'>, locale?: string): string | undefined {
-  const date = status.periodEndsAt
-    ? new Date(status.periodEndsAt * 1000).toLocaleDateString(locale, { day: 'numeric', month: 'short' })
-    : undefined
-  switch (status.plan) {
-    case 'active': return date ? `Active · renews ${date}` : 'Active'
-    case 'past_due': return 'Payment due'
-    case 'cancelled': return date ? `Cancelled · ends ${date}` : 'Cancelled'
-    case 'none': return 'Free'
-    default: return undefined
-  }
-}
-
-/**
- * Settings › Account with Mousse Plus: the account's email and plan, Manage in dashboard, and Sign out (the phone is
- * unlinked from the account, and the app goes back to its first screen unless a paired computer keeps it open). A phone
- * that came in by pairing alone can sign in from here.
- */
-function PlusAccountSection({ status }: { status: PlusStatus }) {
-  const plus = usePlus()
-  const connection = useConnection()
-  const router = useRouter()
-  const [signingOut, setSigningOut] = useState(false)
-  const plan = plusLinked(status) ? plusPlanText(status) : undefined
-  // Null where this engine has no profiles yet: the card shows the account as before.
-  const profile = plusLinked(status) ? plus.profile ?? undefined : undefined
-
-  async function signOut() {
-    if (!plus.api) return
-    setSigningOut(true)
-    try {
-      // The account shown: if a returned code switched Plus URLs meanwhile, this fails instead of signing out another.
-      await plus.api.unlink(status.url)
-    } catch (cause) {
-      showToast({ key: 'plus-sign-out', tone: 'error', message: `Couldn’t sign out: ${plusErrorText(cause)}` })
-      setSigningOut(false)
-      return
-    }
-    await plus.refresh()
-    setSigningOut(false)
-    router.reset()
-  }
-
-  return (
-    <SettingsGroup
-      title="Account"
-      icon={UserCircle}
-      after={plusLinked(status)
-        ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
-        : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse ID</Button>}
-    >
-      {/* The account by its picture and Mousse ID; the email shows here only, scrambled until the eye is tapped. */}
-      <SettingsRow
-        leading={profile ? <ProfileAvatar profile={profile} size={36} /> : <MousseLogo size={28} />}
-        title={profile?.username ?? 'Mousse ID'}
-        description={
-          <span className="m-plus-card__email">
-            {plusLinked(status)
-              ? status.linkedAccount ? <HiddenEmail email={status.linkedAccount} /> : 'Signed in'
-              : 'Not signed in · using paired computers'}
-          </span>
-        }
-        testId="plus-account"
-      />
-      {profile && (
-        <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'profile', ...(profile.username ? {} : { choose: true }) })} data-testid="plus-profile">
-          <span className="m-set-row__main">
-            <span className="m-set-row__text">
-              <span className="m-set-row__title">{profile.username ? 'Mousse ID and picture' : 'Choose your Mousse ID'}</span>
-              <span className="m-set-row__desc">How your computers and the people you share with see you.</span>
-            </span>
-            <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
-          </span>
-        </button>
-      )}
-      {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
-      {plusLinked(status) && connection.accounts && (
-        <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'computers' })} data-testid="plus-computers">
-          <span className="m-set-row__main">
-            <span className="m-set-row__text">
-              <span className="m-set-row__title">Your computers</span>
-              <span className="m-set-row__desc">Connect to your account’s computers, no pairing needed.</span>
-            </span>
-            <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
-          </span>
-        </button>
-      )}
-      {/* The account shown is on the Plus it was linked through, not the address kept for the next sign-in. */}
-      {plusLinked(status) && isHostedPlus(status.url) && (
-        <button type="button" className="m-set-row m-set-row--link" onClick={() => void openLink(PLUS_DASHBOARD_URL)}>
-          <span className="m-set-row__main">
-            <span className="m-set-row__text">
-              <span className="m-set-row__title">Manage in dashboard</span>
-              <span className="m-set-row__desc">Plan, devices and account, on dash.mousse.work.</span>
-            </span>
-            <span className="m-set-row__control"><ExternalLink size={18} aria-hidden="true" /></span>
-          </span>
-        </button>
-      )}
-    </SettingsGroup>
-  )
-}
-
-export function SettingsScreen() {
-  const connection = useConnection()
-  const router = useRouter()
-  const { appearance, setAppearance } = useAppearance()
-  const [advanced, setAdvanced] = useState(false)
-  const devices = useComputers()
-  const engine = isEngineConnection(connection)
-  const plus = usePlus()
-  const plusStatus = plus.api ? plus.status ?? undefined : undefined
-  const [engineProto, setEngineProto] = useState<string>()
-  useEffect(() => {
-    if (!engine) return
-    let live = true
-    connection.engineProtocol().then((p) => { if (live) setEngineProto(p.protocol) }, () => undefined)
-    return () => { live = false }
-  }, [connection, engine])
-  const advancedId = useId()
-
-  return (
-    <main className="m-screen">
-      <TopBar leading={<IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>} title="Settings" />
-      <div className="m-scroll" data-overscroll=""><div className="m-content m-settings">
-        {/* The Plus status is read at start; until then no account card flashes. A build with no Plus has none. */}
-        {plusStatus && <PlusAccountSection status={plusStatus} />}
-
-        <DevicesSection computers={devices} />
-
-        <SettingsGroup title="Appearance" icon={Palette}>
-          <SettingsRow title="Theme">
-            <Segmented<ThemePreference>
-              label="Theme"
-              value={appearance.theme}
-              onChange={(theme) => setAppearance({ theme })}
-              options={[{ value: 'mousse-dark', label: 'Dark' }, { value: 'light', label: 'Light' }, { value: 'system', label: 'System' }]}
-            />
-          </SettingsRow>
-          <SettingsRow title="Accent">
-            <div className="m-swatches" role="radiogroup" aria-label="Accent">
-              {ACCENT_COLORS.map((color) => {
-                const selected = color.value.toLowerCase() === appearance.accentColor.toLowerCase()
-                return (
-                  <button
-                    key={color.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={color.label}
-                    title={color.label}
-                    className="m-swatch"
-                    style={{ ['--swatch' as string]: color.value }}
-                    onClick={() => setAppearance({ accentColor: color.value })}
-                  >
-                    {selected && <Check size={14} strokeWidth={2.4} />}
-                  </button>
-                )
-              })}
-            </div>
-          </SettingsRow>
-        </SettingsGroup>
-
-        <MessagesSection />
-
-        <VoiceSection computers={devices.data} />
-
-        {LIVE_FACES && <BotFacesSection />}
-
-        <StorageSection />
-
-        <ErrorReportsSection />
-
-        <SettingsGroup title="About" icon={Info}>
-          <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />
-          {engineProto && <SettingsRow title="Networking engine" control={<span className="m-set-row__value font-mono">mousse-net {engineProto}</span>} />}
-          {BUNDLED_CHANGELOG.length > 0 && (
-            <SettingsLinkRow title="Changelog" description="What changed in each version." onClick={() => router.push({ name: 'changelog' })} />
-          )}
-        </SettingsGroup>
-
-        <section className="m-set-fold">
-          <button type="button" className="m-set-fold__toggle" aria-expanded={advanced} aria-controls={advancedId} onClick={() => setAdvanced((value) => !value)}>
-            <span>Advanced</span>
-            <ChevronRight size={16} className="m-set-fold__chevron" aria-hidden="true" />
-          </button>
-          <Collapse open={advanced}>
-            <div id={advancedId} className="m-set-rows">
-              {plus.api && plus.status && (
-                <div className="m-set-row">
-                  <PlusAddressField hint="For testing. Leave empty to use Mousse ID. Counts from the next sign-in." />
-                </div>
-              )}
-              {LIVE_FACES && <BotFacesDiagnosticsRow />}
-            </div>
-          </Collapse>
-        </section>
-      </div></div>
-    </main>
   )
 }

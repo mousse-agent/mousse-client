@@ -1,6 +1,8 @@
 import type { Route, ThreadPanelView } from '../state/router'
 import { isBotPageTab } from '../bots/BotPage'
 
+const SETTINGS_PAGES = new Set<string | undefined>(['account', 'devices', 'voice', 'models', 'about'])
+const isSettingsPage = (page: string | undefined): boolean => SETTINGS_PAGES.has(page)
 const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pullRequest', 'sideChats', 'actions'])
 
 /**
@@ -12,8 +14,11 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&manyThreads  (Studio Mac has 300 more threads; "Weekly report" and "Dev server" can't be archived yet)
  *   &access=read  (Studio Mac lets this phone only read; &access=off: nothing)
  *   ?signedIn&screen=settings
+ *   ?signedIn&screen=settings:voice  (a page of Settings: account, devices, voice, about; settings:voice:node-studio is one
+ *     computer's voice, settings:models:node-studio:dictation or :readAloud its models)
+ *   &speechSet  (the computers have listened and spoken before: models on them, a voice picked)
  *   ?signedIn&usageDemo&screen=usage  (Usage limits, over made-up accounts on several computers: fakeUsageLimits.ts)
- *   ?signedIn&screen=reports  (Settings › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)
+ *   ?signedIn&screen=reports  (Settings › About › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
  *   &botSendMs=3000  (the computer takes that long to answer a message to a bot, to see it on its way)
@@ -42,7 +47,8 @@ export function demoRoutesFromQuery(search: string): Route[] | undefined {
   if (!screen) return undefined
   const [name, nodeId, threadId, tab] = screen.split(':')
   const root: Route = { name: 'home' }
-  if (name === 'settings' || name === 'usage') return [root, { name }]
+  if (name === 'settings') return [root, { name }, ...(isSettingsPage(nodeId) ? [{ name, page: nodeId, ...(threadId ? { nodeId: threadId } : {}), ...(tab === 'dictation' || tab === 'readAloud' ? { kind: tab } : {}) } as Route] : [])]
+  if (name === 'usage') return [root, { name }]
   if (name === 'reports') return [root, { name: 'settings' }, { name: 'reports' }]
   if (name === 'speed' && nodeId) return [root, { name: 'settings' }, { name: 'speed', nodeId, computerName: 'Studio Mac' }]
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]
