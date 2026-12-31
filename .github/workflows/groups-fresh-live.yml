@@ -1,17 +1,16 @@
-# The fresh-install check of mousse-client#502: the real Android app, fresh from install and never signed in to Mousse
-# Plus, joins a Group on a real server from open-source mousse-spaces by its link. A test branch only: it runs on a
-# push to ci/groups-539-check and on nothing else. Here, for mousse-client#539, the server job first has the native
-# client add and save a personal bot of its own, and the phone then opens its own bot's sheet with no computer, saves a
-# description and then only one right, and reads both back.
+# mousse-client#564 timings: how long Group info, Channel info and #general take to become usable on main (before) and
+# on the pull request's head (after), on one GitHub-hosted emulator, against one real mousse-spaces server and one Group.
+# Both debug APKs that CI already built are installed in turn on the same booted emulator: each block uninstalls the
+# app, installs one APK fresh and joins the Group by link, exactly the same way for both. Blocks alternate
+# (before, after, before, after) so neither APK always runs on a warmer emulator.
 #
-# The other side is only the server and the native client of mousse-spaces, both built from the exact revision in
-# scripts/prepare-spaces.mjs. No desktop app, no iOS, no Mousse Plus. The app under test is named once, in
-# scripts/groups-fresh-live/target.env.
-name: Groups fresh-install check
+# Reuses the fresh-install harness of ci/groups-539-check (fresh-join.mjs, phone.mjs, spaces.mjs, emulator.sh) with
+# TIMING set. A test branch only: it runs on a push to ci/groups-564-timing and on nothing else. No APK is built here.
+name: Groups 564 timings
 
 on:
   push:
-    branches: [ci/groups-539-check]
+    branches: [ci/groups-564-timing]
 
 permissions:
   contents: read
@@ -25,90 +24,10 @@ env:
   RUST_VERSION: 1.99.0  # as ci.yml
 
 jobs:
-  # Cheap first: the server and the native client, the Group and its Join link, with no emulator.
-  server:
-    name: Server, Group and Join link
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: The mousse-spaces and mousse-net revisions the phone pins
-        timeout-minutes: 3
-        run: |
-          node scripts/prepare-spaces.mjs
-          spaces=$(git -C native/spaces-sources/mousse-spaces rev-parse HEAD)
-          net=$(git -C native/spaces-sources/mousse-net rev-parse HEAD)
-          echo "mousse-spaces $spaces, mousse-net $net"
-          { echo "SPACES_COMMIT=$spaces"; echo "NET_COMMIT=$net"; } >> "$GITHUB_ENV"
-
-      - name: Cached server and native client of those revisions
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/spaces-bin
-          key: spaces-bin-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.SPACES_COMMIT }}-${{ env.NET_COMMIT }}
-
-      - name: Build the server and the native client
-        if: steps.cache.outputs.cache-hit != 'true'
-        timeout-minutes: 30
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q libdbus-1-dev
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          cd native/spaces-sources/mousse-spaces
-          rustup override set "$RUST_VERSION"
-          CARGO_INCREMENTAL=0 cargo build --release --locked -p mousse-spaces -p mousse-spaces-client --target-dir "$RUNNER_TEMP/spaces-target"
-          mkdir -p "$RUNNER_TEMP/spaces-bin"
-          cp "$RUNNER_TEMP/spaces-target/release/mousse-spaces" "$RUNNER_TEMP/spaces-target/release/mousse-spaces-client" "$RUNNER_TEMP/spaces-bin/"
-          echo "$SPACES_COMMIT $NET_COMMIT" > "$RUNNER_TEMP/spaces-bin/REVISIONS"
-
-      - name: The binaries are of those revisions
-        run: |
-          read -r spaces net < "$RUNNER_TEMP/spaces-bin/REVISIONS"
-          test "$spaces" = "$SPACES_COMMIT" && test "$net" = "$NET_COMMIT"
-          sha256sum "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client"
-          ip -4 -o addr show | awk '{print $2, $4}'
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: The server, the Group, the invitation and its Join link
-        timeout-minutes: 4
-        run: node scripts/groups-fresh-live/server-check.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/out"
-
-      - name: Summary
-        if: always()
-        run: |
-          cat "$RUNNER_TEMP/out/server-check.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no server check report" >> "$GITHUB_STEP_SUMMARY"
-          echo "mousse-spaces ${SPACES_COMMIT:-?}, mousse-net ${NET_COMMIT:-?}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep the report and the server's log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: server-check
-          # Made-up keys of a throwaway server only; the folders with keys stay on the runner.
-          path: |
-            ${{ runner.temp }}/out/server-check.json
-            ${{ runner.temp }}/out/server-check.md
-            ${{ runner.temp }}/out/server.log
-          retention-days: 14
-          if-no-files-found: warn
-
-  # Then the phone: the real debug APK of the head in target.env, on a GitHub-hosted emulator with a screen-lock PIN.
   phone:
-    name: fresh-join on the emulator
-    needs: server
+    name: Group info and #general timings, before and after #564
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -122,34 +41,49 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Seconds, before anything else: the run is of the head named, its Android job passed, and the pull request's merge
-      # commit has exactly the head's tree (so the APK built from it is that head's code). As ci/groups-report does.
-      - name: The APK is the head's
+      # Before anything else: each run is of the commit named and its Android job passed (waited for while it runs), and
+      # the pull request's merge commit has exactly the head's tree (so the APK built from it is that head's code).
+      - name: The APKs are of the commits named
+        timeout-minutes: 45
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -a; . scripts/groups-fresh-live/target.env; set +a
-          { echo "PR=$PR"; echo "HEAD_SHA=$HEAD_SHA"; echo "RUN_ID=$RUN_ID"; } >> "$GITHUB_ENV"
-          read -r run_head event status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none")] | @tsv')
-          echo "run $RUN_ID: head $run_head, $event, $status, $conclusion"
-          test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
-          android=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .conclusion] | join(",")')
-          echo "Android job: $android"
-          [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass (yet)"; exit 1; }
-          if [ "$event" = pull_request ]; then
-            git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR/merge:refs/remotes/origin/pr-merge"
-            test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "origin/pr-merge^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
-          fi
+          for which in before after; do
+            file=scripts/groups-fresh-live/target.env; [ "$which" = before ] && file=scripts/groups-fresh-live/target-before.env
+            ( set -a; . "$file"; set +a
+              read -r run_head event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event] | @tsv')
+              echo "$which: run $RUN_ID of $run_head ($event)"
+              test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
+              for _ in $(seq 1 80); do
+                state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .status] | join(",")')
+                [ "$state" = completed ] && break
+                echo "$which Android job: ${state:-not started}"; sleep 30
+              done
+              android=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .conclusion] | join(",")')
+              echo "$which Android job: $android"
+              [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass"; exit 1; }
+              if [ "$event" = pull_request ]; then
+                git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR/merge:refs/remotes/origin/pr-merge"
+                test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "origin/pr-merge^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
+                echo "$which: merge commit $(git rev-parse origin/pr-merge) has the head's tree"
+              fi
+              upper=$(echo "$which" | tr a-z A-Z)
+              { echo "${upper}_SHA=$HEAD_SHA"; echo "${upper}_RUN=$RUN_ID"; echo "PR=$PR"; } >> "$GITHUB_ENV"
+            )
+          done
 
-      - name: Download the debug APK of that run
-        timeout-minutes: 3
+      - name: Download both debug APKs
+        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk"
-          apk="$RUNNER_TEMP/apk/app-debug.apk"
-          test -s "$apk"
-          { echo "APK=$apk"; echo "APK_SHA256=$(sha256sum "$apk" | cut -d' ' -f1)"; } >> "$GITHUB_ENV"
+          for which in before after; do
+            upper=$(echo "$which" | tr a-z A-Z); run="${upper}_RUN"
+            gh run download "${!run}" -R "$GITHUB_REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk-$which"
+            apk="$RUNNER_TEMP/apk-$which/app-debug.apk"
+            test -s "$apk"
+            { echo "APK_${upper}=$apk"; echo "APK_${upper}_SHA256=$(sha256sum "$apk" | cut -d' ' -f1)"; } >> "$GITHUB_ENV"
+          done
 
       - name: The mousse-spaces and mousse-net revisions the phone pins
         timeout-minutes: 3
@@ -185,13 +119,16 @@ jobs:
         with:
           node-version: 24
 
-      - name: KVM for the emulator
+      - name: KVM for the emulator, ffmpeg for the GIFs
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle || true
           if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+          # Only for the GIFs: without it the timings still run, and the report says there is no GIF.
+          command -v ffmpeg > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg > /dev/null; } || echo "no ffmpeg"
+          ffmpeg -version 2>/dev/null | head -1 || true
 
       - name: The emulator, booted, with a screen-lock PIN
         timeout-minutes: 10
@@ -208,24 +145,35 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           timeout 20 "$adb" shell locksettings set-pin "$PIN"
           echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
+          nproc; free -m
 
-      - name: fresh-join
-        timeout-minutes: 25
+      - name: Timings, both APKs in turn on this emulator
+        timeout-minutes: 75
+        env:
+          TIMING: '1'
+          BLOCKS: before,after,before,after
+          REPS: '3'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
-          node scripts/groups-fresh-live/fresh-join.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
+          node scripts/groups-fresh-live/fresh-join.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK_BEFORE" "$PIN"
+
+      - name: GIFs of Group info opening, from the frames taken
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/phone"
+          for which in before after; do
+            [ -d "frames-$which" ] || { echo "no frames for $which"; continue; }
+            # Each frame shown for as long as it was on screen (its time in frames-$which/list.txt), scaled to 360 wide.
+            ffmpeg -loglevel error -y -f concat -safe 0 -i "frames-$which/list.txt" \
+              -vf "scale=360:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse" -loop 0 "$which-group-info.gif" \
+              && ls -la "$which-group-info.gif" || echo "no GIF for $which"
+          done
 
       - name: Summary
         if: always()
         run: |
-          cat "$RUNNER_TEMP/phone/fresh-join.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no fresh-join report" >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo ""
-            echo "App: pull request ${PR:-?}, head ${HEAD_SHA:-?}, CI run ${RUN_ID:-?}, debug APK sha256 ${APK_SHA256:-?}."
-            echo "Server and native client: mousse-spaces ${SPACES_COMMIT:-?}, mousse-net ${NET_COMMIT:-?}."
-            echo "Emulator: ${SYSTEM_IMAGE}, pixel_6, Android ${ANDROID_RELEASE:-?}."
-          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/phone/report.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || cat "$RUNNER_TEMP/phone/fresh-join.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no report" >> "$GITHUB_STEP_SUMMARY"
           timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/phone/logcat.txt" 2>/dev/null || true
           { sudo dmesg 2>/dev/null | tail -n 40; free -m; } > "$RUNNER_TEMP/phone/dmesg.txt" 2>&1 || true
 
@@ -233,9 +181,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fresh-join
-          # Pictures, the screen's text, the report and logs. The folders with the throwaway server's keys stay here.
+          name: groups-564-timing
+          # The report, the before/after pictures, the screen's text and logs. The throwaway server's keys stay here.
           path: |
+            ${{ runner.temp }}/phone/report.md
+            ${{ runner.temp }}/phone/timing.json
+            ${{ runner.temp }}/phone/*.gif
             ${{ runner.temp }}/phone/*.png
             ${{ runner.temp }}/phone/*.txt
             ${{ runner.temp }}/phone/fresh-join.json
@@ -245,200 +196,6 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: Clean up
-        if: always()
-        run: |
-          adb="$ANDROID_HOME/platform-tools/adb"
-          timeout 20 "$adb" shell locksettings clear --old "$PIN" > /dev/null 2>&1 || true
-          timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
-          pkill -f qemu-system-x86_64 || true
-
-  # A build made like the release, from the same head: the preview build type (not debuggable, R8 shrunk, debug-signed)
-  # with the Rust library built as release. It is arm64 only in build.gradle; here, on the runner alone, it is built for
-  # x86_64 to run on the emulator. Nothing in the repository's build.gradle changes. Built while the debug APK is tested.
-  release-apk:
-    name: Release-like APK of the same head
-    # Off for mousse-client#517: the debug APK run is the regression check.
-    if: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - name: The head in target.env
-        id: target
-        run: |
-          set -a; . scripts/groups-fresh-live/target.env; set +a
-          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.target.outputs.head }}
-          path: app
-          fetch-depth: 1
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: gradle
-          cache-dependency-path: app/android/**/*.gradle*
-      - name: Rust with the x86_64 Android target
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-linux-android
-          cd app && rustup override set "$RUST_VERSION"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/native/mousse-phone-net/target
-          key: release-like-rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('app/native/mousse-phone-net/Cargo.lock', 'app/scripts/build-rust-android.sh', 'app/scripts/prepare-spaces.mjs') }}
-      - name: The Rust library, release, x86_64
-        timeout-minutes: 30
-        working-directory: app
-        env:
-          PROFILE: release
-          ABIS: x86_64
-        run: bash scripts/build-rust-android.sh
-      - name: The web bundle and the Android project
-        timeout-minutes: 8
-        working-directory: app
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
-          npx cap sync android
-      - name: The preview build type for x86_64, on this runner only
-        run: |
-          f=app/android/app/build.gradle
-          sed -i "s/ndk { abiFilters.clear(); abiFilters 'arm64-v8a' }/ndk { abiFilters.clear(); abiFilters 'x86_64' }/" "$f"
-          grep -n "abiFilters 'x86_64' }" "$f" | head -3
-          git -C app diff --stat
-      - name: Build the preview APK
-        timeout-minutes: 15
-        working-directory: app/android
-        run: sh ./gradlew assemblePreview --no-daemon --stacktrace
-      - name: What the APK is
-        run: |
-          apk=app/android/app/build/outputs/apk/preview/app-preview.apk
-          test -s "$apk"
-          unzip -l "$apk" | grep -q 'lib/x86_64/libmousse_phone_net.so' || { echo "the APK has no x86_64 engine library"; exit 1; }
-          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
-          "$aapt2" dump badging "$apk" | grep -E "^package|debuggable" || true
-          if "$aapt2" dump badging "$apk" | grep -q "application-debuggable"; then echo "the preview APK is debuggable"; exit 1; fi
-          sha256sum "$apk"
-          mkdir -p "$RUNNER_TEMP/preview" && cp "$apk" "$RUNNER_TEMP/preview/"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: preview-apk
-          path: ${{ runner.temp }}/preview/app-preview.apk
-          retention-days: 7
-          if-no-files-found: error
-
-  # fresh-join once more on the release-like APK, only after it passed on the debug one.
-  phone-release:
-    name: fresh-join on the release-like build
-    needs: [phone, release-apk]
-    # Off for mousse-client#517: the debug APK run is the regression check.
-    if: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: bash
-    env:
-      AVD: fresh
-      SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
-      PIN: '2580'
-      BUILD: release
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: preview-apk
-          path: ${{ runner.temp }}/apk
-      - name: The APK
-        run: |
-          set -a; . scripts/groups-fresh-live/target.env; set +a
-          { echo "PR=$PR"; echo "HEAD_SHA=$HEAD_SHA"; echo "APK=$RUNNER_TEMP/apk/app-preview.apk"; echo "APK_SHA256=$(sha256sum "$RUNNER_TEMP/apk/app-preview.apk" | cut -d' ' -f1)"; } >> "$GITHUB_ENV"
-      - name: The mousse-spaces and mousse-net revisions the phone pins
-        timeout-minutes: 3
-        run: |
-          node scripts/prepare-spaces.mjs
-          { echo "SPACES_COMMIT=$(git -C native/spaces-sources/mousse-spaces rev-parse HEAD)"; echo "NET_COMMIT=$(git -C native/spaces-sources/mousse-net rev-parse HEAD)"; } >> "$GITHUB_ENV"
-      - name: Cached server and native client of those revisions
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/spaces-bin
-          key: spaces-bin-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.SPACES_COMMIT }}-${{ env.NET_COMMIT }}
-          fail-on-cache-miss: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: KVM for the emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle || true
-          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
-      - name: The emulator, booted, with a screen-lock PIN, adb as root
-        timeout-minutes: 10
-        run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64"
-          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
-          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
-          export ANDROID_AVD_HOME="$HOME/.android/avd"
-          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/phone"
-          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
-          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          bash scripts/groups-fresh-live/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/phone/logcat-1.txt"
-          adb="$ANDROID_HOME/platform-tools/adb"
-          timeout 30 "$adb" root
-          timeout 60 "$adb" wait-for-device
-          test "$(timeout 20 "$adb" shell id -u | tr -d '\r')" = 0
-          timeout 20 "$adb" shell locksettings set-pin "$PIN"
-          echo "ANDROID_RELEASE=$(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r')" >> "$GITHUB_ENV"
-      - name: fresh-join on the release-like build
-        timeout-minutes: 25
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
-          node scripts/groups-fresh-live/fresh-join.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/phone" "$APK" "$PIN"
-      - name: Summary
-        if: always()
-        run: |
-          cat "$RUNNER_TEMP/phone/fresh-join.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no fresh-join report" >> "$GITHUB_STEP_SUMMARY"
-          echo "App: release-like build of pull request ${PR:-?}, head ${HEAD_SHA:-?}, APK sha256 ${APK_SHA256:-?}. Server: mousse-spaces ${SPACES_COMMIT:-?}. Emulator: ${SYSTEM_IMAGE}, Android ${ANDROID_RELEASE:-?}." >> "$GITHUB_STEP_SUMMARY"
-          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d > "$RUNNER_TEMP/phone/logcat.txt" 2>/dev/null || true
-      - name: Keep the report, pictures and logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fresh-join-release
-          path: |
-            ${{ runner.temp }}/phone/*.png
-            ${{ runner.temp }}/phone/*.txt
-            ${{ runner.temp }}/phone/fresh-join.json
-            ${{ runner.temp }}/phone/fresh-join.md
-            ${{ runner.temp }}/phone/server.log
-            ${{ runner.temp }}/emulator.log
-          retention-days: 14
-          if-no-files-found: warn
       - name: Clean up
         if: always()
         run: |
