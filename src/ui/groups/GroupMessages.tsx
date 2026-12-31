@@ -16,6 +16,7 @@ import { readGroupQuestion } from './groupQuestions'
 import { filesAlone, filesOf } from './groupFiles'
 import type { Upload } from './groupUploads'
 import { GroupMessageText } from './GroupMessageText'
+import { Who } from './GroupWho'
 import { groupLine } from './groupWords'
 import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
@@ -158,12 +159,12 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
       {/* For a keyboard or screen reader, which have no long press. */}
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       <div className="mg-msg__side">
-        {!starts ? sending : botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <Portrait name={name} />}
+        {!starts ? sending : <Who id={botId ?? message.memberId} face>{botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <Portrait name={name} />}</Who>}
       </div>
       <div className="mg-msg__body">
         {starts ? (
           <div className="mg-msg__by" data-not-words>
-            <strong className="mg-msg__name">{sender}</strong>
+            <Who id={botId ?? message.memberId} className="mg-msg__who"><strong className="mg-msg__name">{sender}</strong></Who>
             {botId && <span className="mg-msg__bot">Bot</span>}
             {at && <time dateTime={at}>{botGroupTime(at)}</time>}
             {sending}

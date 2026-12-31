@@ -1,10 +1,13 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Lock } from '../components/icons'
 import { IconButton } from '../components/primitives'
+import { readsAlong } from './audience'
+import { mayPost } from './ChannelChat'
 import type { ChannelInfo, GroupInfo, Message } from './contract'
+import { useGroupCard } from './GroupCard'
 import { Branches, UnderMessage } from './GroupMessages'
 import { settled, UNKNOWN, type Features } from './permissionCalls'
-import type { Privacy } from './PrivateBox'
+import { canWritePrivately, type Privacy } from './PrivateBox'
 import { ReplyBranch } from './ReplyBranch'
 import { canOpenPrivate, PrivateListSheet, PrivateScreen, usePrivateList, useRequests, watchDown } from './PrivateScreen'
 import { RequestLine } from './RequestLine'
@@ -12,16 +15,18 @@ import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 
 /** What the channel's chat does for the screens over it. `bring` answers whether its box took the words. */
-export type ChatDoor = { current?: { ask(messageId: string, memberIds?: string[]): void; bring(words: string): boolean } }
+export type ChatDoor = { current?: { ask(messageId: string, memberIds?: string[]): void; message(memberId: string): void; bring(words: string): boolean } }
 
 /**
  * What a channel shows of private conversations and requests: only those the Group gave this person. Of any other there
  * is no row, no count and no gap.
  */
-export function useChannelPrivacy({ directory, features: offered, group, channel, writable, first }: {
+export function useChannelPrivacy({ directory, features: offered, group, channel, writable, first, person }: {
   directory: Directory; features: Features; group?: GroupInfo; channel?: ChannelInfo; writable: boolean
   /** The private conversation to open at once, for something that waits in it. */
   first?: string
+  /** Whom to write to at once. */
+  person?: string
 }) {
   const groupId = group?.groupId ?? '', channelId = channel?.channelId ?? ''
   // What works there can be known before the channel is: until then there is nothing to ask about.
@@ -63,6 +68,25 @@ export function useChannelPrivacy({ directory, features: offered, group, channel
     came.current = true
     open(first)
   }, [first, group, features, open])
+  /** What writes to a person privately: the conversation with them alone when there is one, else the channel's box, locked for them. */
+  function messageTo(memberId: string): (() => void) | undefined {
+    // Not before it is known whether there is one: a second would be begun.
+    if (!group || !channel || !conversations || memberId === group.myMemberId) return undefined
+    const there = conversations.find(({ under, audience: { readers, bots } }) => {
+      // Who reads along because of an office was not chosen, and is there with anybody.
+      const chosen = readers.filter(reader => !readsAlong(reader)).map(reader => reader.memberId)
+      return under === undefined && !bots.length && chosen.length === 2 && chosen.includes(group.myMemberId) && chosen.includes(memberId)
+    })
+    if (there) return () => open(there.conversationId)
+    return canWritePrivately(features) && mayPost(group, channel) ? () => { setOpened(undefined); door.current?.message(memberId) } : undefined
+  }
+  const profile = useGroupCard({ directory, features, group, message: messageTo })
+  const asked = useRef(false), write = person && messageTo(person)
+  useEffect(() => {
+    if (!write || asked.current) return
+    asked.current = true
+    write()
+  }, [write])
   const outer = useContext(UnderMessage)
   function under(message: Message): ReactNode {
     // An answer given privately is its branch, once that is confirmed. It needs no words of its own.
@@ -89,6 +113,7 @@ export function useChannelPrivacy({ directory, features: offered, group, channel
   const stays = canOpenPrivate(features) || !features.known || watchDown(directory, groupId)
   const screens = group && channel && (
     <>
+      {profile.card}
       {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
       {opened && stays && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
         about={current?.under ? held?.find(message => message.messageId === current.under) : undefined}
@@ -100,5 +125,5 @@ export function useChannelPrivacy({ directory, features: offered, group, channel
     </>
   )
   const loose = (shown: ReadonlySet<string>) => cards.filter(card => card.state === 'open' && !shown.has(card.sentAs ?? card.messageId)).map(cardOf)
-  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), door, holding, action, screens, under: (children: ReactNode) => <UnderMessage.Provider value={under}><Branches.Provider value={branches}>{children}</Branches.Provider></UnderMessage.Provider> }
+  return { privacy: useMemo(() => ({ ...privacy, loose }), [privacy, approvals.value]), door, holding, action, screens, cardOf: profile.cardOf, under: (children: ReactNode) => <UnderMessage.Provider value={under}><Branches.Provider value={branches}>{children}</Branches.Provider></UnderMessage.Provider> }
 }
