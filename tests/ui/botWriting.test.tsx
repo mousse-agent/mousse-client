@@ -29,7 +29,7 @@ function open(messages: BotChatMessage[] = [hello, asked], bot: ListBot = turnin
     follow: (_botId: string, onChat: Parameters<ComputerBots['follow']>[1]) => ({ loadOlder: async () => false, put: (more: BotChatMessage[]) => model.put(more), retry: () => undefined, release: model.add(onChat) }),
     markRead: async () => undefined, retry,
   } as unknown as ComputerBots
-  render(<BotChat bot={bot} bots={bots} />)
+  const view = render(<BotChat bot={bot} bots={bots} />)
   act(() => model.apply({ at: place, full: { bot, page: { messages }, replies: [] } }))
   const send = (...changes: LiveChange[]) => act(() => model.apply({ at: place, changes }))
   return {
@@ -37,7 +37,10 @@ function open(messages: BotChatMessage[] = [hello, asked], bot: ListBot = turnin
     writes: (messageId: string, text: string, second: number, extra: object = {}) => send({ type: 'bots.reply', data: { botId: 'b', messageId, role: 'assistant', text, timestamp: at(second), answers: 'm2', added: false, ...extra } }),
     step: () => send({ type: 'bots.reply', data: { botId: 'b', messageId: 'call', role: 'system', kind: 'tool_call', added: true } }),
     posts: (message: BotChatMessage) => send({ type: 'bots.message', data: { botId: 'b', message } }),
-    row: (row: ListBot) => send({ type: 'bots.changed', data: { botId: 'b', bot: row } }),
+    row: (row: ListBot) => {
+      send({ type: 'bots.changed', data: { botId: 'b', bot: row } })
+      view.rerender(<BotChat bot={row} bots={bots} />)
+    },
   }
 }
 const rows = () => [...document.querySelectorAll<HTMLElement>('.bot-msg[data-message-id]')].map((row) => row.querySelector('.bot-msg__text, .bot-you-bubble')?.textContent)
