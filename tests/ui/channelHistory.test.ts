@@ -48,9 +48,9 @@ function setup({ messages = 3, most = 40 } = {}) {
     const cache = groupsCache(disk), scope = cache.scope('acct', 'node'), key = chatKey(place.groupId, place.channelId)
     bindGroupsScope(request, scope)
     const at = { unsure: [] as string[], reading: [] as string[], written: new Set<string>(), arrived: [] as [string, string][], refused: 0 }
-    let reads = 0, allowed = 0
+    let reads = 0, allowed = 0, list = request
     const store = createChannelHistory({
-      ...place, me: () => ME, request: () => request, hold() {},
+      ...place, me: () => ME, request: () => list, hold() {},
       unsure: () => at.unsure, reading: () => at.reading, written: id => at.written.has(id),
       arrived(id, message) { at.arrived.push([id, message.messageId]); at.written.add(message.messageId); at.unsure = at.unsure.filter(one => one !== id) },
       lost: () => at.refused > 0,
@@ -88,6 +88,8 @@ function setup({ messages = 3, most = 40 } = {}) {
       async tells(now: boolean) { told = now; say(); await settle() },
       cut() { stop?.(); stop = undefined },
       async open() { store.start(() => {}); await settle() },
+      /** The list of Groups was read anew. */
+      async relist() { list = ((op, input) => request(op, input)) as Request; bindGroupsScope(list, scope); store.refresh(); await settle() },
       texts: () => { const { copy } = store.state(); return copy && listOf(copy).map(m => m.text) },
       saved: () => { const copy = cachedCopy(scope.peek(key)); return copy && listOf(copy).map(m => m.text) },
       async leave() { store.close(); stop?.(); await cache.settle() },
@@ -322,6 +324,48 @@ it('keeps what shows when the newest messages could not be read, and says why un
   await settle()
   await p.asked[1]!.answer()
   expect(p.store.state().failed).toBeUndefined()
+})
+
+it('says that an update is missing until the channel is read, however often it is asked', async () => {
+  const s = setup(), p = s.phone(['groups.open']), said: unknown[] = []
+  p.store.subscribe(() => said.push(p.store.state().failed))
+  await p.open()
+  await p.asked[0]!.refuse('server_update_required')
+  said.length = 0
+  void p.store.open()
+  await settle()
+  await p.asked[1]!.refuse('server_update_required')
+  void p.store.open()
+  await settle()
+  expect(new Set(said)).toEqual(new Set(['server_update_required']))
+  await p.asked[2]!.answer()
+  expect([p.store.state().failed, p.texts()]).toEqual([undefined, upTo(3)])
+})
+
+it('reads a channel once more after a new list only if the read on its way was not enough', async () => {
+  const s = setup(), first = s.phone()
+  await first.open()
+  await first.watch()
+  await first.leave()
+  s.say('m4')
+  // The list comes while the page is read, and the live updates go on before it answers.
+  const p = s.phone(['groups.open'])
+  await p.open()
+  await p.relist()
+  await p.watch()
+  await p.asked[0]!.answer()
+  expect([p.texts(), p.asked.length]).toEqual([upTo(4), 1])
+  // Nothing keeps it up to date, or the read failed: the new list may be allowed what the old one was not.
+  for (const refused of [false, true]) {
+    const other = s.phone(['groups.open'])
+    await other.open()
+    await other.relist()
+    await other.relist()
+    await (refused ? other.asked[0]!.refuse('stale_revision') : other.asked[0]!.answer())
+    expect(other.asked).toHaveLength(2)
+    await other.asked[1]!.answer()
+    expect([other.texts(), other.store.state().failed, other.asked.length]).toEqual([upTo(4), undefined, 2])
+  }
 })
 
 it('gives a read up that never answers, and shows nothing of it later', async () => {
