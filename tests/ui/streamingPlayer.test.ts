@@ -589,4 +589,31 @@ describe('the streaming player', () => {
       expect(ctx.scheduled[0]!.stopped).toBe(false)
     })
   })
+
+  it('plays the reply on to its end on voice chat\'s own output when the phone refuses the focus sound, and closes it only with voice chat', async () => {
+    const fake = fakeAudio()
+    Object.assign(fake.ctx, { sampleRate: 24_000 })
+    vi.stubGlobal('window', { AudioContext: class { constructor() { return fake.ctx } } })
+    try {
+      const output = voiceOutput()
+      output.warm()
+      let refuse!: () => void
+      const events = { playing: vi.fn(), idle: vi.fn(), done: vi.fn(), failed: vi.fn() }
+      const streaming = new StreamingClipPlayer(events, { ...output, focus: (_held, refused) => { refuse = refused!; return { release: () => undefined } } })
+      streaming.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      refuse()
+      expect(output.usable()).toBe(false)
+      expect(fake.ctx.close).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(events.playing).toHaveBeenCalledTimes(1))
+      streaming.end()
+      const reply = fake.scheduled.find((entry) => entry.duration === 1)!
+      fake.advance(reply.start + 1)
+      await vi.waitFor(() => expect(events.done).toHaveBeenCalledTimes(1))
+      expect(events.failed).not.toHaveBeenCalled()
+      output.close()
+      expect(fake.ctx.close).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

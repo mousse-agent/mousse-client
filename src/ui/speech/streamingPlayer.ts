@@ -721,10 +721,10 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void; usab
       }
     },
     close,
-    // Web Audio failed once: the next turns play as ClipPlayer does.
+    // Web Audio failed once: the next turns play as ClipPlayer does. The context stays open for a reply playing on it now
+    // (its focus sound was refused, say), and closes with voice chat.
     broken: () => {
       broken = true
-      close()
     },
     usable: () => !broken,
   }
