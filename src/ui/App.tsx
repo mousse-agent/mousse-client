@@ -266,13 +266,13 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     return () => document.removeEventListener('focusin', cancel)
   }, [directory, entry, admitted, pairing, signingIn])
 
-  // Share Android Back handling only. No app routes, computer views or link handlers.
+  // Share Android Back handling and the viewer of opened files. No app routes, computer views or link handlers.
   if (entry && directory) {
     const back = () => {
       restoreFocus.current = true
       entry.close()
     }
-    return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
+    return <RouterProvider><GroupsScreen directory={directory} onBack={back} /><FileViewerHost /></RouterProvider>
   }
   if (choosing && linked && plus.api && plus.profile) {
     // The editor is keyed by its link, so a save it finishes is kept only for that link.

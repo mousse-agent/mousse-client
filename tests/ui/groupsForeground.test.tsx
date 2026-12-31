@@ -55,6 +55,8 @@ async function mount({ manage = false, direct = false } = {}) {
   const state = {
     groups: [group()], messages: ['one'], signIn: { profileId: `p${person}`, sessionId: 's' } as SignIn, refused: new Set<string>(),
     adminsOnly: false,
+    /** Whether messages reach the channel; else it is never known. */
+    takes: false,
     /** While set, the channel's details answer only when it is answered. */
     details: undefined as Promise<unknown> | undefined,
     /** While set, the list answers only when it is answered. */
@@ -74,8 +76,11 @@ async function mount({ manage = false, direct = false } = {}) {
     const found = state.groups.find(g => g.groupId === input.groupId)
     if (method === 'groups.list') return (state.list ?? Promise.resolve()).then(() => ({ groups: structuredClone(state.groups) }))
     if (method === 'groups.features') return Promise.resolve({ methods: direct ? ['groups.audience'] : [] })
-    // Whether a send went is never known here.
-    if (method === 'groups.send') return Promise.reject({ code: 'timeout' })
+    if (method === 'groups.send') {
+      const { text, clientMessageId } = input as unknown as { text: string; clientMessageId: string }
+      if (!state.takes) return Promise.reject({ code: 'timeout' })
+      return Promise.resolve({ groupId: 'atlas', channelId: input.channelId, clientMessageId, messageId: text, sequence: String(state.messages.push(text)) })
+    }
     if (!found || state.refused.has(input.channelId)) return Promise.reject({ code: 'access_denied' })
     if (method === 'groups.audience') return Promise.resolve({
       version: Number(found.revision), everyone: false, laterReadEarlier: true, bots: [],
@@ -196,21 +201,25 @@ it('keeps the chat through a pause and resume with the page still visible, as fo
   expect(box).toHaveValue('say it')
 })
 
-it('keeps a send that may not have gone through a return in the same sign-in', async () => {
-  const { open, away, back } = await mount()
+it('goes on with what was sent before the person left the app once they are back, in the order it was written', async () => {
+  const { state, open, away, back } = await mount()
   const box = await open()
-  fireEvent.change(box, { target: { value: 'did it go?' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  // Whichever way the chat shows a send not confirmed (held in the box, or in the timeline with Retry), it is still
-  // there after the return, under the same retry, and can be tried again.
-  const unsent = () => screen.queryByDisplayValue('did it go?') ?? screen.queryByText('did it go?')
-  const retry = () => screen.getByRole('button', { name: /^(Try again|Retry)$/ })
-  await waitFor(() => expect(retry()).toBeVisible())
-  expect(unsent()).not.toBeNull()
+  const unsent = () => [...document.querySelectorAll('.is-own .mg-msg__text')].map(words => words.textContent)
+  for (const text of ['did it go?', 'and this?']) {
+    fireEvent.change(box, { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  }
+  await act(async () => {})
+  expect(unsent()).toEqual(['did it go?', 'and this?'])
   await away()
   await back()
-  await waitFor(() => expect(retry()).toBeEnabled())
-  expect(unsent()).not.toBeNull()
+  expect(unsent()).toEqual(['did it go?', 'and this?'])
+  expect(screen.getAllByRole('img', { name: 'Sending' })).toHaveLength(2)
+  await away()
+  state.takes = true
+  await back()
+  await waitFor(() => expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull())
+  expect(state.messages).toEqual(['one', 'did it go?', 'and this?'])
 })
 
 it('closes the channel and forgets the draft when the person came back in a new sign-in', async () => {

@@ -237,7 +237,11 @@ it.each([[true, 'now'], [false, 'now'], [false, 'fail']] as [boolean, SampleSend
   expect(times > 0).toBe(dated)
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'The paper boats it is.' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  if (send === 'fail') return void await screen.findByText(/May not have been sent/)
+  if (send === 'fail') {
+    // It is tried again quietly first (`groupOutbox.test.ts`).
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Sending' })).toBeInTheDocument())
+    return void expect(messages()).toHaveLength(10)
+  }
   await waitFor(() => expect(document.querySelector('[data-message-id="d-10"]')).toHaveTextContent('The paper boats it is.'))
   expect(messages()).toHaveLength(10)
   expect(document.querySelectorAll('.mg-messages time')).toHaveLength(dated ? times + 1 : 0)

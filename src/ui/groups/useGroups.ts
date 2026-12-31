@@ -50,8 +50,11 @@ export type Directory = {
   problem?: string
   current(): boolean
   canWrite(): boolean
-  /** Calls back for each message told of in a channel on screen, which then reads it by itself. Returns how to stop. */
-  hear?(groupId: string, channelId: string, heard: () => void): () => void
+  /**
+   * Calls back for each message told of in a channel on screen, which then reads it by itself, and for each word of its
+   * reactions. Returns how to stop.
+   */
+  hear?(groupId: string, channelId: string, heard: (event?: Changed) => void): () => void
   /** Read the unread counts of a Group, after such a read. Never after one that a new list started: that could go on forever. */
   recount?(groupId: string): void
   refresh(): void
@@ -151,9 +154,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let quiet: { list: boolean; groups: Set<string> } | undefined
     /** The last list that was read whole. */
     let listed: Directory | undefined
-    const channels = new Map<string, () => void>()
+    const channels = new Map<string, (event: Changed) => void>()
     const channelKey = (groupId: string, channelId: string) => JSON.stringify([groupId, channelId])
-    function hear(groupId: string, channelId: string, heard: () => void) {
+    const isKeyOf = (key: string, groupId: string) => (JSON.parse(key) as string[])[0] === groupId
+    function hear(groupId: string, channelId: string, heard: (event: Changed) => void) {
       const key = channelKey(groupId, channelId)
       channels.set(key, heard)
       return () => { if (channels.get(key) === heard) channels.delete(key) }
@@ -402,12 +406,18 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         setDirectory(shown => shown && { ...shown, groups: shown.groups.map(group => withoutRemoved(group, 0)) })
         evict(scope => unsaveChannels(scope, groupId, gone))
       }
+      // Reactions mark nothing as read, and concern only the channel on screen: any other reads them when it opens. Their
+      // watch may tell of them just before the app is seen again.
+      if (event?.reason === 'reaction') {
+        for (const [key, heard] of channels) if (event.channelId ? key === channelKey(event.groupId, event.channelId) : isKeyOf(key, event.groupId)) heard(event)
+        return
+      }
       if (event?.reason && event.reason !== 'coverage' && document.visibilityState !== 'visible') return
       if (event?.reason === 'message' || event?.reason === 'read') {
         if (event.reason === 'read') ++readGeneration
         const reads = event.reason === 'message' && event.channelId && channels.get(channelKey(event.groupId, event.channelId))
         // The channel on screen reads what came, and then asks for the counts itself.
-        if (reads) reads()
+        if (reads) reads(event)
         else silentRefresh(event.groupId || undefined)
         return
       }

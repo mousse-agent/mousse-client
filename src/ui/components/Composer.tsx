@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
-import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X } from './icons'
+import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Plus, Smile, Sparkles, Stop, X } from './icons'
 import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
@@ -173,6 +173,16 @@ export interface ComposerFiles {
   refusal?(file: File): string | undefined
 }
 
+/**
+ * Files whose owner keeps and sends them itself (a Group's channel): the box only picks them, shows `tiles` over the
+ * words, and counts them as something to send. Without `onPick` no more can be added.
+ */
+export interface ComposerAttach {
+  count: number
+  tiles: ReactNode
+  onPick?(files: File[]): void
+}
+
 /** The computer words were dictated on, and its handover count as the recording began (`handoverOfComputer`). */
 export interface DictationMark {
   nodeId: string
@@ -223,6 +233,8 @@ export interface ComposerProps {
    * for an image) until it is sent or removed. Without it, the controls' footer attaches images only.
    */
   files?: ComposerFiles
+  /** Files that go up while the words are written (a Group's channel): a plus takes attach's place. */
+  attach?: ComposerAttach
   /**
    * A thread's videos and any other files beside its pictures: Attach offers Camera (photo or video), Photos (pictures
    * and videos) and Files (any type), within the computer's limits. Without it the controls attach pictures only.
@@ -331,7 +343,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, onCompact, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, onCompact, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -813,7 +825,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // Words in the text, as Send counts them: spaces alone are none; a reply quote, a picture or a file alone leaves the
   // text empty.
   const hasText = text.trim().length > 0
-  const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0 || readingPictures > 0
+  const hasContent = hasText || images.length > 0 || files.length > 0 || !!attach?.count || quotes.length > 0 || readying.length > 0 || readingPictures > 0
   // Shared files still getting ready and picked pictures still being read hold Send (the button and Enter) until each is
   // added, refused or removed: the message never goes without them.
   const canSend = !disabled && sendable && hasContent && readying.length === 0 && readingPictures === 0
@@ -1355,6 +1367,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   /** Adds picked files through the limits; resolves with the note it showed, if any. `since`: as for `addFiles`. */
   function take(picked: File[], alive?: () => boolean, since = handoverNow()): Promise<ComposerNote | undefined> {
     if (handoverNow() !== since) return Promise.resolve(undefined)
+    if (attach) { attach.onPick?.(picked); return Promise.resolve(undefined) }
     if (fileOptions) { const { note } = addAnyFiles(picked); return Promise.resolve(note ? plainNote(note) : undefined) }
     if (!threadFiles) return addFiles(picked, alive, since)
     // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
@@ -1542,7 +1555,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setCameraChoice(false)
     const room = fileOptions ? fileOptions.max - files.length : MAX_IMAGES - images.length
     const since = handoverNow()
-    const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(Math.max(1, room))
+    const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(attach ? 0 : Math.max(1, room))
     picking.then((picked) => takeLatest.current(picked, undefined, since), (error: unknown) => {
       // The last person's camera or library failing says nothing to the next one.
       if (handoverNow() !== since) return
@@ -1614,8 +1627,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (!controls && !fileOptions) return
-    const pasted = [...event.clipboardData.files].filter((file) => fileOptions || threadFiles || file.type.startsWith('image/'))
+    if (!controls && !fileOptions && !attach?.onPick) return
+    const pasted = [...event.clipboardData.files].filter((file) => fileOptions || attach || threadFiles || file.type.startsWith('image/'))
     if (!pasted.length) return
     event.preventDefault()
     take(pasted)
@@ -1661,7 +1674,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       {nearBytes && <b>{maxFileBytes >= 1024 * 1024 * 1024 ? (fileBytes / 1024 / 1024 / 1024).toFixed(1) : megabytes(fileBytes).toFixed(1)} of {mbText(maxFileBytes)}</b>}
     </div>
   )
-  const attachLabel = fileOptions ? 'Attach files' : threadFiles ? 'Attach' : 'Attach images'
+  const attachLabel = fileOptions ? 'Attach files' : threadFiles || attach ? 'Attach' : 'Attach images'
   const top = (
     <>
       {note && (
@@ -1710,12 +1723,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           ))}
         </div>
       )}
+      {attach?.tiles}
       {limits}
       {draftLink.strip}
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )
-  const shows = { text: text.trim(), quotes: quotes.length, files: images.length + files.length + readying.length, said: !!note || !!unsent || !!dictation.error, read: attachmentsRead }
+  const shows = { text: text.trim(), quotes: quotes.length, files: images.length + files.length + readying.length + (attach?.count ?? 0), said: !!note || !!unsent || !!dictation.error, read: attachmentsRead }
   if (inUse) inUse.current = emoji !== 'closed' || dictationBusy || attaching || cameraChoice || keySaving || shows.said
   const shown = useRef(shows)
   useEffect(() => {
@@ -1821,9 +1835,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
                 <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                 {input}
                 {!dictating && accessory}
-                {(controls || fileOptions) && !dictating && (
+                {(controls || fileOptions || attach?.onPick) && !dictating && (
                   <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={attachLabel} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
-                    <Paperclip size={20} />
+                    {attach ? <Plus size={20} /> : <Paperclip size={20} />}
                   </button>
                 )}
                 {dictateShown && <DictateButton voice={voice} />}
@@ -1873,7 +1887,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           hidden
           aria-hidden
           tabIndex={-1}
-          data-testid={fileOptions || threadTakesFiles ? 'composer-photo-input' : 'composer-file-input'}
+          data-testid={fileOptions || attach || threadTakesFiles ? 'composer-photo-input' : 'composer-file-input'}
           onChange={(event) => onPicked(event.target)}
         />
         {native.videoChoice && (
@@ -1902,7 +1916,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
             onChange={(event) => onPicked(event.target)}
           />
         )}
-        {(fileOptions || threadTakesFiles) && (
+        {(fileOptions || attach || threadTakesFiles) && (
           <input
             ref={picker}
             type="file"
@@ -1966,7 +1980,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           <div className="m-list">
             {(native.camera || !finePointer) && <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Camera" detail="Take a photo" onClick={() => native.camera ? fromNative('camera') : choose(camera)} />}
             <ListRow leading={<span className="m-row__icon"><Image /></span>} title="Photos" detail="Choose from your library" onClick={() => native.library ? fromNative('library') : choose(photos)} />
-            {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
+            {(fileOptions || attach) && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files${fileOptions ? `, up to ${fileOptions.max}` : ''}`} onClick={() => choose(picker)} />}
           </div>
         )}
       </Sheet>

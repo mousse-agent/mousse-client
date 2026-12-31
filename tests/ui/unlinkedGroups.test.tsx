@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { NO_ENGINE_MESSAGE } from '../../src/connection/noEngine'
+import { bytesToBase64 } from '../../src/connection/speech'
+import { sha256 } from '../../src/net/crypto'
 import { plusUrl, setPlusAddress } from '../../src/plus/plusAddress'
 import { App } from '../../src/ui/App'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
@@ -45,11 +47,12 @@ function phone(mode = 'zero') {
   const identify = vi.fn(async () => current)
   const submit = port['groups.create']
   const create = vi.spyOn(port, 'groups.create')
+  const answer = session.request
   const request = vi.spyOn(session, 'request')
   if (mode === 'channels only') session.creation = undefined
   vi.mocked(nativeGroups).mockReturnValue({ listen, session: identify })
   return {
-    session, port, submit, create, request, identify, listen, stop,
+    session, port, submit, create, answer, request, identify, listen, stop,
     change() { act(changed) },
     availability(value: boolean) { act(() => writable(value)) },
     replace(next?: Session) { current = next; act(reset) },
@@ -120,6 +123,28 @@ it.each(['unlinked', 'no account API'])('creates privately from the first screen
   expect(listen).toHaveBeenCalledOnce()
   unmount()
   expect(stop).toHaveBeenCalledOnce()
+})
+
+it('opens a file of a message over its channel without signing in, and closes it with Back', async () => {
+  const { session, request, answer } = phone()
+  session.chat = true
+  URL.createObjectURL = () => 'blob:notes'
+  URL.revokeObjectURL = () => {}
+  const bytes = new TextEncoder().encode('Twenty posters'), place = { groupId: 'group-0', channelId: 'lobby-0' }
+  const file = { index: 0, name: 'Notes.txt', type: 'text/plain', size: String(bytes.length), sha256: Array.from(sha256(bytes), byte => byte.toString(16).padStart(2, '0')).join('') }
+  request.mockImplementation((async (method: string, input: never) => {
+    if (method === 'groups.open') return { ...place, head: '1', messages: [{ messageId: 'm1', sequence: '1', memberId: 'mina', text: 'The prices', files: [file] }] }
+    if (method === 'groups.files.read') return { offset: '0', size: file.size, sha256: file.sha256, data: bytesToBase64(bytes), more: false }
+    return answer(method as never, input)
+  }) as typeof answer)
+  start()
+  await open()
+  click('Create Group')
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Notes.txt, 14 B' }))
+  expect(await screen.findByRole('dialog', { name: 'Notes.txt' })).toBeVisible()
+  act(() => { closeTopLayer() })
+  expect(screen.queryByRole('dialog', { name: 'Notes.txt' })).toBeNull()
+  expect(screen.getByText('The prices')).toBeVisible()
 })
 
 it.each(['legacy', 'channels only', 'no engine'])('keeps the original first screen without creation: %s', async mode => {

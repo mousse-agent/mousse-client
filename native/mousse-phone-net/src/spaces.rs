@@ -237,6 +237,19 @@ pub(crate) const LIMITS: &str = "groups.limits";
 /// A server without long names still refuses one with `invalid_name`.
 pub(crate) const LONG_NAMES: &str = "groups.names";
 
+/// What this build can do with a message besides reading and sending it, named to the app too: an app newer than its
+/// native part then offers nothing that would only fail. Whether a Group's server takes them is for the server to say.
+pub(crate) const MESSAGE_METHODS: [&str; 5] = [
+    REACTIONS,
+    "groups.react",
+    "groups.files.begin",
+    "groups.files.part",
+    "groups.files.read",
+];
+
+/// The embedded client reads reactions, and its watch takes `reactions: true`. An older one refuses the whole watch.
+pub(crate) const REACTIONS: &str = "groups.reactions";
+
 /// Whether `groups.names {"long":true}` was answered in this process. It
 /// cannot be undone, so once is enough.
 static LONG_NAMES_HELD: AtomicBool = AtomicBool::new(false);
@@ -244,11 +257,13 @@ static LONG_NAMES_HELD: AtomicBool = AtomicBool::new(false);
 fn built_names(permission: &[&str], capabilities: &[&str], long_names: bool) -> Vec<String> {
     let limits = capabilities.contains(&LIMITS).then_some(LIMITS);
     let long_names = (long_names && capabilities.contains(&LONG_NAMES)).then_some(LONG_NAMES);
+    let messages = MESSAGE_METHODS.into_iter().filter(|name| capabilities.contains(name));
     permission
         .iter()
         .copied()
         .chain(limits)
         .chain(long_names)
+        .chain(messages)
         .map(str::to_owned)
         .collect()
 }
@@ -273,6 +288,11 @@ fn abilities_for(capabilities: &[&str]) -> &'static [&'static str] {
     } else {
         &[]
     }
+}
+
+/// Whether a watch asks to hear of reactions: only of a client that lists `groups.reactions`.
+pub(crate) fn opts_reactions(capabilities: &[&str]) -> bool {
+    capabilities.contains(&REACTIONS)
 }
 
 /// Whether a watch asks for `uncapped`: only of a client that lists `groups.uncapped`.
@@ -674,6 +694,11 @@ fn offered(op: Operation) -> bool {
             | Operation::Open
             | Operation::History
             | Operation::Send
+            | Operation::Reactions
+            | Operation::React
+            | Operation::FilesBegin
+            | Operation::FilesPart
+            | Operation::FilesRead
             | Operation::JoinPreview
             | Operation::Join
             | Operation::JoinStatus
@@ -728,6 +753,8 @@ fn bounded(op: Operation) -> bool {
             | Operation::RightsRead
             | Operation::ReceiptsList
             | Operation::Open
+            | Operation::Reactions
+            | Operation::FilesRead
             | Operation::PrivateChannels
             | Operation::PrivateList
             | Operation::PrivateOpen
@@ -1768,6 +1795,8 @@ fn is_hosted_read(method: &str) -> bool {
             | "groups.private.status"
             | "groups.requests.list"
             | "groups.approvals.list"
+            | "groups.reactions"
+            | "groups.files.read"
     )
 }
 
