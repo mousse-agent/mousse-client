@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeSession, type FakeConnectionOptions, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { LinkDownError } from '../../src/connection/types'
+import { NetError } from '../../src/net/errors'
 import { privateScreenForTests } from '../../src/ui/lib/privateScreen'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp, savedOnPhone } from './helpers'
@@ -17,8 +18,8 @@ afterEach(() => {
   setSendModeWhileReplying('queue')
 })
 
-async function open(options: FakeConnectionOptions = {}) {
-  const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-relay' }], ...options })
+async function open(options: FakeConnectionOptions = {}, threadId = 't-relay') {
+  const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }], ...options })
   await screen.findByRole('button', { name: /^Thread settings: / })
   return (connection as FakeMousseConnection).sessions.get('node-studio')!
 }
@@ -189,6 +190,64 @@ describe('a thread’s other commands', () => {
     expect(fork.mock.calls[1]![1].clientRequestId).toBe(fork.mock.calls[0]![1].clientRequestId)
   })
 
+  it('forks anew after a refusal, whose answer the computer keeps under its key', async () => {
+    const session = await open()
+    const fork = vi.spyOn(session, 'forkThread').mockRejectedValueOnce(new NetError('no_forkable_run', 'No run'))
+    run('/fork')
+    expect(await screen.findByText('Nothing to fork yet: send this thread a message first.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText(/Forked from Relay reconnect backoff/)).toBeInTheDocument()
+    expect(fork.mock.calls[1]![1].clientRequestId).not.toBe(fork.mock.calls[0]![1].clientRequestId)
+  })
+
+  it('stays where the person went when the fork is made after they left', async () => {
+    const session = await open()
+    let made = (_id: string): void => undefined
+    vi.spyOn(session, 'forkThread').mockImplementation(() => new Promise((resolve) => { made = resolve }))
+    run('/fork')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(screen.queryByLabelText('Message')).not.toBeInTheDocument())
+    await act(async () => made('t-voices'))
+    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
+  })
+
+  it('sets one goal however often a lost answer is tried again', async () => {
+    const session = await open()
+    const goal = vi.spyOn(session, 'threadGoal').mockRejectedValueOnce(new LinkDownError())
+    run('/goal all tests pass')
+    await waitFor(() => expect(box()).toHaveValue('/goal all tests pass'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(goal).toHaveBeenCalledTimes(2))
+    expect(goal.mock.calls[1]).toEqual(goal.mock.calls[0])
+    expect(goal.mock.calls[0]![3]).toMatch(UUID)
+    // Cleared and set again, it is a new one.
+    const idle = () => waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument())
+    await waitFor(() => expect(box()).toHaveValue(''))
+    await waitFor(() => expect(session.goals.size).toBe(1))
+    await idle()
+    run('/goal clear')
+    expect(await screen.findByText('Goal cleared.')).toBeInTheDocument()
+    run('/goal all tests pass')
+    await waitFor(() => expect(goal).toHaveBeenCalledTimes(4))
+    expect(goal.mock.calls[3]![3]).not.toBe(goal.mock.calls[0]![3])
+  })
+
+  it('keeps the link of a thread named in a goal, and brings it back as it was when the goal is refused', async () => {
+    const session = await open()
+    const goal = vi.spyOn(session, 'threadGoal').mockRejectedValueOnce(new NetError('invalid_params', 'No.'))
+    const link = 'mousse://thread/t-voices'
+    fireEvent.change(box(), { target: { value: `/goal finish ${link} today` } })
+    await waitFor(() => expect(box().value).toMatch(/Fetch/))
+    const shown = box().value
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText('No.')
+    expect(goal.mock.calls[0]!.slice(1, 3)).toEqual(['set', `finish ${link} today`])
+    expect(box()).toHaveValue(shown)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(goal).toHaveBeenCalledTimes(2))
+    expect(goal.mock.calls[1]![2]).toBe(`finish ${link} today`)
+  })
+
   it('asks a question in a new side chat', async () => {
     const session = await open()
     run('/sidechat what does the backoff do?')
@@ -216,6 +275,24 @@ describe('a thread’s other commands', () => {
     await waitFor(() => expect(archive).toHaveBeenCalled())
     await waitFor(() => expect(screen.queryByRole('button', { name: /^Thread settings: / })).not.toBeInTheDocument())
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument()
+  })
+
+  it('leaves an archived thread archived', async () => {
+    const session = await open({}, 't-icons')
+    const archive = vi.spyOn(session.threadMenu, 'archive')
+    run('/archive')
+    expect(await screen.findByText('This thread is archived already.')).toBeInTheDocument()
+    expect(archive).not.toHaveBeenCalled()
+  })
+
+  it('is never sent as text where it can’t be used: an agent’s chat has no archive', async () => {
+    const session = await open({}, 'ct-review')
+    fireEvent.change(box(), { target: { value: '/arch' } })
+    expect(screen.queryByRole('option', { name: /archive/ })).not.toBeInTheDocument()
+    run('/archive')
+    expect(await screen.findByText('/archive can’t be used in this thread.')).toBeInTheDocument()
+    expect(box()).toHaveValue('/archive')
+    expect(session.sent).toEqual([])
   })
 
   it('opens the Usage screen', async () => {
@@ -253,6 +330,9 @@ describe('commands in a new thread', () => {
     expect(await screen.findByText('Send a message first, then /secform.')).toBeInTheDocument()
     expect(box()).toHaveValue('/secform 2')
     expect(create).not.toHaveBeenCalled()
+    run('/usage of memory grows')
+    expect(await screen.findByText('/usage takes no text.')).toBeInTheDocument()
+    expect(box()).toHaveValue('/usage of memory grows')
     fireEvent.change(box(), { target: { value: '/' } })
     expect(screen.queryByRole('option', { name: /\/secform/ })).not.toBeInTheDocument()
     expect((connection as FakeMousseConnection).sessions.get('node-studio')!.sent).toEqual([])

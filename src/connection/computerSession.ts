@@ -1141,9 +1141,9 @@ export class RealComputerSession implements ComputerSession {
     refusal(await this.leaf.rpc('threads.clearContext', { threadId }, { idem: crypto.randomUUID() }))
   }
 
-  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<string | undefined> {
+  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string, clientRequestId = crypto.randomUUID() as string): Promise<string | undefined> {
     await this.requireRouted('threads.goal')
-    const value = await this.leaf.rpc('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) }, { idem: crypto.randomUUID() })
+    const value = await this.leaf.rpc('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) }, { idem: clientRequestId })
     refusal(value)
     return isObject(value) && typeof value.text === 'string' && value.text ? value.text : undefined
   }

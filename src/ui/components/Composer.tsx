@@ -222,11 +222,11 @@ export interface ComposerProps {
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
   /**
-   * The commands this screen runs itself (`threadCommands.ts`). Each goes alone: a picture, file, quote or skill stays in
-   * the box. Answers `false` when it did not run, and the words come back; or a line to show in the box. `unlisted`: they
-   * run when typed, and the list above the box leaves them out.
+   * The commands this screen runs itself (`threadCommands.ts`): none of them is ever sent as text. Each goes alone: a
+   * picture, file, quote or skill stays in the box. Answers `false` when it did not run, and the words come back; or a
+   * line to show in the box. `offered`: those the list above the box shows, all without it.
    */
-  ownCommands?: { list: readonly ComposerCommand[]; unlisted?: boolean; run(name: string, args: string): Promise<boolean | { note: string }> }
+  ownCommands?: { list: readonly ComposerCommand[]; offered?: readonly ComposerCommand[]; run(name: string, args: string): Promise<boolean | { note: string }> }
   /**
    * Where send puts a message while a reply runs: Queue or Steer, the app's choice in Settings. A hardware keyboard's
    * Ctrl+Enter (Cmd+Enter) sends the other way. Without it a message written during a run is queued.
@@ -790,10 +790,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }, [])
 
   const ownList = ownCommands?.list
-  const unlisted = ownCommands?.unlisted
+  const offered = ownCommands?.offered ?? ownList
   const commands = useMemo(
-    () => slashCommands ?? [...(controls?.commands ?? []).filter(({ name }) => name !== SCREEN_COMMAND && !ownList?.some((own) => own.name === name)), ...(unlisted ? [] : ownList ?? [])],
-    [slashCommands, controls?.commands, ownList, unlisted],
+    () => slashCommands ?? [...(controls?.commands ?? []).filter(({ name }) => name !== SCREEN_COMMAND && !ownList?.some((own) => own.name === name)), ...(offered ?? [])],
+    [slashCommands, controls?.commands, ownList, offered],
   )
   const skills = controls?.skills ?? []
   const shownCaret = Math.min(caret, text.length)
@@ -853,8 +853,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return draftKey ? handoverOf(draftKey) : 0
   }
 
-  /** Runs a command whose words left the box; false: they are a message instead. */
-  async function runCommand(command: ParsedCommand): Promise<boolean> {
+  /**
+   * Runs a command whose words (`written`: as they were in the box, and as its draft keeps them) left the box; false:
+   * they are a message instead.
+   */
+  async function runCommand(command: ParsedCommand, written: { text: string; tokens?: BotToken[]; kept: string } = { text: `/${command.name}`, kept: `/${command.name}` }): Promise<boolean> {
     // It may close the box at once (`/usage`, `/new`), before the empty text is saved: its words would be back as the draft.
     if (draftKey && !keepSaved) saveDraft(draftKey, '', draftOrigin)
     if (ownCommands?.list.some((own) => own.name === command.name)) {
@@ -866,10 +869,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         if (typeof ran === 'object') setNote(plainInfo(ran.note))
         return true
       }
-      const words = `/${command.name} ${command.args}`.trim()
       // The box went meanwhile: they are its draft. Otherwise they come back unless new ones were written.
-      if (!here.current && draftKey) returnToComposer(draftKey, words, false, draftOrigin)
-      else if (!latestText.current) setText(words)
+      if (!here.current && draftKey) returnToComposer(draftKey, written.kept, false, draftOrigin)
+      else if (!latestText.current) {
+        setText(written.text)
+        setBotTokens({ text: written.text, tokens: written.tokens ?? [] })
+      }
       return true
     }
     switch (command.name) {
@@ -922,19 +927,20 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // The picked bots of this message: they go as tags, and come back with the text if the send fails.
     const sentTokens = tokens
     const keptWords = kept.text
-    const words = expandQuotes(sentQuotes, sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed)
+    const expanded = sentTokens.length && !botPicks ? expandBotTokens(typed, sentTokens) : typed
+    const words = expandQuotes(sentQuotes, expanded)
     const draft = draftLink.dismissed ? withoutLinkPreviews(words) : words
     draftLink.sent()
     const told = quoteSourcesOf(sentQuotes).length ? { quotes: sentQuotes } : {}
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     // A Group's words are kept only with its messages: nothing of them stays here after signing out.
     if (draftKey) sentQuotes.forEach(registerQuote)
-    const command = (ownList && parseCommand(typed, ownList))
+    const command = (ownList && parseCommand(expanded, ownList))
       ?? (!slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined)
     if (command) {
       rememberCommand(command.name)
       setText('')
-      const handled = await runCommand(command)
+      const handled = await runCommand(command, { text: typed, tokens: sentTokens, kept: keptWords })
       // The phone changed hands meanwhile: the words were the last person's, sent by no one else.
       if (handled || handoverNow() !== since) return
     }

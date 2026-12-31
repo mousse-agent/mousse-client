@@ -409,7 +409,10 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const openThreadRow = selectedKey ? lists?.threads.find((thread) => thread.id === selectedKey) : undefined
   const threadMenu = openThreadRow && !lists?.chats.some((chat) => chat.threadId === selectedKey) ? {
     rename: () => { setRenaming(true); setOptionsKey(openThreadRow.id) },
-    archive: () => batch.archiveThread(openThreadRow),
+    archive: () => {
+      if (openThreadRow.settled) throw new Error('This thread is archived already.')
+      batch.archiveThread(openThreadRow)
+    },
   } : undefined
   const selectedComputer = selected ? byNode.get(selected.nodeId) : undefined
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined

@@ -770,7 +770,7 @@ export class FakeSession implements ComputerSession {
     this.emit(threadId)
   }
 
-  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<string | undefined> {
+  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string, _clientRequestId?: string): Promise<string | undefined> {
     await sleep(this.opts.latencyMs)
     if (action === 'clear') this.goals.delete(threadId)
     if (action === 'set') {

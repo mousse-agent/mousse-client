@@ -37,6 +37,9 @@ describe('secrets shared with a thread', () => {
     rpc.mockRejectedValue(new NetError('offline', 'The computer is away.'))
     await expect(shares.result('t1', secretShareForm(SHARE), 'rpc_1')).rejects.toBeInstanceOf(SecretShareUncertainError)
     await expect(shares.share('t1', SHARE, 'rpc_1')).rejects.toBeInstanceOf(SecretShareUncertainError)
+    // Not let in any more: the computer says nothing of the first send.
+    rpc.mockRejectedValue(new NetError('forbidden', 'No.'))
+    await expect(shares.result('t1', secretShareForm(SHARE), 'rpc_1')).rejects.toBeInstanceOf(SecretShareUncertainError)
     rpc.mockResolvedValue({ share: { nonsense: true } })
     await expect(shares.share('t1', SHARE, 'rpc_1')).rejects.toBeInstanceOf(SecretShareUncertainError)
   })

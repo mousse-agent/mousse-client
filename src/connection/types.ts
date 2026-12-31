@@ -937,7 +937,7 @@ export interface ComputerSession {
   /** `/clear`: a fresh session in the thread; what was said stays to read. Refused while a reply runs. */
   clearContext?(threadId: string): Promise<void>
   /** `/goal`: sets what the thread works towards (and starts on it), clears it, or answers it in words (`show`). */
-  threadGoal?(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<string | undefined>
+  threadGoal?(threadId: string, action: 'show' | 'set' | 'clear', text?: string, clientRequestId?: string): Promise<string | undefined>
   /** `/sidechat`: a side chat of the thread, and answers its id. The thread itself goes on untouched. */
   startSideChat?(threadId: string, clientRequestId: string): Promise<string>
   /**

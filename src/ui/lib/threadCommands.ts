@@ -16,6 +16,7 @@ export interface ThreadCommandActions {
   sideChat?(question: string): Promise<void>
   /** Without a title, opens the thread's rename box. */
   rename?(title: string): Promise<void> | void
+  /** Throws in plain words when the thread is archived already. */
   archive?(): void
   usage?(): void
 }
@@ -59,11 +60,16 @@ const COMMANDS: readonly ThreadCommand[] = [
 export const threadCommands = (actions: ThreadCommandActions): ComposerCommand[] =>
   COMMANDS.filter((entry) => actions[entry.action]).map((entry) => entry.command)
 
-/** In a new thread's box, where nothing is sent yet: each says so instead of going to the agent as text. */
-export const NEW_THREAD_COMMANDS: readonly ComposerCommand[] = COMMANDS.map((entry) => entry.command)
+/** All of them: one a thread doesn't offer now, or typed in a new thread, says so instead of going to the agent as text. */
+export const THREAD_COMMANDS: readonly ComposerCommand[] = COMMANDS.map((entry) => entry.command)
 
-/** What one typed there says; undefined for one that needs no thread. */
-export const needsThread = (name: string): string | undefined => (name === 'usage' ? undefined : `Send a message first, then /${name}.`)
+const takesNoText = (name: string): string => `/${name} takes no text.`
+
+/** Why one typed in a new thread, where nothing is sent yet, can't run; undefined for one that needs no thread. */
+export function newThreadRefusal(name: string, args: string): string | undefined {
+  if (name !== 'usage') return `Send a message first, then /${name}.`
+  return args ? takesNoText(name) : undefined
+}
 
 /**
  * Runs one of `threadCommands`, and answers a line to show, if it has one. Throws in plain words when it can't: the
@@ -71,8 +77,8 @@ export const needsThread = (name: string): string | undefined => (name === 'usag
  */
 export async function runThreadCommand(name: string, args: string, actions: ThreadCommandActions, thread: { replying: boolean; connected: boolean }): Promise<string | undefined> {
   const entry = COMMANDS.find(({ command }) => command.name === name)
-  if (!entry || !actions[entry.action]) throw new Error(`/${name} isn’t available in this thread.`)
-  if (entry.bare && args) throw new Error(`/${name} takes no text.`)
+  if (!entry || !actions[entry.action]) throw new Error(`/${name} can’t be used in this thread.`)
+  if (entry.bare && args) throw new Error(takesNoText(name))
   if (!entry.offline && !thread.connected) throw new Error(`Couldn’t reach the computer. Try /${name} again once it’s back.`)
   if (entry.idleOnly && thread.replying) throw new Error(`Wait for the reply to finish to use /${name}.`)
   return (await entry.run(args, actions as Required<ThreadCommandActions>)) ?? undefined

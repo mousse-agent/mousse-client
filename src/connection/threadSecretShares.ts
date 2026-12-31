@@ -54,7 +54,7 @@ const NOT_OFFERED = new Set(['unknown_method', 'method_not_found', 'forbidden'])
 function refusalOf(error: unknown, values: readonly string[]): Error | undefined {
   const refusal = secretRefusalOf(error)
   if (!refusal || refusal.ok || refusal.code === 'outcome_uncertain') return undefined
-  if (NOT_OFFERED.has(refusal.code)) return new Error(THREAD_SHARE_UPDATE)
+  if (NOT_OFFERED.has(refusal.code)) return Object.assign(new Error(THREAD_SHARE_UPDATE), { notOffered: true as const })
   if (refusal.code === 'thread_not_found' || refusal.code === 'stream_unknown') return new Error('This thread is gone from the computer.')
   return new Error(values.reduce<string>((words, value) => withoutSecret(words, value), withoutSecret(refusal.message, undefined)))
 }
@@ -74,7 +74,8 @@ export class SessionThreadSecretShares implements ThreadSecretShares {
     try {
       return await this.send(shareParams(threadId, form, form.fields.map(() => '')), requestId, [])
     } catch (error) {
-      if (error instanceof SecretShareUncertainError) throw error
+      // Not let in any more, the phone was not told what became of the first send.
+      if (error instanceof SecretShareUncertainError || (error as { notOffered?: true }).notOffered) throw new SecretShareUncertainError()
       // Refused: empty values keep nothing, so the first send never arrived.
       return undefined
     }

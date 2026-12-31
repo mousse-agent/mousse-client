@@ -28,7 +28,7 @@ import { quoteSourcesOf, type ComposerQuote } from '../lib/composerQuotes'
 import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
-import { runThreadCommand, threadCommands, type ThreadCommandActions } from '../lib/threadCommands'
+import { runThreadCommand, THREAD_COMMANDS, threadCommands, type ThreadCommandActions } from '../lib/threadCommands'
 import { SecformCard, type SecformSent, type SecformSubmission } from '../bots/SecformCard'
 import { SecretSharesContext } from '../bots/SecretShareChip'
 import type { SecformField } from '../bots/secform'
@@ -74,8 +74,12 @@ function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkO
 /** `/rename` without a title, and `/archive`: what the thread's options in the list do, for the thread on screen. */
 export interface ThreadMenu {
   rename(): void
+  /** Throws in plain words when the thread is archived already. */
   archive(): void
 }
+
+/** Whether the computer may have done what failed: nothing came back from it. */
+const answerLost = (cause: unknown): boolean => isUncertainSend(sendFailure(cause)) && (cause as { code?: unknown } | undefined)?.code !== 'internal'
 
 /** A fork the computer refuses because the thread has no finished reply to fork from, in words. */
 function forkFailure(cause: unknown, replying: boolean): unknown {
@@ -224,25 +228,39 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     return !!share
   }
 
-  // One key for a fork or side chat until it is made, so a second try after a lost answer opens the same one.
-  const forkKeys = useRef(new Map<string, string>())
+  // One key for a fork, side chat or goal until it is made, so a second try after a lost answer is the same one. The
+  // computer keeps a refusal under its key too: after one, the next try is new.
+  const tryKeys = useRef(new Map<string, string>())
   const once = async <T,>(what: string, make: (key: string) => Promise<T>): Promise<T> => {
-    const key = forkKeys.current.get(what) ?? crypto.randomUUID()
-    forkKeys.current.set(what, key)
+    const key = tryKeys.current.get(what) ?? crypto.randomUUID()
+    tryKeys.current.set(what, key)
     try {
       const made = await make(key)
-      forkKeys.current.delete(what)
+      tryKeys.current.delete(what)
       return made
     } catch (cause) {
+      if (!answerLost(cause)) tryKeys.current.delete(what)
       throw forkFailure(cause, !!replying)
     }
   }
+  /** The goal whose answer was lost: only the same one again, with no other between, is the same try. */
+  const goalTry = useRef<string>()
+  // A fork or side chat opens only while its thread is still on screen; left meanwhile, it is in the list.
+  const onScreen = useRef(true)
+  useEffect(() => {
+    onScreen.current = true
+    return () => { onScreen.current = false }
+  }, [])
   const { access } = settings
   const actions: ThreadCommandActions = {
     ...(session.secretShares ? { secform: openSecform } : {}),
     ...(session.threadGoal ? {
       goal: async (action, text) => {
-        const said = await session.threadGoal!(threadId, action, text)
+        if (action === 'show') return session.threadGoal!(threadId, action)
+        const what = `goal ${text ?? ''}`
+        if (goalTry.current !== undefined && goalTry.current !== what) tryKeys.current.delete(goalTry.current)
+        goalTry.current = what
+        const said = await once(what, (key) => session.threadGoal!(threadId, action, text, key))
         // The goal goes to the thread as a message of its own.
         if (action === 'set') onSend?.()
         return said
@@ -250,12 +268,17 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     } : {}),
     ...(session.compact ? { compact } : {}),
     ...(session.clearContext ? { clear: () => session.clearContext!(threadId).then(() => onSend?.()) } : {}),
-    ...(access && onOpenThread ? { fork: async () => (await once('fork', (key) => onFork(access, key)))() } : {}),
+    ...(access && onOpenThread ? {
+      fork: async () => {
+        const openFork = await once(`fork ${access}`, (key) => onFork(access, key))
+        if (onScreen.current) openFork()
+      },
+    } : {}),
     ...(session.startSideChat && onOpenThread ? {
       sideChat: async (question) => {
         const id = await once('side', (key) => session.startSideChat!(threadId, key))
         if (question) sendFirst(id, question)
-        onOpenThread(id)
+        if (onScreen.current) onOpenThread(id)
       },
     } : {}),
     ...(menu ? {
@@ -528,7 +551,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         onSteer={(text, { quotes } = {}) => steerNow(text, noted(quotes))}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
-        ownCommands={{ list: commandList, run: runCommand }}
+        ownCommands={{ list: THREAD_COMMANDS, offered: commandList, run: runCommand }}
         onDraftLength={draftLength}
         keyHint={keyHint}
         oneRow
