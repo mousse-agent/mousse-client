@@ -776,7 +776,7 @@ describe('a private message', () => {
     else if (gone === 'channel') server.state.groups[0]!.channels.pop()
     else server.state.groups = []
     const app = await start()
-    expect(store.rows.size).toBe(0)
+    await app.waitFor(() => expect(store.rows.size).toBe(0))
     expect(server.sends).toEqual([])
     expect(document.body).not.toHaveTextContent('For Jo')
     expect(app.screen.queryByRole('button', { name: /^Unsent messages/ })).toBeNull()
