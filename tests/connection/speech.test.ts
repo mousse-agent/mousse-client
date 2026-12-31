@@ -807,6 +807,19 @@ describe('computer speech client', () => {
     expect((await speech.options('readAloud')).speed).toBe(1.25)
   })
 
+  it('says whether the computer makes voice chat\'s waiting sound, for reading aloud only', async () => {
+    const answer = { ok: true, selection: null, processingCues: false }
+    const { rpc } = fakeRpc((call) => (call.method === 'speech.options' ? answer : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc)
+    expect((await speech.options('readAloud')).processingCues).toBe(false)
+    expect('processingCues' in (await speech.options('dictation'))).toBe(false)
+    // An older computer does not say; a value that is not a switch is no answer either.
+    delete (answer as { processingCues?: unknown }).processingCues
+    expect('processingCues' in (await speech.options('readAloud'))).toBe(false)
+    ;(answer as { processingCues?: unknown }).processingCues = 'no'
+    expect('processingCues' in (await speech.options('readAloud'))).toBe(false)
+  })
+
   it('keeps long messages inside one request', () => {
     const long = `${'A sentence here. '.repeat(3000)}`
     const cut = fitSpeakText(long)
