@@ -155,8 +155,15 @@ jobs:
           echo "Android job: $android"
           [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass (yet)"; exit 1; }
           if [ "$event" = pull_request ]; then
-            git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR/merge:refs/remotes/origin/pr-merge"
-            test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "origin/pr-merge^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
+            # #568: the merge commit that run's Android job checked out (its checkout log names it), not today's merge ref,
+            # which moves with main. Its tree must be the head's, as before.
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .id][0]')
+            built=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | grep -m1 -oE "\+[0-9a-f]{40}:refs/remotes/pull/$PR/merge" | cut -c2-41)
+            echo "the Android job built merge commit ${built:-?}"
+            test -n "$built"
+            git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "$built"
+            git log -1 --format='%H %s' "$built"
+            test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "$built^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
           fi
 
       - name: Download the debug APK of that run
