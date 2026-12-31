@@ -55,7 +55,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
 - You now see a bot's words while it writes them, as on the computer, not only once the whole answer is done.
 - What you write to a bot at its usage limit is no longer lost. It answers all of it once the limit ends.
-- Retry in a bot's chat answers the messages that got no answer, once, and no longer sends them a second time.
+- Retry in a bot's chat now answers what got no answer, once. The new answer takes the place of the one that stopped.
 - Stop in a bot's chat now stops everything you asked there, also messages that wait. Retry answers them after all.
 - In voice chat, your bot says each answer once, and only to what you asked. Before, it could repeat or mix them up.
 - A bot's reply you stop now says "Stopped", and a message that could not be sent stays where you wrote it.
