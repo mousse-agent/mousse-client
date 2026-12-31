@@ -61,6 +61,11 @@ export interface SpeechOptions {
   /** Read aloud only: the speed the computer reads at unless a request names one. */
   speed?: number
   /**
+   * Read aloud only: whether voice chat makes the quiet waiting sound on the computer (its Settings switch). Voice chat
+   * here does the same until the person asks otherwise by voice. Older computers do not say.
+   */
+  processingCues?: boolean
+  /**
    * Dictation only: the computer can warm its model without stopping a recording that runs on another model now.
    * Older computers do not say, and their dictation is never warmed: there a warm could cut off someone's recording.
    */
@@ -413,6 +418,7 @@ export class LeafComputerSpeech implements ComputerSpeech {
       selection: selection(value.selection),
       ...(typeof value.voice === 'string' ? { voice: value.voice } : {}),
       ...(typeof value.speed === 'number' ? { speed: value.speed } : {}),
+      ...(kind === 'readAloud' && typeof value.processingCues === 'boolean' ? { processingCues: value.processingCues } : {}),
       ...(warmKeepsListening ? { warmKeepsListening } : {}),
       ...(takesVoice ? { takesVoice } : {}),
       providers: Array.isArray(value.providers)
