@@ -201,6 +201,26 @@ it('counts what came in a channel before it was live, once it is', async () => {
   expect(screen.getByLabelText('4 unread')).toBeVisible()
 })
 
+it('takes a word of reactions for the open channel alone: no list, message or readers are read for it', async () => {
+  const { list, tell } = await mount()
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  const box = await screen.findByRole('textbox')
+  const reads = list.mock.calls.length
+  for (const event of [{ channelId: 'g', messageId: 'm1', version: '1' }, { channelId: 'other', messageId: 'm2', version: '1' }, {}]) await tell({ reason: 'reaction', ...event })
+  expect(list).toHaveBeenCalledTimes(reads)
+  expect(screen.getByRole('textbox')).toBe(box)
+})
+
+it('has reactions only with a build whose client reads and gives them', async () => {
+  const built = async (permissionMethods?: string[]) => {
+    engine.hostedSession.mockResolvedValue({ profileId: 'p', sessionId: 's', permissionMethods })
+    return (await nativeGroups(true)!.session())!.reactions
+  }
+  expect(await built(['groups.features', 'groups.reactions', 'groups.react'])).toBe(true)
+  expect(await built(['groups.features', 'groups.reactions'])).toBe(false)
+  expect(await built()).toBe(false)
+})
+
 it('hands the phone each watch only after the one before it', async () => {
   const calls: string[] = []
   let first!: () => void
@@ -217,6 +237,20 @@ it('hands the phone each watch only after the one before it', async () => {
   expect(await stopped).toBe('failed')
   await watched
   expect(calls).toEqual(['unwatch', 'watch'])
+})
+
+it('reads nothing when a watch only starts again, as each time the app leaves the screen, and everything once it goes on', async () => {
+  const { list, tell } = await mount()
+  expect(list).toHaveBeenCalledTimes(1)
+  // Told while the page still counts as seen.
+  await tell({ reason: 'ended', error: 'restarting' })
+  expect(list).toHaveBeenCalledTimes(1)
+  await tell({ reason: 'resumed' })
+  expect(list).toHaveBeenCalledTimes(2)
+  // Or it could not start: that is read.
+  await tell({ reason: 'ended', error: 'restarting' })
+  await tell({ reason: 'ended', error: 'unavailable' })
+  expect(list).toHaveBeenCalledTimes(3)
 })
 
 describe('a removal of this person or this device, heard by the Group page itself', () => {

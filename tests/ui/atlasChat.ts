@@ -1,11 +1,10 @@
-import type { Changed, GroupAudience, GroupsSource, Input, Message, Method, Request, Session } from '../../src/ui/groups/contract'
+import { base64ToBytes, bytesToBase64 } from '../../src/connection/speech'
+import { sha256 } from '../../src/net/crypto'
+import { FILE_METHODS, FILE_PIECE, type Changed, type GroupAudience, type GroupsSource, type Input, type Message, type Method, type Request, type Session } from '../../src/ui/groups/contract'
 import { atlasPreview } from './atlasPreview'
 
-/**
- * A sample message with a time, and `replyTo` for a reply also sent to the channel. Only samples have them: the messages
- * the app gets carry neither.
- */
-export type SampleMessage = Message & { at?: string; replyTo?: string }
+/** A sample message: `replyTo` for a reply also sent to the channel, which no message the app gets carries. */
+export type SampleMessage = Message & { replyTo?: string }
 
 // Who, on which day (0 is today), at what time, and what they wrote. The desktop's sample tells the same story.
 type Line = [memberId: string, day: number, time: string, text: string]
@@ -30,13 +29,16 @@ const REPLIES: Line[] = [
 
 /** What becomes of a message sent in the sample: it goes at once, after a moment, or not at all. */
 export type SampleSend = 'now' | 'slow' | 'fail'
+/** A file of a sample message, by the words of that message; `alone` when it has none of its own. */
+export type SampleFile = { of: string; alone?: boolean; name: string; type: string; bytes: Uint8Array }
 
 /**
  * Atlas with a #design channel one can open, read and write in: Jo (you), Sam and Lee plan a poster for a Saturday
- * workshop, with replies under Sam's question (atlasReplies.tsx). `dated: false` leaves the times out, as real Groups
- * have none. `readers`: the Group says who can read its channels, or cannot just now. In memory, for the browser walkthrough and UI tests only.
+ * workshop, with replies under Sam's question (atlasReplies.tsx). `readers`: the Group says who can read its channels, or
+ * cannot just now. `reactions`: people react to messages. `files`: messages have these, and one can send some. In memory,
+ * for the browser walkthrough and UI tests only.
  */
-export function atlasChat({ dated = true, send = 'now', now = new Date(), readers }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown' } = {}) {
+export function atlasChat({ send = 'now', now = new Date(), readers, reactions = false, files }: { send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown'; reactions?: boolean; files?: SampleFile[] } = {}) {
   const preview = atlasPreview()
   const { group, groups, channels } = preview
   // One Group, with its people's places in the story.
@@ -62,11 +64,11 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
   const told = (channelId: string, lines: Line[], first = 1): SampleMessage[] => lines.map(([memberId, day, time, text], index) => {
     const [hours, minutes] = time.split(':').map(Number)
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hours, minutes)
-    return { messageId: `${channelId}-${index + first}`, sequence: String(index + first), memberId, text, ...(dated ? { at: at.toISOString() } : {}) }
+    return { messageId: `${channelId}-${index + first}`, sequence: String(index + first), memberId, text, committed: at.getTime() }
   })
   // What is written here comes after the story, also when the sample is opened before that time of day.
   const early = Math.max(0, new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 40).getTime() - now.getTime())
-  const clock = () => new Date(Date.now() + early).toISOString()
+  const clock = () => Date.now() + early
 
   // Each conversation's messages, and those written here by their client message ID. The replies are a conversation of
   // their own beside the channels, which starts with the message they are under.
@@ -82,19 +84,19 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     return logs.get(channelId)!
   }
   /** Writes one of Jo's messages, once for each client message ID. */
-  function write(channelId: string, clientMessageId: string, text: string, extra?: Pick<SampleMessage, 'replyTo' | 'mentions'>) {
+  function write(channelId: string, clientMessageId: string, text: string, extra?: Pick<SampleMessage, 'replyTo' | 'mentions' | 'files' | 'fallback'>) {
     const { messages, receipts } = logOf(channelId)
     let message = receipts.get(clientMessageId)
     if (!message) {
       const sequence = String(messages.length + 1)
-      message = { messageId: `${channelId}-${sequence}`, sequence, memberId: 'jo', text, ...(dated ? { at: clock() } : {}), ...extra }
+      message = { messageId: `${channelId}-${sequence}`, sequence, memberId: 'jo', text, committed: clock(), ...extra }
       messages.push(message)
       receipts.set(clientMessageId, message)
     }
     return message
   }
 
-  const sending = { send }
+  const sending: { send: SampleSend; upload: SampleSend } = { send, upload: 'now' }
   let changed: ((event: Changed) => void) | undefined
   const watchers = new Set<() => void>()
   // Whether each reply also goes to the channel, as asked when it was first sent: Retry keeps it.
@@ -122,8 +124,65 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     bots: [{ botId: 'scout', name: 'Scout' }, { botId: 'notes', name: 'Notes' }],
   })
 
+  // What each person reacted with, by message, and how often that changed.
+  const reacted = new Map<string, { version: number; of: Map<string, string> }>([
+    ['d-5', { version: 3, of: new Map([['sam', '❤️'], ['lee', '❤️'], ['jo', '🎉']]) }],
+    ['d-8', { version: 2, of: new Map([['jo', '👍'], ['sam', '👍']]) }],
+  ])
+  const reactionsTo = (messageId: string) => {
+    const { version, of } = reacted.get(messageId) ?? { version: 0, of: new Map<string, string>() }
+    return { messageId, version: String(version), reactions: [...new Set(of.values())].map(emoji => ({ emoji, memberIds: [...of].flatMap(([id, one]) => (one === emoji ? [id] : [])) })) }
+  }
+
+  // The bytes of every file, by their hash, and what goes up now. `sending.upload`: what becomes of the next pieces.
+  const stored = new Map<string, Uint8Array>()
+  const hex = (bytes: Uint8Array) => Array.from(sha256(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
+  for (const { of, alone, name, type, bytes } of files ?? []) {
+    const message = talk.find(({ text }) => text === of)!, hash = hex(bytes)
+    stored.set(hash, bytes)
+    message.files = [...message.files ?? [], { index: message.files?.length ?? 0, name, type, size: String(bytes.length), sha256: hash }]
+    if (alone) message.fallback = true
+  }
+  const uploads = new Map<string, Input<'groups.files.begin'> & { had: number[] }>()
+  const upTo = (uploadId: string) => {
+    const { had, size } = uploads.get(uploadId)!
+    return { uploadId, offset: String(had.length), complete: had.length === Number(size) }
+  }
+
   const request = async (method: Method, input: Input<Method>) => {
-    if (method === 'groups.features') return { methods: readers ? ['groups.audience'] : [] }
+    if (files && method === 'groups.files.begin') {
+      const about = input as Input<'groups.files.begin'>
+      if (!uploads.has(about.sha256)) uploads.set(about.sha256, { ...about, had: [] })
+      return upTo(about.sha256)
+    }
+    if (files && method === 'groups.files.part') {
+      const { uploadId, data } = input as Input<'groups.files.part'>, { had, size } = uploads.get(uploadId)!
+      if (sending.upload === 'slow') await new Promise(resolve => setTimeout(resolve, 700))
+      if (sending.upload === 'fail' && had.length * 2 > Number(size)) throw { code: 'timeout' }
+      for (const byte of base64ToBytes(data)) had.push(byte)
+      if (had.length === Number(size)) stored.set(uploadId, Uint8Array.from(had))
+      return upTo(uploadId)
+    }
+    if (files && method === 'groups.files.read') {
+      const { messageId, index, offset, channelId } = input as Input<'groups.files.read'>
+      const file = logOf(channelId).messages.find(message => message.messageId === messageId)!.files![index]!
+      const bytes = stored.get(file.sha256)!, at = Number(offset)
+      return { offset, size: file.size, sha256: file.sha256, data: bytesToBase64(bytes.subarray(at, at + FILE_PIECE)), more: at + FILE_PIECE < bytes.length }
+    }
+    if (reactions && method === 'groups.reactions') {
+      const { messageIds, ...place } = input as Input<'groups.reactions'>
+      return { ...place, messages: messageIds.map(reactionsTo) }
+    }
+    if (reactions && method === 'groups.react') {
+      const { messageId, emoji, ...place } = input as Input<'groups.react'>
+      const one = reacted.get(messageId) ?? { version: 0, of: new Map() }
+      one.version++
+      one.of.delete('jo')
+      if (emoji) one.of.set('jo', emoji)
+      reacted.set(messageId, one)
+      return { ...place, ...reactionsTo(messageId) }
+    }
+    if (method === 'groups.features') return { methods: [...readers ? ['groups.audience'] : [], ...files ? FILE_METHODS : []] }
     if (method === 'groups.audience') {
       if (readers === 'unknown') throw { code: 'cannot_check' }
       return audience((input as Input<'groups.audience'>).channelId)
@@ -135,14 +194,17 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
       return structuredClone({ groupId, channelId, head: known.at(-1)?.sequence ?? '0', messages: page })
     }
     if (method === 'groups.send') {
-      const { groupId, channelId, clientMessageId, text, mentions } = input as Input<'groups.send'>
+      const { groupId, channelId, clientMessageId, text, mentions, files: sent } = input as Input<'groups.send'>
       if (channelId === thread && !alsoFor.has(clientMessageId)) {
         alsoFor.set(clientMessageId, state.also)
         update({ also: false })
       }
       if (sending.send === 'fail') throw { code: 'timeout' }
       if (sending.send === 'slow') await new Promise(resolve => setTimeout(resolve, 5000))
-      const message = write(channelId, clientMessageId, text, { mentions })
+      const message = write(channelId, clientMessageId, text || 'Sent a file. Update Mousse to see it.', {
+        mentions, ...(text ? {} : { fallback: true }),
+        ...(sent ? { files: sent.map((id, index) => { const { name, type, size } = uploads.get(id)!; return { index, name, type, size, sha256: id } }) } : {}),
+      })
       if (channelId === thread) {
         const written = logOf(thread).messages.slice(1)
         update({ count: written.length, people: [...new Set(written.map(reply => reply.memberId))] })
@@ -156,7 +218,7 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     }
     return preview.session.request(method, input)
   }
-  const session: Session = { ...preview.session, chat: true, request: request as Request, ...(readers === 'told' ? { watch: async () => undefined } : {}) }
+  const session: Session = { ...preview.session, chat: true, reactions, request: request as Request, ...(readers === 'told' ? { watch: async () => undefined } : {}) }
   const source: GroupsSource = { session: async () => session, listen: async change => { changed = change; return () => { changed = undefined } } }
   return { session, source, group, replies, sending }
 }

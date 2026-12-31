@@ -4,7 +4,7 @@ import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { GroupPermissionMethod, GroupSummary } from '../../src/ui/groups/contract'
 import type { Directory } from '../../src/ui/groups/useGroups'
-import { atlasChat } from './atlasChat'
+import { atlasChat, type SampleFile } from './atlasChat'
 import { asked, atlasPrivate } from './atlasPrivate'
 
 afterEach(() => {
@@ -12,8 +12,8 @@ afterEach(() => {
   forgetUnconfirmedSends()
 })
 
-function setup({ methods, bots = 0 }: { methods?: GroupPermissionMethod[]; bots?: number } = {}) {
-  const sample = atlasPrivate(atlasChat({ readers: 'told' }))
+function setup({ methods, bots = 0, files }: { methods?: GroupPermissionMethod[]; bots?: number; files?: SampleFile[] } = {}) {
+  const sample = atlasPrivate(atlasChat({ readers: 'told', files }))
   // More bots in #design, Sam's, named Bot1 and on.
   const extra = Array.from({ length: bots }, (_, n) => ({ botId: `b${n + 1}`, name: `Bot${n + 1}`, ownerMemberId: 'sam', online: true }))
   if (methods) {
@@ -70,6 +70,23 @@ describe('the lock', () => {
     // The next message starts open again.
     fireEvent.click(within(await page()).getByRole('button', { name: 'Back' }))
     expect(lock().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('sends files to the channel only: locked, it says so and keeps them, and nothing goes', async () => {
+    const { sent, calls } = setup({ files: [] })
+    await screen.findByText('They look lovely.')
+    await screen.findByRole('button', { name: 'Attach' })
+    await act(async () => { fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['Twenty'], 'Prices.txt', { type: 'text/plain' })] } }) })
+    await lockFor(/^Scout/)
+    expect(screen.queryByRole('button', { name: 'Attach' })).toBeNull()
+    write('For you only')
+    send()
+    expect(await screen.findByText('Files can’t be sent privately yet.')).toBeVisible()
+    expect(box()).toHaveValue('For you only')
+    expect(screen.getByRole('button', { name: 'Remove Prices.txt' })).toBeVisible()
+    expect([...sent('groups.private.start'), ...sent('groups.send')]).toEqual([])
+    // What the channel's details already asked is what says that it takes files.
+    expect(calls.filter(call => call.method === 'groups.features')).toHaveLength(1)
   })
 
   it('asks before words written privately can go to everyone', async () => {
@@ -248,7 +265,7 @@ describe('when what the Group can do changes', () => {
     await act(async () => { render(sample.element()) })
     await screen.findByText('They look lovely.')
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
-    expect(screen.getByText('Can’t check who can read this right now.')).toBeVisible()
+    expect(screen.getByText('Checking who can read this…')).toBeVisible()
   })
 })
 

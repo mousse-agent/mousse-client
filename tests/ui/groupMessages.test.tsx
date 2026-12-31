@@ -8,7 +8,7 @@ import { botGroupTime } from '../../src/ui/bots/messageGroups'
 import type { GroupInfo, Message } from '../../src/ui/groups/contract'
 import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 import { atlas } from './atlas'
-import { atlasChat, type SampleMessage, type SampleSend } from './atlasChat'
+import { atlasChat, type SampleSend } from './atlasChat'
 
 afterEach(() => { cleanup(); localStorage.clear(); forgetUnconfirmedSends(); vi.useRealTimers() })
 
@@ -84,13 +84,13 @@ it('says when there are no messages yet', () => {
   expect(screen.getByText('No messages yet.')).toBeInTheDocument()
 })
 
-// Times. A message on the wire has none; those here are samples, in the time zone of the machine.
+// Times, in the time zone of the machine.
 const clock = (day: number, time: string) => {
   const [hours, minutes, seconds = 0] = time.split(':').map(Number)
   return new Date(2026, 10, day, hours, minutes, seconds).toISOString()
 }
-const sample = (n: number, memberId: string, text: string, at?: string, extra: Partial<SampleMessage> = {}): SampleMessage =>
-  ({ ...message(n, memberId, text), ...(at === undefined ? {} : { at }), ...extra })
+const sample = (n: number, memberId: string, text: string, at?: string, extra: Partial<Message> = {}): Message =>
+  message(n, memberId, text, { ...(at === undefined ? {} : { committed: Date.parse(at) }), ...extra })
 /** What the chat shows, line by line: `-- day`, or `> ` where a group starts, the words and the time beside the name. */
 const lines = () => rows().map(row => {
   const day = row.querySelector('[role="separator"]')
@@ -98,11 +98,11 @@ const lines = () => rows().map(row => {
   const time = row.querySelector('time')
   return (row.classList.contains('is-group-start') ? '> ' : '  ') + row.querySelector('.mg-msg__text')!.textContent + (time ? ' | ' + time.dateTime : '')
 })
-function show(messages: SampleMessage[], outgoing: Outgoing[] = []) {
+function show(messages: Message[], outgoing: Outgoing[] = []) {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 12, 12) })
-  const view = (messages: SampleMessage[], outgoing: Outgoing[]) => <GroupMessages people={people()} messages={messages} outgoing={outgoing} />
+  const view = (messages: Message[], outgoing: Outgoing[]) => <GroupMessages people={people()} messages={messages} outgoing={outgoing} />
   const { rerender } = render(view(messages, outgoing))
-  return (messages: SampleMessage[], outgoing: Outgoing[] = []) => rerender(view(messages, outgoing))
+  return (messages: Message[], outgoing: Outgoing[] = []) => rerender(view(messages, outgoing))
 }
 
 it('groups messages that have a time as a bot\'s chat does: by ten minutes and by day, with one time beside each group\'s name', () => {
@@ -127,8 +127,8 @@ it('groups messages that have a time as a bot\'s chat does: by ten minutes and b
 
 it('keeps one sender\'s messages together when they have no time, or none that can be read, and says none', () => {
   show([
-    sample(1, 'jo', 'One'), sample(2, 'jo', 'Two', ''), sample(3, 'jo', 'Three', 'soon'),
-    sample(4, 'jo', 'Four', 7 as unknown as string), sample(5, 'mina', 'Mine'), sample(6, 'mina', 'Mine too'),
+    sample(1, 'jo', 'One'), sample(2, 'jo', 'Two', 'soon'), sample(3, 'jo', 'Three', undefined, { committed: 1e16 }),
+    sample(4, 'jo', 'Four', undefined, { committed: clock(12, '9:00') as never }), sample(5, 'mina', 'Mine'), sample(6, 'mina', 'Mine too'),
   ])
   expect(lines()).toEqual(['> One', '  Two', '  Three', '  Four', '> Mine', '  Mine too'])
 })
@@ -209,20 +209,31 @@ it('places only what shows: a hidden message opens no day and splits no group', 
   expect(lines()).toEqual(['-- Today', '> One | ' + clock(12, '9:00'), '  Two'])
 })
 
-it('keeps a message on its way in its group, without a time of its own, until the channel has it', () => {
-  const before = sample(1, 'mina', 'First', clock(12, '9:00'))
-  const again = show([before], [{ id: 'c1', text: 'Second', state: 'sending' }])
+it('keeps a message on its way in its group until the channel has it', () => {
+  const before = sample(1, 'mina', 'First', clock(12, '9:00')), since = Date.parse(clock(12, '9:01'))
+  const again = show([before], [{ id: 'c1', text: 'Second', since, state: 'sending' }])
   expect(lines()).toEqual(['-- Today', '> First | ' + clock(12, '9:00'), '  Second'])
   expect(within(rows()[2]!).getByRole('img', { name: 'Sending' })).toBeInTheDocument()
-  again([before], [{ id: 'c1', text: 'Second', state: 'failed' }])
+  again([before], [{ id: 'c1', text: 'Second', since, state: 'failed' }])
   expect(lines()).toEqual(['-- Today', '> First | ' + clock(12, '9:00'), '  Second'])
   // On the page now: it shows once.
-  again([before, sample(2, 'mina', 'Second', clock(12, '9:01'))], [{ id: 'c1', messageId: 'm2', text: 'Second', state: 'sent' }])
+  again([before, sample(2, 'mina', 'Second', clock(12, '9:01'))], [{ id: 'c1', messageId: 'm2', text: 'Second', since, state: 'sent' }])
   expect(lines()).toEqual(['-- Today', '> First | ' + clock(12, '9:00'), '  Second'])
 })
 
-it.each([[true, 'now'], [false, 'now'], [false, 'fail']] as [boolean, SampleSend][])('opens the sample conversation and takes a message (dated: %s, send: %s)', async (dated, send) => {
-  const { session } = atlasChat({ dated, send })
+it('shows when a message on its way was written, and the server\'s time once the channel has it', () => {
+  const before = sample(1, 'jo', 'First', clock(11, '23:50')), since = Date.parse(clock(11, '23:59:50'))
+  const again = show([before], [{ id: 'c1', text: 'Second', since, state: 'sending' }])
+  expect(lines()).toEqual(['-- Yesterday', '> First | ' + clock(11, '23:50'), '> Second | ' + clock(11, '23:59:50')])
+  // Taken, and not read back yet.
+  again([before], [{ id: 'c1', messageId: 'm2', text: 'Second', since, state: 'sent' }])
+  expect(lines().at(-1)).toBe('> Second | ' + clock(11, '23:59:50'))
+  again([before, sample(2, 'mina', 'Second', clock(12, '0:01'))])
+  expect(lines()).toEqual(['-- Yesterday', '> First | ' + clock(11, '23:50'), '-- Today', '> Second | ' + clock(12, '0:01')])
+})
+
+it.each<SampleSend>(['now', 'fail'])('opens the sample conversation and takes a message (send: %s)', async send => {
+  const { session } = atlasChat({ send })
   const source = { session: async () => session, listen: async () => () => {} }
   function Chats() {
     const directory = useGroups(true, source)
@@ -231,16 +242,19 @@ it.each([[true, 'now'], [false, 'now'], [false, 'fail']] as [boolean, SampleSend
   render(<Chats />)
   fireEvent.click(await screen.findByLabelText('Open #design', {}, { timeout: 4000 }))
   await screen.findByText('Which poster should we use for Saturday?', {}, { timeout: 4000 })
-  expect(screen.queryAllByRole('separator').map(line => line.textContent)).toEqual(dated ? ['Yesterday', 'Today'] : [])
+  expect(screen.queryAllByRole('separator').map(line => line.textContent)).toEqual(['Yesterday', 'Today'])
   const messages = () => document.querySelectorAll('[data-message-id]')
   const times = document.querySelectorAll('.mg-messages time').length
-  expect(times > 0).toBe(dated)
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'The paper boats it is.' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  if (send === 'fail') return void await screen.findByText(/May not have been sent/)
+  if (send === 'fail') {
+    // It is tried again quietly first (`groupOutbox.test.ts`).
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Sending' })).toBeInTheDocument())
+    return void expect(messages()).toHaveLength(10)
+  }
   await waitFor(() => expect(document.querySelector('[data-message-id="d-10"]')).toHaveTextContent('The paper boats it is.'))
   expect(messages()).toHaveLength(10)
-  expect(document.querySelectorAll('.mg-messages time')).toHaveLength(dated ? times + 1 : 0)
+  expect(document.querySelectorAll('.mg-messages time')).toHaveLength(times + 1)
 })
 
 it('keeps a message of the sample in the channel it was written in', async () => {

@@ -7,12 +7,14 @@ import { Capacitor } from '@capacitor/core'
 import { closeOpenedFile, useOpenedFile, type OpenedFile, type ReadyFile } from '../lib/openedFile'
 import { useFileViewPrefs } from '../lib/fileViewPrefs'
 import { pauseOtherMedia } from '../lib/playOne'
+import { pictureActions } from '../lib/pictureActions'
 import { fileSizeText, openReplyFile, shareReplyFile, shownAddress } from '../lib/replyFiles'
 import { Picture, TextLines, useBlobUrl, ViewPills } from '../screens/FilesPanel'
 import { useBackLayer } from '../state/backLayers'
 import { useRouter } from '../state/router'
 import { ImageLightbox } from '../timeline/ImageLightbox'
-import { Markdown } from '../timeline/Markdown'
+import { openLink, safeHref } from '../timeline/actions'
+import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { VideoViewer } from '../timeline/VideoViewer'
 import { showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
@@ -34,9 +36,9 @@ export function FileViewerHost() {
   const { route } = useRouter()
   useEffect(() => closeOpenedFile, [route])
   if (!opened) return null
-  const { name, file, kind } = opened
+  const { name, file, kind, channel } = opened
   const src = shownAddress(file)
-  if (kind === 'image') return <ImageLightbox src={src} name={name} onClose={closeOpenedFile} />
+  if (kind === 'image') return <ImageLightbox src={src} name={name} onClose={closeOpenedFile} {...(channel === undefined ? {} : { actions: pictureActions(async () => ({ name, file })) })} />
   if (kind === 'video') return <VideoViewer src={src} name={name} from="" failureLine={() => ''} onElsewhere={elsewhere(name, file)} onClose={closeOpenedFile} />
   return <FileViewer key={src} opened={opened} />
 }
@@ -57,7 +59,13 @@ function useBytes(src: string | undefined): { bytes?: Uint8Array; failed?: boole
   return read
 }
 
-function FileViewer({ opened: { name, file, kind } }: { opened: OpenedFile }) {
+/** A picture named in a file from somebody else: a link, as loading it would tell its server who reads the file. */
+function linked({ src, alt }: { src: string; alt?: string }) {
+  const href = safeHref(src), words = alt?.trim()
+  return href ? <a href={href} onClick={(event) => { event.preventDefault(); openLink(href) }}>{words || href}</a> : <>{words}</>
+}
+
+function FileViewer({ opened: { name, file, kind, channel } }: { opened: OpenedFile }) {
   const src = shownAddress(file)
   const [unshown, setUnshown] = useState(false)
   const [prefs, setPrefs] = useFileViewPrefs(name)
@@ -106,7 +114,9 @@ function FileViewer({ opened: { name, file, kind } }: { opened: OpenedFile }) {
             <audio className="m-file-viewer__audio" src={src} controls autoPlay aria-label={name} onPlay={(event) => pauseOtherMedia(event.currentTarget)} onError={cannot} />
           </div>
         ) : (
-          <ReadBody name={name} src={src} kind={kind} prefs={prefs} onUnshown={cannot} />
+          <MarkdownImageRenderer.Provider value={channel === undefined ? undefined : linked}>
+            <ReadBody name={name} src={src} kind={kind} prefs={prefs} onUnshown={cannot} />
+          </MarkdownImageRenderer.Provider>
         )}
       </div>
       {texts && !unshown && (

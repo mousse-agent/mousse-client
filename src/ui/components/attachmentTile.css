@@ -74,7 +74,14 @@ button.m-tile:active { transform: scale(0.98); }
 .m-tile__size { font-size: 11px; line-height: 14px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 /* With a size under the name (in the chat), the icon is a little smaller so two lines of name still fit. */
 .m-tile--file:has(.m-tile__size) .m-tile__icon { width: 26px; height: 26px; border-radius: 8px; }
-/* Remove: a small accent circle on the top-right corner; its tap area reaches 48 (12 on each side). */
+/* On its way: over a file it takes its icon's place, so its name can still be read. */
+.m-tile--file > .m-upload { inset: 8px auto auto 8px; width: 26px; height: 26px; border-radius: 50%; background: var(--bg-primary); }
+.m-tile--file > .m-upload > .m-upload__percent { display: none; }
+.m-tile--file > .m-upload > :is(.m-upload__disc, .m-upload__retry) { position: relative; width: 26px; height: 26px; }
+.m-tile--file > .m-upload .m-upload__ring { width: 24px; height: 24px; }
+.m-tile--file > .m-upload svg:not(.m-upload__ring) { width: 14px; height: 14px; }
+.m-tile--file > .m-upload > .m-upload__retry::after { content: ''; position: absolute; inset: -8px -10px -10px -8px; }
+/* Remove: a small accent circle on the top-right corner; its tap area is 44 inside the tile, which cuts off the rest. */
 .m-tile__remove {
   position: absolute;
   top: 4px;
@@ -92,7 +99,7 @@ button.m-tile:active { transform: scale(0.98); }
   color: var(--accent-ink, #fff);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
-.m-tile__remove::after { content: ''; position: absolute; inset: -12px; }
+.m-tile__remove::after { content: ''; position: absolute; inset: -4px -4px -16px -16px; }
 .m-tile__remove > svg { width: 14px; height: 14px; }
 /* Refused by the computer: a red edge and a mark in the bottom-right corner; the composer's note says why. */
 .m-tile[data-refused] { box-shadow: inset 0 0 0 2px var(--danger); }

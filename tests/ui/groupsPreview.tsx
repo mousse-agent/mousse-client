@@ -7,19 +7,23 @@ import '../../src/ui/sidebar/sidebar.css'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasChat, type SampleSend } from './atlasChat'
+import { sampleFiles } from './sampleFiles'
 import { atlasPreview } from './atlasPreview'
 import { asked, atlasPrivate } from './atlasPrivate'
 import { atlasPermissions } from './atlasPermissions'
 import { GroupsWithReplies } from './atlasReplies'
 import { groupCreationPreview } from './groupCreationPreview'
 
-// `?create=…`: making a Group. `?undated`: the sample conversation without times, as real Groups are.
+// `?create=…`: making a Group.
 // Sam's question in #design has replies to try. `?send=slow` or `?send=fail`: what becomes of a message sent.
+// `?reactions`: people reacted to some messages, and one can too.
+// `?files`: messages have pictures and files, and one can send some. `?upload=slow` or `fail`.
 // `?readers=told`, `yes` (read once, and not told of changes) or `unknown`: what the Group says of who can read a channel.
 const query = new URLSearchParams(location.search)
 const mode = query.get('create')
-const sample = mode ? undefined : atlasChat({ dated: !query.has('undated'), send: (query.get('send') as SampleSend | null) ?? 'now',
-  readers: (query.get('readers') as 'yes' | 'told' | 'unknown' | null) ?? undefined })
+const sample = mode ? undefined : atlasChat({ send: (query.get('send') as SampleSend | null) ?? 'now',
+  readers: (query.get('readers') as 'yes' | 'told' | 'unknown' | null) ?? undefined, reactions: query.has('reactions'), files: query.has('files') ? await sampleFiles() : undefined })
+if (sample) sample.sending.upload = (query.get('upload') as SampleSend | null) ?? 'now'
 // `?private`: private conversations and where requests stand, by made-up answers. `?private=<notice>`: that one alone.
 if (sample && query.has('private')) {
   const secret = atlasPrivate(sample)

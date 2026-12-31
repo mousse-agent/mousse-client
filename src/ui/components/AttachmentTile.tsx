@@ -9,6 +9,7 @@ import Pdf01Icon from '@hugeicons/core-free-icons/Pdf01Icon'
 import Video01Icon from '@hugeicons/core-free-icons/Video01Icon'
 import { fileIconOf } from '../timeline/ReplyFiles'
 import { extensionOf, fileSizeText } from '../lib/replyFiles'
+import type { ReactNode } from 'react'
 import { X } from './icons'
 import './attachmentTile.css'
 
@@ -72,6 +73,8 @@ export interface AttachmentTileProps {
   busy?: boolean
   /** The computer refused it: the tile is marked, and the note in the composer says why. */
   refused?: boolean
+  /** Over it, while it is on its way (`UploadMark`). */
+  mark?: ReactNode
 }
 
 function PlayMark() {
@@ -82,7 +85,7 @@ function PlayMark() {
   )
 }
 
-export function AttachmentTile({ kind, name, src, durationMs, size, onRemove, onOpen, busy, refused }: AttachmentTileProps) {
+export function AttachmentTile({ kind, name, src, durationMs, size, onRemove, onOpen, busy, refused, mark }: AttachmentTileProps) {
   const body = (
     <>
       {kind === 'picture' && (src ? <img className="m-tile__media" src={src} alt={name} /> : <span className="m-tile__glyph"><HugeiconsIcon icon={attachmentIconOf(name)} size={22} strokeWidth={1.5} aria-hidden /></span>)}
@@ -103,6 +106,7 @@ export function AttachmentTile({ kind, name, src, durationMs, size, onRemove, on
         </>
       )}
       {busy && <span className="m-tile__busy" aria-hidden="true" />}
+      {mark}
       {refused && <span className="m-tile__refused" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5h.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg></span>}
     </>
   )

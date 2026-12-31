@@ -8,7 +8,7 @@ import type { Access } from '../net/accessByPerson'
 import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SentTile, SessionEndReason, SteerQueued, ThreadStatus } from './types'
 import { isComputerAccessLoss, isLinkDown, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
-import { parseBots, type ComputerBots } from './bots'
+import { parseBots, type BotSendOptions, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
@@ -881,7 +881,7 @@ export class ComputerStore {
       this.outbox,
       {
         send: (args) => {
-          const [botId, text, replyTo, clientRequestId, files, options] = args as [string, string, string | undefined, string | undefined, unknown, unknown]
+          const [botId, text, replyTo, clientRequestId, files, options] = args as [string, string, string | undefined, string | undefined, unknown, BotSendOptions | undefined]
           const key = clientRequestId ?? crypto.randomUUID()
           const attached = Array.isArray(files) ? (files as Array<{ name?: string; type?: string }>) : []
           return {
@@ -892,6 +892,7 @@ export class ComputerStore {
               botId,
               text,
               ...(replyTo ? { replyTo } : {}),
+              ...(options?.after !== undefined ? { after: options.after } : {}),
               ...(attached.length ? { files: attached, attachments: attached.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
             },
             // Every attempt, a retry too, carries the same options (a voice chat message stays spoken).

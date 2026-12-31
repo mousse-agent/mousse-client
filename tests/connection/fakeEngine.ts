@@ -14,9 +14,10 @@ export function peer(identity: string, more: Partial<PeerConnectionState> = {}):
 /**
  * The native engine's end of the local pipe, in place of the webview's WebSocket: every socket the app opens reaches it.
  * It lists `peers` to a socket that asks, after `listAfterMs`. Each computer takes one hello at a time on a connection
- * and refuses another while it answers one (`helloMs`), as the desktop's `HelloGate` does.
+ * and refuses another while it answers one (`helloMs`), as the desktop's `HelloGate` does. Its answer is plain, and says
+ * `computerId` when given.
  */
-export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, helloMs = 0 } = {}) {
+export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, helloMs = 0, computerId }: { listAfterMs?: number; helloMs?: number; computerId?: string } = {}) {
   let revision = 0
   const sockets = new Set<Socket>()
   const hellos: Array<{ peer: string; refused: boolean }> = []
@@ -100,7 +101,7 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
       answering.add(computer)
       setTimeout(() => {
         answering.delete(computer)
-        answer({ t: 'hello', name: computer, features: [], ...FULL })
+        answer({ t: 'hello', name: computer, features: [], ...FULL, ...(computerId ? { computerId } : {}) })
       }, helloMs)
     }
   }
