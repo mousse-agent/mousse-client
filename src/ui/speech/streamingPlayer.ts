@@ -1,0 +1,440 @@
+// Voice chat's player that starts a clip as its first piece arrives (draft). The computer sends each clip as a WAV file
+// cut into pieces of about 30 KB to send them; ClipPlayer waits for the whole file and loads it into an audio element.
+// This one reads the WAV's samples piece by piece and schedules them back to back in Web Audio, so the voice starts
+// once the first piece is here and plays on without a seam. Audio that is not plain WAV is decoded once its clip is
+// whole; a clip to play at another rate (a provider's audio at the read aloud speed, with the pitch kept) plays in an
+// audio element, as ClipPlayer does, in its turn.
+import type { SpeechClip, SpeechClipPart } from '../../connection/speech'
+import type { ClipPlayed } from './heardReply'
+
+export interface StreamingPlayerEvents {
+  playing(): void
+  done(): void
+  /** A clip could not be played: ends the playback. */
+  failed?(error: Error): void
+}
+
+/** What the player needs of Web Audio; a test passes a fake. */
+export interface PlayerAudio {
+  context(): AudioContext
+  /** An audio element for a clip played at another rate. */
+  element(clip: SpeechClip): { audio: HTMLAudioElement; release(): void }
+}
+
+/** Audio is scheduled this far ahead of now, so the first samples are not cut. */
+const LEAD_S = 0.03
+
+interface WavFormat {
+  channels: number
+  sampleRate: number
+  /** Where the samples start in the file. */
+  dataAt: number
+}
+
+/** The format of a 16-bit PCM WAV file from its first bytes; null when it is not one, undefined until enough came. */
+export function wavFormat(head: Uint8Array): WavFormat | null | undefined {
+  if (head.length < 12) return undefined
+  const view = new DataView(head.buffer, head.byteOffset, head.byteLength)
+  const tag = (at: number) => String.fromCharCode(head[at]!, head[at + 1]!, head[at + 2]!, head[at + 3]!)
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null
+  let at = 12
+  let format: { channels: number; sampleRate: number } | null = null
+  while (at + 8 <= head.length) {
+    const id = tag(at)
+    const size = view.getUint32(at + 4, true)
+    if (id === 'data') return format ? { ...format, dataAt: at + 8 } : null
+    if (id === 'fmt ') {
+      if (at + 8 + 16 > head.length) return undefined
+      const audioFormat = view.getUint16(at + 8, true)
+      const channels = view.getUint16(at + 10, true)
+      const sampleRate = view.getUint32(at + 12, true)
+      const bits = view.getUint16(at + 22, true)
+      if (audioFormat !== 1 || bits !== 16 || channels < 1 || sampleRate < 1) return null
+      format = { channels, sampleRate }
+    }
+    at += 8 + size + (size % 2)
+  }
+  return undefined
+}
+
+/** One stretch of scheduled sound, in the context's time. */
+interface Span {
+  start: number
+  end: number
+}
+
+interface Clip {
+  sound: ClipPlayed
+  gapMs: number
+  mimeType: string
+  rate: number
+  /** Bytes of the file received so far, until its format is known (WAV) or it is whole (other audio). */
+  pending: Uint8Array[]
+  pendingBytes: number
+  /** Samples left over from the last piece, short of a whole frame. */
+  carry: Uint8Array | null
+  format: WavFormat | null | undefined
+  /** It plays in an audio element (another rate) or is decoded whole (not plain WAV). */
+  whole: boolean
+  complete: boolean
+  spans: Span[]
+  /** Frames scheduled so far, and their length at normal speed. */
+  seconds: number
+  element?: { audio: HTMLAudioElement; release(): void }
+  /** Its whole file is being decoded. */
+  decoding?: boolean
+}
+
+/**
+ * Plays voice chat's clips as they arrive. `pushPart` gives a clip's pieces in order; `push` gives a whole clip at once.
+ * Clips play in the order they came; a clip waits `gapMs` after the one before ended. `pause` holds everything,
+ * `resume` goes on, `stop` ends it for good. `played` tells how much of each clip came out of the speaker.
+ */
+export class StreamingClipPlayer {
+  private readonly clips: Clip[] = []
+  /** The clip whose pieces come now. */
+  private open: Clip | null = null
+  /** The first clip not yet played to its end: scheduling waits at an audio element's clip until it has ended. */
+  private head = 0
+  private ctx: AudioContext | null = null
+  /** Where the next sound starts, in the context's time; also when the sound so far ends. */
+  private cursor = 0
+  private readonly sources = new Set<AudioScheduledSourceNode>()
+  private playingSent = false
+  private playingTimer: ReturnType<typeof setTimeout> | null = null
+  private finished = false
+  private stopped = false
+  private paused = false
+  /** The clip playing in an audio element, if one does. */
+  private elementClip: Clip | null = null
+
+  constructor(private readonly events: StreamingPlayerEvents, private readonly audio: PlayerAudio = webAudio()) {}
+
+  push(clip: SpeechClip, gapMs = 0): void {
+    this.pushPart({ index: clip.index, bytes: clip.bytes, last: true, mimeType: clip.mimeType, rate: clip.rate }, gapMs)
+  }
+
+  /** A piece of a clip; the first piece of a clip opens it, with its `gapMs`; the one marked `last` completes it. */
+  pushPart(part: SpeechClipPart, gapMs = 0): void {
+    if (this.stopped) return
+    let clip = this.open
+    if (!clip) {
+      const sound: ClipPlayed = { share: 0 }
+      clip = {
+        sound, gapMs, mimeType: part.mimeType, rate: part.rate, pending: [], pendingBytes: 0, carry: null,
+        format: undefined, whole: part.rate !== 1, complete: false, spans: [], seconds: 0,
+      }
+      this.clips.push(clip)
+      this.open = clip
+    }
+    clip.pending.push(part.bytes)
+    clip.pendingBytes += part.bytes.length
+    if (part.last) {
+      clip.complete = true
+      this.open = null
+    }
+    this.advance()
+  }
+
+  /** No more clips will come; ends once the last one has played. */
+  end(): void {
+    this.finished = true
+    this.checkDone()
+  }
+
+  pause(): void {
+    if (this.stopped || this.paused) return
+    this.paused = true
+    void this.ctx?.suspend().catch(() => undefined)
+    this.elementClip?.element?.audio.pause()
+  }
+
+  resume(): void {
+    if (this.stopped || !this.paused) return
+    this.paused = false
+    void this.ctx?.resume().catch(() => undefined)
+    const audio = this.elementClip?.element?.audio
+    if (audio) void audio.play().catch((error: unknown) => this.fail(error))
+    this.advance()
+    if (this.playingSent) this.events.playing()
+  }
+
+  stop(): void {
+    if (this.stopped) return
+    this.measure()
+    this.stopped = true
+    if (this.playingTimer) clearTimeout(this.playingTimer)
+    for (const source of this.sources) {
+      source.onended = null
+      try { source.stop() } catch { /* not started yet */ }
+    }
+    this.sources.clear()
+    this.releaseElement()
+    void this.ctx?.close().catch(() => undefined)
+    this.ctx = null
+  }
+
+  /** How much of each clip has played, in the order they came; it stays readable after `stop`. */
+  played(): readonly ClipPlayed[] {
+    this.measure()
+    return this.clips.map((clip) => clip.sound)
+  }
+
+  /** Brings each clip's share up to what has played by now. */
+  private measure(): void {
+    if (this.stopped) return
+    const now = this.ctx?.currentTime
+    for (const clip of this.clips) {
+      if (clip.element) {
+        const { currentTime, duration } = clip.element.audio
+        if (Number.isFinite(duration) && duration > 0) {
+          clip.sound.seconds = duration
+          clip.sound.share = Math.max(clip.sound.share, Math.min(1, currentTime / duration))
+        }
+        continue
+      }
+      if (now === undefined || clip.spans.length === 0) continue
+      const total = clip.spans.reduce((sum, span) => sum + (span.end - span.start), 0)
+      const heard = clip.spans.reduce((sum, span) => sum + Math.max(0, Math.min(now, span.end) - span.start), 0)
+      clip.sound.seconds = clip.seconds
+      if (total > 0) clip.sound.share = Math.max(clip.sound.share, Math.min(1, heard / total))
+    }
+  }
+
+  private context(): AudioContext {
+    if (!this.ctx) {
+      this.ctx = this.audio.context()
+      this.cursor = this.ctx.currentTime
+      if (this.paused) void this.ctx.suspend().catch(() => undefined)
+    }
+    return this.ctx
+  }
+
+  /** Schedules what can be scheduled, in order, up to a clip that must play whole and has not ended. */
+  private advance(): void {
+    if (this.stopped) return
+    while (this.head < this.clips.length) {
+      const clip = this.clips[this.head]!
+      if (clip.element || clip.decoding) return
+      if (clip.whole || clip.format === null) {
+        if (!clip.complete) return
+        if (clip.rate !== 1) {
+          // Its own rate, with the pitch kept: an audio element, once the sound before it has ended.
+          this.playElement(clip)
+          return
+        }
+        this.decodeWhole(clip)
+        return
+      }
+      this.scheduleWav(clip)
+      // Found not to be plain WAV: it is decoded whole instead.
+      if (clip.format === null) continue
+      if (!clip.complete || clip.pendingBytes > 0) return
+      this.head++
+    }
+    this.checkDone()
+  }
+
+  /** Schedules the samples of a WAV clip received so far. */
+  private scheduleWav(clip: Clip): void {
+    if (clip.pendingBytes === 0) return
+    let bytes = joinParts(clip.carry ? [clip.carry, ...clip.pending] : clip.pending)
+    clip.carry = null
+    clip.pending = []
+    clip.pendingBytes = 0
+    if (clip.format === undefined) {
+      clip.format = wavFormat(bytes)
+      if (clip.format === undefined && !clip.complete) {
+        clip.carry = bytes
+        return
+      }
+      if (!clip.format) {
+        // Not a 16-bit PCM WAV after all: it is decoded whole.
+        clip.format = null
+        clip.pending = [bytes]
+        clip.pendingBytes = bytes.length
+        return
+      }
+      bytes = bytes.subarray(clip.format.dataAt)
+    }
+    if (!clip.format) return
+    const { channels, sampleRate } = clip.format
+    const frameBytes = 2 * channels
+    const usable = bytes.length - (bytes.length % frameBytes)
+    if (usable < bytes.length) clip.carry = bytes.slice(usable)
+    if (usable === 0) return
+    const frames = usable / frameBytes
+    const ctx = this.context()
+    const buffer = ctx.createBuffer(channels, frames, sampleRate)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, usable)
+    for (let channel = 0; channel < channels; channel++) {
+      const data = buffer.getChannelData(channel)
+      for (let frame = 0; frame < frames; frame++) data[frame] = view.getInt16((frame * channels + channel) * 2, true) / 32768
+    }
+    this.schedule(clip, buffer)
+  }
+
+  /** Decodes a whole clip that is not plain WAV, then schedules it and goes on. */
+  private decodeWhole(clip: Clip): void {
+    if (clip.pendingBytes === 0) {
+      this.head++
+      return this.advance()
+    }
+    const bytes = joinParts(clip.pending)
+    clip.pending = []
+    clip.pendingBytes = 0
+    // Until it is decoded, nothing after it is scheduled.
+    clip.decoding = true
+    const ctx = this.context()
+    const copy = bytes.slice().buffer
+    ctx.decodeAudioData(copy).then((buffer) => {
+      clip.decoding = false
+      if (this.stopped) return
+      this.schedule(clip, buffer)
+      this.head++
+      this.advance()
+    }, (error: unknown) => this.fail(error))
+  }
+
+  /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
+  private schedule(clip: Clip, buffer: AudioBuffer): void {
+    const ctx = this.context()
+    const now = ctx.currentTime
+    const first = clip.spans.length === 0
+    // A pause before a clip counts from when the sound before it ended; a piece that came late starts as soon as it can.
+    const start = Math.max(first ? this.cursor + clip.gapMs / 1000 : this.cursor, now + LEAD_S)
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.connect(ctx.destination)
+    source.onended = () => {
+      this.sources.delete(source)
+      this.checkDone()
+    }
+    this.sources.add(source)
+    source.start(start)
+    const end = start + buffer.duration
+    clip.spans.push({ start, end })
+    clip.seconds += buffer.duration
+    this.cursor = end
+    if (!this.playingSent) {
+      this.playingSent = true
+      // Told when the sound begins, as an audio element tells it.
+      this.playingTimer = setTimeout(() => {
+        this.playingTimer = null
+        if (!this.stopped && !this.paused) this.events.playing()
+      }, Math.max(0, (start - now) * 1000))
+    }
+  }
+
+  /** A clip at another rate plays in an audio element once the scheduled sound before it has ended. */
+  private playElement(clip: Clip): void {
+    const bytes = joinParts(clip.pending)
+    clip.pending = []
+    clip.pendingBytes = 0
+    const element = this.audio.element({ index: 0, bytes, mimeType: clip.mimeType, rate: clip.rate })
+    clip.element = element
+    const ctx = this.ctx
+    const waitMs = ctx ? Math.max(0, (this.cursor - ctx.currentTime) * 1000) + clip.gapMs : clip.gapMs
+    const begin = () => {
+      if (this.stopped || clip.element !== element) return
+      this.elementClip = clip
+      element.audio.onended = () => {
+        clip.sound.share = 1
+        this.releaseElement()
+        if (this.ctx) this.cursor = this.ctx.currentTime
+        this.head++
+        this.advance()
+      }
+      element.audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
+      if (this.paused) return
+      element.audio.play().then(() => {
+        if (!this.playingSent && !this.stopped) {
+          this.playingSent = true
+          this.events.playing()
+        }
+      }, (error: unknown) => this.fail(error))
+    }
+    if (waitMs > 0) setTimeout(begin, waitMs)
+    else begin()
+  }
+
+  private releaseElement(): void {
+    const clip = this.elementClip
+    this.elementClip = null
+    if (!clip?.element) return
+    const { audio } = clip.element
+    const { currentTime, duration } = audio
+    if (Number.isFinite(duration) && duration > 0) {
+      clip.sound.seconds = duration
+      clip.sound.share = Math.max(clip.sound.share, Math.min(1, currentTime / duration))
+    }
+    audio.onended = null
+    audio.onerror = null
+    clip.element.release()
+    delete clip.element
+  }
+
+  private checkDone(): void {
+    if (this.stopped || this.paused || !this.finished || this.open) return
+    if (this.head < this.clips.length || this.sources.size > 0 || this.elementClip) return
+    for (const clip of this.clips) clip.sound.share = clip.spans.length || clip.sound.share ? 1 : clip.sound.share
+    this.stopped = true
+    void this.ctx?.close().catch(() => undefined)
+    this.ctx = null
+    this.events.done()
+  }
+
+  private fail(error: unknown): void {
+    if (this.stopped) return
+    this.stop()
+    const cause = error instanceof Error ? error : new Error(String(error))
+    if (this.events.failed) this.events.failed(cause)
+    else console.warn('[voice] A clip could not be played:', cause.message)
+  }
+}
+
+function joinParts(parts: readonly Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0]!
+  const total = parts.reduce((sum, part) => sum + part.length, 0)
+  const joined = new Uint8Array(total)
+  let at = 0
+  for (const part of parts) {
+    joined.set(part, at)
+    at += part.length
+  }
+  return joined
+}
+
+/** The phone's own Web Audio, and audio elements as ClipPlayer makes them. */
+export function webAudio(): PlayerAudio {
+  return {
+    context: () => {
+      const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      return new Context({ latencyHint: 'interactive' })
+    },
+    element: (clip) => {
+      const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
+      const audio = new Audio()
+      audio.preload = 'auto'
+      audio.src = url
+      audio.preservesPitch = true
+      audio.playbackRate = clip.rate
+      return {
+        audio,
+        release: () => {
+          audio.pause()
+          audio.removeAttribute('src')
+          URL.revokeObjectURL(url)
+        },
+      }
+    },
+  }
+}
+
+/** Whether this phone has the Web Audio the player needs: scheduling, holding and decoding. */
+export function canStream(): boolean {
+  if (typeof window === 'undefined') return false
+  const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  const proto = Context?.prototype as Partial<AudioContext> | undefined
+  return !!proto && typeof proto.createBufferSource === 'function' && typeof proto.suspend === 'function' && typeof proto.decodeAudioData === 'function'
+}

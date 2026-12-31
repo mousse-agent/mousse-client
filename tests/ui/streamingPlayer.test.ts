@@ -1,0 +1,234 @@
+import { describe, expect, it, vi } from 'vitest'
+import { StreamingClipPlayer, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
+import type { SpeechClipPart } from '../../src/connection/speech'
+
+const RATE = 24_000
+
+/** A 16-bit mono WAV of `frames` samples, each sample its own index, so what is scheduled can be checked sample by sample. */
+function wav(frames: number, rate = RATE, channels = 1): Uint8Array {
+  const data = frames * 2 * channels
+  const bytes = new Uint8Array(44 + data)
+  const view = new DataView(bytes.buffer)
+  const ascii = (at: number, text: string) => { for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i) }
+  ascii(0, 'RIFF'); view.setUint32(4, 36 + data, true); ascii(8, 'WAVE'); ascii(12, 'fmt ')
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, channels, true)
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2 * channels, true); view.setUint16(32, 2 * channels, true); view.setUint16(34, 16, true)
+  ascii(36, 'data'); view.setUint32(40, data, true)
+  for (let i = 0; i < frames * channels; i++) view.setInt16(44 + i * 2, i % 30_000, true)
+  return bytes
+}
+
+/** `bytes` cut into pieces of `size`, as the computer sends a clip. */
+function parts(index: number, bytes: Uint8Array, size: number, mimeType = 'audio/wav', rate = 1): SpeechClipPart[] {
+  const out: SpeechClipPart[] = []
+  for (let at = 0; at < bytes.length; at += size) out.push({ index, bytes: bytes.slice(at, at + size), last: at + size >= bytes.length, mimeType, rate })
+  return out
+}
+
+interface Scheduled { start: number; duration: number; samples: Float32Array; stopped: boolean; end(): void }
+
+function fakeAudio() {
+  const scheduled: Scheduled[] = []
+  const elements: Array<{ audio: { play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>; onended: (() => void) | null; onerror: (() => void) | null; currentTime: number; duration: number }; released: boolean; rate: number }> = []
+  let decode: (bytes: ArrayBuffer) => Promise<AudioBuffer> = async (bytes) => buffer(1, bytes.byteLength / 2, RATE)
+  const ctx = {
+    currentTime: 0,
+    state: 'running' as AudioContextState,
+    destination: {},
+    suspend: vi.fn(async () => { ctx.state = 'suspended' }),
+    resume: vi.fn(async () => { ctx.state = 'running' }),
+    close: vi.fn(async () => { ctx.state = 'closed' }),
+    createBuffer: (channels: number, frames: number, rate: number) => buffer(channels, frames, rate),
+    createBufferSource() {
+      const source = {
+        buffer: null as AudioBuffer | null,
+        onended: null as (() => void) | null,
+        connect: () => undefined,
+        start(at: number) {
+          const entry: Scheduled = { start: at, duration: source.buffer!.duration, samples: source.buffer!.getChannelData(0), stopped: false, end: () => source.onended?.() }
+          scheduled.push(entry)
+          ;(source as unknown as { entry: Scheduled }).entry = entry
+        },
+        stop() { (source as unknown as { entry?: Scheduled }).entry && ((source as unknown as { entry: Scheduled }).entry.stopped = true) },
+      }
+      return source
+    },
+    decodeAudioData: (bytes: ArrayBuffer) => decode(bytes),
+  }
+  function buffer(channels: number, frames: number, rate: number): AudioBuffer {
+    const data = Array.from({ length: channels }, () => new Float32Array(frames))
+    return { duration: frames / rate, length: frames, numberOfChannels: channels, sampleRate: rate, getChannelData: (c: number) => data[c]! } as unknown as AudioBuffer
+  }
+  const audio: PlayerAudio = {
+    context: () => ctx as unknown as AudioContext,
+    element: (clip) => {
+      const element = { audio: { play: vi.fn(() => Promise.resolve()), pause: vi.fn(), onended: null as (() => void) | null, onerror: null as (() => void) | null, currentTime: 0, duration: 2 }, released: false, rate: clip.rate }
+      elements.push(element)
+      return { audio: element.audio as unknown as HTMLAudioElement, release: () => { element.released = true } }
+    },
+  }
+  /** Moves the clock on and ends what has played by then, in order. */
+  const advance = (to: number) => {
+    ctx.currentTime = to
+    for (const entry of scheduled) if (!entry.stopped && entry.start + entry.duration <= to + 1e-9 && !(entry as { ended?: boolean }).ended) {
+      (entry as { ended?: boolean }).ended = true
+      entry.end()
+    }
+  }
+  return { ctx, audio, scheduled, elements, advance, setDecode: (fn: typeof decode) => { decode = fn } }
+}
+
+function player(fake = fakeAudio()) {
+  const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+  return { ...fake, events, player: new StreamingClipPlayer(events, fake.audio) }
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('the WAV format', () => {
+  it('reads a 16-bit PCM WAV, waits for more of a short head, and refuses anything else', () => {
+    const file = wav(10)
+    expect(wavFormat(file)).toEqual({ channels: 1, sampleRate: RATE, dataAt: 44 })
+    expect(wavFormat(file.slice(0, 20))).toBeUndefined()
+    expect(wavFormat(new TextEncoder().encode('ID3 an mp3 file here'))).toBeNull()
+    const float = wav(10)
+    new DataView(float.buffer).setUint16(20, 3, true)
+    expect(wavFormat(float)).toBeNull()
+  })
+})
+
+describe('the streaming player', () => {
+  it('starts a clip from its first piece, before the rest has come', async () => {
+    const ctx = player()
+    const [first, ...rest] = parts(0, wav(RATE), 30 * 1024)
+    ctx.player.pushPart(first!)
+    expect(ctx.scheduled).toHaveLength(1)
+    await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
+    for (const part of rest) ctx.player.pushPart(part)
+    expect(ctx.scheduled.length).toBe(1 + rest.length)
+  })
+
+  it('plays every sample once, in order and back to back, also when a piece ends in the middle of a sample', () => {
+    const ctx = player()
+    const frames = 5_001
+    // Odd sizes: pieces end in the middle of a sample and of the header.
+    for (const part of parts(0, wav(frames), 777)) ctx.player.pushPart(part)
+    const samples = ctx.scheduled.flatMap((entry) => [...entry.samples])
+    expect(samples).toHaveLength(frames)
+    samples.forEach((value, index) => expect(Math.round(value * 32768)).toBe(index % 30_000))
+    for (let i = 1; i < ctx.scheduled.length; i++) {
+      const before = ctx.scheduled[i - 1]!
+      expect(ctx.scheduled[i]!.start).toBeCloseTo(before.start + before.duration, 9)
+    }
+  })
+
+  it('waits the pause after the clip before, from when it ended, and starts a late piece as soon as it can', () => {
+    const ctx = player()
+    ctx.player.pushPart(parts(0, wav(RATE / 2), 1e9)[0]!)
+    const firstEnd = ctx.scheduled[0]!.start + 0.5
+    ctx.player.pushPart(parts(1, wav(RATE / 2), 1e9)[0]!, 450)
+    expect(ctx.scheduled[1]!.start).toBeCloseTo(firstEnd + 0.45, 9)
+    // The next piece of a clip comes after the sound before it ran out: no time is made up, nothing is cut.
+    ctx.advance(5)
+    const late = parts(2, wav(RATE), 30 * 1024)
+    ctx.player.pushPart(late[0]!)
+    expect(ctx.scheduled[2]!.start).toBeGreaterThanOrEqual(5)
+  })
+
+  it('holds where it is on pause, plays what came meanwhile once and in order on resume, and nothing after stop', async () => {
+    const ctx = player()
+    const clip = parts(0, wav(RATE * 2), 30 * 1024)
+    ctx.player.pushPart(clip[0]!)
+    ctx.player.pause()
+    expect(ctx.ctx.suspend).toHaveBeenCalled()
+    for (const part of clip.slice(1)) ctx.player.pushPart(part)
+    const scheduled = ctx.scheduled.length
+    expect(scheduled).toBe(clip.length)
+    ctx.player.resume()
+    expect(ctx.ctx.resume).toHaveBeenCalled()
+    expect(ctx.scheduled.length).toBe(scheduled)
+    ctx.player.stop()
+    expect(ctx.scheduled.every((entry) => entry.stopped)).toBe(true)
+    ctx.player.pushPart(parts(1, wav(100), 1e9)[0]!)
+    ctx.player.push({ index: 2, bytes: wav(100), mimeType: 'audio/wav', rate: 1 })
+    expect(ctx.scheduled.length).toBe(scheduled)
+    await flush()
+    expect(ctx.events.done).not.toHaveBeenCalled()
+  })
+
+  it('tells how much of each clip came out of the speaker, also after stop', () => {
+    const ctx = player()
+    ctx.player.pushPart(parts(0, wav(RATE), 1e9)[0]!)
+    ctx.player.pushPart(parts(1, wav(RATE), 1e9)[0]!)
+    const start = ctx.scheduled[0]!.start
+    ctx.advance(start + 1.5)
+    ctx.player.stop()
+    const played = ctx.player.played()
+    expect(played[0]).toEqual({ share: 1, seconds: 1 })
+    expect(played[1]!.share).toBeCloseTo(0.5, 5)
+  })
+
+  it('ends once everything has played after end()', () => {
+    const ctx = player()
+    ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+    ctx.player.end()
+    expect(ctx.events.done).not.toHaveBeenCalled()
+    ctx.advance(2)
+    expect(ctx.events.done).toHaveBeenCalledTimes(1)
+    expect(ctx.ctx.close).toHaveBeenCalled()
+  })
+
+  it('waits for a clip still coming before it ends', () => {
+    const ctx = player()
+    const clip = parts(0, wav(RATE), 30 * 1024)
+    ctx.player.pushPart(clip[0]!)
+    ctx.player.end()
+    ctx.advance(2)
+    expect(ctx.events.done).not.toHaveBeenCalled()
+    for (const part of clip.slice(1)) ctx.player.pushPart(part)
+    ctx.advance(10)
+    expect(ctx.events.done).toHaveBeenCalledTimes(1)
+  })
+
+  it('decodes audio that is not plain WAV once it is whole, and plays what follows after it', async () => {
+    const ctx = player()
+    const mp3 = new TextEncoder().encode('ID3 not a wav file at all, two seconds of it'.repeat(10))
+    for (const part of parts(0, mp3, 100, 'audio/mpeg')) ctx.player.pushPart(part)
+    ctx.player.pushPart(parts(1, wav(RATE), 1e9)[0]!)
+    await vi.waitFor(() => expect(ctx.scheduled).toHaveLength(2))
+    expect(ctx.scheduled[1]!.start).toBeCloseTo(ctx.scheduled[0]!.start + ctx.scheduled[0]!.duration, 9)
+  })
+
+  it('plays a clip at another rate in an audio element in its turn, then goes on after it', async () => {
+    const ctx = player()
+    ctx.player.pushPart(parts(0, wav(RATE / 10), 1e9)[0]!)
+    ctx.player.pushPart(parts(1, new Uint8Array([1, 2, 3]), 1e9, 'audio/mpeg', 1.5)[0]!)
+    ctx.player.pushPart(parts(2, wav(RATE / 10), 1e9)[0]!)
+    // The element waits for the scheduled sound before it.
+    expect(ctx.scheduled).toHaveLength(1)
+    await vi.waitFor(() => expect(ctx.elements[0]?.audio.play).toHaveBeenCalled())
+    expect(ctx.elements[0]!.rate).toBe(1.5)
+    expect(ctx.scheduled).toHaveLength(1)
+    ctx.elements[0]!.audio.onended!()
+    expect(ctx.elements[0]!.released).toBe(true)
+    expect(ctx.scheduled).toHaveLength(2)
+  })
+
+  it('fails the playback when a clip cannot be decoded, and plays nothing after it', async () => {
+    const ctx = player()
+    ctx.setDecode(async () => { throw new Error('Unable to decode audio data') })
+    ctx.player.push({ index: 0, bytes: new Uint8Array([9, 9, 9]), mimeType: 'audio/ogg', rate: 1 })
+    ctx.player.push({ index: 1, bytes: wav(100), mimeType: 'audio/wav', rate: 1 })
+    await vi.waitFor(() => expect(ctx.events.failed).toHaveBeenCalledTimes(1))
+    expect(ctx.scheduled).toHaveLength(0)
+  })
+
+  it('tells playing again on resume once the sound had begun', async () => {
+    const ctx = player()
+    ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+    await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
+    ctx.player.pause()
+    ctx.player.resume()
+    expect(ctx.events.playing).toHaveBeenCalledTimes(2)
+  })
+})
