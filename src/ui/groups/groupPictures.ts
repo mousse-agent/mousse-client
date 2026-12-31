@@ -12,6 +12,8 @@ type Own = { url?: string; main: boolean; revision?: string }
 const CLOSE = '400px'
 /** Those shown last stay in memory. The others are on the phone. */
 const KEPT = 400
+/** So many are read from the phone when the app starts, those shown last: a channel opens with its faces. */
+const AHEAD = 40
 /** An address that is drawn in the same frame it is put on the page. */
 export const urlOf = (data: string) => 'data:image/webp;base64,' + data
 
@@ -47,6 +49,9 @@ export function picturesOf(next?: Session, account = '', scope?: GroupsCacheScop
   session = next
   saved = scope?.pictures
   tell()
+  if (another) void saved?.recent(AHEAD).then(keys => {
+    for (const [, groupId, picture] of keys.map(key => JSON.parse(key) as [string, string, string])) void look({ groupId, picture })
+  }).catch(() => {})
   return another
 }
 export const signedIn = () => session
@@ -64,7 +69,7 @@ function put(picture: string, data: string) {
 }
 
 /** The phone's own copy, or else it is missing. */
-async function look({ groupId, picture }: PictureOf) {
+async function look({ groupId, picture }: Omit<PictureOf, 'memberId'>) {
   const from = session
   asked.set(picture, 'looks')
   const kept = await saved?.read(pictureKey(groupId, picture)).catch(() => undefined)

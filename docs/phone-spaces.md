@@ -387,7 +387,8 @@ desktop's (its `docs/group-chats.md`, "Pictures of people"), so a phone and a co
   close to it is looked up on the phone first. Only then its Group is asked, one picture at a time, the face seen last
   first. The client puts that behind everything else: a message waits for the end of one picture for 2 seconds at most.
 - **Kept** sealed with the key of the saved Groups, in an IndexedDB of its own: 1,000 pictures or 30 MB, those used last.
-  They go with their Group, once nobody there has them any more, and at a sign-out.
+  The 40 shown last are read when the app starts, so a channel opens with its faces. They go with their Group, once
+  nobody there has them any more, and at a sign-out.
 
 ## Bots
 

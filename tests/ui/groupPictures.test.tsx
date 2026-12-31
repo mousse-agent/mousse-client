@@ -5,7 +5,7 @@
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { groupsCache, openGroupsScope, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { groupsCache, openGroupsScope, pictureKey, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
@@ -166,6 +166,24 @@ it('has them from the phone after a restart, and only for the same person', asyn
   start('mina')
   await act(turn)
   expect(await disk.rows()).toEqual([])
+})
+
+it('has the 40 shown last at hand after a restart, before any face is on the page', async () => {
+  const names = Array.from({ length: 42 }, (_, i) => 'P' + i), world = new PictureWorld().add('atlas', names)
+  const disk = memoryThreadCacheBackend(), kind = { format: 1, parse: (value: Record<string, unknown>) => value as { data: string; savedAt: number } }
+  let now = 0
+  const open = (who: string) => openGroupsScope('hosted', who, groupsCache(memoryThreadCacheBackend()), new ThreadCache(disk, { kind, memoryThreads: 1, now: () => ++now }))
+  const { pictures } = open('p-p0')
+  for (const name of names) {
+    world.put('atlas', name.toLowerCase(), name)
+    pictures!.write(pictureKey('atlas', nameOf(name)), { data: name, savedAt: 1 })
+  }
+  await vi.waitFor(async () => expect(await disk.rows()).toHaveLength(42))
+  picturesFor(world.session('p0'), 'hosted', open('p-p0'))
+  await act(() => new Promise(go => setTimeout(go, 20)))
+  render(show(world.info('atlas', 'p0')))
+  expect(all()).toEqual(names.map((name, at) => (at < 2 ? 'P' : url(name))))
+  expect(world.asked('groups.picture.read')).toEqual([])
 })
 
 /** #design as Jo reads it, everybody with a picture. */
