@@ -8,6 +8,29 @@
  * - src/mms/groups/runtime/phoneReviews.ts (`offer`): `confirm_on_computer` without `expires`.
  * Made-up IDs only.
  */
+import { accessOf } from '../../../src/net/accessByPerson'
+
+/** What a computer says of a phone with Full access: the level, and nothing of whose the phone is. */
+export const SAID_FULL = accessOf({ level: 'full' })!
+/** The version of the three calls in its `net.info`. */
+export const CALLS = 2
+/**
+ * A list as it goes to the phone. Each device has a `groupId` of its own for the same Group, so the computer's stays there
+ * (src/mms/groups/runtime/phoneList.ts): it says which Group this is about by the member that asked.
+ */
+export function asSent(memberId: string, list: unknown): unknown {
+  const without = (value: unknown) => {
+    if (!value || typeof value !== 'object') return value
+    const { groupId: _own, ...rest } = value as Record<string, unknown>
+    return rest
+  }
+  if (!list || typeof list !== 'object') return list
+  const { template, roles, ...rest } = list as Record<string, unknown>
+  return { memberId, ...rest, template: without(template), roles: without(roles) }
+}
+/** The computer turns away a call with a field that it doesn't know (`exact` in src/mms/groups/validation.ts), such as the phone's own `groupId`. */
+export const known = (params: unknown): boolean => !('groupId' in (params as object))
+
 const told = (code: string, message: string) => ({ ok: false, error: { code, message } })
 export const ok = (result: Record<string, unknown>) => ({ ok: true, result })
 
@@ -39,7 +62,7 @@ export const STATES = {
  * no `account`, `fields` on calendar abilities, roles as `roleId`, `name`, `memberIds` with `canEdit`, `privateAnswers: []`
  * since private answers are on, and `pending` from the journal. DERIVED FROM THE CODE, NOT RECORDED.
  *
- * `place`: the Group's own IDs (Group, its owner, roles and their members), which the phone reads from the Group itself and
+ * `place`: the Group's own IDs (who asks, its owner, roles and their members), which the phone reads from the Group itself and
  * which must be the same here. Everything the computer alone makes has its real form.
  */
 export const BOT = { pip: '5f1c0b7e9a2d4c6e8b0a1f3d5c7e9b2a', notes: '7a3e5c1b9d0f2e4a6c8b0d1f3a5e7c9b' }
@@ -49,8 +72,8 @@ export const TOOL = {
   home: '0f9e8d7c6b5a49382716f5e4d3c2b1a00f9e8d7c6b5a49382716f5e4d3c2b1a0',
 }
 export const SNAPSHOT = '3c9d2e7f1a0b4c8d6e5f7a9b1c3d2e4f6a8b0c1d3e5f7a9b2c4d6e8f0a1b3c5d'
-type Place = { groupId: string; groupOwner: string; rolesVersion: number; roles: { roleId: string; name: string; memberIds: string[] }[] }
-export function phoneListAnswer({ groupId, groupOwner, rolesVersion, roles }: Place, over: {
+type Place = { memberId: string; groupOwner: string; rolesVersion: number; roles: { roleId: string; name: string; memberIds: string[] }[] }
+export function phoneListAnswer({ memberId, groupOwner, rolesVersion, roles }: Place, over: {
   snapshotId?: string; bots?: { mousseBotId: string; name: string; joined: boolean }[]; workTool?: string
 } = {}) {
   const scope = () => [
@@ -59,10 +82,10 @@ export function phoneListAnswer({ groupId, groupOwner, rolesVersion, roles }: Pl
   ]
   const bots = over.bots ?? [{ mousseBotId: BOT.pip, name: 'Pip', joined: false }, { mousseBotId: BOT.notes, name: 'Notes', joined: true }]
   return {
-    snapshotId: over.snapshotId ?? SNAPSHOT, rolesVersion,
+    memberId, snapshotId: over.snapshotId ?? SNAPSHOT, rolesVersion,
     bots: bots.map(bot => ({ ...bot, about: '' })),
     template: {
-      groupId, personal: true, about: '', canEdit: true, agreements: [], groupOwner,
+      personal: true, about: '', canEdit: true, agreements: [], groupOwner,
       abilities: [
         { abilityId: 'answer', name: 'Answer questions', about: 'Reply using the text and skills chosen here.', kind: 'answer', version: 1, to: [] },
         { abilityId: 'free_busy', name: 'See when I’m free', about: 'Free and busy times for up to 14 days.', kind: 'read', version: 1, to: [], scope: scope(),
@@ -73,7 +96,7 @@ export function phoneListAnswer({ groupId, groupOwner, rolesVersion, roles }: Pl
       skills: [{ id: 'print', name: 'Print prices', on: false }, { id: 'travel', name: 'Travel plans', on: false }],
       privateAnswers: [],
     },
-    roles: { groupId, version: rolesVersion, canEdit: true, roles: roles.map(({ roleId, name, memberIds }) => ({ roleId, name, memberIds: [...memberIds] })) },
+    roles: { version: rolesVersion, canEdit: true, roles: roles.map(({ roleId, name, memberIds }) => ({ roleId, name, memberIds: [...memberIds] })) },
     pending: [],
   }
 }
@@ -107,7 +130,7 @@ export function validPhoneAdd(value: unknown, id: (v: unknown) => boolean = v =>
   }
   if (!plain(value)) return 'not a plain object'
   const required: Record<string, (v: unknown) => boolean> = {
-    groupId: id, channelId: id, memberId: id, opId: token, mousseBotId: token, snapshotId: digest,
+    channelId: id, memberId: id, opId: token, mousseBotId: token, snapshotId: digest,
     about: v => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
     skills: v => list(v, token), abilities: v => list(v, ability, 'abilityId'),
   }

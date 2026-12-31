@@ -456,7 +456,7 @@ export class RealComputerSession implements ComputerSession {
       )
       this.linkPreviews = new SessionLinkPreviews((method, params) => this.leaf.rpc(method, params))
       this.background = new SessionBackground(this.leaf, notes)
-      if (this.access?.isMe) this.groupBots = new SessionGroupBots(this.leaf)
+      this.groupBots = new SessionGroupBots(this.leaf)
     }
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'

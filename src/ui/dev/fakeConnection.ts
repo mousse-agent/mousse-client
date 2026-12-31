@@ -72,7 +72,7 @@ import { sentFilesDemoItems } from './sentFilesDemo'
 import { fakeSpeedEngine } from './fakeSpeed'
 import { PERMISSION_META } from '../components/ComposerSheets'
 import { fakeReaderSession } from './fakeReader'
-import type { Access, AccessLevel } from '../../net/accessByPerson'
+import { accessOf, type Access, type AccessLevel } from '../../net/accessByPerson'
 
 export interface FakeConnectionOptions {
   /** Start with the demo computers paired, so the app opens past its first screen. */
@@ -373,7 +373,8 @@ function replyFor(text: string): string {
 }
 
 export class FakeSession implements ComputerSession {
-  readonly access: Access = { level: 'full', isMe: true }
+  /** As a computer says it: the level alone. */
+  readonly access: Access = accessOf({ level: 'full' })!
   private sessionState: SessionState = 'open'
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
@@ -1302,7 +1303,7 @@ export class FakeMousseConnection implements MousseConnection {
   }
 
   accessTo(nodeId: string): Access {
-    return { level: nodeId === 'node-studio' ? this.opts.access : 'full', isMe: this.opts.access === 'full' }
+    return accessOf({ level: nodeId === 'node-studio' ? this.opts.access : 'full' })!
   }
 
   async openComputer(nodeId: string): Promise<ComputerSession> {
