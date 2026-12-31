@@ -19,6 +19,8 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
+import { dropReactions, reactionsOf } from './groupReactions'
+import { useChannelReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
@@ -144,6 +146,7 @@ const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
 const lostListeners = new Set<(slot: string, lostNow: boolean) => void>()
 function markLost(slot: string) {
   lost.add(slot)
+  dropReactions(one => one === slot)
   for (const listener of [...lostListeners]) listener(slot, true)
 }
 /** Open chats of the channel read it anew, whichever chat of it heard why. */
@@ -194,6 +197,7 @@ export function forgetUnconfirmedSends() {
   forgetPrivate()
   forgetDraftSync()
   forgetUnsettled()
+  dropReactions()
   dictatedOn.clear()
   sending.clear()
   lost.clear()
@@ -206,6 +210,7 @@ export function forgetUnconfirmedSends() {
  */
 export function loseChannel(groupId: string, channelId?: string) {
   if (channelId) return markLost(slotOf(groupId, channelId))
+  dropReactions(slot => slot.startsWith(groupId + '/'))
   for (const key of new Set([...drafts.keys(), ...unconfirmed.keys()])) if (key.startsWith(groupId + '/')) markLost(key)
 }
 /**
@@ -269,8 +274,8 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, recount, writable, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
-  group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
+export function ChannelChat({ group, channel, request, reacts = false, hear, recount, writable, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; /** This phone can read and give reactions. */ reacts?: boolean; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
   /** Whether the Group takes messages over 16 KiB now (`Limits.longBody`). Asked at each send: a watch may say otherwise since. */
   longBody?(): boolean
   /** Whether the Group takes more than 32 mentions in a message now (`Limits.unbounded`). Asked at each send too. */
@@ -287,7 +292,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   // The messages saved on this phone show at once; each read joins its page to what is shown. Not for a channel refused
   // since: only a newer read that allows it shows its history again.
   // `messages` are those drawn: the chat's (`list`), unless the person reads one that these do not have for now.
-  const { messages, list: shownMessages, show: setMessages, accept: keepStanding, selected, land, goToEnd, settle: letGoOfPlace } = useKeptPlace(timeline, () =>
+  const { messages, list: shownMessages, show: setMessages, accept: keepStanding, selected, land, goToEnd, settle: letGoOfPlace, hold, keep } = useKeptPlace(timeline, () =>
     lost.has(slotOf(groupId, channelId)) ? undefined : cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   useEffect(() => { holding?.(messages) }, [holding, messages])
   useEffect(() => () => holding?.(undefined), [holding])
@@ -360,6 +365,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   // Reads begun before the channel was lost from elsewhere: their answers show nothing.
   const cut = useRef(0)
   const [, lostTick] = useState(0)
+  // How many of its reads answered: reactions are asked for after the first.
+  const [answers, setAnswers] = useState(0)
   // A gap being filled with older pages. One at a time: a newer read moves its newest end instead of starting another.
   const fill = useRef<Fill>()
   // The newest messages the computer gave, as last saved: what was saved before a restart joins these when it comes after
@@ -596,6 +603,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
       if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) return takeAway()
       setRefusedNow(lost.has(slot))
+      setAnswers(n => n + 1)
       held.current = false
       heardFloor(counter(page.floor))
       toldGroupAnswered(groupId)
@@ -690,7 +698,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   }
   const soon = useRef(readSoon)
   soon.current = readSoon
-  useEffect(() => hear?.(groupId, channelId, () => soon.current()), [hear, groupId, channelId])
+  useEffect(() => hear?.(groupId, channelId, event => {
+    if (event?.reason === 'reaction') reactionsOf(groupId, channelId).changed(event)
+    else soon.current()
+  }), [hear, groupId, channelId])
+  const reactions = useChannelReactions({
+    groupId, channelId, me: group.myMemberId, request, reacts, may: writable && !refusedNow, messages, answers, timeline, hold, keep,
+  })
 
   /** Whether messages older than those shown can still be read: not past the start of the channel or retention. */
   const olderLeft = (list = shownMessages.current) => {
@@ -1046,7 +1060,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
           writable={writable && canPost}
           onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
           onRemove={() => setUnconfirmed(slot)}
-          questions={questions} />}
+          questions={questions} {...(reactions ? { reactions } : {})} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
       {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
@@ -1091,6 +1105,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
         </div>
       )}
       <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud}
+        {...(reactions?.react ? { reactions: { mine: reactions.mine, react: reactions.react } } : {})}
         {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})}
         {...(replyable && secret.offered ? { onAskPrivately: (message: SelectedMessage) => secret.ask(message.id) } : {})} />
     </MessageSelectionContext.Provider>

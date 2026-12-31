@@ -34,9 +34,10 @@ export type SampleSend = 'now' | 'slow' | 'fail'
 /**
  * Atlas with a #design channel one can open, read and write in: Jo (you), Sam and Lee plan a poster for a Saturday
  * workshop, with replies under Sam's question (atlasReplies.tsx). `dated: false` leaves the times out, as real Groups
- * have none. `readers`: the Group says who can read its channels, or cannot just now. In memory, for the browser walkthrough and UI tests only.
+ * have none. `readers`: the Group says who can read its channels, or cannot just now. `reactions`: people react to messages.
+ * In memory, for the browser walkthrough and UI tests only.
  */
-export function atlasChat({ dated = true, send = 'now', now = new Date(), readers }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown' } = {}) {
+export function atlasChat({ dated = true, send = 'now', now = new Date(), readers, reactions = false }: { dated?: boolean; send?: SampleSend; now?: Date; readers?: 'yes' | 'told' | 'unknown'; reactions?: boolean } = {}) {
   const preview = atlasPreview()
   const { group, groups, channels } = preview
   // One Group, with its people's places in the story.
@@ -122,7 +123,30 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     bots: [{ botId: 'scout', name: 'Scout' }, { botId: 'notes', name: 'Notes' }],
   })
 
+  // What each person reacted with, by message, and how often that changed.
+  const reacted = new Map<string, { version: number; of: Map<string, string> }>([
+    ['d-5', { version: 3, of: new Map([['sam', '❤️'], ['lee', '❤️'], ['jo', '🎉']]) }],
+    ['d-8', { version: 2, of: new Map([['jo', '👍'], ['sam', '👍']]) }],
+  ])
+  const reactionsTo = (messageId: string) => {
+    const { version, of } = reacted.get(messageId) ?? { version: 0, of: new Map<string, string>() }
+    return { messageId, version: String(version), reactions: [...new Set(of.values())].map(emoji => ({ emoji, memberIds: [...of].flatMap(([id, one]) => (one === emoji ? [id] : [])) })) }
+  }
+
   const request = async (method: Method, input: Input<Method>) => {
+    if (reactions && method === 'groups.reactions') {
+      const { messageIds, ...place } = input as Input<'groups.reactions'>
+      return { ...place, messages: messageIds.map(reactionsTo) }
+    }
+    if (reactions && method === 'groups.react') {
+      const { messageId, emoji, ...place } = input as Input<'groups.react'>
+      const one = reacted.get(messageId) ?? { version: 0, of: new Map() }
+      one.version++
+      one.of.delete('jo')
+      if (emoji) one.of.set('jo', emoji)
+      reacted.set(messageId, one)
+      return { ...place, ...reactionsTo(messageId) }
+    }
     if (method === 'groups.features') return { methods: readers ? ['groups.audience'] : [] }
     if (method === 'groups.audience') {
       if (readers === 'unknown') throw { code: 'cannot_check' }
@@ -156,7 +180,7 @@ export function atlasChat({ dated = true, send = 'now', now = new Date(), reader
     }
     return preview.session.request(method, input)
   }
-  const session: Session = { ...preview.session, chat: true, request: request as Request, ...(readers === 'told' ? { watch: async () => undefined } : {}) }
+  const session: Session = { ...preview.session, chat: true, reactions, request: request as Request, ...(readers === 'told' ? { watch: async () => undefined } : {}) }
   const source: GroupsSource = { session: async () => session, listen: async change => { changed = change; return () => { changed = undefined } } }
   return { session, source, group, replies, sending }
 }

@@ -196,6 +196,28 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-question ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; list-style: disc; }
 .mg-question small { display: block; font-size: 13px; color: var(--text-secondary); }
 .mg-question__settled { font-size: 13px; color: var(--text-secondary); }
+/* What people reacted with (MessageReactions.tsx), under the words: 32px to see, 44px to tap, over the row below. */
+.mg-reactions { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 0 6px; width: fit-content; margin: -2px 0 -4px; }
+.mg-reaction { display: flex; align-items: center; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; -webkit-tap-highlight-color: transparent; }
+.mg-reaction__chip {
+  display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; height: 32px; padding: 0 10px; box-sizing: border-box;
+  border: 1px solid transparent; border-radius: 16px; background: var(--ui-chip); box-shadow: var(--ui-chip-edge); color: var(--text-secondary);
+  font-size: 13.5px; font-weight: 550; line-height: 20px; font-variant-numeric: tabular-nums; transition: background-color .15s ease;
+}
+/* An emoji is drawn as faint as its words are. */
+.mg-reaction__chip > :first-child { font-size: 16px; color: var(--text-primary); }
+.mg-reaction:is([aria-pressed="true"], [data-mine]) > .mg-reaction__chip { border-color: rgba(var(--accent-rgb), .6); background: var(--accent-tint-strong); box-shadow: none; color: var(--accent-text); }
+.mg-reaction:active > .mg-reaction__chip { background: var(--ui-chip-pressed); }
+.mg-reaction:focus-visible { outline: none; }
+.mg-reaction:focus-visible > .mg-reaction__chip { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mg-reaction[data-picked] > .mg-reaction__chip > :first-child { animation: mg-reaction-pop .2s ease-out; }
+@keyframes mg-reaction-pop { from { transform: scale(.4); } 65% { transform: scale(1.2); } }
+@media (prefers-reduced-motion: reduce) { .mg-reaction[data-picked] > .mg-reaction__chip > :first-child { animation: none; } }
+/* Who reacted, each with their own. */
+.mg-reacted { list-style: none; margin: 0; padding: 0; }
+.mg-reacted > li { display: flex; align-items: center; gap: 12px; min-height: 52px; font-size: 16px; }
+.mg-reacted .m-chat-avatar { width: 36px; height: 36px; font-size: 15px; }
+.mg-reacted__emoji { flex: none; font-size: 22px; line-height: 1; }
 .mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
 .mg-tag {
   display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;

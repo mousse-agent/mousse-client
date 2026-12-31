@@ -198,6 +198,10 @@ impl Place {
         if super::opts_uncapped(&mousse_spaces_client::CAPABILITIES) {
             input["uncapped"] = json!(true);
         }
+        // `reactions`: without it the watch says nothing of them.
+        if super::opts_reactions(&mousse_spaces_client::CAPABILITIES) {
+            input["reactions"] = json!(true);
+        }
         if let Some(revision) = self.revision {
             input["revision"] = json!(revision.to_string());
         }
@@ -417,13 +421,18 @@ pub(crate) async fn keep<W, S, R>(
                     limits = Some(place.limits);
                     uncapped = Some(place.uncapped);
                 }
+                // Nothing says which reactions changed while no watch ran: the app reads those it shows again.
+                if super::opts_reactions(&mousse_spaces_client::CAPABILITIES) {
+                    moved.push(json!({"reason": "reaction"}));
+                }
                 for mut change in moved {
                     change["ev"] = json!("groups.changed");
                     change["groupId"] = json!(group);
                     tell(change);
                 }
-                // The newest of each kind: by reason, channel and, for one of
-                // the whole Group such as `permissions`, what changed.
+                // The newest of each kind: by reason, channel and what changed:
+                // for one of the whole Group such as `permissions` its `what`,
+                // for a reaction its message, since each has its own.
                 let mut held: BTreeMap<(String, String, String), Value> = BTreeMap::new();
                 let mut due = up;
                 let mut renewing = pin!(None);
@@ -495,7 +504,8 @@ pub(crate) async fn keep<W, S, R>(
                         due = Instant::now() + TOGETHER;
                     }
                     let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
-                    held.insert((of("reason"), of("channelId"), of("what")), event);
+                    let what = if event["reason"] == "reaction" { of("messageId") } else { of("what") };
+                    held.insert((of("reason"), of("channelId"), what), event);
                     if more {
                         break None;
                     }

@@ -50,6 +50,11 @@ once, before it asks anything.
 A server that is not updated yet watches only the first 8 channels. The one on
 screen is asked for first, and `coverage` names those that are not live
 (`notLive`). The app says so until the next connection covers them.
+It also tells of reactions (`reaction`): for one message with its `messageId`
+and `version`, or without them each time a watch begins, as nobody says what
+changed while none ran. The open chat then reads `groups.reactions` for that
+message, or for those it shows again. A channel that opens asks for them once,
+after its messages.
 
 ## Prepare the sources
 
@@ -235,8 +240,9 @@ must not wait for them:
   a refusal: the channel stays.
 - A read answers `timeout` after 30 seconds, with the wait for its turn. On a
   private server these are `groups.list`, `groups.info`, `groups.channels.info`,
-  `groups.open` and `groups.history`; with Mousse Plus `groups.open` and
-  `groups.history`. A read the app gave up on while it waited is not made.
+  `groups.open`, `groups.reactions` and `groups.history`; with Mousse Plus
+  `groups.open`, `groups.reactions` and `groups.history`. A read the app gave up
+  on while it waited is not made.
 - A send, or any other request that changes something, is never stopped.
 
 Mousse Plus Groups follow the same order inside the library, so the app may

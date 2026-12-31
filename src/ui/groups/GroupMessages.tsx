@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
 import { ReplyChip, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
@@ -15,6 +15,7 @@ import type { GroupInfo, Message } from './contract'
 import { parseWireBotLook } from './groupLooks'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
+import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
 import { Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
@@ -140,9 +141,9 @@ function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; 
   )
 }
 
-type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, under, branches, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+function MessageRow({ message, people, starts, under, branches, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
   // chat. Messages still on their way are not selectable.
   const row = useMessageRow(message.messageId)
@@ -181,6 +182,7 @@ function MessageRow({ message, people, starts, under, branches, outgoing, writab
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
         <MentionChips ids={mentionsOf(message)} people={people} />
         <MarkLine message={message} people={people} />
+        {reactions}
         {branches}
         {under}
         {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
@@ -213,7 +215,7 @@ function useArrivals(keys: string[]) {
  * bots a message names are under its words. Messages that have a time are grouped by it, with day lines, as in a bot's
  * chat; the others by who wrote them.
  */
-export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
+export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, reactions }: {
   messages: readonly TimedMessage[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
@@ -225,7 +227,11 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   onRemove?(id: string): void
   /** The channel's bots' questions; a bot's word on one shows in its question, not as a message of its own. */
   questions?: GroupQuestions
+  /** What people reacted with, where the channel has reactions. */
+  reactions?: RowReactions
 }) {
+  // The message and emoji held to see who reacted.
+  const [held, setHeld] = useState<{ messageId: string; emoji: string }>()
   const under = useContext(UnderMessage)
   const branches = useContext(Branches)
   const onPage = new Set(messages.map(message => message.messageId))
@@ -267,6 +273,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
               starts={starts}
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : branches?.(message)}
+              reactions={!own && reactions && <MessageReactions of={message.messageId} people={people} reactions={reactions} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
               outgoing={own}
               writable={writable}
               onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
@@ -277,6 +284,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
         )
       })}
     </ol>
+    {reactions && <ReactedSheet held={held} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
     </ShowQuotedContext.Provider>
   )
 }

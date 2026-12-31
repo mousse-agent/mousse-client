@@ -11,6 +11,8 @@ const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
 const LIMITS = 'groups.limits'
 /** This phone declared long names: its names have no length limit of their own. */
 const LONG_NAMES = 'groups.names'
+/** Named by a build whose client has reactions. */
+const REACTIONS: readonly Method[] = ['groups.reactions', 'groups.react']
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -206,6 +208,7 @@ function liveWatches() {
         standing,
         session: {
           longNames: names.includes(LONG_NAMES),
+          reactions: REACTIONS.every(method => names.includes(method)),
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           limits: (groupId: string): Limits => {
             const said = watched(groupId) ? lifted.get(groupId) : undefined

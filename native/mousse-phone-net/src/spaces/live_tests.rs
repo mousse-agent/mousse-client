@@ -76,6 +76,8 @@ impl Node {
         assert_eq!(input["limits"], json!(true));
         // And to `uncapped`, for what the owner's devices all take.
         assert_eq!(input["uncapped"], json!(true));
+        // And to reactions: a server says nothing of them to a watch that did not ask.
+        assert_eq!(input["reactions"], json!(true));
         let known = |key: &str, id: &str| -> Option<u64> { input[key][id].as_str()?.parse().ok() };
         if input["revision"].as_str().is_some_and(|r| r.parse::<u64>().unwrap() > self.revision) {
             return Err(failure("reset_required"));
@@ -256,11 +258,13 @@ impl Phone {
         }
     }
 
-    /// What the app was told since the last look, in short.
+    /// What the app was told since the last look, in short. Not of coverage, nor of reactions, which every watch that
+    /// begins tells of.
     fn told(&self) -> Vec<String> {
         let mut told = self.told.lock().unwrap();
-        let (coverage, events) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "coverage");
-        *told = coverage;
+        let apart = |event: &Value| event["reason"] == "coverage" || event["reason"] == "reaction";
+        let (others, events) = std::mem::take(&mut *told).into_iter().partition(apart);
+        *told = others;
         let short = events.iter().map(|event| {
             assert_eq!((&event["ev"], &event["groupId"]), (&json!("groups.changed"), &json!(GROUP)));
             let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
@@ -300,6 +304,15 @@ impl Phone {
         said.iter().map(of).collect()
     }
 
+    /// The message and version of each word of a reaction since the last look, both empty for one of all messages.
+    fn reactions(&self) -> Vec<(String, String)> {
+        let mut told = self.told.lock().unwrap();
+        let (said, others): (Vec<_>, _) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "reaction");
+        *told = others;
+        let of = |event: &Value, key: &str| event[key].as_str().unwrap_or_default().to_owned();
+        said.iter().map(|event| (of(event, "messageId"), of(event, "version"))).collect()
+    }
+
     fn connections(&self) -> usize {
         self.node().watching.iter().filter(|(_, events)| !events.is_closed()).count()
     }
@@ -330,6 +343,28 @@ async fn an_open_group_hears_all_its_channels_and_asks_for_nothing_while_idle() 
     settle().await;
     assert_eq!(phone.told(), ["message c110", "message c210"]);
     assert_eq!(phone.counts(), (1, 0));
+}
+
+/// Reactions to one message are told as one, the newest. Those to another message have a word of their own: the app
+/// shows each message apart. What changed while no watch ran nobody says, so the app hears that it may have.
+#[tokio::test(start_paused = true)]
+async fn each_message_that_people_react_to_is_told_of() {
+    let phone = Phone::start(5, |_| {}).await;
+    let any = (String::new(), String::new());
+    assert_eq!(phone.reactions(), [any.clone()]);
+    for (message, version) in [("m1", 1), ("m2", 1), ("m1", 2), ("m1", 3)] {
+        phone.node().push(json!({
+            "ev": "groups.changed", "groupId": GROUP, "channelId": "c1", "reason": "reaction",
+            "messageId": message, "version": version.to_string()
+        }));
+    }
+    settle().await;
+    assert_eq!(phone.reactions(), [("m1".into(), "3".into()), ("m2".into(), "1".into())]);
+    assert_eq!((phone.told(), phone.counts()), (vec![], (1, 0)));
+    // Another network, or back in the app.
+    phone.network.send_replace(());
+    settle().await;
+    assert_eq!((phone.reactions(), phone.counts()), (vec![any], (2, 0)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -725,7 +760,7 @@ async fn a_change_of_rights_is_told_as_it_came() {
     let told: Vec<Value> = std::mem::take(&mut *phone.told.lock().unwrap());
     let told: Vec<&Value> = told
         .iter()
-        .filter(|event| event["reason"] != "coverage")
+        .filter(|event| event["reason"] != "coverage" && event["reason"] != "reaction")
         .collect();
     assert!(
         told.contains(&&rights) && told.contains(&&other),

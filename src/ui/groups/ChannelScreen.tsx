@@ -271,7 +271,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
-          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
+          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} reacts={directory.session.reactions} hear={directory.hear}
             recount={directory.recount} writable={confirmed} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
             longBody={() => directory.session.limits?.(data.group.groupId).longBody === true}
             unbounded={() => directory.session.limits?.(data.group.groupId).unbounded === true} />,

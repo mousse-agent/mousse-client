@@ -15,11 +15,12 @@ import { groupCreationPreview } from './groupCreationPreview'
 
 // `?create=…`: making a Group. `?undated`: the sample conversation without times, as real Groups are.
 // Sam's question in #design has replies to try. `?send=slow` or `?send=fail`: what becomes of a message sent.
+// `?reactions`: people reacted to some messages, and one can too.
 // `?readers=told`, `yes` (read once, and not told of changes) or `unknown`: what the Group says of who can read a channel.
 const query = new URLSearchParams(location.search)
 const mode = query.get('create')
 const sample = mode ? undefined : atlasChat({ dated: !query.has('undated'), send: (query.get('send') as SampleSend | null) ?? 'now',
-  readers: (query.get('readers') as 'yes' | 'told' | 'unknown' | null) ?? undefined })
+  readers: (query.get('readers') as 'yes' | 'told' | 'unknown' | null) ?? undefined, reactions: query.has('reactions') })
 // `?private`: private conversations and where requests stand, by made-up answers. `?private=<notice>`: that one alone.
 if (sample && query.has('private')) {
   const secret = atlasPrivate(sample)

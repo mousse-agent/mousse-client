@@ -100,6 +100,10 @@ type Methods = GroupPermissionCalls & {
   // Up to 12 messages just below `before`, oldest first. Read marks do not move.
   'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
   'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string }]
+  // Up to `REACTION_IDS` messages, each once. One left out of the answer is gone.
+  'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: Reactions[] }]
+  // Sets this person's one reaction to a message, or takes it away. The same again changes nothing, from any device.
+  'groups.react': [Channel & { messageId: string; emoji: string | null }, Channel & Reactions]
 }
 
 export type JoinState = { operationId: string } & (
@@ -116,6 +120,11 @@ export type Message = { messageId: string; sequence: string; memberId: string; t
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
 export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
+
+/** `version` grows with every change of this message's reactions, so an answer that comes late is known as the older one. */
+export type Reactions = { messageId: string; version: string; reactions: { emoji: string; memberIds: string[] }[] }
+/** The messages one `groups.reactions` may ask about. */
+export const REACTION_IDS = 64
 
 /** A message with every field the chat reads without a guard (`botId` and `mentions` are read with one). */
 export function isMessage(value: unknown): value is Message {
@@ -152,6 +161,8 @@ export type Session = Availability & {
   creation?: CreationSession
   chat?: boolean
   manage?: boolean
+  /** This build of the client reads and changes reactions. Whether a Group's server keeps any is for its answer to say. */
+  reactions?: boolean
   /** This build of the client can ask a bot's owner for a yes. Whether any Group does is another question. */
   asksOwner?: boolean
   /**
@@ -199,6 +210,9 @@ export type Changed = Group & {
   uncapped?: Partial<Uncapped>
   /** With `revision`: the channels this device no longer has. */
   channelsRemoved?: string[]
+  /** With `reaction`: the message people reacted to, and the version it has now. Without, any may have changed unheard. */
+  messageId?: string
+  version?: string
   head?: string
   maxRead?: string
 }
