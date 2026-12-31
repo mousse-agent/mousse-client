@@ -8,8 +8,16 @@ import type { Directory } from './useGroups'
 const METHODS = new Set<string>(GROUP_PERMISSION_METHODS)
 export const isPermissionMethod = (method: string) => METHODS.has(method)
 
-export type Read<T> = { value?: T; /** Why the last read failed (a code). Nothing read before shows then. */ failed?: string; loading: boolean }
-type Held<T> = { subject?: string; stamp?: string; value?: T; failed?: string }
+export type Read<T> = {
+  value?: T
+  /** Why the last read failed (a code). Nothing read before shows then. */
+  failed?: string
+  loading: boolean
+  /** What is held was read before the read last had to wait (`ready` false): what changed then is not in it yet. */
+  behind?: true
+}
+/** `waits`: how often the read had waited when what is held was asked for. */
+type Held<T> = { subject?: string; stamp?: string; value?: T; failed?: string; waits?: number }
 
 /** The Groups list a read belongs to: it changes with the sign-in, with each new list, and with whatever the watch told of. */
 const stampOf = (directory?: Directory) => JSON.stringify([directory?.sessionVersion, directory?.signInCheck, directory?.version])
@@ -33,18 +41,21 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
   const began = useRef(0)
   const newest = useRef(0)
   const landed = useRef(0)
+  /** How often the read had to wait, as something changed that it can't be read through. */
+  const waits = useRef(0)
   const latest = useRef({ subject, stamp, read, ready })
   latest.current = { subject, stamp, read, ready }
   const again = useCallback(async () => {
     const { subject, stamp, read, ready } = latest.current
     const mine = newest.current = ++began.current
     if (subject === undefined || !ready) return
+    const since = waits.current
     const current = () => newest.current === mine && landed.current < mine && latest.current.subject === subject && latest.current.stamp === stamp
     try {
       const value = await read()
       if (!current()) return
       landed.current = mine
-      setHeld({ subject, stamp, value })
+      setHeld({ subject, stamp, value, waits: since })
     } catch (reason) {
       const failed = codeOf(reason)
       // Nobody would have seen it. The return to the app reads it.
@@ -53,29 +64,34 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
       const stays = keep && (unanswered(failed) || failed === 'stale_revision')
       if (!current()) return
       landed.current = mine
-      setHeld(before => ({ subject, stamp, failed, ...(stays && before.subject === subject ? { value: before.value } : {}) }))
+      setHeld(before => ({ subject, stamp, failed, ...(stays && before.subject === subject ? { value: before.value, waits: before.waits } : {}) }))
     }
   }, [keep])
   const place = () => JSON.stringify([latest.current.subject, latest.current.stamp])
   /** Where things stood when a change, or a read of one's own, began. */
-  const mark = useCallback(() => JSON.stringify([++began.current, place()]), [])
+  const mark = useCallback(() => JSON.stringify([++began.current, place(), waits.current]), [])
   /**
    * What a change answered. It is the newest there is only if nothing newer was heard of since: else it may show what
    * was taken away meanwhile, so it says no more than that the change was made, and all is read again.
    * `onlyRead`: it was read, and changed nothing. Then it is dropped once something that began later is held.
    */
   const accept = useCallback((since: string, value: T, onlyRead = false) => {
-    const [mine, where] = JSON.parse(since) as [number, string]
+    const [mine, where, asked] = JSON.parse(since) as [number, string, number]
     if (where === place() && landed.current < mine && (onlyRead || newest.current < mine)) {
       landed.current = mine
       const { subject, stamp } = latest.current
-      setHeld({ subject, stamp, value })
+      setHeld({ subject, stamp, value, waits: asked })
     } else if (!onlyRead) void again()
   }, [again])
+  // Counted before the read it brings begins, so that read is not behind.
+  useEffect(() => { if (!ready) waits.current++ }, [ready, stamp])
   useEffect(() => { void again() }, [subject, stamp, again])
   useEffect(() => () => { newest.current = ++began.current }, [])
   const shows = subject !== undefined && held.subject === subject && (keep || held.stamp === stamp)
-  const result: Read<T> = shows ? { value: held.value, failed: held.failed, loading: ready && held.stamp !== stamp } : { loading: ready && subject !== undefined }
+  const behind = (held.waits ?? 0) < waits.current
+  const result: Read<T> = shows
+    ? { value: held.value, failed: held.failed, loading: ready && held.stamp !== stamp, ...(behind ? { behind: true as const } : {}) }
+    : { loading: ready && subject !== undefined }
   return { ...result, again, mark, accept }
 }
 

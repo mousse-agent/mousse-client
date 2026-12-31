@@ -137,6 +137,44 @@ describe('only while the Group confirms it', () => {
     expect(document.body.textContent).not.toMatch(/48 euros/)
   })
 
+  it('stays while the list is read again with nothing changed, as on the desktop', async () => {
+    const { list, request, open } = setup()
+    const { update } = open()
+    await row()
+    const plain = await request('groups.private.list', { groupId: 'atlas', channelId: 'd' })
+    let answer!: (value: unknown) => void
+    let asked = 0
+    list.answer = () => { asked++; return new Promise(resolve => { answer = resolve }) }
+    // A new list of Groups, as after a message was read: the list is read again, slowly.
+    await update()
+    await waitFor(() => expect(asked).toBe(1))
+    expect(screen.getByRole('button', { name: /private repl/ })).toBeVisible()
+    await act(async () => answer(plain))
+    expect(screen.getByRole('button', { name: /private repl/ })).toBeVisible()
+  })
+
+  it('after a change, waits for a list read since, and takes no answer asked for before it', async () => {
+    const { list, request, open } = setup()
+    const { update } = open()
+    await row()
+    const plain = await request('groups.private.list', { groupId: 'atlas', channelId: 'd' })
+    const late: ((value: unknown) => void)[] = []
+    list.answer = () => new Promise(resolve => { late.push(resolve) })
+    // Read again with nothing changed, slowly. Then something changes while that is on its way.
+    await update()
+    await waitFor(() => expect(late).toHaveLength(1))
+    await update({ permissionsPending: new Set(['atlas']) })
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
+    // The change is in the new list: the list is read anew, and nothing shows until that answer.
+    await update()
+    await waitFor(() => expect(late).toHaveLength(2))
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
+    await act(async () => late[0]!(plain))
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
+    await act(async () => late[1]!(plain))
+    expect(await row()).toBeVisible()
+  })
+
   it('takes no late answer over a newer one', async () => {
     const { list, request, open } = setup()
     const late: ((value: unknown) => void)[] = []
