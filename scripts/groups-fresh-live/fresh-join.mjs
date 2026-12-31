@@ -6,14 +6,15 @@
 // Every step says what showed it: the app (its screen, through Android's accessibility tree), the app's own files
 // (read with run-as, which a debug build allows), the server (its own records or its sockets) or the native client.
 import { execFile } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { joinLinkFacts } from './locator.mjs'
-import { gone, Phone, sleep } from './phone.mjs'
+import { APP, gone, Phone, sleep } from './phone.mjs'
 import { Failed, NativeClient, opId, privateAddress, Server } from './spaces.mjs'
 import { ABILITIES, ABOUT_LONG, addOwnBot, intact, readOwn, setRight, SKILLS } from './own-bot.mjs'
+import { joinNative } from './private.mjs'
 
 const [serverBinary, clientBinary, outArg, apk, PIN] = process.argv.slice(2)
 if (!PIN) throw new Failed('usage: fresh-join.mjs <server> <client> <out> <apk> <pin>')
@@ -33,7 +34,9 @@ const NAME = 'Jo'
 // mousse-client#523: the owner writes this many messages before the phone joins, oldest first, well past the 240 a
 // Group chat used to show; the phone then scrolls up to the first.
 // The own-bot check needs no older pages: only the welcome is written.
-const MANY = 0
+// mousse-client#564 timings: about 100 messages in #general before the phone joins.
+const TIMING = !!process.env.TIMING
+const MANY = TIMING ? 100 : 0
 const BOT = 'Pantry Helper'
 const numbered = (n) => `Message ${n}`
 const SHOWN = { app: 'Android app (screen)', files: "Android app's own files (run-as)", server: 'server', client: 'native client', check: 'the check itself' }
@@ -210,6 +213,8 @@ async function openChannel() {
   await phone.look(`#general of ${GROUP} opens`, 60_000, async () => {
     const screen = await phone.screen()
     if (screen.some((node) => node.name === WELCOME || node.name.includes(WELCOME))) return true
+    // #564: later blocks have newer messages under the welcome.
+    if (TIMING && screen.some((node) => /^(Live check #\d+ ok|Message \d+)$/.test(node.name))) return true
     const next = ['Open #general', `Expand ${GROUP}`, 'Open Groups', 'Check status'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
     if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
   }, 1500)
@@ -349,6 +354,8 @@ async function freshJoin(attempt) {
     }
     return { cantCheckWhoCanRead: { shownAtOpen, goneAfterMs } }
   })
+  // mousse-client#564: the timings follow this join, and nothing else of the fresh-install check.
+  if (TIMING) return
   await step('the phone sends a message', SHOWN.app, async () => {
     const box = await phone.look('the message box', 20_000, async () => (await phone.screen()).findLast((node) => node.kind === 'EditText' && node.enabled))
     await phone.shell(`input tap ${box.x} ${box.y}`)
@@ -773,6 +780,402 @@ async function until0(probe, ms = 5000) {
   return last
 }
 
+// ——— mousse-client#564: how long Group info, Channel info and #general take to become usable ———
+// Each block installs one APK fresh, joins, and then measures, in rounds: Group info from the Groups list, #general from
+// the list (with a message the owner wrote just before, so only a live read can show it), and Channel info from the chat.
+// Every time is measured inside the app's page, in its own clock (performance.now): from the real tap (adb `input tap`,
+// seen by the page as its pointerdown) to the frame (requestAnimationFrame) in which the DOM first shows the thing. The
+// page's calls to the native Groups plugin are timed the same way, by wrapping Capacitor.nativePromise on the page (a
+// debug build's DevTools socket): only timestamps, the plugin method and the Groups operation name are kept.
+const APKS = { before: process.env.APK_BEFORE, after: process.env.APK_AFTER }
+const BLOCKS = (process.env.BLOCKS ?? 'before,after').split(',').map((one) => one.trim()).filter(Boolean)
+const REPS = Number(process.env.REPS ?? 3)
+const INFO = `Group info for ${GROUP}`
+const OPEN_GENERAL = 'Open #general'
+const CHANNEL_INFO = 'Channel info for #general'
+const KIT = 'Kit'
+const timing = { probe: [], reps: [], blocks: [], pictures: [] }
+let liveCount = 0
+const kitFolder = join(out, 'kit')
+const extraChannels = []
+
+/** Installs the page probe once per page: the plugin calls' timings and the taps, in the page's clock. */
+const PROBE = `(() => {
+  const C = window.Capacitor
+  let t = window.__t564
+  if (!t) {
+    t = window.__t564 = { calls: [], taps: [], hooked: false, last: performance.now() }
+    const original = C && C.nativePromise
+    if (typeof original === 'function') {
+      C.nativePromise = function (plugin, method, options) {
+        const call = { plugin, method, op: (options && typeof options.method === 'string') ? options.method : null, start: performance.now(), end: null, ok: null }
+        t.calls.push(call)
+        t.last = call.start
+        if (t.calls.length > 4000) t.calls.splice(0, 2000)
+        const promise = original.apply(this, arguments)
+        Promise.resolve(promise).then(() => { call.end = t.last = performance.now(); call.ok = true },
+          (error) => { call.end = t.last = performance.now(); call.ok = false; call.code = String((error && (error.code || error.message)) || error).slice(0, 60) })
+        return promise
+      }
+      t.hooked = true
+    }
+    addEventListener('pointerdown', () => { t.taps.push(performance.now()) }, true)
+  }
+  return { hooked: t.hooked, calls: t.calls.length }
+})()`
+
+/** Arms one measurement: marks are set in the first frame each condition holds, in ms from the tap. */
+const ARM = (kind, live) => `(() => {
+  const t = window.__t564
+  const armed = performance.now()
+  const visible = (el) => !!el && el.isConnected && el.getClientRects().length > 0
+  const live = ${JSON.stringify(live ?? null)}
+  const run = t.run = { kind: ${JSON.stringify(kind)}, armed, tap: null, marks: {}, done: false,
+    timelineBefore: [...document.querySelectorAll('.mg-chat__timeline')].some(visible),
+    sheetBefore: !!document.querySelector('.m-sheet:not([data-closing]) .mg-sheet') }
+  const mark = (name) => { if (run.marks[name] === undefined) run.marks[name] = Math.round(performance.now() - run.tap) }
+  const frame = () => {
+    if (run.done) return
+    const now = performance.now()
+    if (run.tap === null) { const tap = t.taps.find((one) => one >= armed); if (tap !== undefined) run.tap = tap }
+    if (run.tap !== null) {
+      if (run.kind === 'channel') {
+        const text = [...document.querySelectorAll('.mg-chat__timeline')].filter(visible).map((one) => one.textContent).join('\\n')
+        if (text.includes('Loading messages')) mark('loadingShown')
+        if (/Message \\d+|Welcome to Harbour Bakery|Live check #\\d+ ok/.test(text)) mark('firstMessages')
+        if (live && text.includes(live)) mark('liveShown')
+        if (text.includes('Could not load messages')) mark('error')
+        if (run.marks.firstMessages !== undefined && (run.marks.liveShown !== undefined || !live)) run.done = true
+      } else {
+        const sheets = [...document.querySelectorAll('.m-sheet:not([data-closing]) .mg-sheet')]
+        const sheet = sheets[sheets.length - 1]
+        if (sheet) {
+          mark('sheetShown')
+          const top = [...sheet.children].some((one) => one.matches('p[role=status]') && one.textContent.includes('Loading'))
+          if (top) mark('loadingShown')
+          const body = sheet.querySelector(':scope > fieldset .mg-hero')
+          if (body && !top) mark('usable')
+          if (!body && /Could not|can’t be opened/.test(sheet.textContent)) mark('error')
+          const loading = [...sheet.querySelectorAll('[role=status]')].some((one) => one.textContent.trim().startsWith('Loading'))
+          if (body && !loading) mark('allLoaded')
+          if (sheet.textContent.includes('Could not load')) mark('partError')
+          if (run.marks.usable !== undefined && run.marks.allLoaded !== undefined) run.done = true
+          if (run.marks.error !== undefined) run.done = true
+        }
+      }
+      if (now - run.tap > 30000) { run.done = true; run.timedOut = true }
+    } else if (now - armed > 20000) { run.done = true; run.noTap = true }
+    if (!run.done) requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+  return true
+})()`
+
+/** The armed run once done, and the plugin calls since it was armed, in ms from the tap. */
+const RESULT = `(() => {
+  const t = window.__t564, run = t.run
+  if (!run || !run.done) return null
+  const at = (value) => value === null || value === undefined || run.tap === null ? null : Math.round(value - run.tap)
+  const calls = t.calls.filter((one) => one.start >= run.armed).map((one) => ({ method: one.method, op: one.op, start: at(one.start), end: at(one.end), ok: one.ok, code: one.code }))
+  return { kind: run.kind, marks: run.marks, timedOut: !!run.timedOut, noTap: !!run.noTap, timelineBefore: run.timelineBefore, sheetBefore: run.sheetBefore, calls }
+})()`
+
+/** Until no plugin call has started or ended for `idle` ms and none is waiting: what was asked before is done. */
+async function settle(page, idle = 2000, cap = 20_000) {
+  const began = Date.now()
+  for (;;) {
+    const now = await page.evaluate(`(() => { const t = window.__t564; return { idle: Math.round(performance.now() - t.last), pending: t.calls.filter((one) => one.end === null).map((one) => one.op ?? one.method) } })()`)
+    if (now.idle >= idle && now.pending.length === 0) return { settledMs: Date.now() - began }
+    if (Date.now() - began > cap) return { settledMs: Date.now() - began, notSettled: now }
+    await sleep(250)
+  }
+}
+
+/** The app at the Groups list with the Group expanded, from wherever it is. */
+async function toList() {
+  await phone.look('the Groups list with the Group open', 60_000, async () => {
+    if (!(await phone.pid())) { await phone.start(); return undefined }
+    const screen = await phone.screen()
+    if (screen.some((node) => node.enabled && node.name === INFO) && screen.some((node) => node.enabled && node.name === OPEN_GENERAL)
+      && !screen.some((node) => node.name === CHANNEL_INFO)) return true
+    const next = [`Expand ${GROUP}`, 'Open Groups'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
+    if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
+    else await phone.shell('input keyevent 4')
+    return undefined
+  }, 1500)
+}
+
+/** Screen pictures as fast as adb gives them while a measurement runs, for a GIF: each frame with its time. */
+async function burst(name, page, ms = 9000) {
+  const folder = join(out, `frames-${name}`)
+  rmSync(folder, { recursive: true, force: true })
+  mkdirSync(folder, { recursive: true })
+  const began = Date.now()
+  const frames = []
+  let after = 0
+  while (Date.now() - began < ms) {
+    const png = await phone.run(['exec-out', 'screencap', '-p'], { binary: true })
+    const file = `f${String(frames.length).padStart(3, '0')}.png`
+    writeFileSync(join(folder, file), png)
+    frames.push({ file, at: Date.now() - began })
+    // Two more frames once the page says it is shown, then stop.
+    const done = await page.evaluate('!!(window.__t564.run && window.__t564.run.done)').catch(() => false)
+    if (done && ++after >= 3) break
+  }
+  // ffmpeg's concat list: each frame for as long as it was on screen; the last for a second.
+  const list = frames.map((frame, at) => `file '${frame.file}'\nduration ${(((frames[at + 1]?.at ?? frame.at + 1000) - frame.at) / 1000).toFixed(3)}`)
+  writeFileSync(join(folder, 'list.txt'), [...list, `file '${frames.at(-1).file}'`].join('\n') + '\n')
+  return { folder, frames }
+}
+
+/**
+ * One measurement: `tapName` found on screen first (Android's accessibility tree), then the page left to settle, the
+ * probe armed, and the real tap. Gives the marks and the calls, in ms from the tap.
+ */
+async function measure({ which, block, round, kind, tapName, live, gif }) {
+  const node = await phone.look(`"${tapName}" on screen`, 30_000, () => phone.find(tapName))
+  const page = await phone.page()
+  let result, settled, frames
+  try {
+    const probe = await page.evaluate(PROBE)
+    settled = await settle(page)
+    await page.evaluate(ARM(kind, live))
+    await phone.shell(`input tap ${node.x} ${node.y}`)
+    if (gif) frames = await burst(gif, page)
+    const end = Date.now() + 45_000
+    while (!result && Date.now() < end) {
+      result = await page.evaluate(RESULT)
+      if (!result) await sleep(200)
+    }
+    if (!result) throw new Failed(`${kind}: the page's measurement did not end within 45 s`)
+    if (!probe.hooked) result.notHooked = true
+  } finally { page.close() }
+  const firstEnd = (op) => result.calls.find((one) => one.op === op && one.start >= 0)?.end ?? null
+  const firstStart = (op) => result.calls.find((one) => one.op === op && one.start >= 0)?.start ?? null
+  const watch = result.calls.find((one) => one.method === 'watch' && one.start >= 0)
+  const derived = { watchStart: watch?.start ?? null, watchEnd: watch?.end ?? null }
+  if (kind === 'groupInfo') Object.assign(derived, { fresh: firstEnd('groups.info'), infoStart: firstStart('groups.info') })
+  if (kind === 'channelInfo') {
+    const info = firstEnd('groups.info'), channel = firstEnd('groups.channels.info')
+    Object.assign(derived, { fresh: info === null || channel === null ? null : Math.max(info, channel), infoStart: firstStart('groups.info') })
+  }
+  if (kind === 'channel') Object.assign(derived, { openAnswered: firstEnd('groups.open'), openStart: firstStart('groups.open') })
+  const rep = { which, block, round, kind, ...result, ...derived, settled, ...(frames ? { frames: frames.frames.length } : {}) }
+  if (round > 0) timing.reps.push(rep)
+  const said = { ...result.marks, ...derived, settledMs: settled.settledMs, ...(settled.notSettled ? { notSettled: settled.notSettled } : {}), ...(result.timedOut ? { timedOut: true } : {}), ...(result.noTap ? { noTap: true } : {}) }
+  // A tap not seen, nothing shown within 30 s, or an error on screen fails the run, but the rounds go on: it is said
+  // in the report, with a picture, and its marks count only where they were reached.
+  const ok = !result.noTap && !result.timedOut && result.marks.error === undefined
+  record(`#564 ${which} block ${block} ${round ? `round ${round}` : 'warm-up'}: ${kind}`, 'Android app (its page, over the debug socket)', ok, said)
+  if (!ok) await phone.picture(`failed-${which}-${block}-${round}-${kind}`, `On screen after ${kind} did not show in time`).catch(() => {})
+  return { rep, frames }
+}
+
+/** The owner writes a message the phone has not read yet: only a live read of #general can show it. */
+async function postLive() {
+  const text = `Live check #${++liveCount} ok`
+  await openOwner()
+  await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text, mentions: [] })
+  await stopOwner()
+  return text
+}
+
+/** Mina's and a member's memberIds, from the owner's groups.info. */
+async function memberIdOf(info, name) {
+  return (info.members ?? []).findLast((one) => one.name === name || one.displayName === name)?.memberId
+}
+
+/** Once, before any phone: a second member (Kit, a native client) and two channels with a message each. */
+async function timingSetup() {
+  await step('#564 setup: a second member, Kit (a native client on the runner), joins by link and is let in', SHOWN.client, async () => {
+    await openOwner()
+    const answer = await owner.request('groups.invite', { groupId: group.clientId, opId: opId(), action: 'invite.issue', purpose: 'member', expires: Date.now() + 3600_000 })
+    server.provision(kitFolder, { groups: [] })
+    const kit = new NativeClient({ binary: resolve(clientBinary), folder: kitFolder })
+    try {
+      await kit.ready
+      return await joinNative({ owner, member: kit, groupId: group.clientId, locator: answer.locator, name: KIT })
+    } finally { await kit.stop().catch(() => {}) }
+  })
+  await step('#564 setup: the owner makes #orders and #deliveries (Mina and Kit) and writes in each', SHOWN.client, async () => {
+    const info = await owner.request('groups.info', { groupId: group.clientId })
+    const ids = [await memberIdOf(info, 'Mina'), await memberIdOf(info, KIT)]
+    if (ids.some((id) => !id)) throw new Failed(`members ${JSON.stringify((info.members ?? []).map((one) => one.name ?? one.displayName))}`)
+    for (const name of ['orders', 'deliveries']) {
+      const { revision } = await owner.request('groups.info', { groupId: group.clientId })
+      const { channelId } = await owner.request('groups.channels.create', { groupId: group.clientId, opId: opId(), expectedRevision: revision, name, memberIds: ids, botIds: [] })
+      await owner.request('groups.send', { groupId: group.clientId, channelId, clientMessageId: opId(), text: `First note in #${name}`, mentions: [] })
+      extraChannels.push({ channelId, name, memberIds: ids })
+    }
+    await stopOwner()
+    return { channels: extraChannels.map((one) => one.name) }
+  })
+}
+
+/** One block: the APK just joined is measured, then uninstalled and its member removed, so the next block starts alike. */
+async function timingBlock(which, block) {
+  const first = !timing.blocks.some((one) => one.which === which)
+  timing.blocks.push({ which, block, apk: phone.apk })
+  await step(`#564 ${which} block ${block}: the owner adds Jo to #orders and #deliveries`, SHOWN.client, async () => {
+    await openOwner()
+    const info = await owner.request('groups.info', { groupId: group.clientId })
+    const jo = await memberIdOf(info, NAME)
+    if (!jo) throw new Failed('no Jo in the Group')
+    for (const channel of extraChannels) {
+      const { revision } = await owner.request('groups.info', { groupId: group.clientId })
+      await owner.request('groups.channels.update', { groupId: group.clientId, opId: opId(), expectedRevision: revision, channelId: channel.channelId, name: channel.name, memberIds: [...channel.memberIds, jo], botIds: [] })
+    }
+    const now = await owner.request('groups.info', { groupId: group.clientId })
+    await stopOwner()
+    return { members: (now.members ?? []).length, channels: (now.channels ?? []).length }
+  })
+  await step(`#564 ${which} block ${block}: the app started anew, at the Groups list, the page probe in place`, SHOWN.app, async () => {
+    await phone.close()
+    await phone.start()
+    await toList()
+    await sleep(3000)
+    const page = await phone.page()
+    try { return await page.evaluate(PROBE) } finally { page.close() }
+  }).then((probe) => timing.probe.push({ which, block, ...probe }))
+  for (let round = 0; round <= REPS; round++) {
+    const base = { which, block, round }
+    // 1. Group info from the Groups list. Its warm-up in the first block of each APK is filmed (frames for the GIF).
+    await toList()
+    const gif = round === 0 && first ? which : undefined
+    const info = await measure({ ...base, kind: 'groupInfo', tapName: INFO, gif })
+    if (gif) await groupInfoPictures(which, info)
+    await phone.shell('input keyevent 4')
+    // 2. #general from the Groups list, with a message written just before that the phone has not read.
+    await toList()
+    const live = await postLive()
+    await measure({ ...base, kind: 'channel', tapName: OPEN_GENERAL, live })
+    if (round === 0 && first) await phone.picture(`${which}-general-open`, `${which}: #general open, with "${live}" (made-up data)`)
+    // 3. Channel info from that chat.
+    await measure({ ...base, kind: 'channelInfo', tapName: CHANNEL_INFO })
+    if (round === 0 && first) await phone.picture(`${which}-channel-info`, `${which}: Channel info for #general, opened from the chat`)
+    await phone.shell('input keyevent 4')
+  }
+  await step(`#564 ${which} block ${block}: the app uninstalled, and Jo removed from the Group by the owner`, SHOWN.client, async () => {
+    await phone.run(['uninstall', APP], { timeout: 60_000 })
+    await openOwner()
+    const info = await owner.request('groups.info', { groupId: group.clientId })
+    const jo = await memberIdOf(info, NAME)
+    await owner.request('groups.moderate', { groupId: group.clientId, opId: opId(), expectedRevision: info.revision, action: 'member.remove', memberId: jo })
+    const now = await owner.request('groups.info', { groupId: group.clientId })
+    await stopOwner()
+    return { members: (now.members ?? []).map((one) => one.name ?? one.displayName) }
+  })
+}
+
+/** The pictures of Group info opening: a frame while it still said "Loading…" (if one was caught) and once loaded. */
+async function groupInfoPictures(which, { rep, frames }) {
+  const usable = rep.marks.usable
+  const loading = frames.frames.filter((frame) => frame.at + 150 < usable).at(-1)
+  if (loading) {
+    copyFileSync(join(frames.folder, loading.file), join(out, `${which}-group-info-loading.png`))
+    timing.pictures.push({ name: `${which}-group-info-loading.png`, about: `${which}: Group info about ${loading.at} ms after the tap, still "Loading…" (usable at ${usable} ms)` })
+  } else timing.pictures.push({ name: `${which}-group-info-loading.png`, about: `${which}: no frame was caught before Group info was usable (${usable} ms after the tap)` })
+  await sleep(500)
+  await phone.picture(`${which}-group-info-loaded`, `${which}: Group info loaded, opened from the Groups list`)
+  timing.pictures.push({ name: `${which}-group-info.gif`, about: `${which}: Group info opening from the tap, ${frames.frames.length} screen captures, each shown as long as it was on screen` })
+}
+
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = sorted.length >> 1
+  return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2)
+}
+const METRICS = [
+  ['groupInfo', 'marks.usable', 'Group info from the Groups list: first usable (hero, members or settings shown, top "Loading…" gone)'],
+  ['groupInfo', 'fresh', 'Group info: its live read answered (`groups.info` resolved on the page)'],
+  ['groupInfo', 'marks.allLoaded', 'Group info: no "Loading…" left anywhere in the sheet (roles, devices, join requests too)'],
+  ['channelInfo', 'marks.usable', 'Channel info from the chat: first usable'],
+  ['channelInfo', 'fresh', 'Channel info: both live reads answered (`groups.info` and `groups.channels.info`)'],
+  ['channel', 'marks.firstMessages', '#general from the Groups list: first messages shown'],
+  ['channel', 'marks.liveShown', '#general: the newest message (written just before the tap) shown'],
+]
+const pick = (rep, path) => path.split('.').reduce((value, key) => value?.[key], rep)
+
+async function timingReport() {
+  const env = process.env
+  const rows = METRICS.map(([kind, path, label]) => {
+    const cell = (which) => {
+      const values = timing.reps.filter((rep) => rep.which === which && rep.kind === kind).map((rep) => pick(rep, path)).filter((value) => typeof value === 'number')
+      return values.length ? { median: median(values), min: Math.min(...values), max: Math.max(...values), n: values.length, values } : null
+    }
+    return { kind, path, label, before: cell('before'), after: cell('after') }
+  })
+  const show = (cell) => cell ? `${cell.median} (${cell.min}–${cell.max}, n=${cell.n})` : 'not measured'
+  const order = (which, kind) => {
+    const reps = timing.reps.filter((rep) => rep.which === which && rep.kind === kind)
+    const watchFirst = reps.filter((rep) => rep.watchStart !== null && rep.infoStart !== null && rep.watchStart < rep.infoStart).length
+    const infoFirst = reps.filter((rep) => rep.infoStart !== null && (rep.watchStart === null || rep.infoStart < rep.watchStart)).length
+    return `${which}: watch asked before the read in ${watchFirst} of ${reps.length}, the read first (or no watch until it answered) in ${infoFirst} of ${reps.length}`
+  }
+  const run = `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY ?? 'mousse-agent/mousse-client'}/actions/runs/${env.GITHUB_RUN_ID ?? '?'}`
+  const lines = [
+    '## Verification report: mousse-client#564 (Group info reads before its live watch starts)', '',
+    '**Emulator only.** A GitHub-hosted Android emulator measured these numbers; no physical device was measured. The Groups server is private and runs on the same runner (its LAN address), so network time is small: the difference before/after is mostly the time the page\'s read waits behind the live watch starting.', '',
+    '### What was built', '',
+    `- After: pull request #564 head \`${env.AFTER_SHA ?? '?'}\`, debug APK \`android-debug-apk\` of CI run ${env.AFTER_RUN ?? '?'} (pull_request; its merge commit has the head's tree, checked in this run). APK sha256 \`${env.APK_AFTER_SHA256 ?? '?'}\`.`,
+    `- Before: main at \`${env.BEFORE_SHA ?? '?'}\` (the pull request's base), debug APK of CI push run ${env.BEFORE_RUN ?? '?'}. APK sha256 \`${env.APK_BEFORE_SHA256 ?? '?'}\`. The two differ only by #564 (src/ui/groups/GroupSheet.tsx, a test and the changelog).`,
+    '- Build type: CI debug APKs, as built by ci.yml. No APK was built for this check.',
+    `- Emulator: GitHub-hosted ubuntu-24.04 runner, KVM, \`${env.SYSTEM_IMAGE ?? 'system-images;android-35;google_apis;x86_64'}\` (Android ${env.ANDROID_RELEASE ?? '?'}), pixel_6 profile, 4 GB, 3 cores, -gpu swangle_indirect. One boot for the whole run.`,
+    `- Groups server: open-source mousse-spaces \`${env.SPACES_COMMIT ?? '?'}\` (mousse-net \`${env.NET_COMMIT ?? '?'}\`), the revision the app pins, on the runner's private address; the other side is its native client.`,
+    `- Run: ${run}`, '',
+    '### Steps', '',
+    `1. The server starts with a made-up Group "${GROUP}": Mina (owner) writes ${MANY} numbered messages and a welcome in #general; Kit (a native client) joins by link; Mina makes #orders and #deliveries and writes in each.`,
+    `2. Blocks in this order: ${BLOCKS.join(', ')}. Each block, the same for both APKs: the app is uninstalled, the block's APK installed fresh (a debug APK signed on another runner does not install over the other), started, and joined by a new link ("Check this server", "Trust this server" with the screen-lock PIN, "Ask to join" as Jo, approved by Mina). Mina adds Jo to #orders and #deliveries. The app is started anew at the Groups list.`,
+    `3. Each block, one warm-up round (not counted; in the first block of each APK it is filmed for the GIF), then ${REPS} measured rounds. A round: tap "${INFO}" on the Groups list and measure, back; Mina writes "Live check #N ok" in #general from the runner, tap "${OPEN_GENERAL}" and measure; tap "${CHANNEL_INFO}" in that chat and measure, back.`,
+    '4. Before each tap the page is left to settle: no Groups plugin call started or ended for 2 s and none waiting (at most 20 s).',
+    '5. At the end of each block the app is uninstalled and Mina removes Jo, so every block starts with the same Group: Mina, Kit, three channels.', '',
+    '### How each point was detected', '',
+    '- All times are in the app page\'s own clock (performance.now), from the tap (the page\'s pointerdown for adb `input tap`) to the first animation frame in which the DOM shows the thing. Read through the WebView\'s DevTools socket (a debug build\'s). The tap target was found first with Android\'s accessibility tree (uiautomator), before the page settled.',
+    '- Group info / Channel info "first usable": the sheet\'s hero (`.mg-hero`) is in the DOM and the sheet\'s own "Loading…" status is gone. "No Loading… left": no `role=status` element in the sheet starts with "Loading" (Group info\'s roles, devices and join requests load after it).',
+    '- "Live read answered": the page\'s calls to the native MousseGroups plugin are timed by wrapping Capacitor.nativePromise in the page; the first `groups.info` (and `groups.channels.info` for Channel info) started after the tap, at the moment its promise resolved. Only operation names and times are kept.',
+    '- #general "first messages": the chat timeline shows any message text. "Newest message": it shows the "Live check #N ok" that Mina wrote just before the tap.',
+    '- Screenshots and GIF: adb screencap, as fast as it comes (a few hundred ms apart) during the filmed warm-up; screen captures slow the emulator, which is why that round is not counted.', '',
+    '### What happened (ms from the tap: median (range, n))', '',
+    '| Measured | Before (main) | After (#564) | Median change |', '| --- | --- | --- | --- |',
+    ...rows.map((row) => `| ${row.label} | ${show(row.before)} | ${show(row.after)} | ${row.before && row.after ? `${row.after.median - row.before.median > 0 ? '+' : ''}${row.after.median - row.before.median}` : ''} |`),
+    '', 'Order of the plugin calls after the tap (Group info):', '', `- ${order('before', 'groupInfo')}`, `- ${order('after', 'groupInfo')}`,
+    '', '### What bounds each number', '',
+    '- Lower bound: one frame (about 16 ms) for the DOM marks; the plugin times are exact to the page\'s clock. The adb tap\'s own delay before the page sees it is not counted (the same for both).',
+    '- The server is on the runner\'s LAN; each Groups call still opens its own connection there (TCP, TLS, WebSocket, sign-in), on an emulated phone, so the times are mostly the phone\'s own work and the one-at-a-time queue of Groups calls, not network distance. On a real phone over the internet each call takes longer, and a read that waits behind the watch start waits longer too.',
+    '- Debug builds (unminified React, debuggable WebView) are slower than a release build; both APKs are equally so.',
+    '- Each block is a fresh install and join; blocks alternate so neither APK always runs on a warmer emulator. Rounds are few (see n), so the ranges matter more than a few ms of difference in medians.',
+    '', '### Pictures (made-up data only)', '',
+    ...[...timing.pictures, ...phone.pictures.filter((one) => /^(before|after)-/.test(one.name)).map((one) => ({ name: `${one.name}.png`, about: one.about }))].map((one) => `- \`${one.name}\`: ${one.about}`),
+    '', '### What could not be checked', '',
+    '- No physical device. No release build. No Groups server across the internet: only a private server on the runner\'s LAN.',
+    '- Mousse Plus (hosted Groups) was not used; this is the phone\'s own private-server path.',
+    '- The time from the finger to the page\'s pointerdown, and from the DOM frame to the pixels on screen, is not in these numbers.',
+    ...(timing.probe.some((one) => !one.hooked) ? ['- **The plugin-call wrapper did not take on the page in some blocks: the "live read answered" times there are missing.**'] : []),
+    ...(timing.reps.some((rep) => rep.timedOut || rep.noTap || rep.marks.error !== undefined) ? ['', `**Measurements that did not end:** ${timing.reps.filter((rep) => rep.timedOut || rep.noTap || rep.marks.error !== undefined).map((rep) => `${rep.which} block ${rep.block} round ${rep.round} ${rep.kind}`).join('; ')}`] : []),
+    ...(failed ? ['', `**The run did not finish:** ${String(failed.message ?? failed).slice(0, 400)}`] : []),
+    ...(facts.crashes?.length ? ['', '**The app crashed:**', '```', ...facts.crashes.slice(0, 10), '```'] : []),
+  ]
+  writeFileSync(join(out, 'report.md'), lines.join('\n') + '\n')
+  writeFileSync(join(out, 'timing.json'), JSON.stringify({ blocks: timing.blocks, probe: timing.probe, rows, reps: timing.reps }, null, 2))
+}
+
+async function joinOnce(block) {
+  // One attempt; an emulator lost under it means one more from a clean install, and the same loss twice stops the run.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await freshJoin(attempt)
+      break
+    } catch (error) {
+      await stopOwner().catch(() => {})
+      if (!gone(error) || attempt === 2) throw error
+      facts.losses.push({ attempt, said: String(error.message).slice(0, 200) })
+      const { execFileSync } = await import('node:child_process')
+      execFileSync('bash', ['scripts/groups-fresh-live/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, PIN, join(out, `logcat-${attempt + 1}.txt`)], { stdio: 'inherit', timeout: 300_000 })
+      record('the emulator was lost; started again, and fresh-join repeated from a clean install', 'check', true)
+    }
+  }
+}
+
 let failed
 try {
   await step('the server gets a certificate for the runner\'s private address and its keys', 'server command line', async () => {
@@ -804,20 +1207,16 @@ try {
     await owner.request('groups.send', { groupId: group.clientId, channelId: group.general, clientMessageId: opId(), text: WELCOME, mentions: [] })
     await stopOwner()
   })
-  // One attempt; an emulator lost under it means one more from a clean install, and the same loss twice stops the run.
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      await freshJoin(attempt)
-      break
-    } catch (error) {
-      await stopOwner().catch(() => {})
-      if (!gone(error) || attempt === 2) throw error
-      facts.losses.push({ attempt, said: String(error.message).slice(0, 200) })
-      const { execFileSync } = await import('node:child_process')
-      execFileSync('bash', ['scripts/groups-fresh-live/emulator.sh', process.env.AVD, process.env.EMULATOR_LOG, PIN, join(out, `logcat-${attempt + 1}.txt`)], { stdio: 'inherit', timeout: 300_000 })
-      record('the emulator was lost; started again, and fresh-join repeated from a clean install', 'check', true)
+  if (TIMING) {
+    await timingSetup()
+    for (const [index, which] of BLOCKS.entries()) {
+      phone.apk = APKS[which]
+      if (!phone.apk) throw new Failed(`no APK for ${which}`)
+      record(`#564 block ${index + 1}: the ${which} APK (${which === 'after' ? 'the pull request\'s head' : 'main'}), uninstalled, installed fresh and joined by link`, SHOWN.check, true)
+      await joinOnce(index + 1)
+      await timingBlock(which, index + 1)
     }
-  }
+  } else await joinOnce(1)
 } catch (error) {
   failed = error
 } finally {
@@ -846,5 +1245,6 @@ try {
     ...(facts.pluginCalls.length ? ['', '### Plugin calls (timings and codes only)', '', '| Step | Operation | session() ms | Request ms | Outcome |', '| --- | --- | --- | --- | --- |',
       ...facts.pluginCalls.map((one) => `| ${one.step.replace(/^\[(phone|server)\] /, '')} | ${one.op} | ${one.sessionMs ?? '(kept)'} | ${one.ms ?? '?'} | ${one.code} |`)] : [])]
   writeFileSync(join(out, 'fresh-join.md'), lines.join('\n') + '\n')
+  if (TIMING) await timingReport().catch((error) => console.log(`no timing report: ${error.stack ?? error.message}`))
 }
 if (failed || facts.crashes.length || facts.steps.some((one) => !one.ok)) process.exit(1)
