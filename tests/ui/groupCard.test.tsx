@@ -43,6 +43,8 @@ function sampleOf(hold: (method: Method) => Promise<unknown> | undefined = () =>
     session: sample.session, sessionVersion: 1, signInCheck: 1, version: 1, groups: [sample.group as GroupSummary], status: 'ready',
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
   } as unknown as Directory)
+  // As the phone's own client, which names a channel's readers with nothing asked first.
+  sample.session.namesReaders = true
   return { ...sample, directory }
 }
 /** Only admins write in the channel, and Jo is none. */

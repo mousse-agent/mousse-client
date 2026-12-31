@@ -14,7 +14,7 @@ import { useGroupCard } from './GroupCard'
 import { GroupSettings, type Write } from './GroupSettings'
 import { CardOf } from './GroupWho'
 import { canWritePrivately } from './PrivateBox'
-import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { GroupPeople, Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
@@ -141,7 +141,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     || data.group.role !== summary.role)
   // Who can read a channel, said only of details just read against the list now shown, as its chat said it before.
   const confirmed = directory.status === 'ready' && !!data?.channel && !behind
-  const features = useFeatures(directory, channelId ? groupId : '', confirmed)
+  // Where the phone's own client names a channel's readers, nothing is asked first.
+  const features = useFeatures(directory, channelId && !directory.session.namesReaders ? groupId : '', confirmed)
   const readers = useReaders(directory, features, confirmed && channelId ? { groupId, channelId } : undefined, summary.myMemberId)
   const who = JSON.stringify([summary.myMemberId, summary.role])
   const whoNow = useRef(who)
@@ -346,7 +347,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
                   ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
                 }))} />
             </div>
-            {readers && <div className="mg-card"><ReadersLine shown={readers} place={summary.name} /></div>}
+            {/* With the Group's people and bots, so its list of readers shows each bot's own face, as in the chat. */}
+            {readers && <div className="mg-card"><GroupPeople.Provider value={group}><ReadersLine shown={readers} place={summary.name} /></GroupPeople.Provider></div>}
             <Roster title="People" entries={people} />
             {bots.length > 0 && <Roster title="Bots" entries={bots} />}
             {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.{owners.length > 0 && ` ${joinNames(owners)} can read it too, as the owner${owners.length > 1 ? 's' : ''} of a bot here.`}</p>}
