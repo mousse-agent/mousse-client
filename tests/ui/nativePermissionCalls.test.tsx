@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { FILE_METHODS } from '../../src/ui/groups/contract'
 import { nativeGroups } from '../../src/ui/groups/native'
 
 const plugin = vi.hoisted(() => ({ session: vi.fn(), hostedSession: vi.fn(), request: vi.fn(), hostedRequest: vi.fn() }))
@@ -83,4 +84,19 @@ it('asks for the owner’s cards with no Group once one of several Groups offers
   await expect(request('groups.approvals.list', {})).rejects.toEqual(refused)
   await expect(request('groups.receipts.list', { ...club, botId: 'scout' })).rejects.toEqual(refused)
   expect(sent).toHaveBeenCalledTimes(4)
+})
+
+it.each([false, true])('offers files where both the build and the Group have them, and sends their calls (linked %s)', async linked => {
+  const has = ['groups.features', ...FILE_METHODS], piece = { ...club, channelId: 'c', messageId: 'm', index: 0, offset: '0' }
+  const { request, sent } = await opened(linked, has)
+  sent.mockResolvedValueOnce({ methods: has }).mockResolvedValueOnce({ methods: ['groups.features'] })
+  expect((await request('groups.features', club)).methods).toEqual([...FILE_METHODS])
+  expect((await request('groups.features', { groupId: 'other' })).methods).toEqual([])
+  sent.mockResolvedValueOnce({ offset: '0' })
+  await request('groups.files.read', piece)
+  expect(sent).toHaveBeenLastCalledWith({ sessionId: 's', method: 'groups.files.read', ...(linked ? { inputJson: JSON.stringify(piece) } : { input: piece }) })
+  // A build from before files.
+  const older = await opened(linked, ['groups.features'])
+  older.sent.mockResolvedValueOnce({ methods: has })
+  expect((await older.request('groups.features', club)).methods).toEqual([])
 })

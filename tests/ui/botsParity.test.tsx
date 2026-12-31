@@ -30,7 +30,7 @@ import { BotHeader } from '../../src/ui/bots/BotHeader'
 import { BotMemorySheet } from '../../src/ui/bots/BotMemorySheet'
 import { BotMenuSheet } from '../../src/ui/bots/BotMenuSheet'
 import { BotPresenceList } from '../../src/ui/bots/BotPresenceSheet'
-import { BotQuestionReplies } from '../../src/ui/bots/BotQuestionReplies'
+import { BotQuestions } from '../../src/ui/bots/BotQuestionReplies'
 import { BotReminderReplies } from '../../src/ui/bots/BotReminderReplies'
 import { BotSteps } from '../../src/ui/bots/BotSteps'
 import { BotTasksButton, BotTasksList } from '../../src/ui/bots/BotTasksSheet'
@@ -86,8 +86,8 @@ function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
     markRead: vi.fn(async () => undefined),
     answer: vi.fn(async () => stubMessage()),
     answerAction: vi.fn(async () => null),
-    answerQuestion: vi.fn(async (_botId, questionId, choice) => ({
-      message: stubMessage({ seq: 50, id: 'ans-1', author: 'owner', text: choice, answers: { questionId, tapped: true } }),
+    answerQuestion: vi.fn(async (_botId, questionId, answer) => ({
+      message: stubMessage({ seq: 50, id: 'ans-1', author: 'owner', text: 'choice' in answer ? answer.choice : answer.text, answers: { questionId, tapped: true } }),
     })),
     snoozeReminder: vi.fn(async (_botId, messageId) => stubMessage({
       id: messageId,
@@ -208,7 +208,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
     expect(msg?.reaction).toBe('👍')
     expect(msg?.chips[0]?.thread).toBe('th-1')
     expect(msg?.action?.previous?.status).toBe('failed')
-    expect(msg?.question?.choices[0]?.detail).toBe('Near park')
+    expect(msg?.questions?.[0]?.choices[0]?.detail).toBe('Near park')
     expect(msg?.reminder?.expiresAt).toBe('2026-11-12T12:00:00.000Z')
     expect(msg?.cards).toHaveLength(2)
     expect(msg?.pictures).toEqual({ 'plan.png': { width: 1200, height: 800 } })
@@ -254,7 +254,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
     expect(botActionRefusal({ code: 'bot_action_paused' }, { botName: 'Pip' })?.text).toContain('Resume Pip')
     expect(botActionRefusalText('bot_action_unreachable', { serverName: 'Gmail' })).toContain('Gmail')
 
-    await api.answerQuestion('b1', 'q1', 'Yes', 'req-1')
+    await api.answerQuestion('b1', 'q1', { choice: 'Yes' }, 'req-1')
     expect(request).toHaveBeenCalledWith(
       'bots.questions.answer',
       { botId: 'b1', questionId: 'q1', choice: 'Yes', clientRequestId: 'req-1' },
@@ -579,34 +579,16 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(await screen.findByRole('note')).toHaveTextContent('Allow this on the computer.')
   })
 
-  it('handles BotQuestionReplies tap, Other… and settled states', () => {
+  it('a question answers with a tap, and one the bot went ahead on still does', () => {
     const onAnswer = vi.fn(async () => true)
-    const onOther = vi.fn()
-    const { rerender } = render(
-      <BotQuestionReplies
-        onAnswer={onAnswer}
-        onOther={onOther}
-        question={{
-          questionId: 'q1',
-          choices: [{ label: 'Morning', detail: '08:00' }, { label: 'Evening' }],
-          other: true,
-          status: 'open',
-        }}
-      />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Other…' }))
-    expect(onOther).toHaveBeenCalled()
+    const question = { questionId: 'q1', choices: [{ label: 'Morning', detail: '08:00' }, { label: 'Evening' }], other: true, status: 'open' as const }
+    const { rerender } = render(<BotQuestions onAnswer={onAnswer} questions={[question]} />)
     fireEvent.click(screen.getByRole('button', { name: /Morning/ }))
-    expect(onAnswer).toHaveBeenCalledWith('Morning')
+    expect(onAnswer).toHaveBeenCalledWith('q1', { choice: 'Morning' })
 
-    rerender(
-      <BotQuestionReplies
-        onAnswer={onAnswer}
-        onOther={onOther}
-        question={{ questionId: 'q1', choices: [{ label: 'Morning' }], other: false, status: 'defaulted', answer: 'Morning' }}
-      />,
-    )
+    rerender(<BotQuestions onAnswer={onAnswer} questions={[{ ...question, status: 'defaulted', answer: 'Morning' }]} />)
     expect(screen.getByText('No answer · went with Morning')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Evening' })).toBeInTheDocument()
   })
 
   it('handles BotReminderReplies snooze choices and snoozed display', () => {
@@ -736,7 +718,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
 
     // Failed turn shows Retry button and resends the owner's prompt (#1630).
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('bot_pip', 'Summarize bills', undefined, expect.any(String)))
+    await waitFor(() => expect(send).toHaveBeenCalledWith('bot_pip', 'Summarize bills', undefined, expect.any(String), [], expect.anything()))
 
     // Slash commands execute locally or show computer-only note (#1266).
     const input = screen.getByPlaceholderText('Message Pip')
@@ -1457,7 +1439,7 @@ describe('BotChat keyboard selection', () => {
       id: 'q-msg',
       text: 'Which flat?\n1. Flat A\n2. Flat B',
       plainFrom: 0,
-      question: { questionId: 'q1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: false, status: 'open' },
+      questions: [{ questionId: 'q1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: false, status: 'open' }],
     })
     const { container } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages: [asking] })) })} />)
     await screen.findAllByRole('button', { name: 'Flat A' })
@@ -1856,6 +1838,17 @@ describe('BotChat folds messages from the owner’s other bots, as on the comput
     expect(await show([question, owner(1.5, 'o2', 'And a list', { at: '2026-11-12T10:00:30.000Z' }), line, reply])).toEqual(['l2'])
     // The owner wrote between the two: the reply says it again.
     expect(await show([question, line, owner(2.5, 'o2', 'And a list', { at: '2026-11-12T10:01:02.000Z' }), reply])).toEqual(['r3'])
+    // The same turn read the owner's next message too and answers that: the line between them answers something else.
+    const next = owner(1.5, 'o2', 'And a list', { at: '2026-11-12T10:00:30.000Z' })
+    expect(await show([question, next, line, { ...reply, replyTo: { id: 'o2', author: 'owner' as const, text: 'And a list' } }])).toEqual(['l2', 'r3'])
+  })
+
+  it('says under a reply cut off in the middle that it was stopped', async () => {
+    const messages = [owner(1, 'o1', 'Tell me all'), stubMessage({ seq: 2, id: 'r2', text: 'First of', cut: true }), stubMessage({ seq: 3, id: 'r3', text: 'All of it.' })]
+    const { container } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    await screen.findByText('All of it.')
+    expect(within(article(container, 'r2')!).getByText('Stopped')).toBeInTheDocument()
+    expect(within(article(container, 'r3')!).queryByText('Stopped')).toBeNull()
   })
 
   it('leaves a reader who opened a run at the end where they are when the chat updates', async () => {

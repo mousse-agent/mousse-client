@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { ContextUsage, ModelChoice, PermissionMode, RunState } from '../../connection/types'
+import type { ContextUsage, ModelChoice, PermissionMode, RunState, ThreadSetupFailure } from '../../connection/types'
 import { errorMessage } from '../hooks/useAsync'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { useTopRoom } from '../hooks/useTopRoom'
@@ -24,6 +24,8 @@ export interface ThreadHeader {
   notice?: ReactNode
   /** The thread's state in the computer's lists, for Needs you and Failed when this screen has not seen them itself. */
   status?: { state: RunState; error?: string; secret?: true }
+  /** Why the thread's agent could not start on what it was last sent, from the computer's lists. */
+  setupFailure?: ThreadSetupFailure
 }
 
 /** The live state under the title (rulebook §12): one glyph each, its word for screen readers only. */

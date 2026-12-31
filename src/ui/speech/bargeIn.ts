@@ -12,8 +12,12 @@ function normalizedWords(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim()
 }
 
-/** Speech heard over a reply is a real interruption when it asks to stop or has at least two words. */
+/**
+ * Speech heard over a reply is a real interruption when it asks to stop or has at least two words. A sound the computer
+ * wrote as a tag ("[BLANK_AUDIO]", "(background noise)") or a listener's "mm-hmm" never is, however many words it has.
+ */
 export function interruptsReply(text: string): boolean {
+  if (isListeningSound(text)) return false
   const words = normalizedWords(text)
   return Boolean(words) && (STOP_PHRASE.test(words) || words.split(' ').length >= 2)
 }

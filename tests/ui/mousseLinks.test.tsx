@@ -97,8 +97,28 @@ describe('linkTarget', () => {
     // A launch link that names a computer id waits for the pins.
     expect(launchReady(parseMousseLink(`mousse://thread/${studio}:t-1`)!, proven, true, false)).toBe(false)
     expect(launchReady(parseMousseLink(`mousse://thread/${studio}:t-1`)!, proven, true, true)).toBe(true)
-    // No pairing proved that id: never guessed from the lists, even when one lists the thread.
-    expect(linkTarget(parseMousseLink('mousse://thread/cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz:t-1')!, undefined, 'n1', proven)).toMatchObject({ status: 'Other computer' })
+    // The computer that lists the thread proved another id: the link is not opened there.
+    const other = parseMousseLink('mousse://thread/cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz:t-1')!
+    expect(linkTarget(other, undefined, 'n1', [proven[0]!])).toMatchObject({ status: 'Other computer' })
+    // Another one that never proved its id may be the one named, so the phone does not say it is elsewhere.
+    expect(linkTarget(other, undefined, 'n1', proven)).toMatchObject({ status: "Can't open here", open: { notice: { title: "Can't open this thread here" } } })
+  })
+
+  it('opens a reference on a computer reached through the account, which never proves its id', () => {
+    const own = 'cmp_1111111111111111111111aaaa'
+    const link = (path: string) => parseMousseLink(`mousse://${path}`)!
+    // Nothing places the id yet: not called another computer, as it may be this one.
+    expect(linkTarget(link(`thread/${own}:t-gone`), 'Old work', 'n1', sources)).toMatchObject({ label: 'Old work', status: "Can't open here" })
+    // Two computers list the thread (a copied profile): neither is taken on a guess.
+    const copied = [sources[0]!, { ...sources[0]!, nodeId: 'n9', name: 'Copy' }]
+    expect(linkTarget(link(`thread/${own}:t-1`), undefined, 'n1', copied)).toMatchObject({ status: "Can't open here" })
+    expect(linkTarget(link(`thread/${own}:t-1`), 'Direct QUIC', 'n1', sources)).toMatchObject({ label: 'Direct QUIC', status: 'Working', icon: 'thread', open: { route: { name: 'thread', nodeId: 'n1', threadId: 't-1' } } })
+    // Learned from that link: one it no longer lists is on that computer, and a bot of it opens.
+    expect(linkTarget(link(`thread/${own}:t-gone`), 'Old work', 'n1', sources)).toMatchObject({ status: "Can't open here", open: { notice: { text: expect.stringContaining('Studio') } } })
+    expect(linkTarget(link(`bot/${own}:b1`), undefined, undefined, sources)).toMatchObject({ label: 'Pip', open: { route: { name: 'bot', nodeId: 'n1', botId: 'b1' } } })
+    // A proof is stronger than what was learned.
+    const proven = [{ ...sources[0]!, computer: 'cmp_2222222222222222222222aaaa' }, { nodeId: 'n8', name: 'Desk', offline: false, computer: own }]
+    expect(linkTarget(link(`thread/${own}:t-1`), 'Direct QUIC', 'n1', proven)).toMatchObject({ open: { route: { nodeId: 'n8' } } })
   })
 
   it('opens the thread of an agent on another computer that wrote here, by the id that computer proved', () => {
@@ -116,9 +136,9 @@ describe('linkTarget', () => {
     expect(linkTarget(link, 'Plan the release', 'n1', paired({ lists: lists() }))).toMatchObject({ status: "Can't open here", open: { notice: { text: expect.stringContaining('Laptop') } } })
     // Offline, its saved lists can't tell: it says that, not that the thread is not shared.
     expect(linkTarget(link, 'Plan the release', 'n1', paired({ offline: true, lists: lists() }))).toMatchObject({ status: 'Offline', open: { notice: { text: expect.stringContaining('Laptop is offline') } } })
-    // A pairing that has not proved its id yet is still found by the thread it lists; without either it is elsewhere.
+    // A pairing that has not proved its id yet is still found by the thread it lists; without either the phone can't tell.
     expect(linkTarget(link, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists({ threads: [thread('t-far', 'Plan')] }) }))).toMatchObject(opens)
-    expect(linkTarget({ ...link, node: 'nod_8sgqzw1bm3zhskkjv5bza33apt' }, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists() }))).toMatchObject({ status: 'Other computer' })
+    expect(linkTarget({ ...link, node: 'nod_8sgqzw1bm3zhskkjv5bza33apt' }, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists() }))).toMatchObject({ status: "Can't open here" })
   })
 
   it('opens a subagent on the computer that proved the id its row names, whatever the other computer calls it', () => {

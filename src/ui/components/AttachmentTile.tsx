@@ -1,7 +1,7 @@
 // One attachment as an 88 px tile, the same in the composer's row and in a sent message's row: a picture is its
 // thumbnail; a video is its poster frame (or a film glyph) with a play mark and its length; any other file is its type
-// icon and a short name that keeps its extension, cut to two lines, with its size where it is known. In the composer
-// Remove is a small accent circle on the tile's corner; in the chat a tap opens it.
+// icon and a short name that keeps its extension, cut to two lines, with its size where it is known. A tap opens it; in
+// the composer Remove is a small accent circle on the tile's corner.
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import Doc01Icon from '@hugeicons/core-free-icons/Doc01Icon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
@@ -9,6 +9,7 @@ import Pdf01Icon from '@hugeicons/core-free-icons/Pdf01Icon'
 import Video01Icon from '@hugeicons/core-free-icons/Video01Icon'
 import { fileIconOf } from '../timeline/ReplyFiles'
 import { extensionOf, fileSizeText } from '../lib/replyFiles'
+import type { ReactNode } from 'react'
 import { X } from './icons'
 import './attachmentTile.css'
 
@@ -66,12 +67,14 @@ export interface AttachmentTileProps {
   size?: number
   /** The composer's Remove on the tile's corner. */
   onRemove?(): void
-  /** The chat's tap, which opens the attachment. */
+  /** A tap on the tile, which opens the attachment. */
   onOpen?(): void
   /** Opening is under way: a spinner over the tile. */
   busy?: boolean
   /** The computer refused it: the tile is marked, and the note in the composer says why. */
   refused?: boolean
+  /** Over it, while it is on its way (`UploadMark`). */
+  mark?: ReactNode
 }
 
 function PlayMark() {
@@ -82,7 +85,9 @@ function PlayMark() {
   )
 }
 
-export function AttachmentTile({ kind, name, src, durationMs, size, onRemove, onOpen, busy, refused }: AttachmentTileProps) {
+export function AttachmentTile({ kind, name, src, durationMs, size, onRemove, onOpen, busy, refused, mark }: AttachmentTileProps) {
+  // What a screen reader hears: the name, and for a video its length, for a file its size.
+  const spoken = [name, refused ? 'not sent' : undefined, kind === 'video' ? 'video' : undefined, kind === 'video' && durationMs ? durationText(durationMs) : undefined, kind === 'file' && size !== undefined ? fileSizeText(size) : undefined].filter(Boolean).join(', ')
   const body = (
     <>
       {kind === 'picture' && (src ? <img className="m-tile__media" src={src} alt={name} /> : <span className="m-tile__glyph"><HugeiconsIcon icon={attachmentIconOf(name)} size={22} strokeWidth={1.5} aria-hidden /></span>)}
@@ -103,12 +108,13 @@ export function AttachmentTile({ kind, name, src, durationMs, size, onRemove, on
         </>
       )}
       {busy && <span className="m-tile__busy" aria-hidden="true" />}
+      {/* Beside Remove, opening is a button of its own over the tile: under the upload's mark, whose Retry stays on top. */}
+      {onRemove && onOpen && <button type="button" className="m-tile__open" aria-label={`Open ${spoken}`} onClick={onOpen} />}
+      {mark}
       {refused && <span className="m-tile__refused" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5h.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg></span>}
     </>
   )
-  // What a screen reader hears: the name, and for a video its length, for a file its size.
-  const spoken = [name, refused ? 'not sent' : undefined, kind === 'video' ? 'video' : undefined, kind === 'video' && durationMs ? durationText(durationMs) : undefined, kind === 'file' && size !== undefined ? fileSizeText(size) : undefined].filter(Boolean).join(', ')
-  if (onOpen) {
+  if (onOpen && !onRemove) {
     return (
       <button type="button" className={`m-tile m-tile--${kind}`} title={name} aria-label={`Open ${spoken}`} aria-busy={busy || undefined} onClick={onOpen}>
         {body}

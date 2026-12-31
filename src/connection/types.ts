@@ -1,5 +1,6 @@
 import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
+import type { ThreadSecretShares } from './threadSecretShares'
 import type { GroupBotsLink } from '../ui/groups/ownerComputer'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
@@ -87,6 +88,20 @@ export type ThreadHide =
   | { mode: 'until_reply' }
   | { mode: 'forever' }
 
+/** Why a thread's agent could not start on what it was last sent (the desktop's `Thread.setupFailure`): its folder could not be used. */
+export interface ThreadSetupFailure {
+  /** One plain line, as the computer words it. */
+  reason: string
+  /** What Git or the system said. */
+  detail?: string
+  /** When it failed (ISO time): a new failure has a new one. */
+  at: string
+  /** The computer kept what was sent: Retry sends it again. */
+  retryable: boolean
+  /** A later message did start: only the earlier one, still kept, did not. */
+  passed?: true
+}
+
 export interface ListThread {
   id: string
   title: string
@@ -129,6 +144,8 @@ export interface ListThread {
   automationManager?: boolean
   /** How many secret requests are still open, including one the agent stopped waiting for; absent when none. */
   openSecretRequests?: number
+  /** Why its agent could not start on what it was last sent; absent once it did. */
+  setupFailure?: ThreadSetupFailure
   /** Pinned, archived or renamed on this phone, and its computer does not have that yet (`threadChanges.ts`). */
   unsent?: true
 }
@@ -293,6 +310,8 @@ export interface ChatItem {
    * its turn ran on (`modelSelection`); on a model switch, the one it moved to. Missing where the computer recorded none.
    */
   modelProvider?: string
+  /** On Mousse's line of the secrets the person shared (`/secform`): the form and the names it kept, never a value. */
+  secretShare?: { shareId: string; names: string[] }
   /** On a model switch: the provider it moved from, when the computer recorded it. */
   switchedFrom?: string
   /** The reply stopped before it finished. */
@@ -338,7 +357,7 @@ export interface TurnEnd {
  * A step of a turn's setup that can take a while, before the agent starts (the desktop's TurnSetupStep): checking the
  * thread's worktree, making it, making it again from its snapshot, or recording its files before the turn.
  */
-export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
+export type TurnSetupStep = 'folder' | 'check' | 'worktree' | 'restore' | 'snapshot'
 
 /** The desktop's turn phase (shared/types.ts TurnPhase). */
 export type TurnPhase =
@@ -482,6 +501,8 @@ export interface ThreadDisplayState {
   turnStartedAt?: number
   /** The turn's error, when the phase is `failed`. */
   turnError?: string
+  /** The run that failed, when the phase is `failed`. */
+  failedRunId?: string
   /** The running turn's run, as the computer names it (`turn.state`'s `turnId`), while one runs. */
   runId?: string
   /**
@@ -853,6 +874,8 @@ export interface ComputerSession {
   resumePausedRun?(threadId: string, runId: string): Promise<void>
   /** Ends a usage-limit pause without continuing: the run is cancelled and the thread's held messages go on. */
   cancelPausedRun?(threadId: string, runId: string): Promise<void>
+  /** Sends what the computer kept when the thread's agent could not start (`ListThread.setupFailure`) again, once. */
+  retrySetup?(threadId: string): Promise<void>
   isTurnActive(threadId: string): Promise<boolean>
   /**
    * Follows the computer's projects, threads, chats and bots. Calls `lists` with the current lists right away when
@@ -911,6 +934,12 @@ export interface ComputerSession {
    * running), and when it fails or its answer is lost, also after it started.
    */
   compact?(threadId: string, focus?: string): Promise<void>
+  /** `/clear`: a fresh session in the thread; what was said stays to read. Refused while a reply runs. */
+  clearContext?(threadId: string): Promise<void>
+  /** `/goal`: sets what the thread works towards (and starts on it), clears it, or answers it in words (`show`). */
+  threadGoal?(threadId: string, action: 'show' | 'set' | 'clear', text?: string, clientRequestId?: string): Promise<string | undefined>
+  /** `/sidechat`: a side chat of the thread, and answers its id. The thread itself goes on untouched. */
+  startSideChat?(threadId: string, clientRequestId: string): Promise<string>
   /**
    * Answers a queued message whose delivery is uncertain (`isUncertain`): `resend` queues it again as a turn of its own,
    * `dismiss` removes it. The computer takes no other action on such a message.
@@ -981,6 +1010,8 @@ export interface ComputerSession {
   readonly background?: ThreadBackgroundApi
   /** A thread's requests for a secret (`secret_request`), answered from the phone where the computer offers it. */
   readonly secretRequests?: SecretRequestsApi
+  /** The secrets the person shares with a thread (`/secform`), and their Revoke. */
+  readonly secretShares?: ThreadSecretShares
   /** Adding one of the person's own bots here to a Group. Only on their own computer, and offered only where it has the calls. */
   readonly groupBots?: GroupBotsLink
   close(): void

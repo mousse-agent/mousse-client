@@ -3,6 +3,7 @@
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { secretPlaceOf, SessionSecretRequests } from './secretRequests'
+import { SessionThreadSecretShares, type ThreadSecretShares } from './threadSecretShares'
 import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
@@ -206,6 +207,24 @@ export function pauseActionMessage(error: unknown, what: string): string {
   return line ? `Could not ${what}: ${line}` : `Could not ${what}. Try again.`
 }
 
+/** Why Retry on a thread whose agent could not start did not go through, in plain words. */
+export function retrySetupMessage(error: unknown): string {
+  const code = isObject(error) && typeof error.code === 'string' ? error.code : ''
+  if (code === 'nothing_to_retry') return 'This was already sent again.'
+  if (code === 'forbidden') return 'This computer doesn’t let this phone send it again. Tap Retry in Mousse on the computer.'
+  if (code === 'unknown_method' || code === 'not_found' || code === 'upgrade_required' || code === 'unsupported_version')
+    return 'Update Mousse on the computer to send it again from this phone.'
+  const line = error instanceof Error ? error.message.split('\n').map((part) => part.trim()).find(Boolean) : undefined
+  return line ? `Could not send it again: ${line}` : 'Could not send it again. Try again.'
+}
+
+/** A routed call that answers nothing on success: its refusal, thrown with its code. */
+function throwRefused(reply: unknown): void {
+  if (!isObject(reply) || reply.ok !== false) return
+  const error = isObject(reply.error) ? reply.error : {}
+  throw new NetError(typeof error.code === 'string' ? error.code : 'internal', typeof error.message === 'string' ? error.message : '')
+}
+
 function stringList(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
 }
@@ -361,6 +380,7 @@ export class RealComputerSession implements ComputerSession {
   readonly bots?: ComputerBots
   readonly threadMenu?: ThreadActions
   readonly secretRequests?: SessionSecretRequests
+  readonly secretShares?: ThreadSecretShares
   readonly terminals?: ThreadTerminals
   readonly files?: ThreadFiles
   readonly panels?: SessionThreadPanels
@@ -422,6 +442,7 @@ export class RealComputerSession implements ComputerSession {
           return this.views.hear('botId' in place ? { kind: 'bot', botId: place.botId } : threadSubject(place.threadId), listener)
         },
       )
+      this.secretShares = new SessionThreadSecretShares((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
       this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
       this.terminals = new SessionTerminals(this.leaf, this.views)
       this.files = new SessionFiles(this.leaf)
@@ -652,13 +673,17 @@ export class RealComputerSession implements ComputerSession {
   /** Try now or Cancel on a run a usage limit paused, through the computer's routed rows (they answer nothing on success). */
   private async pauseAction(method: 'runs.resumeNow' | 'runs.cancelPause', threadId: string, runId: string, what: string): Promise<void> {
     try {
-      const reply = await this.leaf.rpc(`routed.${method}`, { threadId, runId }, { idem: crypto.randomUUID() })
-      if (isObject(reply) && reply.ok === false) {
-        const error = isObject(reply.error) ? reply.error : {}
-        throw new NetError(typeof error.code === 'string' ? error.code : 'internal', typeof error.message === 'string' ? error.message : '')
-      }
+      throwRefused(await this.leaf.rpc(`routed.${method}`, { threadId, runId }, { idem: crypto.randomUUID() }))
     } catch (error) {
       throw new Error(pauseActionMessage(error, what))
+    }
+  }
+
+  async retrySetup(threadId: string): Promise<void> {
+    try {
+      throwRefused(await this.leaf.rpc('routed.orchestrator.retrySetup', { threadId }, { idem: crypto.randomUUID() }))
+    } catch (error) {
+      throw new Error(retrySetupMessage(error))
     }
   }
 
@@ -1109,6 +1134,30 @@ export class RealComputerSession implements ComputerSession {
     const usage = await this.leaf.rpc('orchestrator.contextUsage', { threadId }).catch(() => undefined)
     if (isObject(usage) && usage.canCompact === false) throw new NetError('unsupported', 'This thread’s agent can’t compact its context.')
     refusal(await this.leaf.rpc('threads.compact', { threadId, ...(focus ? { focus } : {}) }, { idem: crypto.randomUUID(), deadlineMs: COMPACT_DEADLINE_MS }))
+  }
+
+  async clearContext(threadId: string): Promise<void> {
+    await this.requireRouted('threads.clearContext')
+    refusal(await this.leaf.rpc('threads.clearContext', { threadId }, { idem: crypto.randomUUID() }))
+  }
+
+  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string, clientRequestId = crypto.randomUUID() as string): Promise<string | undefined> {
+    await this.requireRouted('threads.goal')
+    const value = await this.leaf.rpc('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) }, { idem: clientRequestId })
+    refusal(value)
+    return isObject(value) && typeof value.text === 'string' && value.text ? value.text : undefined
+  }
+
+  async startSideChat(threadId: string, clientRequestId: string): Promise<string> {
+    // Before version 2 the computer would make a plain fork of it instead.
+    await this.requireRouted('thread.fork', 2)
+    const value = await this.leaf.rpc('thread.fork', { sourceThreadId: threadId, sideChat: true, clientRequestId }, { idem: clientRequestId })
+    return isObject(value) && typeof value.threadId === 'string' && value.threadId ? value.threadId : badAnswer('thread.fork')
+  }
+
+  /** Throws `upgrade_required` when the computer has no such call for other devices, or an older one. */
+  private async requireRouted(method: string, version = 1): Promise<void> {
+    if (!this.leaf.routedVersion || (await this.leaf.routedVersion(method)) < version) throw new NetError('upgrade_required', 'Update Mousse on this computer to do this from the phone.')
   }
 
   /**

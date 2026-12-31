@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { NAME_REFUSED, operationId, type Input, type Request } from './contract'
+import { NAME_REFUSED, operationId, type FILE_METHODS, type Input, type Request } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
 import { forgetAdds } from './ownerAdds'
 import { codeOf, UNSEEN } from './problems'
@@ -22,11 +22,12 @@ export const settled = (directory: Directory & { permissionsPending?: ReadonlySe
  * What `read` answers for `subject`, read anew with every new list of Groups. Only the newest read counts, so a late
  * answer never brings back what a newer one replaced. Nothing shows of another subject or sign-in, nor once a read failed.
  * What was read under an older list is gone too, unless `keep`: what the person has open and may be changing stays while
- * it is read again, or while that has to wait (`ready` false) or the connection is away. Not once access may have been
- * taken away (`accessHeard`): then it is gone until it is read anew.
+ * it is read again, or while that has to wait (`ready` false) or the connection is away. It is read again too once a live
+ * watch came up (`watchesBegun`). Not once access may have been taken away (`accessHeard`): then it is gone until it is
+ * read anew.
  */
 export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true }: { keep?: boolean; ready?: boolean } = {}) {
-  const stamp = stampOf(directory) + ready
+  const stamp = stampOf(directory) + ready + (keep ? directory?.watchesBegun ?? 0 : '')
   const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${directory?.accessHeard ?? 0}:${about}`
   const [held, setHeld] = useState<Held<T>>({})
   // Each read and each change has a number, in the order they began: of the newest read, and of what is held now.
@@ -79,17 +80,32 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
   return { ...result, again, mark, accept }
 }
 
-export type Features = { /** Not known: neither offered nor said to be missing. */ known: boolean; has(method: GroupPermissionMethod): boolean }
-const UNKNOWN: Features = { known: false, has: () => false }
+type Offers = (method: GroupPermissionMethod | typeof FILE_METHODS[number]) => boolean
+export type Features = {
+  /** Not known: neither offered nor said to be missing. */
+  known: boolean
+  has: Offers
+  /** What it said last to this sign-in. Only for what may show until it says it again, never for what may be done. */
+  had: Offers
+}
+export const UNKNOWN: Features = { known: false, has: () => false, had: () => false }
+/** What each Group said last, by sign-in. */
+const saidLast = new Map<string, ReadonlySet<string>>()
 
 /** What works in this Group now, for this person. A client that knows nothing of these has none of them. */
 export function useFeatures(directory: Directory, groupId: string, ready: boolean): Features {
+  const { profileId, sessionId } = directory.session, place = JSON.stringify([profileId, sessionId, groupId])
   const { value } = useRead(directory, groupId || undefined,
-    () => directory.session.request('groups.features', { groupId }).then(({ methods }) => new Set<string>(methods), reason => {
+    () => directory.session.request('groups.features', { groupId }).then(({ methods }) => {
+      const now = new Set<string>(methods)
+      saidLast.set(place, now)
+      return now
+    }, reason => {
       if (codeOf(reason) === 'unsupported') return new Set<string>()
       throw reason
     }), { keep: true, ready: ready && settled(directory, groupId) })
-  return value ? { known: true, has: method => value.has(method) } : UNKNOWN
+  const has: Offers = method => !!value?.has(method)
+  return { known: !!value, has, had: value ? has : method => !!saidLast.get(place)?.has(method) }
 }
 
 const NOT_CONFIRMED = 'No confirmation yet. Try again to finish it.'
@@ -151,6 +167,7 @@ function setUnsettled(scope: string, next?: Unsettled) {
 /** On sign-out, or another person signing in. */
 export function forgetUnsettled() {
   unsettled.clear()
+  saidLast.clear()
   forgetAdds()
   for (const watcher of [...watchers]) watcher()
 }

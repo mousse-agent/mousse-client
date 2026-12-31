@@ -31,14 +31,14 @@ function setup() {
   return { ...sample, says, list, open: () => { const view = render(element()); return { update: (more?: object) => act(async () => { if (!more) version++; view.rerender(element(more)) }) } } }
 }
 const row = () => screen.findByRole('button', { name: /private repl/ })
-const faces = async () => [...(await row()).querySelectorAll('.mg-branch__face')].map(face => face.textContent)
+const faces = async () => [...(await row()).querySelectorAll('.mg-branch__face')].map(face => (face.classList.contains('bot-face') ? 'a face' : face.textContent))
 
 describe('the way to a private conversation, under its message', () => {
   it('has who replied, how many, a drawn lock and Open, in one button right under the words', async () => {
     setup().open()
     const link = await row()
     expect(link).toHaveAccessibleName('2 private replies, 1 unread. Open')
-    expect(link.textContent).toBe('JS2 repliesOpen')
+    expect(link.textContent).toBe('J2 repliesOpen')
     expect(link.querySelectorAll('svg')).toHaveLength(2)
     const message = link.closest('li')!
     expect(message).toHaveAttribute('data-message-id', 'd-7')
@@ -54,7 +54,7 @@ describe('the way to a private conversation, under its message', () => {
     const { says, open } = setup()
     says.set('p1', { count: 1, unread: 0, repliers: [{ memberId: 'sam', botId: 'scout' }] })
     const { update } = open()
-    expect((await row()).textContent).toBe('S1 replyOpen')
+    expect((await row()).textContent).toBe('1 replyOpen')
     // Many pages, of which this phone has read none or one.
     says.set('p1', { count: 1234, unread: 0 })
     await update()
@@ -69,10 +69,10 @@ describe('the way to a private conversation, under its message', () => {
     // Sam, and Sam's bot, are two. Somebody who left has the usual initial.
     says.set('p1', { count: 9, repliers: [{ memberId: 'sam', botId: 'scout' }, { memberId: 'sam' }, { memberId: 'gone' }, { memberId: 'jo' }] })
     const { update } = open()
-    expect(await faces()).toEqual(['S', 'S', 'F', 'J'])
+    expect(await faces()).toEqual(['a face', 'S', 'F', 'J'])
     says.set('p1', { count: 9, repliers: [{ memberId: 'sam', botId: 'scout' }, { memberId: 'sam' }, { memberId: 'jo' }, { memberId: 'lee' }, { memberId: 'kim' }] })
     await update()
-    await waitFor(async () => expect(await faces()).toEqual(['S', 'S', 'J', '+2']))
+    await waitFor(async () => expect(await faces()).toEqual(['a face', 'S', 'J', '+2']))
   })
 
   it.each([undefined, []])('says nothing of the replies where the Group does not say who replied (%j), and the list still leads there', async repliers => {
@@ -96,7 +96,7 @@ describe('the way to a private conversation, under its message', () => {
     says.set('p3', { count: 0 })
     open()
     await row().catch(() => {})
-    expect((await screen.findAllByRole('button', { name: /private repl/ })).map(one => one.textContent)).toEqual(['JS2 repliesOpen', 'J1 replyOpen'])
+    expect((await screen.findAllByRole('button', { name: /private repl/ })).map(one => one.textContent)).toEqual(['J2 repliesOpen', 'J1 replyOpen'])
   })
 })
 

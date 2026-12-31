@@ -10,6 +10,8 @@ import { closeTopLayer, resetBackLayers } from '../../src/ui/state/backLayers'
 import { atlasChat } from './atlasChat'
 import { GroupsWithReplies } from './atlasReplies'
 
+vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
+
 afterEach(() => { cleanup(); localStorage.clear(); forgetUnconfirmedSends(); resetBackLayers(); vi.useRealTimers() })
 
 const slow = { timeout: 4000 }

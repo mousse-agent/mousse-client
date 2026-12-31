@@ -53,7 +53,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
   // Only watch: the home screen connects the computers that are online.
   const entries = useMemo(() => enrolled.map((computer) => ({ nodeId: computer.nodeId, connect: false })), [enrolled])
   const views = useComputerViews(entries)
-  // The computer ids pairings proved: links that name one are placed again when a pin is read or taken.
+  // The computer ids the computers proved, or said: links that name one are placed again when one is read or learned.
   const pins = appComputerPins()
   const pinsVersion = useSyncExternalStore(useCallback((listener: () => void) => pins.subscribe(listener), [pins]), () => pins.snapshot())
   useEffect(() => void pins.load(), [pins])
@@ -61,8 +61,8 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     const view = views.get(computer.nodeId)
     if (view?.link === 'removed') return []
     const offline = !computer.online || view?.link === 'error' || view?.link === 'closed'
-    const proven = pins.computerOf(computer.nodeId)
-    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live', ...(view?.lists ? { lists: view.lists } : {}), ...(proven ? { computer: proven } : {}) }]
+    const known = pins.knownAs(computer.nodeId)
+    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live', ...(view?.lists ? { lists: view.lists } : {}), ...(known ? { computer: known } : {}) }]
   }), [enrolled, views, pins, pinsVersion])
   const [notice, setNotice] = useState<LinkNotice & { href: string }>()
   const [copied, setCopied] = useState(false)

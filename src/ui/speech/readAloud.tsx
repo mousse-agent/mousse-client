@@ -63,6 +63,8 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 
 interface PlayerEvents {
   playing(): void
+  /** Every clip pushed so far has played, and more may come. */
+  idle?(): void
   done(): void
   /** A clip could not be played: ends the playback. Without it, the clip is skipped instead. */
   failed?(error: Error): void
@@ -250,6 +252,7 @@ export class ClipPlayer implements Playback {
     if (!head) {
       for (const wake of this.waiters) wake()
       if (this.finished) this.events.done()
+      else this.events.idle?.()
       return
     }
     // A pause before this clip counts from when the one before ended, so a clip that came late waits less.

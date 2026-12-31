@@ -7,6 +7,7 @@ import { ComputerStore, memoryListsCache } from '../../src/connection/computerSt
 import { isUnreachable } from '../../src/connection/types'
 import type { MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
 import { fakeEngine, peer } from './fakeEngine'
+import { referenceText } from '../../src/ui/lib/threadReference'
 
 const STUDIO = 'id-studio'
 
@@ -60,6 +61,15 @@ afterEach(async () => {
 })
 
 describe('opening a computer as the app starts', () => {
+  it('names a computer that only says its id by it in the references it copies', async () => {
+    const id = 'cmp_0123456789abcdefghjkmnpqrs'
+    fakeEngine([peer(STUDIO)], { computerId: id })
+    const { store } = await open()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(shown(store)).toBe('open')
+    expect(referenceText([{ nodeId: STUDIO, threadId: 't-1' }], (nodeId) => ports.appComputerPins().knownAs(nodeId))).toBe(`mousse://thread/${id}:t-1`)
+  })
+
   it('says one hello when a screen shows the computer before the engine has listed it', async () => {
     const engine = fakeEngine([peer(STUDIO)], { listAfterMs: 25, helloMs: 40 })
     const { store, seen } = await open()

@@ -166,9 +166,9 @@ fn soon<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
-struct Phone {
-    engine: Arc<PhoneNetEngine>,
-    session: String,
+pub(super) struct Phone {
+    pub(super) engine: Arc<PhoneNetEngine>,
+    pub(super) session: String,
     group: String,
     front: Front,
     _standin: PlusStandIn,
@@ -189,7 +189,7 @@ fn ask(engine: &PhoneNetEngine, session: &str, method: &str, input: serde_json::
 
 impl Phone {
     /// Signed in, in front, with its key for the one Group made.
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let standin = PlusStandIn::start();
         standin.set_browser_returns(false);
         let front = Front::start(&standin);

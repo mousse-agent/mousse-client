@@ -6,7 +6,7 @@ import type { GroupInfo } from './contract'
 import { askedComputer, signInOf, useOwnerComputers } from './ownerAdds'
 import { settled, useFeatures, useRead } from './permissionCalls'
 import { Roles } from './Roles'
-import { Portrait } from './Roster'
+import { GroupBotFace } from './Roster'
 import type { Directory } from './useGroups'
 
 /** Roles, and one sheet for each bot, in Group info. Only the parts this Group has. */
@@ -32,7 +32,7 @@ export function RolesAndBots({ directory, group, first }: { directory: Directory
           <h3>What bots can do</h3>
           {sheets && bots.length > 0 && <div className="mg-card">{bots.map(bot => (
             <button key={bot.botId} type="button" className="mg-row" onClick={() => setBotId(bot.botId)}>
-              <Portrait name={bot.name} /><span className="mg-name">{bot.name}<small className="mg-plain">{group.members.find(m => m.memberId === bot.ownerMemberId)?.name}</small></span><ChevronRight size={18} aria-hidden />
+              <GroupBotFace bot={bot} /><span className="mg-name">{bot.name}<small className="mg-plain">{group.members.find(m => m.memberId === bot.ownerMemberId)?.name}</small></span><ChevronRight size={18} aria-hidden />
             </button>
           ))}</div>}
           {canAdd && <div className="mg-actions mg-after"><Button onClick={() => setAdding(true)}>Add your bot</Button></div>}

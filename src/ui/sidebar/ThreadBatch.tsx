@@ -140,7 +140,7 @@ interface Outcome {
   busyNote?: string
 }
 
-export function useThreadBatch({ lists: given, inView = true, views, computerOf, onResult, onOptions }: {
+export function useThreadBatch({ lists: given, inView = true, views, computerOf, onResult, onOptions, onArchived }: {
   lists?: ComputerLists
   /** Whether the list is on screen; off it, Back is not selection mode's. */
   inView?: boolean
@@ -148,6 +148,8 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
   computerOf(key: string): RowComputer | undefined
   /** Says what a change did; returns the id of the toast that says it, when there is one. */
   onResult(result: Result): number | void
+  /** Threads the computers have archived, by their merged keys. */
+  onArchived?(keys: readonly string[]): void
   /** Opens one thread's options sheet: the bar offers it while exactly one thread is picked. */
   onOptions?(thread: ListThread): void
 }) {
@@ -163,6 +165,8 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
   const support = useMenuSupport(views)
   const marksSeen = useCallback((nodeId: string) => support.get(nodeId)?.markSeen === true, [support])
   // Undo runs later: it reads the computers as they are then, not as they were when the change was made.
+  const archived = useRef(onArchived)
+  archived.current = onArchived
   const latest = useRef({ views, computerOf, lists })
   latest.current = { views, computerOf, lists }
   const limits = useRef(new Map<string, ReturnType<typeof limiter>>()).current
@@ -262,6 +266,7 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
       await computer(target.nodeId).threadChanges.change(target.threadId, 'settled', true, forced)
     })
     report('Archived', outcome, outcome.done.length && newest() ? () => void unarchive(outcome.done) : undefined)
+    if (outcome.done.length) archived.current?.(outcome.done.map((target) => target.key))
     // The computer found something left in these: ask before stopping it.
     if (outcome.busy.length) askAlso({ idle: [], working: outcome.busy, ...(outcome.busyNote ? { note: outcome.busyNote } : {}) })
   }, [run, report, unarchive, begin, computer, menuOf, askAlso])

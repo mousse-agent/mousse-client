@@ -11,6 +11,8 @@ export interface OpenedFile {
   name: string
   file: ReadyFile
   kind: ShownKind
+  /** The Group's channel somebody sent it to: it goes when that may no longer be read, and loads nothing from the web. */
+  channel?: string
 }
 
 /** A text file is drawn whole, so a longer one (a big log) is left to the phone's own app. */
@@ -46,14 +48,26 @@ function set(next: OpenedFile | undefined): void {
 }
 
 /** Shows a fetched file over the app; false when it is of a kind the app can't show. */
-export function showFileHere(name: string, file: ReadyFile): boolean {
+export function showFileHere(name: string, file: ReadyFile, channel?: string): boolean {
   const kind = shownKindOf(name, file)
   if (!kind) return false
-  set({ name, file, kind })
+  set({ name, file, kind, ...(channel === undefined ? {} : { channel }) })
   return true
 }
 
 export const closeOpenedFile = (): void => set(undefined)
+
+/** Closes a file of the channels `gone` names. */
+export function closeFileOf(gone: (channel: string) => boolean): void {
+  if (opened?.channel !== undefined && gone(opened.channel)) set(undefined)
+}
+
+/** Hears each change of the file shown. */
+export function subscribeOpenedFile(listener: (opened: OpenedFile | undefined) => void): () => void {
+  const hear = () => listener(opened)
+  listeners.add(hear)
+  return () => { listeners.delete(hear) }
+}
 
 export function useOpenedFile(): OpenedFile | undefined {
   return useSyncExternalStore((listener) => {

@@ -961,7 +961,14 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 @media (prefers-reduced-motion: no-preference) {
   .m-tl-lightbox__progress > span { transition: width 160ms linear; }
 }
-.m-tl-lightbox__zoom[aria-disabled='true'] { opacity: 0.4; }
+.m-tl-lightbox__zoom[aria-disabled='true'], .m-tl-lightbox__action[aria-disabled='true'] { opacity: 0.4; }
+/* What can be done with the picture, in reach of the thumb, with the counter between; the picture keeps clear of it. */
+.m-tl-lightbox[data-actions], .m-tl-lightbox[data-actions] .m-tl-lightbox__preview { padding-bottom: calc(76px + var(--safe-bottom)); }
+.m-tl-lightbox__bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; gap: 16px; padding: 14px 16px calc(14px + var(--safe-bottom)); pointer-events: none; }
+.m-tl-lightbox__action { width: 48px; height: 48px; border: 0; border-radius: 50%; background: rgba(44, 44, 48, 0.86); color: #fff; display: inline-flex; align-items: center; justify-content: center; pointer-events: auto; }
+.m-tl-lightbox__action:active { background: rgba(84, 84, 90, 0.9); }
+.m-tl-lightbox__bar .m-tl-lightbox__count { position: static; min-width: 64px; transform: none; text-align: center; }
+.m-tl-lightbox[data-zoomed] .m-tl-lightbox__bar .m-tl-lightbox__count { visibility: hidden; }
 .m-tl-lightbox__zoom { position: absolute; top: calc(12px + var(--safe-top)); right: 64px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.12); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-lightbox__zoom[aria-pressed='true'] { background: rgba(255, 255, 255, 0.28); }
 
@@ -985,6 +992,9 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-paused__detail { color: var(--text-secondary); overflow-wrap: anywhere; }
 .m-paused__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .m-paused__error { color: var(--danger); }
+.m-paused--failed { border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.m-paused--failed > .m-paused__title > svg { flex: none; color: var(--danger); }
+.m-paused__said { white-space: pre-wrap; user-select: text; }
 
 /* A secret request (SecretRequestCard): a slim row in the chat, a sheet to answer, then one quiet line. */
 .m-secret-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; border: 1px solid var(--an-tool-border-color); border-radius: var(--ui-card-radius); background: var(--ui-raised); color: var(--text-primary); font: inherit; text-align: left; }

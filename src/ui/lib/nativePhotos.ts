@@ -48,11 +48,11 @@ export async function takePhoto(): Promise<File> {
   return await fromBase64(photo.base64String, `photo-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`, `image/${format}`)
 }
 
-/** Picks up to `limit` pictures from the photo library; the plugin's copies live in the app's temporary folder. */
+/** Picks up to `limit` pictures (0: any number) from the photo library; the plugin's copies live in the app's temporary folder. */
 export async function pickPhotos(limit: number): Promise<File[]> {
   const { Camera } = await import('@capacitor/camera')
   const { photos } = await Camera.pickImages({ limit, quality: 90, correctOrientation: true })
-  return Promise.all(photos.slice(0, limit).map(async (photo, index) => {
+  return Promise.all(photos.slice(0, limit || undefined).map(async (photo, index) => {
     const blob = await (await fetch(photo.webPath)).blob()
     const format = photo.format === 'png' ? 'png' : 'jpeg'
     return new File([blob], `photo-${Date.now()}-${index + 1}.${format === 'png' ? 'png' : 'jpg'}`, { type: blob.type || `image/${format}` })

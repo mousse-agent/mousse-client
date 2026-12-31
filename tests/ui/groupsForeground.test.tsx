@@ -55,6 +55,8 @@ async function mount({ manage = false, direct = false } = {}) {
   const state = {
     groups: [group()], messages: ['one'], signIn: { profileId: `p${person}`, sessionId: 's' } as SignIn, refused: new Set<string>(),
     adminsOnly: false,
+    /** Whether messages reach the channel; else it is never known. */
+    takes: false,
     /** While set, the channel's details answer only when it is answered. */
     details: undefined as Promise<unknown> | undefined,
     /** While set, the list answers only when it is answered. */
@@ -74,9 +76,13 @@ async function mount({ manage = false, direct = false } = {}) {
     const found = state.groups.find(g => g.groupId === input.groupId)
     if (method === 'groups.list') return (state.list ?? Promise.resolve()).then(() => ({ groups: structuredClone(state.groups) }))
     if (method === 'groups.features') return Promise.resolve({ methods: direct ? ['groups.audience'] : [] })
-    // Whether a send went is never known here.
-    if (method === 'groups.send') return Promise.reject({ code: 'timeout' })
+    if (method === 'groups.send') {
+      const { text, clientMessageId } = input as unknown as { text: string; clientMessageId: string }
+      if (!state.takes) return Promise.reject({ code: 'timeout' })
+      return Promise.resolve({ groupId: 'atlas', channelId: input.channelId, clientMessageId, messageId: text, sequence: String(state.messages.push(text)) })
+    }
     if (!found || state.refused.has(input.channelId)) return Promise.reject({ code: 'access_denied' })
+    if (found.unreachable) return Promise.reject({ code: found.unreachable })
     if (method === 'groups.audience') return Promise.resolve({
       version: Number(found.revision), everyone: false, laterReadEarlier: true, bots: [],
       readers: found.members.map(({ memberId, name }) => ({ memberId, name, why: 'member' })),
@@ -196,21 +202,126 @@ it('keeps the chat through a pause and resume with the page still visible, as fo
   expect(box).toHaveValue('say it')
 })
 
-it('keeps a send that may not have gone through a return in the same sign-in', async () => {
-  const { open, away, back } = await mount()
+it('keeps the open channel through every return to the app while its Group gives no answer', async () => {
+  const { state, open, away, back } = await mount()
   const box = await open()
-  fireEvent.change(box, { target: { value: 'did it go?' } })
+  fireEvent.change(box, { target: { value: 'half a thought' } })
+  Object.assign(state.groups[0]!, { unreachable: 'unavailable' })
+  // The first list without an answer is saved too: the return after it starts from that one.
+  for (let returns = 0; returns < 3; returns++) {
+    await away()
+    const list = held<void>()
+    state.list = list.promise
+    await back()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+    await list.answer()
+    // One quiet line, over what was read before.
+    expect(await screen.findByText(/^No connection to Atlas/)).toBeVisible()
+    expect(screen.queryByText(/Atlas can’t be opened|Could not load/)).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+  }
+  expect(box).toHaveValue('half a thought')
+  // Back in the list its channels are still there to open.
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByText('No answer')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('Open #general'))
+  expect(await screen.findByText('one')).toBeVisible()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
+})
+
+it('says why a Group can not be opened when it is more than no answer, and lists none of its channels', async () => {
+  const { state, open, away, back } = await mount()
+  await open()
+  await away()
+  Object.assign(state.groups[0]!, { unreachable: 'trust_failed' })
+  await back()
+  expect(await screen.findByText(/^Atlas can’t be opened right now. Its server could not prove/)).toBeVisible()
+  expect(screen.queryByText(/^No connection to Atlas/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByText('Not trusted')).toBeVisible()
+  expect(screen.queryByLabelText('Open #general')).toBeNull()
+})
+
+it('takes no message as the member the person was before they left and came back', async () => {
+  const { state, open, away, back } = await mount()
+  const box = await open()
+  await away()
+  const [group] = state.groups
+  group.bots = group.bots.filter(bot => bot.ownerMemberId !== group.myMemberId)
+  group.myMemberId = group.members[0].memberId = 'mina-again'
+  changedElsewhere(state.groups[0])
+  const details = held<void>()
+  state.details = details.promise
+  await back()
+  await settle()
+  fireEvent.change(box, { target: { value: 'I am back' } })
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  await details.answer()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+})
+
+it('takes a message at once on return, and sends it once the channel says it may go', async () => {
+  const { state, open, away, back, since } = await mount()
+  state.takes = true
+  const box = await open()
+  await away()
+  const list = held<void>()
+  state.list = list.promise
+  const details = held<void>()
+  state.details = details.promise
+  await back()
+  since()
+  fireEvent.change(box, { target: { value: 'I am back' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  // Whichever way the chat shows a send not confirmed (held in the box, or in the timeline with Retry), it is still
-  // there after the return, under the same retry, and can be tried again.
-  const unsent = () => screen.queryByDisplayValue('did it go?') ?? screen.queryByText('did it go?')
-  const retry = () => screen.getByRole('button', { name: /^(Try again|Retry)$/ })
-  await waitFor(() => expect(retry()).toBeVisible())
-  expect(unsent()).not.toBeNull()
+  expect(await screen.findByText('I am back')).toBeVisible()
+  expect(box).toHaveValue('')
+  expect(screen.getByRole('img', { name: 'Sending' })).toBeVisible()
+  await list.answer()
+  await settle()
+  expect(since()).not.toContain('send')
+  await details.answer()
+  await waitFor(() => expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull())
+  expect(state.messages).toEqual(['one', 'I am back'])
+})
+
+it('sends nothing written on return when somebody else signed in meanwhile', async () => {
+  const { state, open, away, back, since, holdSession } = await mount()
+  state.takes = true
+  const box = await open()
+  await away()
+  // The page and Capacitor each have it checked.
+  const checks = [holdSession(), holdSession()]
+  await back()
+  fireEvent.change(box, { target: { value: 'not theirs' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText('not theirs')).toBeVisible()
+  for (const check of checks) await check.answer({ profileId: 'other', sessionId: 'other' })
+  await settle()
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  expect(await screen.findByText('one')).toBeVisible()
+  expect(screen.queryByText('not theirs')).toBeNull()
+  expect(since()).not.toContain('send')
+})
+
+it('goes on with what was sent before the person left the app once they are back, in the order it was written', async () => {
+  const { state, open, away, back } = await mount()
+  const box = await open()
+  const unsent = () => [...document.querySelectorAll('.is-own .mg-msg__text')].map(words => words.textContent)
+  for (const text of ['did it go?', 'and this?']) {
+    fireEvent.change(box, { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  }
+  await act(async () => {})
+  expect(unsent()).toEqual(['did it go?', 'and this?'])
   await away()
   await back()
-  await waitFor(() => expect(retry()).toBeEnabled())
-  expect(unsent()).not.toBeNull()
+  expect(unsent()).toEqual(['did it go?', 'and this?'])
+  expect(screen.getAllByRole('img', { name: 'Sending' })).toHaveLength(2)
+  await away()
+  state.takes = true
+  await back()
+  await waitFor(() => expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull())
+  expect(state.messages).toEqual(['one', 'did it go?', 'and this?'])
 })
 
 it('closes the channel and forgets the draft when the person came back in a new sign-in', async () => {
@@ -292,8 +403,8 @@ it.each(['the newer', 'the older'])('keeps the chat when two checks of the sign-
   expect(box).toHaveValue('still here')
 })
 
-it('lets nobody post on return until the channel says again who may', async () => {
-  const { state, tell, open, away, back } = await mount()
+it('sends nothing on return until the channel says again who may', async () => {
+  const { state, tell, open, away, back, since } = await mount()
   state.groups[0].role = 'member'
   state.groups[0].members[0].role = 'member'
   await tell({ reason: 'revision', revision: state.groups[0].revision })
@@ -307,10 +418,14 @@ it('lets nobody post on return until the channel says again who may', async () =
   await back()
   await waitFor(() => expect(screen.getByRole('region', { name: 'Atlas' })).toBeInTheDocument())
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await settle()
   await act(async () => answer())
   expect(await screen.findByText('Only admins can post in this channel.')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  // What was written stays, to remove: it did not go.
+  expect(screen.getByRole('alert')).toHaveTextContent('Not sent')
+  expect(since()).not.toContain('send')
 })
 
 it('still says new messages do not show by themselves after a return in the same sign-in', async () => {
@@ -325,39 +440,36 @@ it('still says new messages do not show by themselves after a return in the same
   expect(screen.getByText(late)).toBeVisible()
 })
 
-const later = <T = void,>() => {
-  let answer!: (value: T) => void
-  const promise = new Promise<T>(resolve => { answer = resolve })
-  return { promise, answer: (value: T) => act(async () => answer(value)) }
-}
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 /** The Group as another admin left it while the person was away: a newer revision. */
 const changedElsewhere = (group: GroupInfo) => { group.revision = String(BigInt(group.revision) + 1n) }
 
-it('lets nobody post on details read while the list was still loading, when that list says otherwise', async () => {
-  const { state, tell, open, away, back } = await mount()
+it('sends nothing on details read while the list was still loading, when that list says otherwise', async () => {
+  const { state, tell, open, away, back, since } = await mount()
   state.groups[0].role = 'member'
   state.groups[0].members[0].role = 'member'
   await tell({ reason: 'revision', revision: state.groups[0].revision })
   fireEvent.change(await open(), { target: { value: 'can I?' } })
   await away()
-  const list = later()
+  const list = held<void>()
   state.list = list.promise
   await back()
   // The channel answered against the saved list, before the new one came.
   await settle()
-  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await settle()
   // Meanwhile the channel became admins-only, at a newer revision; its details for that answer late.
   changedElsewhere(state.groups[0])
   state.adminsOnly = true
-  const details = later()
+  const details = held<void>()
   state.details = details.promise
   state.list = undefined
   await list.answer()
   await settle()
-  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   await details.answer()
   expect(await screen.findByText('Only admins can post in this channel.')).toBeVisible()
+  expect(screen.getByRole('alert')).toHaveTextContent('Not sent')
+  expect(since()).not.toContain('send')
 })
 
 it('never puts back a member taken out of a channel while its access form was open', async () => {

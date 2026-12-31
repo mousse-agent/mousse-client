@@ -3,6 +3,7 @@ import { Lock, Unlock, X } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { isAudience, joinNames, readersWords } from './audience'
+import { useCannotCheck } from './Readers'
 import { operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type PrivateConversation } from './contract'
 import type { PrivateDraft } from './groupPrivateDrafts'
 import { channelBots } from './groupMentions'
@@ -25,16 +26,21 @@ const NEEDED = ['groups.private.preview', 'groups.private.start', 'groups.privat
 export const canWritePrivately = (features?: Features) => !!features && NEEDED.every(method => features.has(method))
 
 const CANT_CHECK = 'Can’t check who may read this right now. What you wrote is saved.'
+const CHECKING = 'Checking who can read this…'
 /**
  * Refused before anything went. Of any other code it is not known, also of `cannot_check`: that is said too of a message
  * that went and could not be confirmed after. Nor does a refusal say anything of an earlier try of the same message.
  */
 const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_found', 'unsupported', 'stale_revision', 'invalid_request', 'update_required', 'busy', 'readers_not_ready'])
 /**
- * The client refuses to start a conversation while somebody chosen has no device that can read it: they never opened the
- * Group on one. Nothing went. The answer names nobody, so neither does this.
+ * The client refuses to start a conversation while one of its readers has no device that can read it: they never opened
+ * the Group on one. Nothing went. It does not say who, so only where there is hardly a choice are they named.
  */
-export const READERS_NOT_READY = 'Somebody you chose hasn’t opened this Group on a device yet, so they can’t read it. Nothing was sent.'
+export function readersNotReady({ readers }: PrivateSending['audience']) {
+  const owner = readers.filter(reader => reader.why === 'group_owner').map(({ name }) => `${name}, the Group’s owner,`)
+  const others = [...readers.filter(({ why }) => why !== 'you' && why !== 'group_owner').map(({ name }) => name), ...owner]
+  return `${others.length === 1 || others.length === 2 ? others.join(' or ') : 'Somebody who would read this'} hasn’t opened this Group on a device yet, so nothing was sent.`
+}
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
 export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
@@ -82,7 +88,7 @@ export function SendingCard({ slot, now, again, keep, drop, disabled }: {
   const words = {
     sending: 'Sending privately…',
     maybe: 'This may not have been sent.',
-    failed: sending.why === 'readers_not_ready' ? READERS_NOT_READY : 'This was not sent.',
+    failed: sending.why === 'readers_not_ready' ? readersNotReady(sending.audience) : 'This was not sent.',
     changed: added.length ? `${names} ${added.length === 1 ? 'was' : 'were'} added. Nothing was sent. ${names} would read this too.` : 'Who can read this changed. Nothing was sent.',
   }[sending.state]
   return (
@@ -143,6 +149,8 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
     return answer
   })
   const audience = read.value
+  // Also once the Group said that it does not offer them now: then nobody will ask it.
+  const failed = useCannotCheck(directory, read), cannot = failed || (!!privacy?.features.known && !offered)
 
   async function start(next: PrivateSending) {
     const { groupId: _, ...answer } = { groupId, ...next.input }
@@ -155,9 +163,9 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
   /** What the box should say, or `true` when it was taken. */
   function send(typed: string, named: string[]): true | string {
     if (sending) return sending.state === 'sending' ? 'Your last private message is still on its way.' : 'Send or remove the message above first.'
-    if (!offered) return CANT_CHECK
+    if (cannot) return CANT_CHECK
     if (!chosen) return 'Choose a bot or a person first.'
-    if (!audience || read.loading) return CANT_CHECK
+    if (!offered || !audience || read.loading) return CHECKING
     setLock(slot)
     const draftId = takeDraft(slot)
     void start({ state: 'sending', audience, ...(draftId ? { draftId } : {}), input: {
@@ -194,7 +202,7 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
           <div className="mg-lock-bar__words">
             {quoted && <span className="mg-lock-bar__about" dir="auto">About “{quoted}”</span>}
             <span role="status">
-              {!chosen ? 'Choose a bot or a person.' : audience ? `Only ${readersWords(audience)} can read this.` : read.loading ? 'Checking who can read this…' : CANT_CHECK}
+              {!chosen ? 'Choose a bot or a person.' : audience ? `Only ${readersWords(audience)} can read this.` : cannot ? CANT_CHECK : CHECKING}
             </span>
           </div>
           <Button variant="ghost" onClick={() => setChoosing(true)}>{chosen ? 'Change' : 'Choose'}</Button>
@@ -213,7 +221,9 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
       )}
     </>
   )
-  return { offered, locked: !!lock, toggle, bar: lock || sending ? bar : null, send, ask: (under: string, memberIds: string[] = []) => close({ under, memberIds }) }
+  return { offered, locked: !!lock, toggle, bar: lock || sending ? bar : null, send, ask: (under: string, memberIds: string[] = []) => close({ under, memberIds }),
+    // Words that were begun privately go on, with this person too: the line over the box names every reader.
+    message: (memberId: string) => { const before = text.trim() ? lock : undefined; close({ ...before, memberIds: [...new Set([...(before?.memberIds ?? []), memberId])], botIds: before?.botIds ?? [] }) } }
 }
 
 /** A refusal here is of the message or conversation, and says no more than that it is not there. */

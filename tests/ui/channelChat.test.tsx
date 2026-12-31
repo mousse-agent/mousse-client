@@ -2,7 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Request } from '../../src/ui/groups/contract'
+import { ToastHost } from '../../src/ui/toast/ToastHost'
+import { resetToasts } from '../../src/ui/toast/toastStore'
 import { atlas, design } from './atlas'
+
+vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
 
@@ -38,7 +42,7 @@ it('retries a failed send with the same client message ID and text', async () =>
   const retry = await screen.findByRole('button', { name: 'Retry' })
   const first = request.mock.calls[1]
   expect(first[0]).toBe('groups.send')
-  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Ship it', mentions: [] })
+  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), createdAt: expect.any(Number), text: 'Ship it', mentions: [] })
   fireEvent.click(retry)
   await waitFor(() => expect(request.mock.calls[2]).toEqual(first))
   expect(await screen.findByText('Ship it', { selector: '.mg-msg__text' })).toBeInTheDocument()
@@ -99,7 +103,7 @@ it.each(['@Notes, sum this up', '@Build go', '[@Notes](mousse://bot/notes) hi', 
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(request.mock.calls.filter(([m]) => m === 'groups.send')).toHaveLength(2))
   const [first, again] = request.mock.calls.filter(([m]) => m === 'groups.send').map(([, input]) => input)
-  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), text, mentions: [] })
+  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), createdAt: expect.any(Number), text, mentions: [] })
   expect(again).toEqual(first)
 })
 
@@ -404,12 +408,13 @@ it('says a refused send was not sent, and one with no answer may have been, each
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByText(/^Not sent/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()
-  // Another message waits until that one is retried or removed; its words stay in the box.
+  // It holds back no other message.
+  request.mockImplementationOnce(receipt('m3', '3')).mockResolvedValue(page([{ messageId: 'm3', sequence: '3', memberId: 'mina', text: 'Next' }], '3'))
   fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Next' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  expect(await screen.findByText('Retry or remove the message that wasn’t sent first.')).toBeInTheDocument()
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Next'))
-  expect(request).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(document.querySelector('[data-message-id="m3"]')).toHaveTextContent('Next'))
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+  expect(screen.getByText(/^Not sent/)).toBeInTheDocument()
 })
 
 it('holds Retry while the channel is read-only for now', async () => {
@@ -802,74 +807,138 @@ it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keep
   } finally { vi.unstubAllGlobals() }
 })
 
-// Send tapped for a second message while the first is on its way or not sent. What the chat says of the first must go
-// with that state, or it contradicts what the chat shows next. Inputs: each end of the first, Remove, Retry, and a
-// warning about the second message itself, which stays.
-const ON_ITS_WAY = 'Your last message is still on its way.', NOT_SENT = 'Retry or remove the message that wasn’t sent first.'
+it.each([['at its end', 600, true], ['scrolled up', 100, false]] as const)('keeps the newest message in sight in a chat %s when a notice comes over the messages', async (_where, top, follows) => {
+  let told!: () => void
+  const group = atlas(), request = vi.fn().mockResolvedValueOnce(page([{ messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Hello' }])).mockRejectedValue({ code: 'unavailable' })
+  render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} hear={(_group, _channel, read) => { told = read; return () => {} }} writable />)
+  await screen.findByText('Hello')
+  const box = document.querySelector<HTMLElement>('.mg-chat__timeline')!
+  let at = 0
+  Object.defineProperties(box, {
+    scrollHeight: { get: () => (screen.queryByText('Could not load messages.') ? 1010 : 900) }, clientHeight: { get: () => 300 },
+    scrollTop: { get: () => at, set: (to: number) => { at = Math.min(to, box.scrollHeight - 300) } },
+  })
+  for (const to of [600, top]) { box.scrollTop = to; fireEvent.scroll(box) }
+  await act(async () => told())
+  await screen.findByText('Could not load messages.')
+  expect(box.scrollTop).toBe(follows ? 710 : 100)
+})
+
+// The box is free for the next message at once, whatever became of the last one.
 const sentTexts = (slow: ReturnType<typeof slowSend>) => slow.sends().map(send => (send as { text: string }).text)
-async function tapEarly(text = 'Second') {
-  write(text)
-  tapSend()
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(text))
-}
-/** Nothing is said of the first any more, the second waits in the box and went nowhere, and goes once when asked. */
-async function goesOnceWhenAsked(slow: ReturnType<typeof slowSend>) {
-  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
-  expect(screen.queryByText(NOT_SENT)).toBeNull()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Second')
-  expect(sentTexts(slow)).not.toContain('Second')
-  tapSend()
-  await act(async () => {})
-  expect(sentTexts(slow).filter(text => text === 'Second')).toHaveLength(1)
+const writeAndSend = (text: string) => { write(text); tapSend() }
+
+it('takes the next messages while one is on its way, shows them at once, and sends them in the order they were written', async () => {
+  const slow = slowSend()
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  for (const text of ['One', 'Two', 'Three']) writeAndSend(text)
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
-}
-
-it('stops saying the last message is on its way once it went', async () => {
-  const slow = slowSend()
-  await reopened(slow)
-  await tapEarly()
-  expect(await screen.findByText(ON_ITS_WAY)).toBeInTheDocument()
-  slow.has('Hello')
-  await act(async () => slow.ends[0].confirm())
-  await goesOnceWhenAsked(slow)
+  expect(bubbles()).toEqual(['One', 'Two', 'Three'])
+  expect(screen.getAllByRole('img', { name: 'Sending' })).toHaveLength(3)
+  // One at a time: a later one never reaches the channel before an earlier one.
+  await act(async () => {})
+  expect(sentTexts(slow)).toEqual(['One'])
+  slow.has('One')
+  await act(async () => slow.ends[0].confirm('m3'))
+  expect(sentTexts(slow)).toEqual(['One', 'Two'])
+  slow.has('One', 'Two')
+  await act(async () => slow.ends[1].confirm('m4'))
+  slow.has('One', 'Two', 'Three')
+  await act(async () => slow.ends[2].confirm('m5'))
+  expect(bubbles()).toEqual(['One', 'Two', 'Three'])
+  expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull()
 })
 
-it('stops saying the last message is on its way once it failed, and says nothing of it after Remove', async () => {
+it('sends what waits also with no chat open', async () => {
   const slow = slowSend()
-  await reopened(slow)
-  await tapEarly()
-  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
-  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
-  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
-  // Asked again, it says what holds the second one now.
-  tapSend()
-  expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
-  await goesOnceWhenAsked(slow)
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  writeAndSend('One')
+  writeAndSend('Two')
+  cleanup()
+  await act(async () => slow.ends[0].confirm('m3'))
+  expect(sentTexts(slow)).toEqual(['One', 'Two'])
+  slow.has('One')
+  open(slow.request)
+  await screen.findByText('Two', { selector: '.mg-msg__text' })
+  slow.has('One', 'Two')
+  await act(async () => slow.ends[1].confirm('m4'))
+  await waitFor(() => expect(document.querySelector('[data-message-id="m4"]')).toBeTruthy())
+  expect(bubbles()).toEqual(['One', 'Two'])
 })
 
-it('stops asking for Retry or Remove once Retry is on its way, and after it went', async () => {
+it('goes on after one that failed, which stays above what came later, and at the end once tried again', async () => {
   const slow = slowSend()
-  await reopened(slow)
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  for (const text of ['One', 'Two', 'Three']) writeAndSend(text)
   await act(async () => slow.ends[0].fail({ code: 'timeout' }))
-  await tapEarly()
-  expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
+  expect(sentTexts(slow)).toEqual(['One', 'Two'])
+  slow.has('Two')
+  await act(async () => slow.ends[1].confirm('m3'))
+  slow.has('Two', 'Three')
+  await act(async () => slow.ends[2].confirm('m4'))
+  expect(bubbles()).toEqual(['One', 'Two', 'Three'])
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(screen.queryByText(NOT_SENT)).toBeNull()
-  slow.has('Hello')
-  await act(async () => slow.ends[1].confirm())
-  expect(sentTexts(slow)).toEqual(['Hello', 'Hello'])
-  await goesOnceWhenAsked(slow)
+  expect(bubbles()).toEqual(['Two', 'Three', 'One'])
+  expect(slow.sends()[3]).toEqual(slow.sends()[0])
+  slow.has('Two', 'Three', 'One')
+  await act(async () => slow.ends[3].confirm('m5'))
+  expect(bubbles()).toEqual(['Two', 'Three', 'One'])
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('keeps a warning about the second message itself when the first one went', async () => {
+it('lets go of only the message Remove was pressed on', async () => {
+  const slow = slowSend()
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  for (const text of ['One', 'Two']) writeAndSend(text)
+  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
+  await act(async () => slow.ends[1].fail({ code: 'timeout' }))
+  fireEvent.click(within(screen.getByText('One').closest('li')!).getByRole('button', { name: 'Remove' }))
+  expect(bubbles()).toEqual(['Two'])
+  expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1)
+})
+
+it('keeps every message that waits when the channel is refused, to copy or remove, and sends none of them', async () => {
+  const slow = slowSend()
+  open(slow.request)
+  await screen.findByText('No messages yet.')
+  for (const text of ['One', 'Two', 'Three']) writeAndSend(text)
+  await act(async () => slow.ends[0].fail({ code: 'access_denied' }))
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('One\n\nTwo\n\nThree')
+  // Only the first went out at all.
+  expect(screen.getByText('This message may not have been sent.')).toBeInTheDocument()
+  expect(sentTexts(slow)).toEqual(['One'])
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
+})
+
+it('says that a message was not sent where its channel is not open, and only there', async () => {
+  resetToasts()
+  const slow = slowSend()
+  open(slow.request)
+  render(<ToastHost />)
+  await screen.findByText('No messages yet.')
+  writeAndSend('One')
+  await act(async () => slow.ends[0].fail({ code: 'timeout' }))
+  expect(screen.queryByText(/^A Group message/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  cleanup()
+  render(<ToastHost />)
+  await act(async () => slow.ends[1].fail({ code: 'timeout' }))
+  expect(await screen.findByText('A Group message may not have been sent')).toBeInTheDocument()
+  resetToasts()
+})
+
+it('says a message is too long also while another is on its way', async () => {
   const slow = slowSend(), long = 'x'.repeat(20_000)
   await reopened(slow)
-  await tapEarly(long)
+  writeAndSend(long)
   expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
   slow.has('Hello')
   await act(async () => slow.ends[0].confirm())
-  expect(screen.queryByText(ON_ITS_WAY)).toBeNull()
   expect(screen.getByText('Shorten your message to send it.')).toBeInTheDocument()
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(long)
 })

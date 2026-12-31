@@ -1,0 +1,23 @@
+/* A message's Markdown in a Group's row (GroupMessageText.tsx): a reply's, at the size of the row's words and close
+   together, as on the desktop. */
+.m-md.mg-md > * + * { margin-top: 6px; }
+.m-md.mg-md > * + .m-md-h { margin-top: 10px; }
+.m-md.mg-md > .m-md-h + * { margin-top: 4px; }
+.mg-md .m-md-p { font-size: inherit; line-height: inherit; color: inherit; }
+.mg-md .m-md-h { font-size: 1em; }
+.mg-md :is(.m-md-h1, .m-md-h2) { font-size: 1.1em; }
+/* The rows are a list too, which would make a message's own the second level of one. */
+.mg-md .m-md-ul { list-style-type: disc; }
+.mg-md .m-md-li .m-md-ul { list-style-type: circle; }
+.mg-md .m-md-li + .m-md-li { margin-top: 2px; }
+.mg-md :is(.m-md-li, .m-md-quote) > .m-md-p { margin-block: 6px; }
+.mg-md :is(.m-md-li, .m-md-quote) > :first-child { margin-top: 0; }
+.mg-md :is(.m-md-li, .m-md-quote) > :last-child { margin-bottom: 0; }
+/* Code scrolls sideways, and only sideways: a tall block is read by moving the page. */
+.mg-md .m-code__body { max-height: none; overscroll-behavior-x: contain; }
+/* A finger's width to press, without moving the lines apart. */
+.mg-md .m-md-link { padding-block: 6px; unicode-bidi: isolate; }
+/* Where a link goes, when its own words do not say it. It is no part of what was written, so it is not selected. */
+.mg-md .m-md-link[data-site]::after {
+  content: attr(data-site); display: inline-block; margin-left: 0.35em; font-size: 0.85em; color: var(--text-secondary); direction: ltr; unicode-bidi: isolate;
+}
