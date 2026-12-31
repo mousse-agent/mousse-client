@@ -69,6 +69,8 @@ export function turnsOf2(events) {
       gapsMs: [],
       clicks: slice.filter((e) => e.ev === 'tap-click').length,
       lateStarts: slice.filter((e) => e.ev === 'source-start' && e.when > 0 && e.when < e.currentTime - 0.001).length,
+      // How far ahead of the context's clock the reply's first source was put (negative: in the past).
+      firstLeadMs: (() => { const x = slice.find((e) => e.ev === 'source-start'); return x ? Math.round((x.when - x.currentTime) * 1000) : null })(),
       stalls: 0,
       focusEvents: slice.filter((e) => e.focus && e.ev !== 'play-call').map((e) => e.ev),
       failed: slice.some((e) => e.ev === 'speak-failed'),
@@ -100,7 +102,10 @@ export function turnsOf2(events) {
       if (playedS <= 0 || playedS >= begun.length - begun.offset) continue
       const stoppedAt = begun.offset + playedS
       const again = (startsByBuffer.get(begun.buffer) ?? []).filter((x) => x.t > e.t)
-      resumes.push({ stoppedAtMs: Math.round(stoppedAt * 1000), resumedAtMs: again.map((x) => Math.round(x.offset * 1000)), driftMs: again.length ? Math.round((again[0].offset - stoppedAt) * 1000) : null, pausedMs: again.length ? Math.round((again[0].t - e.t)) : null })
+      // Where the sound really stopped: the tap's last loud sample after the stop, on the context's clock.
+      const off = slice.find((x) => x.ev === 'tap-sound-off' && x.t >= e.t)
+      const renderedS = off ? off.time - begun.when + begun.offset : null
+      resumes.push({ stoppedAtMs: Math.round(stoppedAt * 1000), renderedToMs: renderedS === null ? null : Math.round(renderedS * 1000), resumedAtMs: again.map((x) => Math.round(x.offset * 1000)), driftMs: again.length ? Math.round((again[0].offset - stoppedAt) * 1000) : null, driftRenderedMs: again.length && renderedS !== null ? Math.round((again[0].offset - renderedS) * 1000) : null, pausedMs: again.length ? Math.round((again[0].t - e.t)) : null })
     }
     // Hold and resume: <audio>, from pause and playing again on the same element.
     for (const c of played) for (const pause of c.pauses ?? []) {
