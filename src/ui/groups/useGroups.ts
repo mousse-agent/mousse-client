@@ -446,7 +446,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'uncapped') return setDirectory(shown => shown && { ...shown })
       if (event?.reason === 'watched') {
         ++watchesBegun
-        return setDirectory(shown => shown && { ...shown, watchesBegun })
+        setDirectory(shown => shown && { ...shown, watchesBegun })
+        return sendWaiting()
       }
       if (event?.reason === 'coverage') {
         // Told when a watch begins, and when it covers other channels. What came in one before that is told of by

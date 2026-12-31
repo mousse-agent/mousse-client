@@ -123,6 +123,13 @@ it('lays out Group info like the desktop panel: its picture, totals, actions, th
   expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
+it.each([[0, 'Forever'], [1, '1 day'], [30, '30 days']])('says how long messages are kept: %s is %s', async (retentionDays, words) => {
+  open({ ...atlas(), retentionDays }, undefined, false, true)
+  expect((await screen.findByText('Message retention')).textContent).toBe(`Message retention ${words}`)
+  fireEvent.click(screen.getByRole('button', { name: 'Manage Group' }))
+  expect(await screen.findByText(`Now ${words}. 0 keeps messages forever.`)).toBeInTheDocument()
+})
+
 it.each([true, false])('names the owner of a bot here who can read the channel without being chosen (not chosen: %s)', async apartFrom => {
   const group = atlas()
   const bot = group.bots[0]!

@@ -183,6 +183,8 @@ function liveWatches() {
   const lifted = new Map<string, Partial<Limits>>()
   // What the watch of each Group, up now, said the owner's devices all take past the old caps.
   const owned = new Map<string, Partial<Uncapped>>()
+  /** Those of `asked` that no screen asked for. */
+  const spares = new Set<string>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
@@ -192,7 +194,7 @@ function liveWatches() {
    * whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
    */
   const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
-  const clear = () => { asked.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
+  const clear = () => { asked.clear(); spares.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -217,14 +219,21 @@ function liveWatches() {
             const said = watched(groupId) ? owned.get(groupId) : undefined
             return { approvals: said?.approvals === true, botText: said?.botText === true }
           },
-          watch: (groupId: string, channelIds: string[], places: Record<string, string> = {}) => inOrder(async () => {
+          watch: (groupId: string, channelIds: string[], places: Record<string, string> = {}, spare = false) => inOrder(async () => {
+            if (spare && asked.get(groupId)) return
+            if (spare && current === sessionId) spares.add(groupId)
+            else spares.delete(groupId)
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
             // one that goes on: it is begun anew, and says so.
             if (current === sessionId && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
             if (current === sessionId) asked.set(groupId, true)
-            return calls.watch(groupId, channelIds, places)
+            return calls.watch(groupId, channelIds, places).catch(reason => {
+              if (spares.delete(groupId)) asked.set(groupId, false)
+              throw reason
+            })
           }),
-          unwatch: (groupId: string) => inOrder(async () => {
+          unwatch: (groupId: string, spare = false) => inOrder(async () => {
+            if (!spares.delete(groupId) && spare) return
             if (current === sessionId) {
               asked.set(groupId, false)
               lifted.delete(groupId)

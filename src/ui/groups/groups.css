@@ -367,8 +367,10 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-card > .mg-private-row { margin: 0; border-radius: 0; background: none; font-size: 14px; }
 .mg-card > .mg-private-row + .mg-private-row { border-top: 1px solid var(--ui-line); }
 .mg-private-row > svg { flex: none; }
-.mg-private-row__words { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-private-row small { flex: none; padding: 0 7px; border-radius: 999px; background: var(--accent-deep); color: white; font-weight: 600; }
+/* Every name to its end: who else reads it must not be cut off. */
+.mg-private-row__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mg-private-row__words > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.mg-private-row > small { flex: none; padding: 0 7px; border-radius: 999px; background: var(--accent-deep); color: white; font-weight: 600; }
 .mg-request { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 4px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
 .mg-request .m-button { min-height: 44px; padding-inline: 8px; font-size: 13px; }
 .mg-confirm { margin-top: 6px; }
@@ -416,6 +418,10 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
 /* Its number starts past the 6px and the ring of the face that lies over it. */
 .mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; border-radius: 10px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
+/* In the list of private conversations: three at most, so the names begin at one line. */
+.mg-private-row > .mg-branch__faces { min-width: 48px; }
+.mg-private-row .mg-branch__face { box-shadow: 0 0 0 1.5px var(--ui-float-fill); background-color: transparent; }
+.mg-private-row .mg-branch__face.is-initial { background: var(--chat-hue); }
 .mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
 .mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
