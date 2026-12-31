@@ -822,9 +822,20 @@ describe('a private message', () => {
     expect(app.screen.queryByText('waits')).toBeNull()
   })
 
-  it('leaves the watch to a chat that is opened meanwhile', async () => {
+  it('ends the watch begun for it with its channel', async () => {
     await left('For Jo')
     server.next['groups.private.send'] = [fails('unavailable')]
+    const app = await start()
+    expect(server.watches()).toBe('message')
+    server.state.groups[0]!.channels.pop()
+    await app.listAgain()
+    expect([kept(), server.watches()]).toEqual([[], undefined])
+  })
+
+  it('leaves the watch to a chat that is opened meanwhile', async () => {
+    await left('For Jo')
+    // Access changed as it went: nothing was sent.
+    server.next['groups.private.send'] = [fails('not_available')]
     const app = await start()
     expect(server.watches()).toBe('message')
     await app.open('plans')
@@ -864,7 +875,7 @@ describe('a private message', () => {
 
   it('that gets no answer is its writer’s again after 30 seconds', async () => {
     await left('For Jo')
-    server.next['groups.private.send'] = [fails('unavailable'), fails('unavailable')]
+    server.next['groups.private.send'] = [fails('cannot_check'), fails('unavailable')]
     const app = await start(), now = Date.now()
     expect(server.sends).toHaveLength(1)
     vi.spyOn(Date, 'now').mockReturnValue(now + 31_000)
