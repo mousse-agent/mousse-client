@@ -1,0 +1,230 @@
+# TEST ONLY, never merged: the verification of the PR "a streaming reply shows word by word" (fix/phone-streaming-text)
+# on a GitHub-hosted Android emulator. It runs on a push to ci/streaming-text-live and on nothing else.
+# Built from ci/voice-opening-live (.github/workflows/voice-opening-live.yml).
+#
+# Two debug APKs of the demo build (VITE_FAKE_CONNECTION=1), built here the same way:
+#   before: the PR's base, after: the PR's head; each with the same test-only probe (scripts/streaming-text-live/
+#   hooks.patch, confined to src/ui/dev) that makes the demo's reply a long paragraph of numbered words and logs when
+#   each word reaches the thread screen and when the page shows it. No desktop app, server or Mousse Plus is used.
+name: Streaming text live (test only)
+
+on:
+  push:
+    branches: [ci/streaming-text-live]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: streaming-text-live-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.0
+  BEFORE_SHA: 5bb168223c1067ab6f63e7b865df240f8b1e4e35
+  AFTER_SHA: d4d4a5141faa59f67f3fab2258f2b5d6d9af7340
+  AVD: stream
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+
+jobs:
+  build:
+    name: Two demo debug APKs (base and head, same probe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE_SHA }}
+          path: before
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER_SHA }}
+          path: after
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Seconds, before any build: the two trees differ only in the fix, its test and the changelog, so one native
+      # library serves both, and the probe applies to both unchanged.
+      - name: Base and head differ only where the PR says
+        run: |
+          git -C before rev-parse HEAD; git -C after rev-parse HEAD
+          test "$(git -C before rev-parse HEAD)" = "$BEFORE_SHA"; test "$(git -C after rev-parse HEAD)" = "$AFTER_SHA"
+          diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff.txt" || true
+          test "$(grep -v -E 'src/ui/timeline/Markdown.tsx|tests/ui/markdownStreaming.test.tsx|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
+          for tree in before after; do git -C "$tree" apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/streaming-text-live/hooks.patch"; git -C "$tree" status --short; done
+          diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff-probed.txt" || true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: before/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: before/android/**/*.gradle*
+      - name: Rust with the x86_64 Android target
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-linux-android
+          cd before && rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            before/native/mousse-phone-net/target
+          key: stream-live-rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('before/native/mousse-phone-net/Cargo.lock', 'before/scripts/build-rust-android.sh', 'before/scripts/prepare-spaces.mjs') }}
+      - name: The Rust library, debug, x86_64 only (once; the head's native code is the base's)
+        timeout-minutes: 30
+        working-directory: before
+        env:
+          ABIS: x86_64
+          CARGO_INCREMENTAL: '0'
+        run: |
+          bash scripts/build-rust-android.sh
+          mkdir -p ../after/android/app/build
+          cp -r android/app/build/rust ../after/android/app/build/rust
+
+      - name: Demo web bundle, Android project and debug APK, each tree
+        timeout-minutes: 25
+        run: |
+          mkdir -p "$RUNNER_TEMP/apks"
+          for tree in before after; do
+            ( cd "$tree" && npm ci --no-audit --no-fund && VITE_FAKE_CONNECTION=1 npm run build && npx cap sync android )
+            ( cd "$tree/android" && sh ./gradlew assembleDebug --no-daemon --stacktrace -q )
+            cp "$tree/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/apks/$tree.apk"
+          done
+
+      - name: What each APK is
+        run: |
+          cd "$RUNNER_TEMP/apks"
+          for apk in before after; do
+            unzip -l $apk.apk > "x-$apk.list"
+            grep -q 'lib/x86_64/libmousse_phone_net.so' "x-$apk.list" || { echo "$apk has no x86_64 engine library"; exit 1; }
+            mkdir -p "x-$apk" && unzip -q -o $apk.apk 'assets/public/*' -d "x-$apk"
+            # grep finds nothing in one of them by design: counted, not failed.
+            probe=$( (grep -l -r 'streamProbe' "x-$apk/assets/public" || true) | wc -l)
+            fix=$( (grep -l -r -F 'lexing:' "x-$apk/assets/public" || true) | wc -l)
+            echo "$apk=$fix" >> fixes.txt
+            echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; files with the fix: $fix"
+            test "$probe" -gt 0
+          done
+          grep -qx 'before=0' fixes.txt || { echo "the base APK has the fix"; exit 1; }
+          grep -q 'after=[1-9]' fixes.txt || { echo "the head APK has no fix"; exit 1; }
+          sha256sum before.apk after.apk > apks.sha256
+          cp "$RUNNER_TEMP/tree-diff.txt" "$RUNNER_TEMP/tree-diff-probed.txt" .
+          rm -rf x-before x-after x-*.list fixes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stream-apks
+          path: ${{ runner.temp }}/apks/
+          retention-days: 7
+          if-no-files-found: error
+
+  emulator:
+    name: Before and after on the emulator
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: stream-apks
+          path: ${{ runner.temp }}/apks
+      - name: The APKs are the ones the build checked
+        run: |
+          cd "$RUNNER_TEMP/apks" && sha256sum -c apks.sha256 && cat tree-diff.txt
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+          ls -l /dev/kvm
+      - name: The emulator, booted
+        timeout-minutes: 10
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          mkdir -p "$RUNNER_TEMP/out"
+          bash scripts/streaming-text-live/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/out/logcat.txt"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r')" | tee "$RUNNER_TEMP/out/emulator.txt"
+          timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
+      # Timed replies alternate base, head, base, head on one emulator, so a slow stretch of the runner hits both.
+      - name: Timed replies, base and head alternately
+        timeout-minutes: 20
+        env:
+          REPS: '2'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          for pass in 1 2; do
+            for build in before after; do
+              timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
+              timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
+              node scripts/streaming-text-live/drive.mjs "$RUNNER_TEMP/out" "$build-p$pass" measure
+            done
+          done
+      - name: Films
+        if: always()
+        timeout-minutes: 10
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          for build in before after; do
+            timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
+            timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
+            node scripts/streaming-text-live/drive.mjs "$RUNNER_TEMP/out" "$build" film || echo "film of $build failed"
+          done
+          cd "$RUNNER_TEMP/out"
+          for build in before after; do
+            [ -s "$build-film.mp4" ] || continue
+            ffmpeg -loglevel error -y -i "$build-film.mp4" -vf "fps=10,scale=360:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse" "$build-film.gif" || true
+          done
+          ls -la
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stream-results
+          path: |
+            ${{ runner.temp }}/out/
+            ${{ runner.temp }}/emulator.log
+            ${{ runner.temp }}/apks/apks.sha256
+            ${{ runner.temp }}/apks/tree-diff*.txt
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Clean up
+        if: always()
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 20 "$adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true

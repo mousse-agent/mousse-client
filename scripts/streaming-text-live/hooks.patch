@@ -1,0 +1,109 @@
+diff --git a/src/ui/dev/fakeConnection.ts b/src/ui/dev/fakeConnection.ts
+index 975e2047..d891749b 100644
+--- a/src/ui/dev/fakeConnection.ts
++++ b/src/ui/dev/fakeConnection.ts
+@@ -1,6 +1,7 @@
+ // A deterministic, in-memory MousseConnection for development, screenshots and
+ // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
+ // never touches the network. Replace it with the real connection in main.tsx.
++import { probeArrive, probeReply } from './streamProbe'
+ import { replyWords } from '../../connection/chatOnly'
+ import type { HeardPart } from '../../connection/heardReply'
+ import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
+@@ -332,6 +333,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
+ }
+ 
+ function replyFor(text: string): string {
++  const probed = probeReply()
++  if (probed) return probed
+   if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
+   const { quotes, words } = demoQuotesOf(text)
+   if (quotes.length) {
+@@ -1104,6 +1107,7 @@ export class FakeSession implements ComputerSession {
+         const chat = this.chats.find((entry) => entry.threadId === threadId)
+         if (chat) Object.assign(chat, { preview: item.text, updatedAt: Date.now() })
+         this.emit(threadId)
++        probeArrive(item.text ?? '', true)
+         this.emitLists()
+         this.drain(threadId)
+         return
+@@ -1111,6 +1115,7 @@ export class FakeSession implements ComputerSession {
+       index += 2
+       Object.assign(item, replyWords(words.slice(0, index).join(''), true))
+       this.emit(threadId)
++      probeArrive(item.text ?? '')
+     }, this.opts.tickMs)
+     this.streams.set(threadId, timer)
+   }
+diff --git a/src/ui/dev/streamProbe.ts b/src/ui/dev/streamProbe.ts
+new file mode 100644
+index 00000000..e7d7500d
+--- /dev/null
++++ b/src/ui/dev/streamProbe.ts
+@@ -0,0 +1,66 @@
++// TEST ONLY (ci/streaming-text-live, never merged): times a streamed reply in the demo build. With `streamProbe` in the
++// address, the demo's next reply is a long paragraph of numbered words (`w1-lorem w2-lorem ...`), and the probe keeps
++// when each word reaches the thread screen (`arrive`: the demo hands the screen its new items) and when the page shows
++// it (`shown`: a Markdown block's text ends with it, seen by a MutationObserver, before the frame is painted).
++type ProbeEvent = { ev: 'arrive' | 'shown' | 'done'; n: number; t: number }
++
++export const streamProbeOn = typeof location !== 'undefined' && new URLSearchParams(location.search).has('streamProbe')
++
++const events: ProbeEvent[] = []
++let words = 0
++let arrived = 0
++let shown = 0
++
++/** The number of the last numbered word in `text`, 0 when none. */
++function lastWord(text: string): number {
++  const tail = text.slice(-64)
++  let n = 0
++  for (const match of tail.matchAll(/w(\d+)-/g)) n = Number(match[1])
++  return n
++}
++
++function look(): void {
++  const blocks = document.querySelectorAll('.m-md')
++  for (let index = blocks.length - 1; index >= 0; index -= 1) {
++    const text = blocks[index]!.textContent ?? ''
++    if (!text.startsWith('w1-')) continue
++    const n = lastWord(text.trimEnd())
++    if (n > shown) {
++      shown = n
++      events.push({ ev: 'shown', n, t: performance.now() })
++    }
++    return
++  }
++}
++
++if (streamProbeOn) {
++  new MutationObserver(look).observe(document.documentElement, { subtree: true, childList: true, characterData: true })
++  ;(window as unknown as { __probe: unknown }).__probe = {
++    events,
++    worker: typeof Worker !== 'undefined',
++    /** The next reply: `count` numbered words. */
++    set(count: number) {
++      words = count
++      arrived = 0
++      shown = 0
++      events.length = 0
++    },
++  }
++}
++
++/** The demo's reply while the probe gives one. */
++export function probeReply(): string | undefined {
++  if (!streamProbeOn || !words) return undefined
++  return Array.from({ length: words }, (_, index) => `w${index + 1}-lorem`).join(' ')
++}
++
++/** The demo handed the screen the reply's text so far. */
++export function probeArrive(text: string, done = false): void {
++  if (!streamProbeOn || !words) return
++  const n = lastWord(text.trimEnd())
++  if (n > arrived) {
++    arrived = n
++    events.push({ ev: 'arrive', n, t: performance.now() })
++  }
++  if (done) events.push({ ev: 'done', n, t: performance.now() })
++}
