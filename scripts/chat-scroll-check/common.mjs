@@ -130,6 +130,14 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
     return made
   }
   const shot = (n, about) => phone.picture(`${tag}-${n}`, about)
+  /** The screen at once (phone.picture first waits on the accessibility tree, which can take longer than a held page). */
+  const quick = async (n, about) => {
+    writeFileSync(join(out, `${tag}-${n}.png`), await phone.run(['exec-out', 'screencap', '-p'], { binary: true }))
+    phone.pictures.push({ name: `${tag}-${n}`, about })
+    const nodes = await phone.screen().catch(() => [])
+    writeFileSync(join(out, `${tag}-${n}.txt`), nodes.filter((node) => node.name).map((node) => `${node.kind}: ${node.name}`).join('\n') + '\n')
+    return nodes
+  }
   const judge = (what, ok, detail) => record(`${tag}: ${what}`, ok, detail)
 
   return {
@@ -175,7 +183,7 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
       // 4. An older page held 4 s: the loading line, the reading place, one ask per page.
       await step(`${tag}: scrolled to the top, the older page loads with ${expect.spinner ? 'the spinner' : 'the words (before)'}, the place is kept, one ask`, async () => {
         await set('failNext', 0)
-        await set('holdMs', 9000)
+        await set('holdMs', 15000)
         film.start()
         await sleep(1500)
         const swipes = await swipeUntilAsk()
@@ -187,9 +195,9 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
         const topSwipes = await toTop()
         const before = await anchor()
         const loading = await state()
-        await shot('4-loading', expect.spinner ? 'An older page on its way: the small spinner above the messages' : 'An older page on its way: the words "Loading earlier messages…"')
+        await quick('4-loading', expect.spinner ? 'An older page on its way: the small spinner above the messages' : 'An older page on its way: the words "Loading earlier messages…"')
         // The page comes (after the hold); the same message must stay where it was.
-        await phone.look('the older page answered', 20_000, async () => (await log()).at(-1)?.outcome === 'answered' || undefined)
+        await phone.look('the older page answered', 30_000, async () => (await log()).at(-1)?.outcome === 'answered' || undefined)
         await sleep(1200)
         const after = before ? await topOf(before.n) : null
         const done = await state()
@@ -249,17 +257,17 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
         await phone.shell('cmd uimode night yes')
         await sleep(2500)
         await set('failNext', 0)
-        await set('holdMs', 9000)
+        await set('holdMs', 15000)
         await swipe(600); await sleep(800)
         const darkUp = await state()
         const swipes = await swipeUntilAsk(40)
         await toTop()
         await sleep(500)
         const s = await state()
-        await shot('8-dark', 'Dark: an older page on its way, scrolled up')
+        await quick('8-dark', 'Dark: an older page on its way, scrolled up')
         facts.dark = { darkUp, swipes, state: s }
         record(`${tag}: noted: dark mode (prefers-color-scheme ${s.dark ? 'dark' : 'still light'}), page asked after ${swipes ?? 'no'} swipes`, true, facts.dark)
-        await phone.look('the page answered', 20_000, async () => (await log()).at(-1)?.outcome !== 'asked' || undefined).catch(() => {})
+        await phone.look('the page answered', 30_000, async () => (await log()).at(-1)?.outcome !== 'asked' || undefined).catch(() => {})
       } catch (error) {
         record(`${tag}: noted: dark-mode shot not taken`, true, String(error.message).slice(0, 200))
       } finally {
