@@ -2,12 +2,13 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import { mayTakeAccess, type Availability, type Changed, type GroupSummary, type GroupsSource, type Input, type Method, type Reply, type Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
-import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
+import { forgetUnconfirmedSends, loseChannel, writtenBy } from './ChannelChat'
 import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
 import { isPermissionMethod } from './permissionCalls'
 import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, UNSEEN } from './problems'
+import { restoreUnsent, sendWaiting } from './sendWaiting'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
 export const UNNAMED = 'Unnamed Group'
@@ -604,6 +605,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         listed = ready
         setDirectory(ready)
         leaveThrough(ready.session)
+        sendWaiting(ready)
         void nameDiscovered()
         return ready
       } catch (error) {
@@ -659,7 +661,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!live || version !== generation) return
         // Another person, a new sign-in of the same one, or no one: nothing typed or unconfirmed before stays.
         const signedIn = !!next && next.profileId === prior?.session.profileId && next.sessionId === prior.session.sessionId
-        if (!signedIn) forgetUnconfirmedSends()
+        if (next) writtenBy(JSON.stringify([next.profileId, next.sessionId]))
+        else forgetUnconfirmedSends()
         signInCheck = version
         // Still the same sign-in (a return to the app, a reconnect): what is open stays open, and reads everything anew
         // with the list below. Anything else opens nothing of the sign-in before.
@@ -681,6 +684,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           checking = undefined
           retained = undefined
           for (const forget of takeDeferred(cacheAccount)) forget(cache)
+          restoreUnsent(cacheAccount, session.profileId)
         }
         else if (!session) forget()
         if (optIn) offer()

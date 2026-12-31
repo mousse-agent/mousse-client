@@ -42,7 +42,7 @@ it('retries a failed send with the same client message ID and text', async () =>
   const retry = await screen.findByRole('button', { name: 'Retry' })
   const first = request.mock.calls[1]
   expect(first[0]).toBe('groups.send')
-  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Ship it', mentions: [] })
+  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), createdAt: expect.any(Number), text: 'Ship it', mentions: [] })
   fireEvent.click(retry)
   await waitFor(() => expect(request.mock.calls[2]).toEqual(first))
   expect(await screen.findByText('Ship it', { selector: '.mg-msg__text' })).toBeInTheDocument()
@@ -103,7 +103,7 @@ it.each(['@Notes, sum this up', '@Build go', '[@Notes](mousse://bot/notes) hi', 
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(request.mock.calls.filter(([m]) => m === 'groups.send')).toHaveLength(2))
   const [first, again] = request.mock.calls.filter(([m]) => m === 'groups.send').map(([, input]) => input)
-  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), text, mentions: [] })
+  expect(first).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.any(String), createdAt: expect.any(Number), text, mentions: [] })
   expect(again).toEqual(first)
 })
 

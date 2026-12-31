@@ -21,6 +21,7 @@ import { codeOf, noLongerRead as refused, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
 import { dropFiles, filesAlone, filesOf, shareFiles } from './groupFiles'
 import { createGroupOutbox, type Delivered } from './groupOutbox'
+import { closeUnsent, dropUnsent, saveUnsent } from './unsentStore'
 import { dropReactions, reactionsOf } from './groupReactions'
 import { addFiles, boxFiles, dropUploads, letGoOfFiles, linkOf, linkUploads, mayGoOn, subscribeUploads, takeFiles } from './groupUploads'
 import { BoxFiles, type RowFiles } from './MessageFiles'
@@ -56,12 +57,12 @@ function loose(cards: NonNullable<Privacy['loose']>, messages: readonly Message[
 }
 // What was written here and is not in its channel yet. Module scope keeps it, and its client message IDs, across sheet
 // remounts, so it goes on with no chat open and never arrives twice.
-const outbox = createGroupOutbox({
+export const outbox = createGroupOutbox({
   link: linkOf,
   allowed: slot => !lost.has(slot),
   changed: (slot, delivered) => { for (const listener of [...sendListeners]) listener(slot, delivered) },
   failed(slot, maybe) {
-    if (![...openChats].some(chat => chat.slot === slot)) showToast({ key: 'group-not-sent', message: `A Group message ${maybe ? 'may not have been' : 'was not'} sent`, detail: 'Open its channel to try again.' })
+    if (!hasChat(slot)) showToast({ key: 'group-not-sent', message: `A Group message ${maybe ? 'may not have been' : 'was not'} sent`, detail: 'Open its channel to try again.' })
   },
   refused(slot) {
     const [groupId, channelId] = slot.split('/') as [string, string], request = linkOf(slot)?.request
@@ -70,14 +71,29 @@ const outbox = createGroupOutbox({
     forgetSavedChannel(request && groupsScopeOf(request), groupId, channelId)
   },
   doubted: slot => readAnew(slot),
+  save: saveUnsent,
+  drop: dropUnsent,
   signals: deviceNetworkSignals,
 })
 const openChats = new Set<{ slot: string }>()
 // Open chats are told of every change, also how a send ended that began in a chat closed since. `delivered`: it arrived.
 const sendListeners = new Set<(slot: string, delivered?: Delivered) => void>()
-function onSend(listener: (slot: string, delivered?: Delivered) => void) {
+export function onSend(listener: (slot: string, delivered?: Delivered) => void) {
   sendListeners.add(listener)
   return () => { sendListeners.delete(listener) }
+}
+/** Whether a chat of the channel is open: it says itself when the channel can be written to. */
+export const hasChat = (slot: string) => [...openChats].some(chat => chat.slot === slot)
+const mayPost = (group: GroupInfo, channel: ChannelInfo) => !channel.adminsOnly || group.role !== 'member'
+/**
+ * Its Group's server was asked, and this is how the channel stands: what waits for that goes. Not by itself where only
+ * admins write now, nor what this person wrote as another member, before they left and came back, nor for a bot that is no
+ * longer there and would hear nothing.
+ */
+export function goOnAs(slot: string, request: Request, group: GroupInfo, channel: ChannelInfo) {
+  const may = mayPost(group, channel), here = new Set(channelBots(group, channel).map(bot => bot.botId))
+  outbox.hold(slot, ({ from, input }) => !may || from.memberId !== group.myMemberId || input.mentions.some(id => !here.has(id)))
+  if (linkUploads(slot, request, may)) outbox.wake()
 }
 /**
  * Asks the Group's client, with a page, which sends of this channel with no answer yet are on it. The client compares
@@ -201,11 +217,23 @@ export function loseChannelAfter(groupId: string, channelId: string, read: numbe
   markLost(slot)
   return true
 }
-/** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
 // Open chats end what they were doing for the person who signed out.
 const signOutListeners = new Set<() => void>()
+/** Whose all of this is, by their sign-in. */
+let writer: string | undefined
+/** A sign-in was checked: what anybody else wrote goes from memory. That of the same one stays, also for a new Groups screen. */
+export function writtenBy(signIn: string) {
+  if (writer !== signIn) forgetUnconfirmedSends()
+  writer = signIn
+}
+/**
+ * Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. What the phone
+ * keeps of the sends stays, for the next check that finds the same person (`restoreUnsent`).
+ */
 export function forgetUnconfirmedSends() {
+  writer = undefined
   for (const listener of [...signOutListeners]) listener()
+  closeUnsent()
   outbox.signOut()
   drafts.clear()
   picks.clear()
@@ -732,8 +760,13 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   const files = useMemo((): RowFiles => ({ groupId, channelId, request, answers, hold, keep }), [groupId, channelId, request, answers, hold, keep])
   // Picked for the next message: they go up meanwhile, and on once the channel can be written to again.
   const uploads = useSyncExternalStore(subscribeUploads, () => boxFiles(slot))
-  const mayWrite = writable && !refusedNow && (!channel.adminsOnly || group.role !== 'member')
-  useEffect(() => { if (linkUploads(slot, request, mayWrite)) outbox.wake() }, [slot, request, mayWrite])
+  const canPost = mayPost(group, channel), confirmed = writable && !refusedNow
+  const place = useRef({ group, channel })
+  place.current = { group, channel }
+  useEffect(() => {
+    if (confirmed) goOnAs(slot, request, place.current.group, place.current.channel)
+    else linkUploads(slot, request, false)
+  }, [slot, request, confirmed, canPost])
 
   /** Whether messages older than those shown can still be read: not past the start of the channel or retention. */
   const olderLeft = (list = shownMessages.current) => {
@@ -958,11 +991,11 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     }
     setSaidFor(undefined)
     // A bot hears only of a message that carries its ID, and only a pick gives that: a typed `@Name` is only words.
-    outbox.add(slot, { groupId, channelId, clientMessageId: operationId(), text: typed, mentions }, uploads.length ? takeFiles(slot) : undefined)
+    outbox.add(slot, { groupId, channelId, clientMessageId: operationId(), text: typed, mentions },
+      { memberId: group.myMemberId, group: group.name, channel: channel.name }, uploads.length ? takeFiles(slot) : undefined)
     return true
   }
 
-  const canPost = !channel.adminsOnly || group.role !== 'member'
   // A long press selects messages, as in a bot's chat: Reply (where one may post), Copy, Share, Read aloud (someone
   // else's) and Select text. Only messages the channel's page has; not one on its way.
   // The questions the channel's bots asked, and what the bots said became of them.

@@ -128,7 +128,8 @@ export type Message = { messageId: string; sequence: string; memberId: string; t
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }
 // `files`: complete uploads, in order. `text` may be empty only with them.
-export type Send = Channel & { clientMessageId: string; text: string; mentions: string[]; files?: string[] }
+/** `createdAt`: when it was written (Unix ms). With it a repeated send is known as the same one, also once the client's own record of it is lost. */
+export type Send = Channel & { clientMessageId: string; createdAt?: number; text: string; mentions: string[]; files?: string[] }
 
 /** `size`: bytes, as a decimal string. */
 export type FileInfo = { name: string; type: string; size: string }
