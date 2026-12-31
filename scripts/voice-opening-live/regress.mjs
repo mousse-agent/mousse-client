@@ -39,6 +39,11 @@ const FAILS = { ...BABBLE, name: 'd-transcript-fails', fail: true }
 // so each pass tries three. They start 1.9 s into the agent's 2 s thinking, just before the reply's first clip.
 const MAYBES = [[64, 350, 0.35], [64, 350, 0.6], [80, 300, 1]].map(([burstMs, gapMs, gain]) => ({ name: `e-maybe-speech-${burstMs}-${gapMs}-${gain}`, kind: 'gated', delayMs: 1900, ms: 5000, gain, burstMs, gapMs }))
 const FALSE_HOLD = { name: 'f-noise-over-speaking-reply', kind: 'babble', delayMs: 3200, ms: 1500, gain: 0.8 }
+// (g) Between clips: each speech request takes 3 s, so the long reply's first clip (its opening, ~1.8 s) has played to
+// its end before the next piece is voiced. The person speaks from ~5.2 s after the reply's text to ~6.8 s; the next
+// clip comes at ~6.2 s, during it. Their sound is written down as nothing, slowly (3 s): the clip should play once they
+// stop, not wait for the words.
+const BETWEEN = { name: 'g-speaks-between-clips', kind: 'speech', delayMs: 7250, ms: 1600, gain: 1, transcript: '', transcriptMs: 3000, speakDelayMs: 3000 }
 
 await phone.shell(`pm grant ${APP} android.permission.RECORD_AUDIO`).catch(() => {})
 await phone.shell(`pm grant ${APP} android.permission.POST_NOTIFICATIONS`).catch(() => {})
@@ -83,8 +88,9 @@ async function startVoiceChat() {
 }
 
 async function turn(label, reply, named = null) {
-  const noise = named && (({ name: _, ...rest }) => rest)(named)
-  const from = await probe(`(window.__probeMark('turn', ${JSON.stringify({ label, noise: noiseName(named) })}), window.__probe.set(${JSON.stringify(reply)}, 300, ${JSON.stringify(noise)}, ${THINK_MS}), window.__probe.events.length - 1)`)
+  const noise = named && (({ name: _, speakDelayMs: __, ...rest }) => rest)(named)
+  const speakDelay = named?.speakDelayMs ?? 300
+  const from = await probe(`(window.__probeMark('turn', ${JSON.stringify({ label, noise: noiseName(named) })}), window.__probe.set(${JSON.stringify(reply)}, ${speakDelay}, ${JSON.stringify(noise)}, ${THINK_MS}), window.__probe.events.length - 1)`)
   await probe('window.__probe.say()')
   try {
     await phone.look(`the ${label} ${reply} ${noiseName(named) ?? 'quiet'} turn ends`, 90_000, () => probe(`(${regressTurnDone.toString()})(window.__probe.events, ${from}, performance.now())`), 300)
@@ -128,6 +134,7 @@ try {
     if (process.env.PLAN === 'verify') {
       for (const maybe of MAYBES) await turn('warm', 'greeting', maybe)
       await turn('warm', 'comma', FALSE_HOLD)
+      await turn('warm', 'comma', BETWEEN)
     }
     await turn('warm', 'greeting', SPEAKS_ON)
     await turn('warm', 'greeting', SPEAKS_SHORT)

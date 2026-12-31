@@ -125,6 +125,12 @@ export function regressRows(events) {
       // Messages sent after the question itself.
       sentAfter: sent.slice(1),
       resumes,
+      // The person stopped speaking (the speech played into the microphone ended): how soon the reply sounded after.
+      soundAfterSpeechEndMs: (() => {
+        const end = spoken.length ? spoken.at(-1)[1] : null
+        const after = end === null ? undefined : slice.find((event) => event.ev === 'playing' && event.t >= end)
+        return after ? round(after.t - end) : null
+      })(),
       // How long the first reply sounded in all, and, once words said over it were sent, how soon their answer sounded.
       firstReplySoundedMs: firstReplyMs,
       sentToAnswerSoundMs: round(secondSound && secondReply ? secondSound.playing - secondReply.t : null),
