@@ -159,7 +159,7 @@ it('begins a spare watch only where no screen has one, and ends no other', async
   calls()
   await session.watch!('club', ['dev'], {}, true)
   expect(calls()).toEqual(['end', 'dev'])
-  tell({ reason: 'coverage', notLive: [] })
+  tell({ reason: 'coverage' })
   expect(session.listsPrivate!('club')).toBe(true)
   // It goes on, whoever asks for one more.
   await session.watch!('club', ['dev'], {}, true)

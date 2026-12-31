@@ -141,7 +141,7 @@ function world() {
       live = {}
       return {
         profileId: state.profile, sessionId: `s${state.session}`, writable: true, manage: true, chat: true, request, listsPrivate: () => live.up === true,
-        async watch(groupId, _, _places, spare) {
+        async watch(groupId, _, __, spare) {
           if (spare && live.for) return
           live.for = spare ? 'message' : 'screen'
           if (live.up || !state.watched) return
