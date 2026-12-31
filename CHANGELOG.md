@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
+- In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
 - A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
