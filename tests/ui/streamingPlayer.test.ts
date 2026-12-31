@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { StreamingClipPlayer, keepAwake, renderTime, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
+import { StreamingClipPlayer, keepAwake, renderClock, renderTime, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
 import type { SpeechClipPart } from '../../src/connection/speech'
 
 const RATE = 24_000
@@ -199,7 +199,8 @@ describe('the streaming player', () => {
     ctx.player.resume()
     expect(ctx.scheduled).toHaveLength(1)
     expect(ctx.scheduled[0]!.offset).toBe(0)
-    expect(ctx.scheduled[0]!.start).toBeCloseTo(4 + 0.03 + 0.45, 9)
+    // No timestamp to bring the clock up to now, and nothing playing: the longer lead.
+    expect(ctx.scheduled[0]!.start).toBeCloseTo(4 + 0.1 + 0.45, 9)
   })
 
   it('tells how much of each clip came out of the speaker, also after stop', () => {
@@ -680,6 +681,38 @@ describe('the streaming player', () => {
       expect(ctx.scheduled[0]!.start).toBeGreaterThanOrEqual(5.03)
       expect(ctx.scheduled[0]!.start).toBeLessThan(5.03 + 0.2 + 1e-9)
       expect(ctx.player.played()[0]!.share).toBe(0)
+    })
+  })
+
+  describe('from the emulator confirmation of the clock fix', () => {
+    const stampedClock = (ctx: ReturnType<typeof fakeAudio>['ctx'], staleMs: number) => {
+      Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
+    }
+
+    it('gives a first piece a longer lead when nothing plays and the clock cannot be brought up to now', () => {
+      const ctx = player()
+      ctx.ctx.currentTime = 5
+      ctx.player.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
+      expect(ctx.scheduled[0]!.start).toBeCloseTo(5.1, 9)
+      // What follows goes on back to back, not after another lead.
+      ctx.player.push({ index: 1, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
+      expect(ctx.scheduled[1]!.start).toBeCloseTo(ctx.scheduled[0]!.start + 0.5, 9)
+    })
+
+    it('keeps the short lead with a clock brought up to now, and trusts a timestamp up to half a second old, never more than 200 ms ahead', () => {
+      const ctx = player()
+      ctx.ctx.currentTime = 5
+      stampedClock(ctx.ctx, 40)
+      ctx.player.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
+      expect(ctx.scheduled[0]!.start).toBeCloseTo(5.04 + 0.03, 2)
+      const fake = fakeAudio()
+      fake.ctx.currentTime = 5
+      stampedClock(fake.ctx, 400)
+      const clock = renderClock(fake.ctx as unknown as AudioContext)
+      expect(clock.sure).toBe(true)
+      expect(clock.time).toBeCloseTo(5.2, 9)
+      stampedClock(fake.ctx, 600)
+      expect(renderClock(fake.ctx as unknown as AudioContext)).toEqual({ time: 5, sure: false })
     })
   })
 })

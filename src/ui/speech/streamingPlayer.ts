@@ -35,6 +35,12 @@ export interface PlayerAudio {
 /** Audio is scheduled this far ahead of now, so the first samples are not cut. */
 const LEAD_S = 0.03
 
+/**
+ * The lead for sound started when nothing plays and the clock cannot be brought up to now: `currentTime` may be up to a
+ * step old (91 ms on the emulator), so a shorter lead could start it in the past, overlapping what follows.
+ */
+const UNSURE_LEAD_S = 0.1
+
 interface WavFormat {
   channels: number
   sampleRate: number
@@ -266,7 +272,7 @@ export class StreamingClipPlayer {
     this.held = []
     if (held.length) {
       const ctx = this.context()
-      let cursor = renderTime(ctx) + LEAD_S
+      let cursor = this.startFrom(ctx)
       for (const { clip, buffer, offset, wait } of held) {
         const start = cursor + wait
         this.play(clip, buffer, offset, start)
@@ -453,6 +459,12 @@ export class StreamingClipPlayer {
     }, (error: unknown) => this.fail(error))
   }
 
+  /** The earliest new sound can start: a longer lead when nothing plays and the clock is not sure to be current. */
+  private startFrom(ctx: AudioContext): number {
+    const { time, sure } = renderClock(ctx)
+    return time + (sure || this.live.size > 0 ? LEAD_S : UNSURE_LEAD_S)
+  }
+
   /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
   private schedule(clip: Clip, buffer: AudioBuffer): void {
     const first = clip.seconds === 0
@@ -464,7 +476,7 @@ export class StreamingClipPlayer {
     }
     const ctx = this.context()
     // A pause before a clip counts from when the sound before it ended; a piece that came late starts as soon as it can.
-    this.play(clip, buffer, 0, Math.max(this.cursor + gap, renderTime(ctx) + LEAD_S))
+    this.play(clip, buffer, 0, Math.max(this.cursor + gap, this.startFrom(ctx)))
   }
 
   /** Starts `buffer` from `offset` at `start`, on the context's clock. */
@@ -659,27 +671,33 @@ function joinParts(parts: readonly Uint8Array[]): Uint8Array {
   return joined
 }
 
-/** An output timestamp older than this, or a forward estimate larger than this, is not trusted. */
-const CLOCK_TRUST_S = 0.2
+/** An output timestamp older than this is not trusted. */
+const STAMP_FRESH_S = 0.5
+/** The estimate never moves a start further ahead than this. */
+const AHEAD_MAX_S = 0.2
 
 /**
- * Where new sound can start now, for scheduling only. `currentTime` moves in steps (91 ms on the emulator), so it can be
- * most of a step old: sound scheduled from it starts in the past, overlapping what follows. The output's timestamp says
- * which context time the speaker played at a moment of the page's clock, which brings the reading forward. It is trusted
- * only while the context runs and the timestamp is fresh, and never by more than CLOCK_TRUST_S: an old timestamp (a
- * suspended or stalled output) would push sound far into the future. Never for where sound has played: that is
- * `currentTime`, as an estimate ahead of it would skip sound.
+ * Where new sound can start now, for scheduling only, and whether that is sure. `currentTime` moves in steps (91 ms on
+ * the emulator), so it can be most of a step old: sound scheduled from it starts in the past, overlapping what follows.
+ * The output's timestamp says which context time the speaker played at a moment of the page's clock, which brings the
+ * reading forward. It is trusted only while the context runs and the timestamp is under STAMP_FRESH_S old, and never
+ * by more than AHEAD_MAX_S: an old timestamp (a suspended or stalled output) would push sound far into the future.
+ * Never for where sound has played: that is `currentTime`, as an estimate ahead of it would skip sound.
  */
-export function renderTime(ctx: AudioContext): number {
+export function renderClock(ctx: AudioContext): { time: number; sure: boolean } {
   const read = ctx.currentTime
-  if (ctx.state !== 'running') return read
+  if (ctx.state !== 'running') return { time: read, sure: false }
   const stamp = (ctx as { getOutputTimestamp?: () => AudioTimestamp }).getOutputTimestamp?.()
-  if (!stamp || typeof stamp.contextTime !== 'number' || !(typeof stamp.performanceTime === 'number' && stamp.performanceTime > 0)) return read
+  if (!stamp || typeof stamp.contextTime !== 'number' || !(typeof stamp.performanceTime === 'number' && stamp.performanceTime > 0)) return { time: read, sure: false }
   const elapsed = (performance.now() - stamp.performanceTime) / 1000
-  if (elapsed < 0 || elapsed > CLOCK_TRUST_S) return read
+  if (elapsed < 0 || elapsed > STAMP_FRESH_S) return { time: read, sure: false }
   // The speaker plays what was rendered a latency before.
   const estimate = stamp.contextTime + elapsed + outputLatency(ctx)
-  return Math.min(Math.max(read, estimate), read + CLOCK_TRUST_S)
+  return { time: Math.min(Math.max(read, estimate), read + AHEAD_MAX_S), sure: true }
+}
+
+export function renderTime(ctx: AudioContext): number {
+  return renderClock(ctx).time
 }
 
 /** How far behind the context's clock the speaker plays. */
