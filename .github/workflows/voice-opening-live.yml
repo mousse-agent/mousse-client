@@ -244,6 +244,7 @@ jobs:
             timeout 600 node scripts/voice-opening-live/drive-noise.mjs "$RUNNER_TEMP/out" "$build" || echo "$build failed"
           done
           cd "$RUNNER_TEMP/out"
+          command -v ffmpeg > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg > /dev/null; }
           for film in *.mp4; do
             [ -s "$film" ] || continue
             ffmpeg -loglevel error -y -i "$film" -vf "fps=6,scale=320:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse" "${film%.mp4}.gif" || true

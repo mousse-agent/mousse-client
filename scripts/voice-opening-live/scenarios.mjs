@@ -55,7 +55,8 @@ export async function runScenario(name, { probe, tap, picture, log }) {
   const now = () => probe('performance.now()')
   const playedOn = async () => {
     const mine = await events(sound)
-    const hold = mine.find((event) => event.ev === 'pause')
+    const hold = mine.find((event) => event.ev === 'pause' &&
+      !mine.some((other) => other.ev === 'ended' && other.clip === event.clip && other.t >= event.t && other.t - event.t < 100))
     return hold && mine.find((event) => event.ev === 'playing' && event.clip === hold.clip && event.t > hold.t)
   }
 
@@ -121,7 +122,10 @@ export function scenarioRow(name, events, start, sound) {
   // The app asks for the sound's transcript the moment its utterance ends (voiceMic onEnd): the cutoff counts from there.
   const asked = after.find((event) => event.ev === 'transcript-asked')
   const utteranceEnd = asked?.t
-  const hold = after.find((event) => event.ev === 'pause')
+  // A clip that ends also fires 'pause': a hold or a stop is a pause with no 'ended' of that clip right after it.
+  const halt = (event) => event.ev === 'pause' &&
+    !after.some((other) => other.ev === 'ended' && other.clip === event.clip && other.t >= event.t && other.t - event.t < 100)
+  const hold = after.find(halt)
   const resume = hold && after.find((event) => event.ev === 'playing' && event.clip === hold.clip && event.t > hold.t)
   const tap = after.find((event) => event.ev === 'pointerdown' && event.label === 'End voice chat')
   const sent = after.filter((event) => event.ev === 'message-sent').map((event) => ({ text: event.text, msAfterUtterance: Math.round(event.t - utteranceEnd) }))
@@ -139,9 +143,7 @@ export function scenarioRow(name, events, start, sound) {
   }
   const given = after.find((event) => event.ev === 'transcript-given')
   const asks = after.filter((event) => event.ev === 'transcript-asked')
-  // A clip that ends also fires 'pause': a stop is a pause with no 'ended' of that clip right after it.
-  const stop = given && after.find((event) => event.ev === 'pause' && event.t >= given.t &&
-    !after.some((other) => other.ev === 'ended' && other.clip === event.clip && other.t >= event.t && other.t - event.t < 100))
+  const stop = given && after.find((event) => halt(event) && event.t >= given.t)
   const resumeCall = hold && after.find((event) => event.ev === 'play-call' && event.again && event.clip === hold.clip && event.t > hold.t)
   return {
     scenario: name,
@@ -151,7 +153,7 @@ export function scenarioRow(name, events, start, sound) {
     playedOnMsAfterUtteranceEnd: resume ? Math.round(resume.t - utteranceEnd) : null,
     playedOnFromMs: resumeCall?.at ?? null,
     soundEndToUtteranceEndMs: sayEnd && asked ? Math.round(asked.t - sayEnd.t) : null,
-    lateWordsMsAfterUtteranceEnd: given && given.t > utteranceEnd ? Math.round(given.t - utteranceEnd) : null,
+    lateWordsMsAfterUtteranceEnd: given && given.t >= utteranceEnd ? Math.round(given.t - utteranceEnd) : null,
     lateWords: given?.text ?? null,
     stoppedMsAfterWords: stop ? Math.round(stop.t - given.t) : null,
     sentAfterSound: sent,
