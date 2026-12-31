@@ -966,9 +966,10 @@ export class VoiceModeController {
       const release = final || index < fresh.length - 1 ? { end: reply.text.length, pause: 'paragraph' as const } : speakableEnd(reply.text, before.length)
       const opening = !release && !before && this.openingEarly ? speakableOpening(reply.text) : null
       if (opening) {
-        // Its voice starts before the first sentence ends; the next piece goes on with that sentence.
+        // Its voice starts before the first sentence ends; the next piece goes on with that sentence at once, as on the
+        // desktop (an opening "continues").
         turn.taken.set(reply.id, reply.text.slice(0, opening.end))
-        this.take(turn, reply.id, { text: reply.text.slice(0, opening.end).trim(), pauseMs: opening.pause ? PAUSE_MS.clause : 0, clips: [], whole: false }, true)
+        this.take(turn, reply.id, { text: reply.text.slice(0, opening.end).trim(), pauseMs: 0, clips: [], whole: false }, true)
         return
       }
       if (!release || release.end <= before.length) return
@@ -1057,7 +1058,8 @@ export class VoiceModeController {
         turn.inFlight = false
         piece.whole = true
         // A piece that gave no audio leaves the pause before it in place.
-        turn.gapMs = Math.max(turn.gapMs, piece.pauseMs)
+        // A faster voice pauses less, as on the desktop.
+        turn.gapMs = Math.max(turn.gapMs, piece.pauseMs / Math.max(1, voiceValues().speed ?? 1))
         this.pump()
       },
       (cause: unknown) => {

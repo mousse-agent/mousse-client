@@ -8,7 +8,7 @@ import { SpeechError, type SentWords, type SpeechClip, type SpeechClipPart } fro
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
 import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
 import type { HeardPart } from '../../src/connection/heardReply'
-import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
+import { resetVoicePrefs, setVoiceValues } from '../../src/ui/lib/voicePrefs'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
@@ -617,8 +617,8 @@ describe('voice chat', () => {
       await vi.waitFor(() => expect(ctx.texts()).toHaveLength(3))
       expect(ctx.texts()).toEqual(['First of all,', 'the cache was stale.', 'Then I cleared it and ran the tests again.'])
       expect(ctx.texts().join(' ')).toBe(reply)
-      // A comma\'s short pause after the opening, as after any clause, then a sentence\'s.
-      expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.clause, PAUSE_MS.sentence])
+      // The rest of the sentence follows the opening at once, as on the desktop, then a sentence's pause.
+      expect(ctx.players[0]!.gaps).toEqual([0, 0, PAUSE_MS.sentence])
       expect(ctx.players).toHaveLength(1)
       ctx.voice.exit()
     })
@@ -681,7 +681,7 @@ describe('voice chat', () => {
 
     it('follows the voice chosen when the computer had none: not early with a provider\'s', async () => {
       const ctx = await start()
-      // The computer has no voice any more: the chooser opens, and a provider\'s is chosen.
+      // The computer has no voice any more: the chooser opens, and a provider's is chosen.
       ctx.reply('r1', 'First of all, the cache ', true)
       ctx.reads[0]!.fail(new SpeechError('no_model', 'Choose a voice.'))
       await vi.waitFor(() => expect(ctx.voice.get().chooser).toBe('readAloud'))
@@ -689,13 +689,27 @@ describe('voice chat', () => {
       // The opening asked for before is read with it.
       await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'First of all,']))
       ctx.reads[1]!.finish()
-      // A reply that comes now waits for its first sentence, as a provider\'s voice does.
+      // A reply that comes now waits for its first sentence, as a provider's voice does.
       await speakTurn(ctx)
       ctx.reply('r2', 'All right then, so the ', true)
       await pause(20)
       expect(ctx.texts()).toHaveLength(2)
       ctx.reply('r2', 'All right then, so the build passed. Next', true)
       await vi.waitFor(() => expect(ctx.texts().slice(2)).toEqual(['All right then, so the build passed.']))
+      ctx.voice.exit()
+    })
+
+    it('pauses less between pieces at a faster speed, as on the desktop', async () => {
+      setVoiceValues({ speed: 1.5 })
+      onTestFinished(() => { globalThis.localStorage?.clear(); resetVoicePrefs() })
+      const ctx = await start()
+      ctx.reply('r1', 'Done. Next one ', true)
+      await vi.waitFor(() => expect(ctx.texts()).toEqual(['Done.']))
+      ctx.reads[0]!.finish()
+      ctx.reply('r1', 'Done. Next one is here.', false)
+      await vi.waitFor(() => expect(ctx.texts()).toHaveLength(2))
+      ctx.reads[1]!.finish()
+      await vi.waitFor(() => expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.sentence / 1.5]))
       ctx.voice.exit()
     })
 
