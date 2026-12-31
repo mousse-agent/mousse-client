@@ -8,6 +8,7 @@ import { botPageNeeds } from '../components/needsYou'
 import { noteSentTo } from '../share/shareShortcuts'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import {
+  asksOwner,
   botFileRefusal,
   BotReactionUncertainError,
   isBotsUnsupported,
@@ -20,6 +21,7 @@ import {
   type BotChip,
   type BotChipIcon,
   type BotError,
+  type BotQuestionAnswer,
   type BotSendOptions,
   type BotSnoozeChoice,
   type BotWatcherItem,
@@ -100,7 +102,7 @@ import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
 import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
 import { BackgroundRail } from '../components/BackgroundRail'
-import { BotQuestionReplies } from './BotQuestionReplies'
+import { BotQuestions } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { forgetDraftOrigin } from '../lib/draftAttachments'
@@ -116,6 +118,7 @@ import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   aboveTurn,
   quietLine,
+  shownText,
   waitingItems,
   type WaitingItem,
   botExchanges,
@@ -385,9 +388,7 @@ export const botSpeechKey = (messageId: string): string => `bot:${messageId}`
  */
 export function botSpeechText(message: BotChatMessage): string {
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
-  if (from) return from.message
-  const drawn = !!message.question || !!message.cards?.length || !!message.applets?.length
-  return drawn && message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom).trimEnd() : message.text
+  return from ? from.message : shownText(message)
 }
 
 /** The words Copy, Share and Select take from a message: yours as typed, another bot's message itself, else the text with its cards' fallback. */
@@ -450,7 +451,7 @@ interface MessageProps {
   /** The bot's computer, by name. */
   computerName?: string
   onAnswerAction(actionId: string, digest: string, answer: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null>
-  onAnswerQuestion(questionId: string, choice: string): Promise<boolean>
+  onAnswerQuestion(questionId: string, answer: BotQuestionAnswer): Promise<boolean>
   onSnoozeReminder(messageId: string, choice: BotSnoozeChoice): Promise<boolean>
   onResume(): void
   onRetry?: () => void
@@ -539,13 +540,8 @@ const Message = memo(function Message({
     requestAnimationFrame(() => reactButton.current?.focus())
   }, [])
   const cards = row.cards?.length ? row.cards : undefined
-  const question = row.question
   const applets = row.applets?.length ? row.applets : undefined
-  // Slice plain fallback text when cards, applets or interactive question choices are drawn below.
-  const message = useMemo(() => {
-    if ((!question && !cards && !applets) || row.plainFrom === undefined) return row
-    return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd() }
-  }, [question, cards, applets, row])
+  const message = useMemo(() => ({ ...row, text: shownText(row) }), [row])
 
   const quoted = quote && message.replyTo
   // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
@@ -805,18 +801,12 @@ const Message = memo(function Message({
         {message.reminder && (
           <BotReminderReplies reminder={message.reminder} onSnooze={(choice) => onSnoozeReminder(message.id, choice)} />
         )}
-        {question && onOpenPage && (question.status === 'open' || question.status === 'moved_on') && (
+        {onOpenPage && asksOwner(message) && (
           <div className="bot-open-page">
             <Button variant="primary" icon={<Globe size={16} aria-hidden="true" />} onClick={onOpenPage}>Open page</Button>
           </div>
         )}
-        {question && (
-          <BotQuestionReplies
-            question={question}
-            onAnswer={(choice) => onAnswerQuestion(question.questionId, choice)}
-            onOther={() => onReply?.(row)}
-          />
-        )}
+        {message.questions && <BotQuestions questions={message.questions} onAnswer={onAnswerQuestion} />}
       </div>
     </article>
   )
@@ -1379,7 +1369,7 @@ export function BotChat({
   const waiting = useMemo(() => waitingItems(unanswered), [unanswered])
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
   // question offers Open page. Bots don't ask for a person in the browser itself; they ask in their reply.
-  const waitsOnOwner = bot.needsOwner === true || messages.some((message) => message.question?.status === 'open')
+  const waitsOnOwner = bot.needsOwner === true || messages.some(asksOwner)
   // Read again as the transcript moves on, so a page the bot opened later still brings Open page.
   const pageOpen = useBrowserPageOpen(bots, bot.id, waitsOnOwner, `${messages.length}:${messages.at(-1)?.id ?? ''}`)
   const openPage = pageOpen && onOpenBrowser ? onOpenBrowser : undefined
@@ -1920,13 +1910,13 @@ export function BotChat({
     return bots.answerAction(bot.id, actionId, digest, value, { botName: bot.name, serverName })
   }, [bot.id, bot.name, bots])
 
-  const answerQuestion = useCallback(async (questionId: string, choice: string): Promise<boolean> => {
+  const answerQuestion = useCallback(async (questionId: string, answer: BotQuestionAnswer): Promise<boolean> => {
     if (!bots.answerQuestion) {
       botFailure('Update Mousse on the computer to tap answers from your phone.')
       return false
     }
     try {
-      const result = await bots.answerQuestion(bot.id, questionId, choice)
+      const result = await bots.answerQuestion(bot.id, questionId, answer)
       put([result.message, ...(result.question ? [result.question] : [])])
       return true
     } catch (failure) {
@@ -2238,7 +2228,7 @@ export function BotChat({
               </div>
             )}
             {live && <BotWaiting items={waitingOff} asking={waitingOff.length < waiting.length} onShow={(item) => void showWaiting(item)}
-              onAnswer={(item) => answerQuestion(item.questionId!, item.answer!)} />}
+              onAnswer={(item) => answerQuestion(item.questionId!, { choice: item.answer! })} />}
             {bot.chainHold && (
               <BotChainHoldNotice
                 botName={bot.name}

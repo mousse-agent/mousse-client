@@ -5,7 +5,7 @@ import type { LiveBatch } from '../net/live'
 import type { LiveState } from '../net/liveReader'
 import { GapReader } from './gapReader'
 import { joinPage, savedChat, upsertMessages, type BotChatCacheScope } from './botChatCache'
-import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotChatPage, type BotTalkUsage, type ListBot } from './bots'
+import { asksOwner, BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotChatPage, type BotTalkUsage, type ListBot } from './bots'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
 /** A message the bot's chat turn writes: voice chat says it before it is posted, if it ever is (`botVoiceMessages`). */
@@ -52,7 +52,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** Whether a message asks its owner something they have not answered. */
-const asksYou = (message: BotChatMessage): boolean => message.waiting === true || message.question?.status === 'open'
+const asksYou = (message: BotChatMessage): boolean => message.waiting === true || asksOwner(message)
 
 export class FollowedBot implements LiveModel {
   private messages?: BotChatMessage[]

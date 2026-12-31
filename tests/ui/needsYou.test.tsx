@@ -38,7 +38,7 @@ describe('a page chip in the rail above the composer', () => {
 
 describe('what goes in the rail', () => {
   const bot = (fields: Partial<ListBot>) => ({ id: 'b1', state: 'needs_you', ...fields }) as Pick<ListBot, 'id' | 'state' | 'browser'>
-  const openCard = { id: 'm1', author: 'bot', text: 'Which account?', at: '', question: { status: 'open' } } as unknown as BotChatMessage
+  const openCard = { id: 'm1', author: 'bot', text: 'Which account?', at: '', questions: [{ status: 'open' }] } as unknown as BotChatMessage
 
   it('takes a bot’s page from what its browser asks (`BotSummary.browser.asks`)', () => {
     const open = vi.fn()
