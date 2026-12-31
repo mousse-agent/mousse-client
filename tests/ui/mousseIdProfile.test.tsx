@@ -17,6 +17,9 @@ vi.mock('../../src/plus/avatarImage', async (importOriginal) => ({
   prepareAvatar: (file: Blob) => avatarImage.prepare(file),
 }))
 
+const askMousseId = vi.hoisted(() => vi.fn())
+vi.mock('../../src/ui/groups/ownPicture', async (original) => ({ ...(await original<typeof import('../../src/ui/groups/ownPicture')>()), askMousseId }))
+
 /** The fake's Plus address, where its pictures are. */
 const PLUS = 'https://api.mousse.work'
 
@@ -466,6 +469,23 @@ describe('the profile in the app', () => {
     expect(screen.getByTestId('name')).toHaveTextContent('alex')
     act(() => state.acceptProfile({ username: 'fresh', avatarUrl: null, revision: 9 }, state.link))
     expect(screen.getByTestId('name')).toHaveTextContent('fresh')
+  })
+
+  it('tells the Groups of another picture, and of nothing else', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={plus}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    askMousseId.mockClear()
+    const { avatarUrl } = state.profile!
+    act(() => state.acceptProfile({ username: 'alexa', avatarUrl, revision: 8 }, state.link))
+    expect(askMousseId).not.toHaveBeenCalled()
+    act(() => state.acceptProfile({ username: 'alexa', avatarUrl: `${PLUS}/v1/avatars/new.webp`, revision: 9 }, state.link))
+    expect(askMousseId).toHaveBeenCalledTimes(1)
   })
 
   it('never rolls back to an older profile, the editor’s stand-in included', async () => {
