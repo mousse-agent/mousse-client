@@ -114,7 +114,7 @@ export function useChannelPrivacy({ directory, features: offered, group, channel
   const screens = group && channel && (
     <>
       {profile.card}
-      {listing && conversations && <PrivateListSheet conversations={conversations} group={group} open={open} onClose={() => setListing(false)} />}
+      {listing && conversations && <PrivateListSheet conversations={conversations} group={group} named={!!confirmed} open={open} onClose={() => setListing(false)} />}
       {opened && stays && <PrivateScreen key={opened} directory={directory} features={features} group={group} channel={channel} conversationId={opened} writable={writable}
         about={current?.under ? held?.find(message => message.messageId === current.under) : undefined}
         conversation={current} listing={checking || list.loading || !!list.failed} bring={words => {

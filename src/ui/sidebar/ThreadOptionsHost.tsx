@@ -12,8 +12,10 @@ import { ThreadOptionsSheet, type ThreadOptionsResult, type ThreadOptionsSheetPr
  * runs the thread. While that computer cannot be reached, pin, archive and rename wait on the phone (`threadChanges.ts`)
  * and the others are off, with the reason.
  */
-export function ThreadOptionsHost({ threadKey, views, computerOf, showComputer, onResult, onClose, onSelect, onArchive }: {
+export function ThreadOptionsHost({ threadKey, renaming, views, computerOf, showComputer, onResult, onClose, onSelect, onArchive }: {
   threadKey?: string
+  /** Opens on the rename box alone. */
+  renaming?: boolean
   views: ReadonlyMap<string, ComputerView>
   computerOf(key: string): RowComputer | undefined
   showComputer: boolean
@@ -46,6 +48,7 @@ export function ThreadOptionsHost({ threadKey, views, computerOf, showComputer, 
   return (
     <ThreadOptionsSheet
       {...(thread ? { thread } : {})}
+      {...(renaming ? { renaming } : {})}
       computerName={name}
       showComputer={showComputer}
       {...(session?.threadMenu ? { actions: session.threadMenu } : {})}

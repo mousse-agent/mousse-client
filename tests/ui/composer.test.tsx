@@ -309,8 +309,8 @@ describe('composer controls', () => {
     const list = await screen.findByRole('listbox', { name: 'Commands' })
     const names = within(list).getAllByRole('option').map((option) => option.textContent ?? '')
     expect(names.some((name) => name.startsWith('/new'))).toBe(true)
-    // Usage opens a desktop panel; the phone leaves it out.
-    expect(names.some((name) => name.startsWith('/usage'))).toBe(false)
+    // Usage opens the phone's own screen: listed once, though the computer lists it too.
+    expect(names.filter((name) => name.startsWith('/usage'))).toHaveLength(1)
     type('/sk')
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Commands' })).getByRole('option', { name: /\/skills/ }))
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Code review/ }))

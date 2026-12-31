@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -72,6 +72,31 @@ const mp4 = (name = 'clip.mp4') => new File([new Uint8Array([0, 0, 0, 24, 102, 1
 const pdf = (name = 'Q4 report.pdf') => new File(['%PDF-1.4'], name, { type: 'application/pdf' })
 
 describe('a thread’s attachments', () => {
+  it('opens a waiting picture on a tap, with its other pictures a swipe away, and a PDF in the app’s viewer', async () => {
+    Object.assign(URL, { createObjectURL: () => 'blob:draft', revokeObjectURL: () => undefined })
+    onTestFinished(() => { for (const name of ['createObjectURL', 'revokeObjectURL']) Reflect.deleteProperty(URL, name) })
+    await open()
+    pick(png('first.png'), new File([new Uint8Array([137, 80, 78, 71, 9])], 'second.png', { type: 'image/png' }), pdf())
+    fireEvent.click(await screen.findByRole('button', { name: 'Open second.png' }))
+    const viewer = await screen.findByRole('dialog', { name: 'second.png' })
+    expect(viewer).toHaveTextContent('2 / 2')
+    fireEvent.click(within(viewer).getByRole('button', { name: 'Close image' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'second.png' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Open Q4 report.pdf' }))
+    expect(await screen.findByRole('dialog', { name: 'Q4 report.pdf' })).toBeInTheDocument()
+    // Looking at them takes nothing out of the message.
+    expect(document.querySelectorAll('.m-composer__attachments .m-tile')).toHaveLength(3)
+  })
+
+  it('keeps pictures and files when Backspace is pressed in the empty box', async () => {
+    await open()
+    pick(png(), pdf())
+    await screen.findByRole('button', { name: 'Remove shot.png' })
+    for (let press = 0; press < 3; press++) fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Backspace' })
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove Q4 report.pdf' })).toBeInTheDocument()
+  })
+
   it('shows a picture, a video and a PDF as tiles in one row, and sends the picture as an image and the rest as files', async () => {
     const { session } = await open()
     pick(png(), mp4(), pdf('2026-12-08 Mousse phone release checklist (final, v3).docx'))

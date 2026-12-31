@@ -780,6 +780,34 @@ describe('composer controls', () => {
     session.close()
   })
 
+  it('clears a thread’s context, and sets, reads and clears its goal', async () => {
+    const { session, remote } = setup()
+    const cleared = session.clearContext('t1')
+    await remote.answer('net.info', { routed: { 'threads.clearContext': 1, 'threads.goal': 1, 'thread.fork': 2 } })
+    expect((await remote.answer('threads.clearContext', { ok: true })).params).toEqual({ threadId: 't1' })
+    await expect(cleared).resolves.toBeUndefined()
+    const set = session.threadGoal('t1', 'set', 'all tests pass')
+    expect((await remote.answer('threads.goal', { text: 'Goal set.' })).params).toEqual({ threadId: 't1', action: 'set', text: 'all tests pass' })
+    await set
+    const shown = session.threadGoal('t1', 'show')
+    expect((await remote.answer('threads.goal', { text: 'Goal: all tests pass' })).params).toEqual({ threadId: 't1', action: 'show' })
+    await expect(shown).resolves.toBe('Goal: all tests pass')
+    const side = session.startSideChat('t1', 'key-1')
+    const call = await remote.answer('thread.fork', { threadId: 't2' })
+    expect(call).toMatchObject({ idem: 'key-1', params: { sourceThreadId: 't1', sideChat: true, clientRequestId: 'key-1' } })
+    await expect(side).resolves.toBe('t2')
+    session.close()
+  })
+
+  it('asks an older computer for none of these: it would fork the thread for a side chat', async () => {
+    const { session, remote } = setup()
+    const refused = [session.clearContext('t1'), session.threadGoal('t1', 'show'), session.startSideChat('t1', 'key-1')].map((made) => expect(made).rejects.toMatchObject({ code: 'upgrade_required' }))
+    await remote.answer('net.info', { routed: { 'thread.fork': 1 } })
+    await Promise.all(refused)
+    expect(remote.asked()).toBe(false)
+    session.close()
+  })
+
   it('counts a steer as delivered when the computer started the queued message before the promote reached it', async () => {
     const { session, remote } = setup()
     // The answer lists the queue: the message is gone from it, so it already started.

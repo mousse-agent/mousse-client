@@ -43,6 +43,24 @@ export function readersWords(audience: GroupAudience, most = Infinity): string {
   return `${names.slice(0, most - 1).join(', ')} and ${rest} others`
 }
 
+/** Who reads it beside `me`: bots, who was chosen, and last, with why, who reads along. */
+export function others({ readers, bots }: GroupAudience, me: string): { memberId: string; botId?: string; name: string; why?: string }[] {
+  const people = readers.filter(reader => reader.memberId !== me)
+  return [
+    ...bots.map(({ botId, name }) => ({ memberId: '', botId, name })),
+    ...people.filter(reader => !readsAlong(reader)).map(({ memberId, name }) => ({ memberId, name })),
+    ...people.filter(readsAlong).map(reader => ({ memberId: reader.memberId, name: reader.name, why: reasonWords(reader, bots) })),
+  ]
+}
+
+/** Them by name. With more than `most`, some of those who were chosen are counted, never who reads along. */
+export function othersWords(all: ReturnType<typeof others>, most: number): string {
+  const along = all.filter(one => one.why), chosen = all.filter(one => !one.why)
+  const kept = all.length > most ? chosen.slice(0, Math.max(0, most - 1 - along.length)) : chosen
+  const more = chosen.length - kept.length
+  return joinNames([...kept.map(one => one.name), ...along.map(one => `${one.name} (${one.why})`), ...(more ? [`${more} more`] : [])])
+}
+
 /** The readers of a channel open to the whole Group: its people as one, and its bots by name, or counted. */
 export function everyoneWords(place: string, { bots }: Pick<GroupAudience, 'bots'>, most: number): string {
   return joinNames([`everyone in ${place}`, ...(bots.length < most ? bots.map(bot => bot.name) : [`${bots.length} bots`])])

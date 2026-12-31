@@ -2,6 +2,8 @@
 // computer offers phones the calls, so the card can be seen. ?signedIn&screen=thread:node-studio:t-secret
 // (add &secretShots to let the card be screenshotted in a demo build: the screen is not marked secure then).
 import type { ChatItem } from '../../connection/types'
+import { SecretShareUncertainError, type BotSecretShare, type SecretShareForm, type SecretShareView } from '../../connection/botSecrets'
+import type { ThreadSecretShares } from '../../connection/threadSecretShares'
 import type { SecretAnswer, SecretReply, SecretRequestSupport, SecretRequestView, SecretRequestsApi, SecretTry } from '../../connection/secretRequests'
 
 export const SECRET_THREAD_ID = 't-secret'
@@ -95,5 +97,58 @@ export class FakeSecretRequests implements SecretRequestsApi {
     this.open.delete(answer.requestId)
     this.onAnswered?.(request.threadId, request.requestId)
     return answer.choice.kind === 'decline' ? { ok: true } : { ok: true, name: request.name }
+  }
+}
+
+/** The fake computer's `/secform` shares by thread: names only, a value is dropped as soon as the call ends. */
+export class FakeThreadSecretShares implements ThreadSecretShares {
+  private readonly shares = new Map<string, SecretShareView[]>()
+  /** What each request answered, by its id: a repeat gets the first answer, whatever its values. */
+  private readonly answered = new Map<string, SecretShareView>()
+  private nextId = 0
+  /** The next share is kept, but its answer is lost, for tests. */
+  loseAnswer = false
+
+  /** `posted`: writes the line the computer posts in the thread. */
+  constructor(private readonly posted: (threadId: string, share: SecretShareView) => void, private readonly latencyMs: number) {}
+
+  async share(threadId: string, share: BotSecretShare, requestId: string): Promise<SecretShareView> {
+    await new Promise((resolve) => setTimeout(resolve, this.latencyMs))
+    const earlier = this.answered.get(requestId)
+    if (earlier) return earlier
+    const hours = share.expiry === '1h' ? 1 : share.expiry === '1d' ? 24 : share.expiry === '7d' ? 168 : 0
+    const view: SecretShareView = {
+      shareId: `share-${++this.nextId}`,
+      names: share.fields.map((field) => field.name),
+      createdAt: new Date().toISOString(),
+      ...(hours ? { expiresAt: new Date(Date.now() + hours * 3_600_000).toISOString() } : {}),
+      ...(share.singleUse ? { singleUse: true as const } : {}),
+      state: 'saved',
+    }
+    this.answered.set(requestId, view)
+    this.shares.set(threadId, [...(this.shares.get(threadId) ?? []), view])
+    this.posted(threadId, view)
+    if (this.loseAnswer) {
+      this.loseAnswer = false
+      throw new SecretShareUncertainError()
+    }
+    return view
+  }
+
+  async result(_threadId: string, _form: SecretShareForm, requestId: string): Promise<SecretShareView | undefined> {
+    return this.answered.get(requestId)
+  }
+
+  async list(threadId: string): Promise<SecretShareView[]> {
+    return [...(this.shares.get(threadId) ?? [])]
+  }
+
+  async revoke(threadId: string, shareId: string): Promise<SecretShareView> {
+    const list = this.shares.get(threadId) ?? []
+    const found = list.find((share) => share.shareId === shareId)
+    if (!found) throw new Error('These secrets are no longer listed.')
+    const revoked: SecretShareView = { ...found, state: 'revoked' }
+    this.shares.set(threadId, list.map((share) => (share.shareId === shareId ? revoked : share)))
+    return revoked
   }
 }

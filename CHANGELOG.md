@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Tap a picture, video or file in the message box to open it before you send it.
+- Backspace in an empty message box no longer removes your pictures and files.
+- Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
+- More commands work in a thread: /goal, /clear, /fork, /sidechat, /rename, /archive and /usage.
+- A message that starts with a / no longer fails with "Invalid workflow request identity" while the agent replies.
 - When the agent can't start, the thread now says why and has a Retry button that sends your message again.
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
@@ -24,6 +29,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
 - Who can read a Group channel, and the plus for files, show much sooner after you open it.
 - Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
+- The list of private conversations in a Group channel shows who is in each one.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
 - Group info says Forever when a Group keeps its messages for good. It used to say 0 days.

@@ -2255,7 +2255,7 @@ export function BotChat({
               <SecformCard
                 key={secform.opened}
                 fields={secform.fields}
-                botName={bot.name}
+                usableBy={`${bot.name} only`}
                 {...(computerName ? { storedOn: computerName } : {})}
                 onCancel={() => setSecform(null)}
                 onSave={(submission) => shareSecrets(submission, secform.opened)}
