@@ -160,5 +160,15 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     return () => resized.disconnect()
   }, [waits, drawn, timeline, recheck])
 
+  // A taller view (the keyboard closing) or shorter rows can bring the end into sight with no scroll to say so.
+  const rows = !!drawn
+  useEffect(() => {
+    const box = timeline.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const resized = new ResizeObserver(() => { if (!pinned.current && atEnd(box)) pin(true) })
+    for (const element of [box, box.querySelector('.mg-messages')]) if (element) resized.observe(element)
+    return () => resized.disconnect()
+  }, [rows, timeline, pin])
+
   return { messages: drawn, list, selected, show, accept, land, goToEnd, settle, hold, keep, away }
 }

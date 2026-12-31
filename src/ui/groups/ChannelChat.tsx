@@ -1126,8 +1126,9 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
           onRemove={id => outbox.remove(slot, id)}
           questions={questions} files={files} {...(reactions ? { reactions } : {})} />}
       </div>
-      {/* Away from the newest messages: one tap goes back to them, as in a bot's chat. Gone once there. */}
-      {away && !refusedNow && !!messages?.length && (
+      {/* Away from the newest messages: one tap goes back to them, as in a bot's chat. Gone once there, and while
+          messages are selected: a tap outside them only lets go of them. */}
+      {away && !selecting && !refusedNow && !!messages?.length && (
         <div className="mg-chat__jump">
           <button type="button" onClick={goToEnd}><ArrowDown size={14} aria-hidden />Go to latest</button>
         </div>
