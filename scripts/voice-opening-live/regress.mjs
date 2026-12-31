@@ -4,6 +4,7 @@
 // the stand-in microphone while the reply is awaited, then voice chat ended and started again for a cold turn.
 // Taps are `adb shell input tap`. The page is read and told which reply to give, which noise to play and when to play the
 // recorded question (the probe), over the WebView's debug socket. The agent thinks THINK_MS before its first words.
+import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Phone, APP, sleep } from './phone.mjs'
@@ -30,6 +31,14 @@ const TAG_LATE = { ...BABBLE, name: 'c-tag-[music]-after-reply', transcript: '[m
 const SLOW_3S = { ...BABBLE, name: 'd-transcript-3s', transcriptMs: 3000 }
 const SLOW_12S = { ...BABBLE, name: 'd-transcript-12s', transcriptMs: 12000 }
 const FAILS = { ...BABBLE, name: 'd-transcript-fails', fail: true }
+// PLAN=verify (PR #595's verification report) adds: (e) a voice-like sound the detector may keep as "maybe speech"
+// without confirming it, for the 2 s release; (f) noise over a reply already speaking, a false hold that must play on
+// from where it paused.
+// Gated speech: 64-80 ms bursts with 300-350 ms gaps. Offline, with the app's own detector (speechModel.ts and
+// turnDetector.ts in Node), these stayed "maybe speech" for 2.3 s or more without confirming in about 1 alignment in 3,
+// so each pass tries three. They start 1.9 s into the agent's 2 s thinking, just before the reply's first clip.
+const MAYBES = [[64, 350, 0.35], [64, 350, 0.6], [80, 300, 1]].map(([burstMs, gapMs, gain]) => ({ name: `e-maybe-speech-${burstMs}-${gapMs}-${gain}`, kind: 'gated', delayMs: 1900, ms: 5000, gain, burstMs, gapMs }))
+const FALSE_HOLD = { name: 'f-noise-over-speaking-reply', kind: 'babble', delayMs: 3200, ms: 1500, gain: 0.8 }
 
 await phone.shell(`pm grant ${APP} android.permission.RECORD_AUDIO`).catch(() => {})
 await phone.shell(`pm grant ${APP} android.permission.POST_NOTIFICATIONS`).catch(() => {})
@@ -85,7 +94,20 @@ async function turn(label, reply, named = null) {
 
 try {
   await startVoiceChat()
-  if (process.env.PLAN === 'options') {
+  if (process.env.PLAN === 'film') {
+    // A film of two turns: noise while the reply is awaited, and noise over a reply already speaking.
+    const film = spawn('adb', ['shell', 'screenrecord', '--bit-rate', '4000000', '--time-limit', '60', '/sdcard/voice-film.mp4'])
+    await sleep(1500)
+    try {
+      await turn('warm', 'greeting', BABBLE)
+      await turn('warm', 'comma', FALSE_HOLD)
+    } finally {
+      await phone.shell('pkill -INT screenrecord').catch(() => {})
+      await new Promise((resolve) => { film.on('exit', resolve); setTimeout(resolve, 10_000) })
+      await sleep(1500)
+      await phone.run(['pull', '/sdcard/voice-film.mp4', join(out, `${name}-film.mp4`)], { timeout: 60_000 }).catch((error) => log('no film:', error.message))
+    }
+  } else if (process.env.PLAN === 'options' || process.env.PLAN === 'verify') {
     await turn('cold-install', 'greeting')
     await turn('warm', 'greeting')
     await turn('warm', 'comma')
@@ -94,6 +116,10 @@ try {
     await turn('warm', 'greeting', BABBLE_LONG)
     await turn('warm', 'greeting', HUM)
     await turn('warm', 'greeting', NOTES)
+    if (process.env.PLAN === 'verify') {
+      for (const maybe of MAYBES) await turn('warm', 'greeting', maybe)
+      await turn('warm', 'comma', FALSE_HOLD)
+    }
     await turn('warm', 'greeting', SPEAKS_ON)
     await turn('warm', 'greeting', SPEAKS_SHORT)
     await turn('warm', 'greeting', TAG_LATE)

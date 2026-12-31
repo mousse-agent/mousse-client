@@ -85,6 +85,18 @@ export function regressRows(events) {
       if ((event.ev === 'pause' || event.ev === 'ended') && open.has(event.clip)) { sounding.push([open.get(event.clip), event.t]); open.delete(event.clip) }
     }
     for (const [clip, from] of open) sounding.push([from, slice.at(-1).t])
+    // Each clip paused and later played on: where it paused and where it played on from, in the clip (`at`, ms).
+    const resumes = []
+    const pausedAt = new Map()
+    for (const event of slice) {
+      if (event.ev === 'pause' && event.at !== undefined) pausedAt.set(event.clip, event)
+      if (event.ev === 'ended') pausedAt.delete(event.clip)
+      if (event.ev === 'playing' && pausedAt.has(event.clip)) {
+        const pause = pausedAt.get(event.clip)
+        pausedAt.delete(event.clip)
+        resumes.push({ clip: event.clip, pausedAtMs: pause.at, resumedAtMs: event.at ?? null, pausedForMs: round(event.t - pause.t) })
+      }
+    }
     const firstReplyMs = round(sounding.filter(([from]) => !secondReply || from < secondReply.t).reduce((sum, [a, b]) => sum + (b - a), 0))
     const overlap = (spans) => round(spans.reduce((sum, [a, b]) => sum + sounding.reduce((inner, [c, d]) => inner + Math.max(0, Math.min(b, d) - Math.max(a, c)), 0), 0))
     // The person speaking: the speech played into the microphone, and the turns voice chat took for speech (person-start/end).
@@ -112,6 +124,7 @@ export function regressRows(events) {
       decides: slice.filter((event) => event.ev === 'decide' || event.ev === 'decide-late').map((event) => `${event.ev === 'decide-late' ? 'late:' : ''}${event.outcome}`),
       // Messages sent after the question itself.
       sentAfter: sent.slice(1),
+      resumes,
       // How long the first reply sounded in all, and, once words said over it were sent, how soon their answer sounded.
       firstReplySoundedMs: firstReplyMs,
       sentToAnswerSoundMs: round(secondSound && secondReply ? secondSound.playing - secondReply.t : null),
