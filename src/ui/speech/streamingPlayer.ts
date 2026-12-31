@@ -711,38 +711,47 @@ export function renderTime(ctx: AudioContext): number {
 /** How often `watchClock` looks at the context's clock, in ms. */
 const WATCH_MS = 10
 
+/** A clock step assumed until one is measured: the emulator's is 91 ms. */
+const STEP_GUESS_S = 0.1
+
 /**
  * Watches when a context's clock moves, to tell where it renders between its steps: `currentTime` stays put for a whole
- * step (91 ms on the emulator), so the time since it last moved is added, plus WATCH_MS, as a move is seen at most that
- * late. A piece then follows another with at most that much silence, never overlapping it.
+ * step (91 ms on the emulator), so the time since it last moved is added, plus the time between the two looks it moved
+ * between, as it moved somewhere in there. A piece then follows another with at most that much silence, never
+ * overlapping it.
  *
- * That holds only while the clock is watched without a break: a move seen after looks were missed (a busy or throttled
- * page), or after the context did not run, may be long past. Until the next move is seen in time, one step of the clock
- * as last measured is added instead, so a piece can be followed by a short silence, not an overlap. Never more than
- * AHEAD_MAX_S ahead of the reading, nor any while the context does not run.
+ * That holds only while the clock is watched without a break: after looks were missed (a busy or throttled page), or
+ * while the context did not run, a move may be long past or not seen at all. Until a move is seen again without a
+ * break, one step of the clock is added instead (as measured between two moves seen in time, or STEP_GUESS_S until
+ * then), so a piece can be followed by a short silence, not an overlap. Never more than AHEAD_MAX_S ahead of the
+ * reading, nor any while the context does not run.
  */
 export function watchClock(ctx: AudioContext): { now(): number; stop(): void } {
   let value = ctx.currentTime
   let seenAt = performance.now()
   let lookedAt = seenAt
-  /** The last move was seen in time, so `seenAt` is when it happened, give or take WATCH_MS. */
+  /** How long before `seenAt` the last move may have been: the time since the look before it. */
+  let slack = 0
+  /** The last move was seen without a break in the watch, so `seenAt` and `slack` tell when it happened. */
   let inTime = false
-  /** The clock's step, as measured between two moves seen in time. */
+  /** The clock's step, as measured between two moves seen in time; 0 until then. */
   let step = 0
   const look = () => {
     const at = performance.now()
-    const running = ctx.state === 'running'
-    const unbroken = at - lookedAt <= 3 * WATCH_MS
+    const since = at - lookedAt
     lookedAt = at
-    if (!running) {
+    // A break in the watch may hide a move, or time the context did not run: nothing seen before it counts.
+    if (since > 3 * WATCH_MS || ctx.state !== 'running') {
       inTime = false
-      return
+      if (ctx.state !== 'running') return
     }
     const read = ctx.currentTime
     if (read === value) return
+    const unbroken = since <= 3 * WATCH_MS
     if (inTime && unbroken) step = Math.min(AHEAD_MAX_S, Math.max(step, read - value))
     value = read
     seenAt = at
+    slack = since
     inTime = unbroken
   }
   const timer = setInterval(look, WATCH_MS)
@@ -750,7 +759,7 @@ export function watchClock(ctx: AudioContext): { now(): number; stop(): void } {
     now: () => {
       look()
       if (ctx.state !== 'running') return value
-      const ahead = inTime ? (performance.now() - seenAt + WATCH_MS) / 1000 : step
+      const ahead = inTime ? (performance.now() - seenAt + slack) / 1000 : step || STEP_GUESS_S
       return value + Math.min(ahead, AHEAD_MAX_S)
     },
     stop: () => clearInterval(timer),

@@ -752,6 +752,7 @@ describe('the streaming player', () => {
 
   describe('on an output whose clock moves in coarse steps (as the emulator\'s, 91 ms)', () => {
     const STEP = 0.091
+    const STEP_GUESS = 0.1
     /**
      * A context whose `currentTime` and output timestamp move only in steps, while true time goes on; a source asked to
      * start in the past starts at true time. `actual` is when each source really starts.
@@ -823,6 +824,65 @@ describe('the streaming player', () => {
         now.mockRestore()
         vi.useRealTimers()
       }
+    })
+
+    describe('the clock watcher at its edges', () => {
+      let perf = 0
+      let restore: () => void
+      beforeEach(() => {
+        vi.useFakeTimers()
+        perf = 90_000
+        const spy = vi.spyOn(performance, 'now').mockImplementation(() => perf)
+        restore = () => { spy.mockRestore(); vi.useRealTimers() }
+      })
+      afterEach(() => restore())
+
+      it('lets no first piece overlap the next before it has measured a step of the clock', () => {
+        const fake = fakeAudio()
+        const { clock, actual } = coarse(fake)
+        clock.trueNow = Math.floor(40 / STEP) * STEP + 0.001
+        const watch = watchClock(fake.ctx as unknown as AudioContext)
+        fake.audio.observedNow = () => watch.now()
+        // 60 ms more into the same step: the clock has not moved since the watch began.
+        perf += 60
+        clock.trueNow += 0.06
+        vi.advanceTimersByTime(60)
+        const ctx = player(fake)
+        const clip = parts(0, wav(RATE), 12_000)
+        ctx.player.pushPart(clip[0]!)
+        ctx.player.pushPart(clip[1]!)
+        expect(actual[1]!).toBeGreaterThanOrEqual(actual[0]! + ctx.scheduled[0]!.duration - 1e-9)
+        watch.stop()
+      })
+
+      it('is never behind true time when its looks come 30 ms apart', () => {
+        const fake = fakeAudio()
+        const { clock } = coarse(fake)
+        clock.trueNow = 50
+        const watch = watchClock(fake.ctx as unknown as AudioContext)
+        // Looks land only every 30 ms (a busy page), as the timer runs late.
+        for (let i = 0; i < 40; i++) { perf += 30; clock.trueNow += 0.03; watch.now() }
+        for (let i = 0; i < 6; i++) {
+          perf += 30
+          clock.trueNow += 0.03
+          expect(watch.now()).toBeGreaterThanOrEqual(clock.trueNow - 1e-9)
+        }
+        watch.stop()
+      })
+
+      it('trusts nothing seen before a suspension it could not watch', () => {
+        const fake = fakeAudio()
+        const { clock } = coarse(fake)
+        clock.trueNow = 60
+        const watch = watchClock(fake.ctx as unknown as AudioContext)
+        for (let i = 0; i < 40; i++) { perf += 5; clock.trueNow += 0.005; vi.advanceTimersByTime(5) }
+        // Suspended for three seconds while the page's timers did not run at all.
+        fake.ctx.state = 'suspended'
+        perf += 3000
+        fake.ctx.state = 'running'
+        expect(watch.now() - fake.ctx.currentTime).toBeLessThanOrEqual(STEP_GUESS + 1e-9)
+        watch.stop()
+      })
     })
 
     it('watches the clock between its steps: where it renders now, at most 10 ms ahead, and not while it does not run', () => {
