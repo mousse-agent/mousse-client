@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { bindGroupsScope, cachedCopy, chatKey, groupsCache } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
-import { createChannelHistory } from '../../src/ui/groups/channelHistory'
+import { createChannelHistory, listState } from '../../src/ui/groups/channelHistory'
 import type { ChannelMessage, MessagesEvent, Request } from '../../src/ui/groups/contract'
-import { listOf } from '../../src/ui/groups/groupCopy'
+import { listOf, MAIN_LIST } from '../../src/ui/groups/groupCopy'
 import { idOf, World } from './groupWorld'
 
 /**
@@ -50,8 +50,8 @@ function setup({ messages = 3, most = 40 } = {}) {
     const at = { unsure: [] as string[], reading: [] as string[], written: new Set<string>(), arrived: [] as [string, string][], refused: 0 }
     let reads = 0, allowed = 0, list = request
     const store = createChannelHistory({
-      ...place, me: () => ME, request: () => list, hold() {},
-      unsure: () => at.unsure, reading: () => at.reading, written: id => at.written.has(id),
+      ...place, me: () => ME, request: () => list,
+      unsure: () => at.unsure, written: id => at.written.has(id),
       arrived(id, message) { at.arrived.push([id, message.messageId]); at.written.add(message.messageId); at.unsure = at.unsure.filter(one => one !== id) },
       lost: () => at.refused > 0,
       begins: () => ++reads,
@@ -64,6 +64,7 @@ function setup({ messages = 3, most = 40 } = {}) {
         return true
       },
     })
+    store.show(MAIN_LIST, { reading: () => at.reading, hold() {}, onTop: () => true })
     let stop: (() => void) | undefined, last: string | undefined
     // What the live watch says comes in its order, some time later.
     const line: (() => void)[] = []
@@ -261,14 +262,14 @@ it('says so when older messages could not be read, but not to nobody, and asks n
   await p.watch()
   void p.store.earlier()
   await settle()
-  expect(p.store.state().earlier).toBe('loading')
+  expect(listState(p.store.state()).earlier).toBe('loading')
   await p.asked[0]!.refuse('timeout')
-  expect(p.store.state().earlier).toBe('failed')
+  expect(listState(p.store.state()).earlier).toBe('failed')
   void p.store.earlier()
   await settle()
   page.visibilityState = 'hidden'
   await p.asked[1]!.refuse('timeout')
-  expect(p.store.state().earlier).toBe('idle')
+  expect(listState(p.store.state()).earlier).toBe('idle')
   page.visibilityState = 'visible'
   // A refusal decides nothing by itself: the newest page is read, and says the channel is still open.
   void p.store.earlier()
@@ -319,16 +320,16 @@ it('keeps what shows when the newest messages could not be read, and says why un
   const p = s.phone(['groups.open'])
   await p.open()
   await p.asked[0]!.refuse('offline')
-  expect([p.texts(), p.store.state().failed]).toEqual([upTo(3), 'offline'])
+  expect([p.texts(), listState(p.store.state()).failed]).toEqual([upTo(3), 'offline'])
   p.store.refresh()
   await settle()
   await p.asked[1]!.answer()
-  expect(p.store.state().failed).toBeUndefined()
+  expect(listState(p.store.state()).failed).toBeUndefined()
 })
 
 it('says that an update is missing until the channel is read, however often it is asked', async () => {
   const s = setup(), p = s.phone(['groups.open']), said: unknown[] = []
-  p.store.subscribe(() => said.push(p.store.state().failed))
+  p.store.subscribe(() => said.push(listState(p.store.state()).failed))
   await p.open()
   await p.asked[0]!.refuse('server_update_required')
   said.length = 0
@@ -339,7 +340,7 @@ it('says that an update is missing until the channel is read, however often it i
   await settle()
   expect(new Set(said)).toEqual(new Set(['server_update_required']))
   await p.asked[2]!.answer()
-  expect([p.store.state().failed, p.texts()]).toEqual([undefined, upTo(3)])
+  expect([listState(p.store.state()).failed, p.texts()]).toEqual([undefined, upTo(3)])
 })
 
 it('reads a channel once more after a new list only if the read on its way was not enough', async () => {
@@ -364,7 +365,7 @@ it('reads a channel once more after a new list only if the read on its way was n
     await (refused ? other.asked[0]!.refuse('stale_revision') : other.asked[0]!.answer())
     expect(other.asked).toHaveLength(2)
     await other.asked[1]!.answer()
-    expect([other.texts(), other.store.state().failed, other.asked.length]).toEqual([upTo(4), undefined, 2])
+    expect([other.texts(), listState(other.store.state()).failed, other.asked.length]).toEqual([upTo(4), undefined, 2])
   }
 })
 
@@ -372,7 +373,7 @@ it('gives a read up that never answers, and shows nothing of it later', async ()
   const s = setup(), p = s.phone(['groups.open'])
   await p.open()
   await vi.advanceTimersByTimeAsync(35_000)
-  expect(p.store.state().failed).toBe('timeout')
+  expect(listState(p.store.state()).failed).toBe('timeout')
   void p.store.open()
   await settle()
   await p.asked[0]!.answer(told => ({ ...told, messages: [] }))
@@ -391,7 +392,7 @@ it.each<[string, (told: { messages: ChannelMessage[] }) => unknown]>([
   const s = setup(), p = s.phone(['groups.open'])
   await p.open()
   await p.asked[0]!.answer(broken)
-  expect([p.texts(), p.saved(), p.store.state()]).toEqual([undefined, undefined, expect.objectContaining({ failed: 'unreadable', answers: 0 })])
+  expect([p.texts(), p.saved(), listState(p.store.state()).failed, p.store.state().answers]).toEqual([undefined, undefined, 'unreadable', 0])
 })
 
 it('takes away what is no longer kept, for good', async () => {
@@ -493,7 +494,7 @@ it('shows and saves nothing any more once the chat closed', async () => {
   p.store.close()
   await p.asked[0]!.answer()
   expect([p.texts(), p.saved()]).toEqual([undefined, undefined])
-  expect(p.store.state().failed).toBeUndefined()
+  expect(listState(p.store.state()).failed).toBeUndefined()
 })
 
 it('leaves saved messages that come after the first page', async () => {
@@ -520,12 +521,14 @@ it('ends at what the server has, whatever comes when', async () => {
     const of = (count: number) => { at = Math.imul(at ^ (at >>> 13), 0x5bd1e995) + 0x3c6ef372 | 0; return (at >>> 8) % count }
     const s = setup({ messages: 30, most: 10 })
     let p = s.phone(['groups.open', 'groups.history'])
+    /** The replies on screen, by the message they are to, and how each goes. */
+    const replies = new Map<string, () => void>()
     await p.open()
-    for (let step = 0; step < 60; step++) {
-      const { messages } = s.channel, target = messages[of(messages.length)]!
-      switch (of(9)) {
+    for (let step = 0; step < 70; step++) {
+      const { messages } = s.channel, target = messages[of(messages.length)]!, parents = messages.filter(m => !m.parentId)
+      switch (of(11)) {
         case 0: s.say(`m${s.channel.head + 1}`); break
-        case 1: s.world.say(['Sam', 'Jo'][of(2)]!, WHERE, { text: 'reply', parentId: messages.filter(m => !m.parentId)[of(5)]!.messageId, ...(of(2) ? { alsoInChannel: true } : {}) }); break
+        case 1: s.world.say(['Sam', 'Jo'][of(2)]!, WHERE, { text: 'reply', parentId: parents[of(5)]!.messageId, ...(of(2) ? { alsoInChannel: true } : {}) }); break
         case 2: if (target.memberId === idOf('Sam') && !target.removed) {
           if (of(3)) s.world.by('Sam', WHERE, 'edit', { messageId: target.messageId, text: `other ${step}` })
           else s.world.by('Sam', WHERE, 'remove', { messageId: target.messageId })
@@ -535,8 +538,17 @@ it('ends at what the server has, whatever comes when', async () => {
         case 5: await p.tells(!!of(3)); break
         case 6: await p.watch(of(3) ? undefined : ''); break
         case 7: void p.store.open(); break
+        case 8: {
+          const { messageId } = parents[of(5)]!, close = replies.get(messageId)
+          if (close) { close(); replies.delete(messageId) }
+          else replies.set(messageId, p.store.show(messageId, { reading: () => [], hold() {}, onTop: () => true }))
+          break
+        }
+        case 9: for (const list of replies.keys()) void p.store.earlier(list); break
         default:
           if (of(4)) break
+          for (const close of replies.values()) close()
+          replies.clear()
           await p.leave()
           p = s.phone(['groups.open', 'groups.history'])
           await p.open()
@@ -545,9 +557,12 @@ it('ends at what the server has, whatever comes when', async () => {
     }
     await p.tells(true)
     await p.watch()
-    for (let i = 0; i < 20 && p.asked.length; i++) await p.asked.shift()!.answer()
-    const { copy } = p.store.state(), main = copy!.lists.get('')!
-    expect(listOf(copy!), `run ${seed}`).toEqual(s.channel.messages.filter(m => (!m.parentId || m.alsoInChannel) && m.sequence >= Number(main.from)).map(m => s.world.wire(s.channel, m, ME)))
-    expect(main.live, `run ${seed}`).toBe(true)
+    for (let i = 0; i < 40 && p.asked.length; i++) await p.asked.shift()!.answer()
+    const { copy } = p.store.state()
+    for (const list of [MAIN_LIST, ...replies.keys()]) {
+      const held = copy!.lists.get(list)!
+      expect(held.live, `run ${seed}`).toBe(true)
+      expect(listOf(copy!, list), `run ${seed}`).toEqual(s.channel.messages.filter(m => (list ? m.parentId === list : !m.parentId || m.alsoInChannel) && m.sequence >= Number(held.from)).map(m => s.world.wire(s.channel, m, ME)))
+    }
   }
 })

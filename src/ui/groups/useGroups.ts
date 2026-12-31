@@ -365,13 +365,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const now = await owner.request('groups.info', { groupId })
         // A list in view that began meanwhile has it.
         if (!live || !view.current()) return true
-        const unread = new Map(now.channels.map(channel => [channel.channelId, channel.unread]))
+        const unread = new Map(now.channels.map(({ channelId, unread, unreadReplies }) => [channelId, { unread, unreadReplies }]))
         if (now.groupId !== groupId || now.revision !== before.revision || now.myMemberId !== before.myMemberId || !readable(now)
           || unread.size !== before.channels.length || !before.channels.every(channel => unread.has(channel.channelId))) return false
         setDirectory(shown => shown?.current === view.current ? {
           ...shown,
           groups: shown.groups.map(group => group.groupId === groupId
-            ? { ...group, channels: group.channels.map(channel => ({ ...channel, unread: unread.get(channel.channelId) ?? channel.unread })) }
+            ? { ...group, channels: group.channels.map(channel => ({ ...channel, ...unread.get(channel.channelId) })) }
             : group),
         } : shown)
         return true
@@ -426,8 +426,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason && event.reason !== 'coverage' && document.visibilityState !== 'visible') return
       if (event && isMessagesEvent(event)) {
         if (event.reason === 'read') ++readGeneration
-        // The channel on screen marks what came as read, which is told in turn (`read`).
-        if (event.reason === 'read' || !channels.has(channelKey(event.groupId, event.channelId))) silentRefresh(event.groupId)
+        // The channel on screen marks what came as read, which is told in turn (`read`). Not replies: they can stay closed.
+        if (event.reason === 'read' || !channels.has(channelKey(event.groupId, event.channelId)) || (event.reason === 'messages' && event.messages.some(({ replies }) => replies?.unread))) silentRefresh(event.groupId)
         return
       }
       // Quiet, or it would close what the person has open. `ended` and `resumed` are the live watch of a Group that

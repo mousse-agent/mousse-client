@@ -21,7 +21,7 @@ type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: str
 import { Portrait } from './Roster'
 import { codeOf, passes, shortly, whyFailed } from './problems'
 import { cachedGroups, GROUPS_LIST_KEY, groupsScopeOf } from '../../connection/groupsCache'
-import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
+import { canCreate, visibleChannels, type ChannelSummary, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
 
@@ -150,6 +150,8 @@ function WithPrivateUnread({ directory, group, covered, children }: { directory:
   return <>{children(usePrivateUnread(directory, group, covered))}</>
 }
 
+/** Its messages and the replies that count for this person. */
+const unreadIn = ({ unread, unreadReplies = 0 }: Pick<ChannelSummary, 'unread' | 'unreadReplies'>) => unread + unreadReplies
 /** What is unread in a channel, or in a folded Group. Private messages count apart, with a lock: the channel's own count leaves them out. */
 function Unread({ id, open, secret }: { id: string; open: number; secret: number }) {
   if (!open && !secret) return null
@@ -416,7 +418,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           const behind = directory.behind?.get(groupId), problem = unreachable ? shortly(unreachable) : behind && shortly(behind)
           const channels = visibleChannels(lastRead(group))
           const closed = group.discovered || (!!unreachable && !channels.length)
-          const unread = channels.reduce((sum, c) => sum + c.unread, 0)
+          const unread = channels.reduce((sum, c) => sum + unreadIn(c), 0)
           const { expanded, selected } = choice(group)
           return (
             <WithPrivateUnread key={groupId} directory={directory} group={group} covered={covered}>{secret => (
@@ -438,14 +440,14 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
               {!closed && (
                 <Collapse open={expanded}>
                   <div className="mg-branches">
-                    {channels.map(({ channelId, name, isGeneral, unread }) => (
+                    {channels.map(({ channelId, name, isGeneral, ...counts }) => (
                       <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
                         <button className="mg-link" aria-label={`Open #${name}`} aria-describedby={`${unreadId}-${groupId}-${channelId}`}
-                          data-unread={unread > 0 || !!secret.get(channelId) || undefined}
+                          data-unread={unreadIn(counts) > 0 || !!secret.get(channelId) || undefined}
                           aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
                           onClick={() => show({ groupId, channelId })}>
                           {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
-                          <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unread} secret={secret.get(channelId) ?? 0} />
+                          <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unreadIn(counts)} secret={secret.get(channelId) ?? 0} />
                         </button>
                         <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
                           <Info size={18} />

@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendExtras, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
+import { lightUp } from '../lib/lightUp'
 import { flushSync } from 'react-dom'
-import { createChannelHistory } from './channelHistory'
-import { isMessagesEvent, messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request } from './contract'
-import { listOf, MAIN_LIST } from './groupCopy'
-import { GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
+import { createChannelHistory, listState, type ChannelHistory, type ChannelState } from './channelHistory'
+import { isMessagesEvent, messageText, operationId, type ChannelInfo, type ChannelMessage, type GroupInfo, type Message, type Request, type Send } from './contract'
+import { ChannelPage } from './ChannelPage'
+import { isInList, listOf, MAIN_LIST } from './groupCopy'
+import { Branches, GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
 import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
 import { groupLine } from './groupWords'
 import { replyQuote } from './replyQuote'
 import { namedBots, type BotToken } from '../lib/composerText'
+import { AlsoInChannel, countReplies, firstNew, NewReplies, ParentStrip, RepliesLine, replyLabel, ReplyTo, RowLine, type RepliesAt } from './Replies'
 import type { ChatDoor } from './ChannelPrivacy'
 import { forgetUnsettled } from './permissionCalls'
 import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './PrivateBox'
@@ -25,9 +28,9 @@ import { needsUpdate, whyFailed } from './problems'
 import { dropFiles, filesAlone, filesOf, shareFiles } from './groupFiles'
 import { createGroupOutbox, type Delivered } from './groupOutbox'
 import { closeUnsent, dropUnsent, saveUnsent } from './unsentStore'
-import { addFiles, boxFiles, dropUploads, letGoOfFiles, linkOf, linkUploads, mayGoOn, subscribeUploads, takeFiles } from './groupUploads'
+import { addFiles, boxFiles, channelOf, dropUploads, letGoOfFiles, linkOf, linkUploads, mayGoOn, repliesBox, subscribeUploads, takeFiles } from './groupUploads'
 import { BoxFiles, type RowFiles } from './MessageFiles'
-import { useChannelReactions } from './MessageReactions'
+import { useChannelReactions, type RowReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
@@ -85,7 +88,8 @@ export function goOnAs(slot: string, request: Request, group: GroupInfo, channel
   outbox.hold(slot, ({ from, input }) => !may || from.memberId !== group.myMemberId || input.mentions.some(id => !here.has(id)))
   if (linkUploads(slot, request, may)) outbox.wake()
 }
-// Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
+// Unsent text by box: a channel's own, or the one under a message's replies (`repliesBox`). So leaving for the channel's
+// info or the list and coming back keeps it.
 const drafts = new Map<string, string>()
 // The bots picked in each draft, by where they stand in it. They count only while the draft still reads so.
 const picks = new Map<string, BotToken[]>()
@@ -95,37 +99,38 @@ const dictatedOn = new Map<string, DictationMark[]>()
 // The marks of a draft Send could not take (one on its way, too long): back with the words it puts back in the box,
 // gone with any other.
 const sending = new Map<string, { text: string; marks: DictationMark[] }>()
-// How many times each channel's draft went with its dictation computer's handover, for every screen showing it.
+// How many times a draft of each channel went with its dictation computer's handover, for every screen showing one.
 const handedOverDrafts = new Map<string, number>()
-/** Drops a channel's draft, and its marks, once it holds words dictated on a computer whose phone changed hands since. */
-function dropHandedOver(slot: string) {
-  const marks = [...(dictatedOn.get(slot) ?? []), ...(sending.get(slot)?.marks ?? [])]
+/** The boxes of a channel somebody wrote in. */
+const boxesOf = (slot: string) => [...new Set([...drafts.keys(), ...sending.keys()])].filter(box => channelOf(box) === slot)
+/** Drops a box's draft, and its marks, once it holds words dictated on a computer whose phone changed hands since. */
+function dropHandedOver(box: string) {
+  const marks = [...(dictatedOn.get(box) ?? []), ...(sending.get(box)?.marks ?? [])]
   if (!marks.some(handedOverSince)) return
-  drafts.delete(slot)
-  picks.delete(slot)
-  letGoOfFiles(takeFiles(slot))
-  setLock(slot)
-  dictatedOn.delete(slot)
-  sending.delete(slot)
-  handedOverDrafts.set(slot, (handedOverDrafts.get(slot) ?? 0) + 1)
+  drafts.delete(box)
+  picks.delete(box)
+  letGoOfFiles(takeFiles(box))
+  setLock(box)
+  dictatedOn.delete(box)
+  sending.delete(box)
+  handedOverDrafts.set(channelOf(box), (handedOverDrafts.get(channelOf(box)) ?? 0) + 1)
 }
-/** A channel's draft, dropped first when it holds words dictated on a computer whose phone changed hands since. */
-function draftOf(slot: string): string | undefined {
-  dropHandedOver(slot)
-  return drafts.get(slot)
+/** A box's draft, dropped first when it holds words dictated on a computer whose phone changed hands since. */
+function draftOf(box: string): string | undefined {
+  dropHandedOver(box)
+  return drafts.get(box)
 }
 /**
- * Calls `dropped` when a handover drops the channel's draft, as it held words dictated on the computer that changed
- * hands: every screen that shows it (the chat, the channel screen while refused) draws it again.
+ * Calls `dropped` when a handover drops a draft of the channel, as it held words dictated on the computer that changed
+ * hands: every screen that shows one (the chat, the channel screen while refused) draws it again.
  */
-export function useDraftHandover(groupId: string, channelId: string, dropped: () => void) {
+export function useDraftHandover(slot: string, dropped: () => void) {
   const latest = useRef(dropped)
   latest.current = dropped
   useEffect(() => {
-    const slot = slotOf(groupId, channelId)
     let seen = handedOverDrafts.get(slot) ?? 0
     const take = () => {
-      dropHandedOver(slot)
+      for (const box of boxesOf(slot)) dropHandedOver(box)
       const now = handedOverDrafts.get(slot) ?? 0
       if (now === seen) return
       seen = now
@@ -133,7 +138,7 @@ export function useDraftHandover(groupId: string, channelId: string, dropped: ()
     }
     window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
-  }, [groupId, channelId])
+  }, [slot])
 }
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
@@ -226,7 +231,7 @@ export function forgetUnconfirmedSends() {
 export function loseChannel(groupId: string, channelId?: string) {
   if (channelId) return markLost(slotOf(groupId, channelId))
   letGoOf(slot => slot.startsWith(groupId + '/'))
-  for (const key of new Set([...drafts.keys(), ...outbox.slots()])) if (key.startsWith(groupId + '/')) markLost(key)
+  for (const slot of new Set([...drafts.keys(), ...outbox.slots()].map(channelOf))) if (slot.startsWith(groupId + '/')) markLost(slot)
 }
 /**
  * What the person wrote in a channel they may no longer read: the sends that have not gone, or their draft. `uncertain`:
@@ -236,7 +241,7 @@ export function keptText(groupId: string, channelId: string): { text: string; un
   const slot = slotOf(groupId, channelId)
   if (!lost.has(slot)) return undefined
   const unsent = outbox.list(slot).filter(one => one.input.text)
-  const draft = draftOf(slot)
+  const draft = boxesOf(slot).flatMap(box => draftOf(box) ?? []).join('\n\n')
   if (unsent.length) return { text: unsent.map(one => one.input.text).join('\n\n'), uncertain: unsent.filter(one => one.out).length, ...(draft ? { draft } : {}) }
   return draft ? { text: draft, uncertain: 0 } : undefined
 }
@@ -247,16 +252,13 @@ export function isLost(groupId: string, channelId: string) {
 /** Whether the person wrote something in a channel that is not sent yet: a draft, or a send that may not have gone. */
 export function hasText(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
-  return !!draftOf(slot) || outbox.list(slot).some(one => one.input.text)
+  return boxesOf(slot).some(draftOf) || outbox.list(slot).some(one => one.input.text)
 }
 /** The person removed what they wrote in a channel they may no longer read. The channel stays refused. */
 export function removeKept(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
-  drafts.delete(slot)
-  picks.delete(slot)
   setLock(slot)
-  dictatedOn.delete(slot)
-  sending.delete(slot)
+  for (const kept of [drafts, picks, dictatedOn, sending]) for (const box of kept.keys()) if (channelOf(box) === slot) kept.delete(box)
   outbox.forget(one => one === slot)
 }
 
@@ -287,8 +289,7 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
   )
 }
 
-// Channel history and composer.
-export function ChannelChat({ group, channel, request, takesFiles = false, hear, watched, writable, takes = writable, quiet = false, behind, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
+type ChatProps = {
   group: GroupInfo; channel: ChannelInfo; request: Request; /** The Group takes files, and this phone can send them. */ takesFiles?: boolean; hear?: Directory['hear']; placeholder?: string
   /** Told once it is clear from where the live updates of the channel go on, and with nothing when the chat closes. */
   watched?(place?: () => string): void
@@ -310,11 +311,28 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   door?: ChatDoor
   /** Told which messages the chat has, each time that changes: undefined when nothing of them may show. */
   holding?(messages: readonly Message[] | undefined): void
-}) {
+}
+/** What the channel's own list and the replies to a message share. */
+type Chat = Pick<ChatProps, 'group' | 'channel' | 'request' | 'longBody' | 'unbounded'> & Required<Pick<ChatProps, 'takesFiles' | 'writable' | 'takes' | 'quiet'>> & {
+  slot: string
+  history: ChannelHistory
+  state: ChannelState
+  /** The last read was refused: no posting until a later read shows the channel again. */
+  refused: boolean
+  /** What was written here for a list and does not show in it yet. */
+  outgoing(list: string): Outgoing[]
+  writtenAs: ReadonlyMap<string, string>
+  reactions: RowReactions
+  /** Why a message that names these bots reaches one of them no more. */
+  goneBot(mentions: readonly string[]): string | undefined
+  /** The replies to a message, or to the one it replies to itself, with the box ready. `words`: part of it, picked with Select text. */
+  replyTo(message: Message, words?: string): void
+}
+
+/** A channel: its messages, and over them the replies to one. */
+export function ChannelChat({ group, channel, request, takesFiles = false, hear, watched, writable, takes = writable, quiet = false, behind, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: ChatProps) {
   const { groupId } = group, { channelId } = channel
   const slot = slotOf(groupId, channelId)
-  const timeline = useRef<HTMLDivElement>(null)
-  const { selected, land, goToEnd, hold, keep, reading } = useKeptPlace(timeline)
   const latest = useRef({ request, me: group.myMemberId })
   latest.current = { request, me: group.myMemberId }
   // Sent here and taken, until the channel's own copy shows them.
@@ -322,7 +340,7 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   // Which rows are messages written here. Not one drawn already as the channel's: it stays the row it is.
   const [writtenAs] = useState(() => new Map(sent.map(({ messageId, input }) => [messageId, input.clientMessageId])))
   const [history] = useState(() => createChannelHistory({
-    groupId, channelId, reading, hold,
+    groupId, channelId,
     me: () => latest.current.me,
     request: () => latest.current.request,
     unsure: () => outbox.unsure(slot),
@@ -340,12 +358,7 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
       return loseChannelAfter(groupId, channelId, read)
     },
   }))
-  const { copy, failed, earlier, answers } = useSyncExternalStore(history.subscribe, history.state)
-  useLayoutEffect(keep, [copy, keep])
-  // One that was removed stays only over its replies.
-  const messages = useMemo(() => copy && listOf(copy).filter(message => !message.removed || message.replies), [copy])
-  useEffect(() => { holding?.(messages) }, [holding, messages])
-  useEffect(() => () => holding?.(undefined), [holding])
+  const state = useSyncExternalStore(history.subscribe, history.state), { copy } = state
   useEffect(() => {
     const signedOut = () => history.close()
     signOutListeners.add(signedOut)
@@ -365,44 +378,12 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   useEffect(() => history.refresh(), [history, request])
   useEffect(() => { if (behind) void history.open() }, [history, behind])
   useEffect(() => {
-    const back = () => { void history.seen() }
-    document.addEventListener('visibilitychange', back)
-    return () => document.removeEventListener('visibilitychange', back)
+    const away = () => history.away(document.visibilityState !== 'visible')
+    document.addEventListener('visibilitychange', away)
+    return () => document.removeEventListener('visibilitychange', away)
   }, [history])
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
   const [refusedNow, setRefusedNow] = useState(() => lost.has(slot))
-  const [text, setTextState] = useState(() => draftOf(slot) ?? '')
-  // Send refused the words it took out of the box, and puts them back (`composerSend` runs before the box says it is empty).
-  const sendRefused = useRef(false)
-  function setText(next: string) {
-    const refusedSend = sendRefused.current
-    sendRefused.current = false
-    if (next) {
-      drafts.set(slot, next)
-      const away = sending.get(slot)
-      sending.delete(slot)
-      if (away?.text === next && !dictatedOn.has(slot)) dictatedOn.set(slot, away.marks)
-    } else {
-      // Emptied by a send refused, which puts the words back: their marks wait for them. Emptied by a send that went,
-      // or by the person, nothing dictated is left.
-      const marks = dictatedOn.get(slot)
-      if (marks && refusedSend) sending.set(slot, { text: drafts.get(slot) ?? '', marks })
-      drafts.delete(slot)
-      dictatedOn.delete(slot)
-    }
-    setTextState(next)
-  }
-  function dictated(mark: DictationMark) {
-    const marks = dictatedOn.get(slot) ?? []
-    if (!marks.some(known => known.nodeId === mark.nodeId && known.at === mark.at)) dictatedOn.set(slot, [...marks, mark])
-  }
-  // The draft's dictation computer changed hands: the draft goes, and a new box takes its place, so nothing of the
-  // last person's (words, quotes, a recording and its Retry) stays.
-  const [handedOver, setHandedOver] = useState(0)
-  useDraftHandover(groupId, channelId, () => {
-    setTextState('')
-    setHandedOver(count => count + 1)
-  })
   // What the channel does not have yet, also what an earlier chat of it sent.
   const unsent = useSyncExternalStore(onSend, () => outbox.list(slot))
   const silent = useSyncExternalStore(onSend, () => outbox.silent(slot))
@@ -434,11 +415,8 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     history.lose()
     void history.open()
   }), [request, history, groupId, channelId])
-  const reactions = useChannelReactions({ groupId, channelId, me: group.myMemberId, request, may: writable && !refusedNow, put: history.put, hold, keep })
+  const reactions = useChannelReactions({ groupId, channelId, me: group.myMemberId, request, may: writable && !refusedNow, put: history.put, hold: history.hold })
 
-  const files = useMemo((): RowFiles => ({ groupId, channelId, request, answers, hold, keep }), [groupId, channelId, request, answers, hold, keep])
-  // Picked for the next message: they go up meanwhile, and on once the channel can be written to again.
-  const uploads = useSyncExternalStore(subscribeUploads, () => boxFiles(slot))
   const canPost = mayPost(group, channel), confirmed = writable && !refusedNow
   const place = useRef({ group, channel })
   place.current = { group, channel }
@@ -446,6 +424,158 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     if (confirmed) goOnAs(slot, request, place.current.group, place.current.channel)
     else linkUploads(slot, request, false)
   }, [slot, request, confirmed, canPost])
+  const drawn = useRef(copy)
+  drawn.current = copy
+  useEffect(() => onSend((where, taken) => {
+    if (where !== slot) return
+    if (!taken) return history.settled()
+    if (!drawn.current?.messages.has(taken.messageId)) writtenAs.set(taken.messageId, taken.input.clientMessageId)
+    // At once, as `unsent` lets go of it: else its row would go for a moment, and slide in anew.
+    flushSync(() => setSent(list => [...list, taken]))
+    history.settled()
+    if (!taken.copy && !history.live()) void history.open()
+  }), [slot, history, writtenAs])
+  // Until the copy of its list has come as far: then it shows in its place there, or it is gone.
+  const waits = ({ messageId, sequence, input }: Delivered) => !copy || (!copy.messages.has(messageId) && BigInt(copy.lists.get(input.parentId ?? MAIN_LIST)?.to ?? copy.head) < BigInt(sequence))
+  useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [copy, sent])
+  const goneBot = (mentions: readonly string[]) => {
+    const here = new Set(channelBots(group, channel).map(bot => bot.botId)), gone = mentions.find(id => !here.has(id))
+    return gone && `${group.bots.find(bot => bot.botId === gone)?.name ?? 'A bot you mention'} is no longer in #${channel.name}`
+  }
+  const outgoing = (list: string): Outgoing[] => [
+    ...sent.filter(one => waits(one) && isInList(one.input, list)).map(({ input, files, since, messageId, sequence }): Outgoing => ({ ...rowOf(input), messageId, files, since, state: 'sent', at: sequence })),
+    ...unsent.filter(one => isInList(one.input, list)).map(({ input, files, since, state: sending, maybe, before }): Outgoing => ({
+      ...rowOf(input), files, since, state: sending, maybe, at: before,
+      waiting: sending === 'sending' && silent && !needsUpdate(listState(state).failed), why: sending === 'failed' ? goneBot(input.mentions) : undefined,
+      ...(files && sending === 'sending' ? { stop: () => outbox.stop(slot, input.clientMessageId) } : {}),
+    })),
+  ]
+
+  const [at, setAt] = useState<RepliesAt>()
+  const close = useCallback(() => setAt(undefined), [])
+  // What came to the channel under the replies is seen once they close.
+  const covered = useRef(false)
+  covered.current = !!at
+  useEffect(() => at && (() => { void history.seen() }), [at, history])
+  useEffect(() => { if (refusedNow) close() }, [refusedNow, close])
+  const replyTo = useCallback((message: Message, words?: string) => {
+    const { messageId, parentId } = message, write = words === undefined ? '' : replyQuote(senderName(message, group), words)
+    setAt(parentId ? { messageId: parentId, reply: messageId, write } : { messageId, write })
+  }, [group])
+  const about = ({ messageId, parentId }: Message) => parentId && <ReplyTo parent={copy?.messages.get(parentId)} group={group} open={() => setAt({ messageId: parentId, reply: messageId })} />
+  const repliesUnder = ({ messageId, parentId }: Message) => {
+    if (parentId) return undefined
+    const replies = copy?.messages.get(messageId)?.replies, mine = unsent.filter(one => one.input.parentId === messageId), failed = mine.filter(one => one.state === 'failed').length
+    const taken = sent.filter(one => one.input.parentId === messageId && waits(one) && BigInt(one.sequence) > BigInt(replies?.lastSequence ?? '0')).length
+    return <RepliesLine replies={replies} sending={taken + mine.length - failed} failed={failed} group={group} open={() => setAt({ messageId })} />
+  }
+
+  const speech = useSpeechOffComputer()
+  // A channel no longer readable stops what is read aloud of it.
+  useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
+  const chat: Chat = { group, channel, request, slot, history, state, takesFiles, writable, takes, quiet, longBody, unbounded, refused: refusedNow, outgoing, writtenAs, reactions, goneBot, replyTo }
+  return (
+    <SpeechProvider speech={refusedNow ? undefined : speech} scope={`group:${slot}`}>
+      <ChatPane chat={chat} speech={speech} placeholder={placeholder} onTop={() => !covered.current} about={about} replies={repliesUnder}
+        privacy={privacy} door={door} toFront={close} holding={holding}
+        over={timeline => <NewReplies timeline={timeline} to={copy?.repliesTo ?? []} messages={copy?.messages} open={messageId => setAt({ messageId })} />} />
+      {at && !refusedNow && (
+        <ChannelPage title="Replies" subtitle={`#${channel.name}`} onBack={close}>
+          <div className="mg-sheet mg-chat mg-chat--replies">
+            {/* The private conversations about a message are the channel's to show. */}
+            <Branches.Provider value={undefined}>
+              <ChatPane key={at.messageId} chat={chat} speech={speech} at={at} placeholder={replyLabel(copy?.messages.get(at.messageId), group, channel.name)} onTop={() => true}
+                about={({ alsoInChannel }) => alsoInChannel && <p className="mg-mark" data-not-words>Also in #{channel.name}</p>} />
+            </Branches.Provider>
+          </div>
+        </ChannelPage>
+      )}
+    </SpeechProvider>
+  )
+}
+const rowOf = ({ clientMessageId, text, mentions, parentId, alsoInChannel }: Send) => ({ id: clientMessageId, text, mentions, parentId, alsoInChannel })
+/** Why the replies could not be read, where asking again can't help. */
+const REPLIES_FAILED: Record<string, string> = { gone: 'These replies are no longer kept.', access_denied: 'You can’t open these replies any more.' }
+
+/** One list of a channel with its box: its messages, or with `at` the replies to one of them, which stands over them. */
+function ChatPane({ chat, speech, at, placeholder, onTop, about, replies, over, privacy, door, toFront, holding }: {
+  chat: Chat
+  speech: ReturnType<typeof useSpeechOffComputer>
+  at?: RepliesAt
+  placeholder: string
+  /** Nothing lies over it. */
+  onTop(): boolean
+  about?(message: Message): ReactNode
+  replies?(message: Message): ReactNode
+  /** What floats over the end of the messages. */
+  over?(timeline: RefObject<HTMLElement>): ReactNode
+  /** Closes what lies over it, as its box is asked for. */
+  toFront?(): void
+} & Pick<ChatProps, 'privacy' | 'door' | 'holding'>) {
+  const { group, channel, request, slot, history, state, takesFiles, writable, takes, quiet, longBody, unbounded, refused, writtenAs, reactions, goneBot, replyTo } = chat
+  const { copy, answers } = state, { groupId } = group, { channelId } = channel
+  const parentId = at?.messageId, list = parentId ?? MAIN_LIST, box = parentId === undefined ? slot : repliesBox(slot, parentId)
+  const timeline = useRef<HTMLDivElement>(null)
+  const { selected, land, goToEnd, goTo, startAt, hold, keep, reading } = useKeptPlace(timeline, parentId)
+  useEffect(() => history.show(list, { reading, hold, onTop }), [history, list, reading, hold])
+  useLayoutEffect(keep, [copy, reactions, keep])
+  const shown = useMemo(() => {
+    const stretch = copy?.lists.get(list)
+    // One that was removed stays only over its replies.
+    return stretch && { older: !!stretch.older, messages: listOf(copy!, list).filter(message => !message.removed || (parentId === undefined && message.replies)) }
+  }, [copy, list, parentId])
+  // While the channel starts over, the replies that were here stay.
+  const last = useRef<{ parent?: ChannelMessage; shown?: typeof shown }>({})
+  if (refused) last.current = {}
+  else if (parentId !== undefined && shown) last.current = { parent: copy!.messages.get(parentId), shown }
+  const { messages, older = false } = shown ?? last.current.shown ?? {}
+  const parent = parentId === undefined ? undefined : copy?.messages.get(parentId) ?? last.current.parent
+  const { earlier, ...listed } = listState(state, list)
+  // The replies are read once the channel is: until then they fail with it.
+  const failed = listed.failed ?? (messages ? undefined : listState(state).failed)
+  useEffect(() => { holding?.(messages) }, [holding, messages])
+  useEffect(() => () => holding?.(undefined), [holding])
+  const outgoing = chat.outgoing(list)
+  /** All that show, in their order. */
+  const rows = useMemo(() => [...(parent ? [parent] : []), ...messages ?? []], [parent, messages])
+
+  const [text, setTextState] = useState(() => draftOf(box) ?? '')
+  // Send refused the words it took out of the box, and puts them back (`composerSend` runs before the box says it is empty).
+  const sendRefused = useRef(false)
+  function setText(next: string) {
+    const refusedSend = sendRefused.current
+    sendRefused.current = false
+    if (next) {
+      drafts.set(box, next)
+      const away = sending.get(box)
+      sending.delete(box)
+      if (away?.text === next && !dictatedOn.has(box)) dictatedOn.set(box, away.marks)
+    } else {
+      // Emptied by a send refused, which puts the words back: their marks wait for them. Emptied by a send that went,
+      // or by the person, nothing dictated is left.
+      const marks = dictatedOn.get(box)
+      if (marks && refusedSend) sending.set(box, { text: drafts.get(box) ?? '', marks })
+      drafts.delete(box)
+      dictatedOn.delete(box)
+    }
+    setTextState(next)
+  }
+  function dictated(mark: DictationMark) {
+    const marks = dictatedOn.get(box) ?? []
+    if (!marks.some(known => known.nodeId === mark.nodeId && known.at === mark.at)) dictatedOn.set(box, [...marks, mark])
+  }
+  // The draft's dictation computer changed hands: the draft goes, and a new box takes its place, so nothing of the
+  // last person's (words, quotes, a recording and its Retry) stays.
+  const [handedOver, setHandedOver] = useState(0)
+  useDraftHandover(slot, () => {
+    setTextState(draftOf(box) ?? '')
+    setHandedOver(count => count + 1)
+  })
+
+  const files = useMemo((): RowFiles => ({ groupId, channelId, request, answers, hold, keep }), [groupId, channelId, request, answers, hold, keep])
+  // Picked for the next message: they go up meanwhile, and on once the channel can be written to again.
+  const uploads = useSyncExternalStore(subscribeUploads, () => boxFiles(box))
+  const canPost = mayPost(group, channel)
 
   // Only the person's own scroll up near the top asks for older messages: never a timer, nor a move the chat made itself
   // (a page that came in moves the view down, a new message to the end). Each drawing takes where the view is anew, so
@@ -458,7 +588,7 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     if (!box) return
     let touchY: number | undefined
     const near = () => box.scrollTop <= Math.max(80, box.clientHeight)
-    const ask = () => { if (history.state().earlier !== 'failed') void history.earlier() }
+    const ask = () => { if (listState(history.state(), list).earlier !== 'failed') void history.earlier(list) }
     const scrolled = () => {
       const up = box.scrollTop < scrollSeen.current
       scrollSeen.current = box.scrollTop
@@ -479,46 +609,20 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
       for (const type of ['touchstart', 'touchmove', 'touchend'] as const) box.removeEventListener(type, touched)
     }
   }, [])
-  const drawn = useRef(messages)
-  drawn.current = messages
-  useEffect(() => onSend((where, taken) => {
-    if (where !== slot) return
-    if (!taken) return history.settled()
-    if (!drawn.current?.some(message => message.messageId === taken.messageId)) writtenAs.set(taken.messageId, taken.input.clientMessageId)
-    // At once, as `unsent` lets go of it: else its row would go for a moment, and slide in anew.
-    flushSync(() => setSent(list => [...list, taken]))
-    history.settled()
-    if (!taken.copy && !history.live()) void history.open()
-  }), [slot, history, writtenAs])
-  // Until the channel's copy has come as far: then it shows in its place there, or it is gone.
-  const waits = ({ messageId, sequence }: Delivered) => !copy || (!copy.messages.has(messageId) && BigInt(copy.head) < BigInt(sequence))
-  useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [copy, sent])
-  /** Why a message that names these bots reaches one of them no more. */
-  const goneBot = (mentions: readonly string[]) => {
-    const here = new Set(channelBots(group, channel).map(bot => bot.botId)), gone = mentions.find(id => !here.has(id))
-    return gone && `${group.bots.find(bot => bot.botId === gone)?.name ?? 'A bot you mention'} is no longer in #${channel.name}`
-  }
-  const outgoing: Outgoing[] = [
-    ...sent.filter(waits).map(({ input, files, since, messageId, sequence }): Outgoing => ({ id: input.clientMessageId, messageId, text: input.text, mentions: input.mentions, files, since, state: 'sent', at: sequence })),
-    ...unsent.map(({ input, files, since, state, maybe, before }): Outgoing => ({
-      id: input.clientMessageId, text: input.text, mentions: input.mentions, files, since, state, maybe, at: before,
-      waiting: state === 'sending' && silent && !needsUpdate(failed), why: state === 'failed' ? goneBot(input.mentions) : undefined,
-      ...(files && state === 'sending' ? { stop: () => outbox.stop(slot, input.clientMessageId) } : {}),
-    })),
-  ]
   // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
   const [saidFor, setSaidFor] = useState<{ text: string; words: string }>()
   const said = saidFor?.text === text.trim() ? saidFor.words : undefined
-  const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
-  const [prefill, setPrefill] = useState<{ text: string; key: number }>()
+  // Opened to reply, the box is ready to write in.
+  const [prefill, setPrefill] = useState(() => (at?.write === undefined ? undefined : { text: at.write + (draftOf(box) ?? ''), key: 0 }))
+  const [also, setAlso] = useState(false)
   const [, repicked] = useState(0)
   const wordsOf = (id: string) => {
-    const message = messages?.find(m => m.messageId === id)
+    const message = copy?.messages.get(id)
     return message && groupLine(messageWords(message)).slice(0, 80)
   }
   const secret = usePrivateBox(privacy, {
-    group, channel, slot, text, mentions: namedBots(text, picks.get(slot) ?? []), writable,
+    group, channel, slot: box, text, mentions: namedBots(text, picks.get(box) ?? []), writable,
     quote: wordsOf, putBack: words => setPrefill({ text: words, key: Date.now() }),
   })
   // A message to the channel goes past 16 KiB only where the Group takes longer ones. A private one keeps the cap: its
@@ -526,32 +630,36 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   const long = () => !secret.locked && longBody?.() === true
   const tooLong = !messageText(text, long()) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   const drafted = useLockedDraft({
-    directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot, empty: !text,
-    body: draftBody({ text, mentions: namedBots(text, picks.get(slot) ?? []), lock: lockOf(slot) }),
+    directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot: box, empty: !text,
+    body: draftBody({ text, mentions: namedBots(text, picks.get(box) ?? []), lock: lockOf(box) }),
     take(body) {
       const next = body?.text ?? ''
-      if (next) drafts.set(slot, next)
-      else drafts.delete(slot)
-      picks.set(slot, body ? draftPicks(body, channelBots(group, channel)) : [])
-      dictatedOn.delete(slot)
+      if (next) drafts.set(box, next)
+      else drafts.delete(box)
+      picks.set(box, body ? draftPicks(body, channelBots(group, channel)) : [])
+      dictatedOn.delete(box)
       const here = new Set(channelBots(group, channel).map(bot => bot.botId))
       // Somebody who left is not asked any more. Who reads it is said over the box before it can go.
-      setLock(slot, body ? { memberIds: body.memberIds.filter(id => group.members.some(m => m.memberId === id)), botIds: body.botIds.filter(id => here.has(id)), ...(body.under ? { under: body.under } : {}) } : undefined)
+      setLock(box, body ? { memberIds: body.memberIds.filter(id => group.members.some(m => m.memberId === id)), botIds: body.botIds.filter(id => here.has(id)), ...(body.under ? { under: body.under } : {}) } : undefined)
       setTextState(next)
       setHandedOver(count => count + 1)
     },
   })
   if (door) door.current = secret.offered ? {
-    ask: secret.ask,
+    ask(...about) {
+      toFront?.()
+      secret.ask(...about)
+    },
     message(memberId) {
+      toFront?.()
       secret.message(memberId)
-      setPrefill({ text: draftOf(slot) ?? '', key: Date.now() })
+      setPrefill({ text: draftOf(box) ?? '', key: Date.now() })
     },
     bring(words) {
       // Never into a box that is locked for somebody.
       if (secret.locked && text.trim()) return false
-      setLock(slot)
-      setPrefill({ text: words + (draftOf(slot) ?? ''), key: Date.now() })
+      setLock(box)
+      setPrefill({ text: words + (draftOf(box) ?? ''), key: Date.now() })
       return true
     },
   } : undefined
@@ -559,7 +667,7 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   function composerSend(typed: string, { mentions = [] }: SendExtras): SendResult {
     const sent = sendNow(typed, mentions)
     sendRefused.current = sent !== true
-    if (sent === true) sending.delete(slot)
+    if (sent === true) sending.delete(box)
     return sent
   }
   function sendNow(typed: string, mentions: string[]): SendResult {
@@ -591,61 +699,62 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     }
     setSaidFor(undefined)
     // A bot hears only of a message that carries its ID, and only a pick gives that: a typed `@Name` is only words.
-    outbox.add(slot, { groupId, channelId, clientMessageId: operationId(), text: typed, mentions },
-      { memberId: group.myMemberId, group: group.name, channel: channel.name }, uploads.length ? takeFiles(slot) : undefined)
+    outbox.add(slot, { groupId, channelId, clientMessageId: operationId(), text: typed, mentions, ...(parentId === undefined ? {} : { parentId, ...(also ? { alsoInChannel: true as const } : {}) }) },
+      { memberId: group.myMemberId, group: group.name, channel: channel.name }, uploads.length ? takeFiles(box) : undefined)
+    // It is asked for every reply anew.
+    setAlso(false)
     return true
   }
 
   // A long press selects messages, as in a bot's chat: Reply (where one may post), Copy, Share, Read aloud (someone
   // else's) and Select text. Only messages the channel's page has; not one on its way.
   // The questions the channel's bots asked, and what the bots said became of them.
-  const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
-  const eligible = useMemo(() => new Set((messages ?? []).filter(m => !m.removed && !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [messages, questions])
-  const selection = useMessageSelection(slot, eligible)
-  const replyable = canPost && !refusedNow
-  // As the desktop's Reply: the message, quoted with who wrote it, shows over the box (the Composer's quotes). It is the
-  // start of the draft, so it is kept, checked and sent with what is written there.
-  // `words`: part of the message, picked with Select text; else all of it.
-  // The message just replied to stays in sight while the keyboard comes up and the box grows with its quote.
-  const repliedTo = useRef<{ id: string; until: number }>()
-  const replyWith = useCallback((message: Message, words = messageWords(message)) => {
-    repliedTo.current = { id: message.messageId, until: Date.now() + 2000 }
-    const current = draftOf(slot) ?? ''
-    const next = replyQuote(senderName(message, group), words) + current
-    setPrefill(before => ({ text: next, key: (before?.key ?? 0) + 1 }))
-  }, [group, slot])
-  const replyTo = useCallback((id: string) => {
-    const message = messages?.find(m => m.messageId === id)
-    if (message) replyWith(message)
-  }, [messages, replyWith])
+  const questions = useMemo(() => groupQuestionsOf(rows), [rows])
+  const eligible = useMemo(() => new Set(rows.filter(m => !m.removed && !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [rows, questions])
+  const selection = useMessageSelection(box, eligible)
+  const replyable = canPost && !refused
+  // Among the replies, words picked with Select text are quoted in the box: the start of the draft, so they are kept,
+  // checked and sent with what is written there. Their message stays in sight while the keyboard comes up and the box grows.
+  const quoted = useRef<{ id: string; until: number }>()
+  const quote = (message: Message, words: string) => {
+    quoted.current = { id: message.messageId, until: Date.now() + 2000 }
+    const current = draftOf(box) ?? ''
+    setPrefill(before => ({ text: replyQuote(senderName(message, group), words) + current, key: (before?.key ?? 0) + 1 }))
+  }
   // The box takes a reply once: one that opens again later (posting allowed again) starts from the draft, never from it.
   useEffect(() => { if (prefill) setPrefill(undefined) }, [prefill])
   // Words picked with Select text follow the same rules as their message: Reply where one may post, Read aloud for
   // someone else's. Android hides its own menu over the page, so Copy and Select all are here too.
   const selectionRules = (row: HTMLElement | null) => {
-    const message = row?.dataset.messageId ? messages?.find(m => m.messageId === row.dataset.messageId) : undefined
+    const message = row?.dataset.messageId ? rows.find(m => m.messageId === row.dataset.messageId) : undefined
     if (!message) return { read: false }
     // A reply with picked words ends Select text, as a quote taken from them does in a bot chat.
-    return { read: !isOwn(message, group.myMemberId), ...(replyable ? { reply: (words: string) => { selection.endText(); replyWith(message, words) } } : {}) }
+    return { read: !isOwn(message, group.myMemberId), ...(replyable ? { reply: (words: string) => { selection.endText(); (at ? quote : replyTo)(message, words) } } : {}) }
   }
-  const selectionContext = useMemo(() => ({ selection, eligible, ...(replyable ? { reply: replyTo } : {}) }), [selection, eligible, replyable, replyTo])
+  // Whole messages are replied to in the channel: among the replies the box does nothing else.
+  const reply = useMemo(() => (replyable && !at ? (id: string) => {
+    const message = rows.find(m => m.messageId === id)
+    if (message) replyTo(message)
+  } : undefined), [replyable, at, rows, replyTo])
+  const selectionContext = useMemo(() => ({ selection, eligible, reply }), [selection, eligible, reply])
   const picked = useMemo<SelectedMessage[]>(
-    () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => {
+    () => (selection.selecting ? rows.filter(m => selection.ids.has(m.messageId)).map(m => {
       const names = filesAlone(m)
       return { id: m.messageId, text: names || m.text, wordless: !!names, files: filesOf(m).length > 0 }
     }) : []),
-    [messages, selection],
+    [rows, selection],
   )
-  const sharePicked = useCallback((ids: string[], words: string) => shareFiles(request, (messages ?? []).filter(m => ids.includes(m.messageId))
-    .flatMap(m => filesOf(m).map(file => ({ groupId, channelId, messageId: m.messageId, file }))), words), [messages, request, groupId, channelId])
+  const sharePicked = useCallback((ids: string[], words: string) => shareFiles(request, rows.filter(m => ids.includes(m.messageId))
+    .flatMap(m => filesOf(m).map(file => ({ groupId, channelId, messageId: m.messageId, file }))), words), [rows, request, groupId, channelId])
   const readAloud = useCallback((one: SelectedMessage) => {
-    const message = messages?.find(m => m.messageId === one.id)
+    const message = rows.find(m => m.messageId === one.id)
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
-  }, [messages, group.myMemberId, groupId, channelId])
+  }, [rows, group.myMemberId, groupId, channelId])
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
   // So is one tried again, as it is the newest then.
-  const written = unsent.at(-1)?.order ?? 0, followed = useRef(0)
+  const unsent = useSyncExternalStore(onSend, () => outbox.list(slot))
+  const written = unsent.filter(one => one.input.parentId === parentId).at(-1)?.order ?? 0, followed = useRef(0)
   useLayoutEffect(() => {
     if (written <= followed.current) return
     followed.current = written
@@ -655,6 +764,22 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   // is newest when the notice over the messages comes or goes.
   const states = outgoing.map(one => (one.waiting ? 'waiting' : one.state)).join()
   useLayoutEffect(() => { land() }, [states, failed, land])
+  // Where what is new begins. With more of it than fits, a list opened at its end starts there.
+  const fresh = messages && firstNew(messages, listed.news, group.myMemberId, { inReplies: !!at, older })
+  useLayoutEffect(() => { if (fresh && !at?.reply) startAt(timeline.current?.querySelector('.mg-row-line.is-new')) }, [fresh?.at])
+  // Opened for one of the replies: it shows, once those after it are read.
+  const wanted = messages && at?.reply
+  useEffect(() => {
+    if (!wanted) return
+    let here = true
+    void history.find(list, wanted).then(() => {
+      const row = here && [...timeline.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []].find(one => one.dataset.messageId === wanted)
+      if (!row) return
+      goTo(row, 'center')
+      lightUp(row)
+    })
+    return () => { here = false }
+  }, [wanted, history, list, goTo])
   // What is selected keeps the chat in place until that ends.
   selected.current = selection.textOf ? [selection.textOf] : [...selection.ids]
   // The keyboard, the sheet or a notice changes the chat's height.
@@ -662,8 +787,8 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     const box = timeline.current
     if (!box || typeof ResizeObserver === 'undefined') return
     const resized = new ResizeObserver(() => {
-      if (land() || !repliedTo.current || Date.now() >= repliedTo.current.until) return
-      const id = repliedTo.current.id
+      if (land() || !quoted.current || Date.now() >= quoted.current.until) return
+      const { id } = quoted.current
       ;[...box.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset.messageId === id)?.scrollIntoView({ block: 'nearest' })
     })
     resized.observe(box)
@@ -672,43 +797,57 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   // Above the messages: where older ones load as the person scrolls up, and where they end. Its height stays while
   // older messages can be read, so the line coming or going moves nothing. Keyboards and screen readers load them with
   // a button that shows only when it has focus.
-  const moreEarlier = !refusedNow && !!copy?.lists.get(MAIN_LIST)?.older
-  const removed = !moreEarlier && copy?.floor !== undefined
-  const earlierLine = !messages?.length || refusedNow || (!moreEarlier && !removed && earlier === 'idle') ? null : (
+  const moreEarlier = !refused && older
+  const removed = !at && !moreEarlier && copy?.floor !== undefined
+  const earlierLine = !messages?.length || refused || (!moreEarlier && !removed && earlier === 'idle') ? null : (
     <div className="mg-earlier">
       <span role="status">{earlier === 'loading' ? 'Loading earlier messages…' : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
-      {earlier === 'failed' && <> · <button type="button" onClick={() => void history.earlier()}>Retry</button></>}
-      {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={() => void history.earlier()}>Load earlier messages</button>}
+      {earlier === 'failed' && <> · <button type="button" onClick={() => void history.earlier(list)}>Retry</button></>}
+      {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={() => void history.earlier(list)}>Load earlier messages</button>}
     </div>
   )
   /** Its server, or this app, needs an update first. What was read, and what was written, stays. */
   const late = needsUpdate(failed) && !quiet
+  const again = () => void history.open(list)
+  const count = Math.max(parent?.replies?.count ?? 0, messages?.length ?? 0) + outgoing.length
+  const top = at && {
+    message: parent,
+    after: (
+      <>
+        {!parent && messages && <p className="mg-earlier">An older message that is no longer kept.</p>}
+        {count > 0 && <RowLine>{countReplies(count)}</RowLine>}
+        {!messages && (!failed ? (parent?.replies || !parent) && <p className="mg-earlier is-late" role="status">Loading replies…</p>
+          : !late && <p className="mg-earlier" role="alert">{REPLIES_FAILED[failed] ?? <>Couldn’t load the replies · <button type="button" onClick={again}>Retry</button></>}</p>)}
+        {earlierLine}
+      </>
+    ),
+  }
   const myReactions = (id: string) => {
-    const message = messages?.find(m => m.messageId === id)
+    const message = rows.find(m => m.messageId === id)
     return message ? reactions.of(message).filter(({ memberIds }) => memberIds.includes(group.myMemberId)).map(({ emoji }) => emoji) : []
   }
-  // A channel no longer readable stops what is read aloud of it.
-  useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
   return (
-    <SpeechProvider speech={refusedNow ? undefined : speech} scope={`group:${slot}`}>
     <MessageSelectionContext.Provider value={selectionContext}>
-      {late && <p className="mg-earlier" role="status">{whyFailed(failed!)} · <button type="button" onClick={() => void history.open()}>Retry</button></p>}
+      {late && <p className="mg-earlier" role="status">{whyFailed(failed!)} · <button type="button" onClick={again}>Retry</button></p>}
+      {parent && <ParentStrip timeline={timeline} parent={parent} group={group} messages={messages} />}
       <div className="mg-chat__timeline" ref={timeline}>
-        {failed && !late && !(quiet && messages) && <><Notice>Could not load messages.</Notice><Button onClick={() => void history.open()}>Reload messages</Button></>}
-        {!messages && !failed && <p role="status">Loading messages…</p>}
-        {earlierLine}
+        {!at && failed && !late && !(quiet && messages) && <><Notice>Could not load messages.</Notice><Button onClick={again}>Reload messages</Button></>}
+        {!at && !messages && !failed && <p role="status">Loading messages…</p>}
+        {!at && earlierLine}
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
-        {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing} writtenAs={writtenAs}
+        {(at || messages || (!refused && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} parent={top} people={group} outgoing={outgoing} writtenAs={writtenAs}
+          fresh={fresh && { at: fresh.at, line: <RowLine isNew>{fresh.count ? `${fresh.count} new` : 'New'}</RowLine> }} about={about} replies={replies}
           writable={takes && canPost}
           onRetry={id => { if (takes && canPost) outbox.retry(slot, id) }}
           onRemove={id => outbox.remove(slot, id)}
           questions={questions} files={files} reactions={reactions} />}
       </div>
+      {!refused && over?.(timeline)}
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
-      {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
+      {!refused && <div className="mg-chat__playing"><ReadAloudBar /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}
-      {!refusedNow && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
-      {refusedNow ? <KeptText key={unsent.map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />
+      {!refused && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
+      {refused ? <KeptText key={unsent.map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <div className="mg-chat__dock">
           {privacy?.loose && messages && loose(privacy.loose, messages)}
@@ -719,14 +858,15 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
               {said && <Notice tone="info">{said}</Notice>}
             </div>
           )}
+          {at && <AlsoInChannel name={channel.name} checked={also} set={setAlso} />}
           {/* The bot chat's box: dictation is its only voice, and Groups have no voice chat. */}
           <Composer
-            key={`${slot}.${handedOver}`}
+            key={`${box}.${handedOver}`}
             active={false}
             sendable={secret.locked ? writable : takes}
             placeholder={secret.locked ? 'Ask privately' : placeholder}
             accessory={secret.toggle}
-            attach={{ count: uploads.length, tiles: <BoxFiles slot={slot} files={uploads} />, ...(takesFiles && !secret.locked ? { onPick: (picked: File[]) => addFiles({ groupId, channelId }, picked) } : {}) }}
+            attach={{ count: uploads.length, tiles: <BoxFiles box={box} files={uploads} />, ...(takesFiles && !secret.locked ? { onPick: (picked: File[]) => addFiles({ groupId, channelId }, picked, box) } : {}) }}
             initialText={text}
             {...(prefill ? { prefill } : {})}
             onTextChange={setText}
@@ -734,10 +874,10 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
             {...(speechComputer ? { dictationComputer: speechComputer } : {})}
             onDictated={dictated}
             taggableBots={taggable}
-            botPicks={{ initial: picks.get(slot), onChange: tokens => {
-              const before = namedBots(text, picks.get(slot) ?? []).join()
-              if (tokens.length) picks.set(slot, tokens)
-              else picks.delete(slot)
+            botPicks={{ initial: picks.get(box), onChange: tokens => {
+              const before = namedBots(text, picks.get(box) ?? []).join()
+              if (tokens.length) picks.set(box, tokens)
+              else picks.delete(box)
               // Whom a private message is for follows the bots picked in it.
               if (namedBots(text, tokens).join() !== before) repicked(n => n + 1)
             } }}
@@ -750,9 +890,8 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
       <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud} shareFiles={sharePicked}
         canPickText={id => !picked.some(one => one.id === id && one.wordless)}
         {...(reactions.react ? { reactions: { mine: myReactions, react: reactions.react } } : {})}
-        {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})}
+        {...(reply ? { onReply: (message: SelectedMessage) => reply(message.id) } : {})}
         {...(replyable && secret.offered ? { onAskPrivately: (message: SelectedMessage) => secret.ask(message.id) } : {})} />
     </MessageSelectionContext.Provider>
-    </SpeechProvider>
   )
 }

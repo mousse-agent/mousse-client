@@ -19,6 +19,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - In Groups, tap a picture, a name or a chip to see who it is. From there, write to a person or set up your bot.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
+- Reply to one message in a Group: its replies stand together on a page, and a line under the message opens them.
+- A reply in a Group can go to the channel too. New replies are counted, and a button takes you to those out of sight.
 - React to one message in a Group with several emoji.
 - When a Group's server or this app needs an update, the Group says so. What you write there waits and then goes.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.

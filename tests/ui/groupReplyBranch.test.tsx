@@ -34,7 +34,7 @@ const row = () => screen.findByRole('button', { name: /private repl/ })
 const faces = async () => [...(await row()).querySelectorAll('.mg-branch__face')].map(face => (face.classList.contains('bot-face') ? 'a face' : face.textContent))
 
 describe('the way to a private conversation, under its message', () => {
-  it('has who replied, how many, a drawn lock and Open, in one button right under the words', async () => {
+  it('has who replied, how many, a drawn lock and Open, in one button under the replies everybody can read', async () => {
     setup().open()
     const link = await row()
     expect(link).toHaveAccessibleName('2 private replies, 1 unread. Open')
@@ -42,7 +42,8 @@ describe('the way to a private conversation, under its message', () => {
     expect(link.querySelectorAll('svg')).toHaveLength(2)
     const message = link.closest('li')!
     expect(message).toHaveAttribute('data-message-id', 'd-7')
-    expect(message.querySelector('.mg-msg__text')!.nextElementSibling).toBe(link)
+    expect(message.querySelector('.mg-msg__text')!.nextElementSibling).toHaveTextContent('3 replies')
+    expect(message.querySelector('.mg-msg__text')!.nextElementSibling!.nextElementSibling).toBe(link)
     fireEvent.click(link)
     const page = within(await screen.findByRole('dialog', { name: 'Private conversation' }))
     // The question it is about is on top, and is no reply.
@@ -83,7 +84,7 @@ describe('the way to a private conversation, under its message', () => {
     await update()
     await waitFor(() => expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull())
     expect(document.querySelector('.mg-branch')).toBeNull()
-    expect(document.body.textContent).not.toMatch(/\d repl(y|ies)/)
+    expect(screen.getAllByRole('button', { name: /\d repl(y|ies)/ })).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: /^Private conversations/ }))
     fireEvent.click(await screen.findByRole('button', { name: /48 euros/ }))
     expect(await screen.findByRole('dialog', { name: 'Private conversation' })).toBeVisible()
