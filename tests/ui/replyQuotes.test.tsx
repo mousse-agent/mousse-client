@@ -279,6 +279,21 @@ describe('replies in a bot chat', () => {
     return log
   }
 
+  it('jumps to the displayed selection even when the same message replies to another row', async () => {
+    const log = await open()
+    const other = log.querySelector<HTMLElement>('[data-message-id="r-receipts"]')!
+    const source = log.querySelector<HTMLElement>('[data-message-id="r-mocks-answer"]')!
+    select(source, 'two ways')
+    await replyToSelection()
+    fireEvent.click(within(other).getByRole('button', { name: 'Reply' }))
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Which one?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const row = (await within(log).findByText('Which one?')).closest<HTMLElement>('[data-message-id]')!
+    fireEvent.click(within(row).getByRole('button', { name: /Replying to.*two ways/ }))
+    await waitFor(() => expect(source).toHaveAttribute('data-quote-shown'))
+    expect(other).not.toHaveAttribute('data-quote-shown')
+  })
+
   it('shows a reply sent as a Markdown quote as one line over its words, and a tap reads back to the message it quotes', async () => {
     const log = await open()
     const chip = within(log).getByRole('button', { name: /^Replying to: Here’s how I’ll sort your inbox each morning: 1\. Read the mail/ })

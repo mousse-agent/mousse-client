@@ -870,15 +870,14 @@ describe('composer controls', () => {
     await remote.answer('net.info', { routed: { 'queue.edit': 3 } })
     expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toMatchObject({ content: `${words}\n\n${quoteNote}` })
     await queueing
+    // v3 returns only visible words. The owner reconciles its saved note against the edited quotes.
     const listing = session.listQueue('t1')
-    await remote.answer('queue.list', { items: [pending('q1', `${words}\n\n${quoteNote}`)] })
+    await remote.answer('queue.list', { items: [pending('q1', words)] })
     expect((await listing)[0]!.content).toBe(words)
-
-    // Other words of your own: the quote is where it was. Another quote: what the note says is no longer so.
-    for (const [text, sent] of [['> retry the build\n\nwhy not?', `> retry the build\n\nwhy not?\n\n${quoteNote}`], ['> retry it\n\nwhy?', '> retry it\n\nwhy?']] as const) {
+    for (const text of ['> retry the build\n\nwhy not?', '> retry it\n\nwhy?']) {
       const editing = session.editQueued('t1', 'q1', text, words)
-      await remote.answer('queue.list', { items: [pending('q1', `${words}\n\n${quoteNote}`)] })
-      expect((await remote.answer('queue.edit', { item: pending('q1', sent), items: [] })).params).toMatchObject({ content: sent })
+      await remote.answer('queue.list', { items: [pending('q1', words)] })
+      expect((await remote.answer('queue.edit', { item: pending('q1', text), items: [] })).params).toMatchObject({ content: text })
       expect((await editing).item.content).toBe(text)
     }
 

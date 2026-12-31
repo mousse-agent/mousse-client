@@ -282,7 +282,8 @@ function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string })
 function ReplyQuote({ quote, words, source, from, botName, onShow }: { quote?: BotChatQuote; words?: string; source?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
   const text = words?.replace(/\s+/g, ' ').trim()
   const id = words && (source ?? quoteSource(words))
-  if (!quote) {
+  // A leading selection can come from a different message than the whole-message reply.
+  if (!quote || (words && source && source !== quote.id)) {
     return (
       <button type="button" className="bot-quote bot-reply-quote" onClick={() => onShow({ text: words!, from, ...(id ? { id } : {}) })} aria-label={replyLabel(text!)}>
         <Reply size={14} className="bot-quote-mark" aria-hidden />
