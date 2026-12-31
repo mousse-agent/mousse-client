@@ -1,4 +1,4 @@
-/* Problem reports: the report sheet, an error's Report action, and Settings › Your reports
+/* Problem reports: the report sheet, an error's Report action, and Settings › About › Your reports
    (mousse/src/renderer/styles/bugReports.css at phone sizes). */
 .m-report { gap: 14px; }
 .m-report__lede { margin: 0; font-size: 14px; line-height: 1.45; color: var(--text-secondary); }

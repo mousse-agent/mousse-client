@@ -272,14 +272,31 @@
 .m-read-aloud-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
   min-height: 44px;
   margin-bottom: 6px;
-  padding: 4px 4px 4px 12px;
   border-radius: 14px;
   background: color-mix(in srgb, var(--ui-ink) 7%, var(--surface-base));
   color: var(--text-primary);
 }
+/* The words of the message being read: a tap on them goes to it. */
+.m-read-aloud-bar__words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 10px 4px 12px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+button.m-read-aloud-bar__words:active { background: var(--ui-pressed); }
+button.m-read-aloud-bar__words:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .m-read-aloud-bar__icon { flex: none; display: inline-flex; color: var(--accent-text); }
 .m-read-aloud-bar__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .m-read-aloud-bar__status { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
@@ -289,10 +306,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 14px;
   background: transparent;
   color: var(--text-primary);
   -webkit-tap-highlight-color: transparent;

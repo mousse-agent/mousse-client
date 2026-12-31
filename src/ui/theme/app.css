@@ -368,8 +368,7 @@ h1, h2, h3, p { margin: 0; }
 }
 
 /* The leading icon of a list row (devices, computers, projects, attach options): one accent-tinted tile everywhere. */
-.m-row__leading,
-.m-set-row__leading {
+.m-row__leading {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -380,9 +379,7 @@ h1, h2, h3, p { margin: 0; }
   background: var(--accent-tint);
   color: var(--accent-text);
 }
-.m-row__leading > svg:not(.m-provider-icon),
-.m-set-row__leading > .m-row__icon > svg,
-.m-set-row__leading > svg { width: 20px; height: 20px; }
+.m-row__leading > svg:not(.m-provider-icon) { width: 20px; height: 20px; }
 /* A project's picture is its own round tile. */
 .m-row__leading:has(> .m-sb-avatar) { background: none; }
 .m-row__icon { position: relative; display: inline-flex; }
@@ -1226,7 +1223,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 /* Searching brings the keyboard up under it: the panel is then the search and a few rows of results above the keyboard. */
 html[data-keyboard='open'] .m-emoji-panel[data-searching] { height: auto; max-height: 200px; }
 /* With the panel open the composer has no safe-area padding of its own: the panel holds it (as with the keyboard). */
-.m-thread__composer:has(> .m-composer-wrap > .m-emoji-panel, > .m-thread__box > .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
+.m-thread__composer:not([data-docked]):has(> .m-composer-wrap > .m-emoji-panel, > .m-thread__box > .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
 .m-emoji-panel__search { flex: none; padding: 8px 0 0; }
 .m-emoji-panel .m-emoji__groups { flex: none; margin: 8px -8px 0; padding: 0 8px; }
 .m-emoji-panel__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }
@@ -1414,12 +1411,9 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
 .m-context__list li span:last-child { margin-left: auto; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .m-context__swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 
-/* ---------- Settings ---------- */
-/* ---------- Settings (mousse/src/renderer/styles/settings.css at phone sizes) ----------
-   A heading per group, then its rows on ONE subtle surface: a fill a few percent off the page and an
-   edge drawn only by light, no border and no other cards. One row anatomy: text left, one control
-   right, a hairline between rows. Buttons sit outside the surface. Rarely needed rows fold under one
-   Advanced heading at the end. */
+/* ---------- Rows on one surface ----------
+   Your reports and a computer's own page: rows on a fill a few percent off the page, text left, one control right, a
+   hairline between them. Settings itself has rows of its own (src/ui/settings/settings.css). */
 .m-settings {
   --settings-surface: color-mix(in srgb, var(--ui-ink) 4.5%, transparent);
   --settings-surface-edge: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.2);
@@ -1434,23 +1428,7 @@ html[data-theme='blacksphere-plus'] .m-settings {
   --settings-surface-edge: inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 -1px 0 rgba(0, 0, 0, 0.5);
 }
 html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 rgba(20, 16, 30, 0.05); --settings-desc: var(--text-secondary); }
-.m-set-group + .m-set-group, .m-set-fold { margin-top: var(--settings-section-gap); }
-.m-set-group__title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 8px;
-  padding: 0 4px;
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--text-primary);
-}
-.m-set-group__title svg { color: var(--text-secondary); flex: none; }
-/* A quiet line under a group's heading (Devices: End-to-end encrypted), its icon under the heading's. */
-.m-set-group__note { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; padding: 0 4px; font-size: 13px; line-height: 1.4; color: var(--settings-desc); }
-.m-set-group__note svg { flex: none; margin: 0 1px; }
-.m-set-row__desc .m-info-button { margin-left: 6px; }
+.m-set-fold { margin-top: var(--settings-section-gap); }
 .m-set-rows {
   display: flex;
   flex-direction: column;
@@ -1462,33 +1440,12 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
 }
 .m-set-row { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; min-height: 52px; justify-content: center; }
 .m-set-rows .m-set-row { border-top: 1px solid var(--ui-line); }
-.m-set-rows > .m-set-row:first-child,
-.m-set-rows > .m-set-subrows:first-child > .m-set-row:first-child { border-top: 0; }
+.m-set-rows > .m-set-row:first-child { border-top: 0; }
 .m-set-row__main { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.m-set-row__leading { flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .m-set-row__text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .m-set-row__title { font-size: 15.5px; line-height: 1.35; color: var(--text-primary); overflow-wrap: anywhere; }
 .m-set-row__desc { font-size: 13.5px; line-height: 1.45; color: var(--settings-desc); overflow-wrap: anywhere; }
 .m-set-row__control { flex: none; display: inline-flex; align-items: center; }
-.m-set-row__value { font-size: 14px; color: var(--text-secondary); }
-/* A row that opens a page of its own (Changelog): the whole row is the button, with a chevron at its end. */
-.m-set-row--link { width: 100%; margin: 0; padding-left: 0; padding-right: 0; font: inherit; text-align: left; color: inherit; background: none; border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.m-set-rows > .m-set-row--link:first-child { border-top: 0; }
-.m-set-row--link .m-set-row__main { width: 100%; }
-.m-set-row--link .m-set-row__control { color: var(--text-secondary); }
-.m-set-row--link:active .m-set-row__title { color: var(--accent); }
-.m-set-row--link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
-.m-set-after { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-/* A short list of choices under a setting's title, one per line, the chosen one checked. */
-.m-set-choices { display: flex; flex-direction: column; }
-.m-set-choice {
-  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 0;
-  background: none; border: 0; border-top: 1px solid var(--ui-line); color: var(--accent); text-align: left; cursor: pointer;
-}
-.m-set-choice:first-child { border-top: 0; }
-.m-set-choice__text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.m-set-choice__name { font-size: 15px; color: var(--text-primary); overflow-wrap: anywhere; }
-.m-set-choice__detail { font-size: 13px; color: var(--settings-desc); overflow-wrap: anywhere; }
 
 /* The fold: a heading-sized toggle whose chevron turns to point down when open. */
 .m-set-fold__toggle {
@@ -1509,7 +1466,6 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
 .m-set-fold__toggle[aria-expanded='true'] .m-set-fold__chevron { transform: rotate(90deg); transition-duration: 160ms; }
 
 /* Accent colours: bare circles in thumb-sized targets; a neutral ring and a check mark the chosen one. */
-.m-swatches { display: grid; grid-template-columns: repeat(6, minmax(var(--touch-target), 1fr)); justify-items: center; gap: 2px; }
 .m-swatch {
   display: inline-flex;
   align-items: center;
@@ -1897,10 +1853,8 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-panels__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-panels__chevron { flex: none; color: var(--ui-faint); }
 .m-panels__empty { margin: 0; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
-/* Under the list, past a hairline: the app's Queue or Steer choice, its name as a row's and the control under it. */
-.m-panels__setting { max-width: 760px; margin: 0 auto; padding: 6px 8px calc(16px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
-.m-panels__setting-name { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 10px 12px 0 14px; border-top: 1px solid var(--ui-line); color: var(--text-primary); font-size: 15px; }
-.m-panels__setting .m-segmented { margin: 0 12px 0 54px; }
+/* Under the list, past a hairline: the app's Steer replies switch, as in Settings. */
+.m-panels__setting { max-width: 760px; margin: 0 auto; padding: 6px 20px calc(16px + var(--safe-bottom)); border-top: 1px solid var(--ui-line); box-sizing: border-box; }
 
 /* A panel of a thread's page beyond Terminal and Files: Changes, Pull request, Browser, Side chats. */
 .m-panel__scopes { padding: 4px 16px 8px; }

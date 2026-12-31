@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Button, Notice } from '../components/primitives'
 import { Composer, type SendExtras, type SendResult } from '../components/Composer'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
-import { lightUp } from '../lib/lightUp'
 import { flushSync } from 'react-dom'
 import { boxesOf, draftOf, draftSlots, fillBox, forgetDrafts, picks, useBoxText } from './boxDrafts'
 import { createChannelHistory, listState, type ChannelHistory, type ChannelState } from './channelHistory'
@@ -10,10 +9,9 @@ import { isMessagesEvent, messageText, operationId, type ChannelInfo, type Chann
 import { ChannelPage } from './ChannelPage'
 import { isInList, listOf, MAIN_LIST } from './groupCopy'
 import { Branches, GroupMessages, isOwn, isTransferControl, messageWords, senderName, type Outgoing } from './GroupMessages'
-import { channelBots, MAX_MENTIONS, mentionChoices } from './groupMentions'
+import { channelBots, draftNames, MAX_MENTIONS, namesOf, useBoxNames } from './groupMentions'
 import { groupLine } from './groupWords'
 import { replyQuote } from './replyQuote'
-import { namedBots } from '../lib/composerText'
 import { AlsoInChannel, countReplies, firstNew, NewReplies, ParentStrip, RepliesLine, replyLabel, ReplyTo, RowLine, type RepliesAt } from './Replies'
 import type { ChatDoor } from './ChannelPrivacy'
 import { forgetUnsettled } from './permissionCalls'
@@ -39,6 +37,7 @@ import { useChannelReactions, type RowReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
+import { bringInView, lightUp } from '../lib/lightUp'
 import { showToast } from '../toast/toastStore'
 import { chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, toldGroupAnswered } from '../../connection/groupsCache'
 
@@ -483,7 +482,7 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
     </SpeechProvider>
   )
 }
-const rowOf = ({ clientMessageId, text, mentions, parentId, alsoInChannel }: Send) => ({ id: clientMessageId, text, mentions, parentId, alsoInChannel })
+const rowOf = ({ clientMessageId, text, mentions, people, everyone, parentId, alsoInChannel }: Send) => ({ id: clientMessageId, text, mentions, people, everyone, parentId, alsoInChannel })
 /** Why the replies could not be read, where asking again can't help. */
 const REPLIES_FAILED: Record<string, string> = { gone: 'These replies are no longer kept.', access_denied: 'You can’t open these replies any more.' }
 
@@ -581,8 +580,9 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
     const message = copy?.messages.get(id)
     return message && groupLine(messageWords(message)).slice(0, 80)
   }
+  const { mentions } = draftNames(text, picks.get(box), group)
   const secret = usePrivateBox(privacy, {
-    group, channel, slot: box, text, mentions: namedBots(text, picks.get(box) ?? []), writable,
+    group, channel, slot: box, text, mentions, writable,
     quote: wordsOf, putBack: typed.put,
   })
   // A message to the channel goes past 16 KiB only where the Group takes longer ones. A private one keeps the cap: its
@@ -591,9 +591,9 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   const tooLong = !messageText(text, long()) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   const drafted = useLockedDraft({
     directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot: box, empty: !text,
-    body: draftBody({ text, mentions: namedBots(text, picks.get(box) ?? []), lock: lockOf(box) }),
+    body: draftBody({ text, mentions, lock: lockOf(box) }),
     take(body) {
-      fillBox(box, body?.text ?? '', body ? draftPicks(body, channelBots(group, channel)) : [])
+      fillBox(box, body?.text ?? '', body ? draftPicks(body.text, body.mentions, { ...group, bots: channelBots(group, channel) }) : [])
       const here = new Set(channelBots(group, channel).map(bot => bot.botId))
       // Somebody who left is not asked any more. Who reads it is said over the box before it can go.
       setLock(box, body ? { memberIds: body.memberIds.filter(id => group.members.some(m => m.memberId === id)), botIds: body.botIds.filter(id => here.has(id)), ...(body.under ? { under: body.under } : {}) } : undefined)
@@ -617,7 +617,8 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
       return true
     },
   } : undefined
-  const taggable = useMemo(() => mentionChoices(group, channel), [group, channel])
+  // Not everybody sees a reply, so only the channel's own box calls them all.
+  const nameable = useBoxNames(group, channel, secret.locked ? 'bots' : at ? 'people' : 'everyone', rows)
 
   // The message whose words are in the box now, in place of a new one.
   const edit = editingIn(box), place: Place = { group, channel, request, box }, dock = useKeyboardBack(!!edit)
@@ -636,7 +637,8 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   // Where nothing else is written, their words are in the box at once, under the ones that stand.
   const back = lost.find(one => one.box === box && standing(one))
   useLayoutEffect(() => { if (back && !edit && !text && !uploads.length) startEdit(place, standing(back)!, back) }, [back?.input.opId])
-  function sendNow(typed: string, { mentions = [] }: SendExtras): SendResult {
+  function sendNow(typed: string, { mentions: named = [] }: SendExtras): SendResult {
+    const names = namesOf(named, group), { mentions } = names
     // Locked, it goes privately or not at all: never to the channel in its place.
     if (secret.locked && writable) {
       if (uploads.length) {
@@ -664,8 +666,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
       return false
     }
     setSaidFor(undefined)
-    // A bot hears only of a message that carries its ID, and only a pick gives that: a typed `@Name` is only words.
-    outbox.add(slot, { groupId, channelId, clientMessageId: operationId(), text: typed, mentions, ...(parentId === undefined ? {} : { parentId, ...(also ? { alsoInChannel: true as const } : {}) }) },
+    outbox.add(slot, { groupId, channelId, clientMessageId: operationId(), text: typed, ...names, ...(parentId === undefined ? {} : { parentId, ...(also ? { alsoInChannel: true as const } : {}) }) },
       { memberId: group.myMemberId, group: group.name, channel: channel.name }, uploads.length ? takeFiles(box) : undefined)
     // It is asked for every reply anew.
     setAlso(false)
@@ -677,7 +678,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   // The questions the channel's bots asked, and what the bots said became of them.
   const questions = useMemo(() => groupQuestionsOf(rows), [rows])
   const eligible = useMemo(() => new Set(rows.filter(m => !m.removed && !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [rows, questions])
-  const selection = useMessageSelection(box, eligible)
+  const selection = useMessageSelection(box, eligible), reactTo = useRef<(id: string) => void>(null)
   const replyable = canPost && !refused
   // Among the replies, words picked with Select text are quoted in the box: the start of the draft, so they are kept,
   // checked and sent with what is written there. Their message stays in sight while the keyboard comes up and the box grows.
@@ -714,6 +715,15 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
   }, [rows, group.myMemberId, groupId, channelId])
+  const goToRead = (key: string) => {
+    const id = rows.find(one => key === `group:${groupId}:${channelId}:${one.messageId}`)?.messageId
+    return id && (() => {
+      const row = timeline.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
+      if (!row) return
+      bringInView(row, timeline.current)
+      lightUp(row)
+    }) || undefined
+  }
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
   // So is one tried again, as it is the newest then.
   const unsent = useSyncExternalStore(onSend, () => outbox.list(slot))
@@ -817,12 +827,12 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
           writable={takes && canPost}
           onRetry={id => { if (takes && canPost) outbox.retry(slot, id) }}
           onRemove={id => outbox.remove(slot, id)}
-          questions={questions} files={files} reactions={reactions} answers={at ? { ...chat.answers, brief: true } : chat.answers}
-          writeAgain={message => (wasRemovedHere(message.messageId) && takes && canPost ? () => toBox(writeAgain(message.messageId, group.bots)) : undefined)} />}
+          questions={questions} files={files} reactions={reactions} onReact={id => reactTo.current?.(id)} answers={at ? { ...chat.answers, brief: true } : chat.answers}
+          writeAgain={message => (wasRemovedHere(message.messageId) && takes && canPost ? () => toBox(writeAgain(message.messageId, group)) : undefined)} />}
       </div>
       {!refused && over?.(timeline)}
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
-      {!refused && <div className="mg-chat__playing"><ReadAloudBar /></div>}
+      {!refused && <div className="mg-chat__playing"><ReadAloudBar goTo={goToRead} /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}
       {!refused && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
       {refused ? <KeptText key={[...unsent, ...changes.list(slot)].map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => typed.setText('')} />
@@ -834,11 +844,11 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
                 const message = standing(one), { opId } = one.input
                 return <LostEdit key={opId} edit={one} discard={() => changes.discard(slot, opId)}
                   {...(message ? { again: () => { setStarted(message.messageId); startEdit({ ...place, box: one.box }, message, one); if (one.box !== box) toBox(one.box) } } : {})}
-                  writeNew={() => { writeNew(one, group.bots); if (one.box !== box) toBox(one.box) }} />
+                  writeNew={() => { writeNew(one, group); if (one.box !== box) toBox(one.box) }} />
               })}
             </div>
           )}
-          {edit && <MessageEditor key={edit.message.messageId} place={place} editing={edit} message={copy?.messages.get(edit.message.messageId)} expired={copy?.floor !== undefined && BigInt(edit.message.sequence) <= BigInt(copy.floor)}
+          {edit && <MessageEditor key={edit.message.messageId} place={place} editing={edit} message={copy?.messages.get(edit.message.messageId)} said={rows} expired={copy?.floor !== undefined && BigInt(edit.message.sequence) <= BigInt(copy.floor)}
             longBody={longBody} ready={started === edit.message.messageId || at?.write !== undefined} speech={speech} speechComputer={speechComputer} />}
           {canPost && <>
           {!edit && <>
@@ -866,13 +876,12 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
             speech={speech}
             {...(speechComputer ? { dictationComputer: speechComputer } : {})}
             onDictated={typed.dictated}
-            taggableBots={taggable}
+            names={nameable}
             botPicks={{ initial: picks.get(box), onChange: tokens => {
-              const before = namedBots(text, picks.get(box) ?? []).join()
               if (tokens.length) picks.set(box, tokens)
               else picks.delete(box)
               // Whom a private message is for follows the bots picked in it.
-              if (namedBots(text, tokens).join() !== before) repicked(n => n + 1)
+              if (draftNames(text, tokens, group).mentions.join() !== mentions.join()) repicked(n => n + 1)
             } }}
             onSend={(words, extras) => typed.sent(sendNow(words, extras))}
             onStop={noop}
@@ -884,6 +893,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
       )}
       <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud} shareFiles={sharePicked}
         canPickText={id => !picked.some(one => one.id === id && one.wordless)}
+        react={reactTo}
         {...(reactions.react ? { reactions: { mine: myReactions, react: reactions.react } } : {})}
         more={more}
         {...(reply ? { onReply: (message: SelectedMessage) => reply(message.id) } : {})}

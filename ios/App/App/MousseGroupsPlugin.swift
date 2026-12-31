@@ -119,9 +119,10 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
     private let worker = DispatchQueue(label: "com.ryspa.mousse.groups")
-    /// Only older pages (`groups.history`) run beside `worker`, as they may take long and nobody waits for them: the
+    /// Only older pages and pictures of people run beside `worker`, as they may take long and nobody waits for them: the
     /// profile itself lets every other call go first.
-    private let older = DispatchQueue(label: "com.ryspa.mousse.groups.older", attributes: .concurrent)
+    private static let besides = ["groups.history", "groups.picture.read"]
+    private let beside = DispatchQueue(label: "com.ryspa.mousse.groups.beside", attributes: .concurrent)
     private struct Opened {
         var backend: MousseGroupsBackend?
         var profileId = ""
@@ -317,7 +318,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func ask(_ call: CAPPluginCall, _ sessionId: String?, _ method: String, _ inputJson: String) {
         let asked = DispatchTime.now().uptimeNanoseconds
-        (method == "groups.history" ? older : worker).async {
+        (Self.besides.contains(method) ? beside : worker).async {
             let opened = self.opened.value
             guard let backend = opened.backend, sessionId == opened.sessionId else { return call.reject("closed", "closed") }
             // How long it waited for its turn, so a read the app gave up on meanwhile is not made.

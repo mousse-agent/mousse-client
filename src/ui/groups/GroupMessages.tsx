@@ -10,7 +10,7 @@ import { lightUp } from '../lib/lightUp'
 import { looseWords, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { prefersReducedMotion } from '../lib/transitions'
 import { showToast } from '../toast/toastStore'
-import type { ChannelMessage, GroupInfo, Message } from './contract'
+import type { ChannelMessage, GroupInfo, Message, MessageNames } from './contract'
 import { Named } from './GroupChip'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
@@ -21,7 +21,8 @@ import { Who } from './GroupWho'
 import { groupLine } from './groupWords'
 import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
-import { GroupBotFace, Portrait } from './Roster'
+import { PersonFace } from './PersonFace'
+import { GroupBotFace } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
 
@@ -36,8 +37,8 @@ export const Branches = createContext<((message: Message) => ReactNode) | undefi
  * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
  * message ID, so it never posts twice.
  */
-export type Outgoing = {
-  id: string; messageId?: string; parentId?: string; alsoInChannel?: true; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean
+export type Outgoing = MessageNames & {
+  id: string; messageId?: string; parentId?: string; alsoInChannel?: true; text: string; state: 'sending' | 'sent' | 'failed'; maybe?: boolean
   /** When it was written, by this phone's clock, and once the server took it, by the server's (Unix ms). */
   since: number
   files?: readonly Upload[]
@@ -53,8 +54,6 @@ export type Outgoing = {
 
 /** The bot that wrote a message. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
-const mentionsOf = (message: Message) =>
-  Array.isArray(message.mentions) ? message.mentions.filter((id): id is string => typeof id === 'string') : []
 /** Who wrote a message: a bot by its name, a person by theirs, or that they are gone. */
 export function senderName(message: Message, people: Pick<People, 'members' | 'bots'>): string {
   const botId = botOf(message)
@@ -168,12 +167,12 @@ function MessageRow({ message, people, starts, onWriteAgain, answer, about, unde
   const at = sentAt(message)
   const sending = message.waits ? <SendingClock label={message.removed ? 'Others can still see it' : undefined} /> : outgoing?.state === 'sending' && <SendingClock />
   return (
-    <li ref={row.ref} style={row.style} className={'mg-msg' + (own ? ' is-own' : '') + (starts ? ' is-group-start' : '') + (row.className ? ' ' + row.className : '')} data-message-id={message.messageId}>
+    <li ref={row.ref} style={row.style} className={'mg-msg' + (own ? ' is-own' : message.everyone || message.people?.includes(people.myMemberId) ? ' is-for-me' : '') + (starts ? ' is-group-start' : '') + (row.className ? ' ' + row.className : '')} data-message-id={message.messageId}>
       <SwipeReplyMark />
       {/* For a keyboard or screen reader, which have no long press. */}
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       <div className="mg-msg__side">
-        {!starts ? sending : <Who id={botId ?? message.memberId} face>{botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <Portrait name={name} />}</Who>}
+        {!starts ? sending : <Who id={botId ?? message.memberId} face>{botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <PersonFace id={message.memberId} name={name} />}</Who>}
       </div>
       <div className="mg-msg__body">
         {starts ? (
@@ -189,7 +188,7 @@ function MessageRow({ message, people, starts, onWriteAgain, answer, about, unde
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
-        <Named text={words} ids={mentionsOf(message)} people={people}>
+        <Named text={words} by={message} people={people}>
           {words && (
             <div className={'mg-msg__text' + (message.edited ? ' is-edited' : '')} dir="auto">
               <GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} />
@@ -240,7 +239,7 @@ function useArrivals(keys: string[]) {
  * in the words is a chip. They are grouped by who wrote them and when, with day lines, as in a bot's
  * chat.
  */
-export function GroupMessages({ messages, parent, fresh, about, replies, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions, answers, writeAgain }: {
+export function GroupMessages({ messages, parent, fresh, about, replies, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions, onReact, answers, writeAgain }: {
   messages: readonly Message[]
   /** The message that these are the replies to stands first, with `after` between it and them. */
   parent?: { message?: Message; after: ReactNode }
@@ -264,6 +263,8 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
   files?: RowFiles
   /** What people reacted with, where the channel has reactions. */
   reactions?: RowReactions
+  /** Asks which emoji to put on a message beside those that are there. */
+  onReact?(id: string): void
   /** The answers people chose, in a channel. */
   answers?: RowAnswers
   /** Puts back what a removed message said, where this phone still has it. */
@@ -282,7 +283,7 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
     const next = entry.at ? shown.findIndex(({ message }) => message.sequence && BigInt(message.sequence) >= BigInt(entry.at!)) : -1
     shown.splice(next < 0 ? shown.length : next, 0, {
       outgoing: entry,
-      message: { messageId: 'local:' + entry.id, parentId: entry.parentId, alsoInChannel: entry.alsoInChannel, sequence: (entry.state === 'sent' && entry.at) || '', memberId: people.myMemberId, text: entry.text, committed: entry.since, mentions: entry.mentions },
+      message: { messageId: 'local:' + entry.id, parentId: entry.parentId, alsoInChannel: entry.alsoInChannel, sequence: (entry.state === 'sent' && entry.at) || '', memberId: people.myMemberId, text: entry.text, committed: entry.since, mentions: entry.mentions, people: entry.people, everyone: entry.everyone },
     })
   }
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender. The message replied to
@@ -326,7 +327,7 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : <>{replies?.(message)}{branches?.(message)}</>}
               files={own ? !!own.files?.length && <SendingFiles files={own.files} onStop={own.stop} /> : files && filesOf(message).length > 0 && <MessageFiles message={message} files={files} />}
-              reactions={!own && reactions && <MessageReactions of={message} people={people} reactions={reactions} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
+              reactions={!own && reactions && <MessageReactions of={message} people={people} reactions={reactions} onAdd={onReact && (() => onReact(message.messageId))} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
               outgoing={own}
               writable={writable}
               onRetry={own && onRetry ? () => onRetry(own.id) : undefined}

@@ -10,6 +10,7 @@ import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import PinOffIcon from '@hugeicons/core-free-icons/PinOffIcon'
 import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
+import SmilePlusIcon from '@hugeicons/core-free-icons/SmilePlusIcon'
 import KeyboardIcon from '@hugeicons/core-free-icons/KeyboardIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
@@ -134,6 +135,10 @@ import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon'
 import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
+import Sun03Icon from '@hugeicons/core-free-icons/Sun03Icon'
+import LaptopIcon from '@hugeicons/core-free-icons/LaptopIcon'
+import ComputerSettingsIcon from '@hugeicons/core-free-icons/ComputerSettingsIcon'
+import LanguageCircleIcon from '@hugeicons/core-free-icons/LanguageCircleIcon'
 import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
 import WifiDisconnected02Icon from '@hugeicons/core-free-icons/WifiDisconnected02Icon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
@@ -225,6 +230,7 @@ export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 export const Settings = /* @__PURE__ */ createIcon('Settings', Settings01Icon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
 export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
+export const SmilePlus = /* @__PURE__ */ createIcon('SmilePlus', SmilePlusIcon)
 export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
@@ -308,6 +314,11 @@ export const Subagent = /* @__PURE__ */ createIcon('Subagent', AiNetworkIcon)
 export const Repeat = /* @__PURE__ */ createIcon('Repeat', RepeatIcon)
 export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquare02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
+export const Sun = /* @__PURE__ */ createIcon('Sun', Sun03Icon)
+/** The theme that follows the phone's own. */
+export const MonitorCog = /* @__PURE__ */ createIcon('MonitorCog', ComputerSettingsIcon)
+export const Laptop = /* @__PURE__ */ createIcon('Laptop', LaptopIcon)
+export const Languages = /* @__PURE__ */ createIcon('Languages', LanguageCircleIcon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
 export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiDisconnected02Icon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)

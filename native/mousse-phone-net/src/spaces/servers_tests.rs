@@ -1021,6 +1021,49 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Two people's phones and a real server: one puts in the picture of their Mousse ID, and the other sees it. Only they
+/// themselves are told whose it is, and it is gone once they take it away.
+#[test]
+fn a_picture_goes_from_one_person_to_another() {
+    let Some(host) = own_address() else {
+        eprintln!("skipped: this computer is on no network");
+        return;
+    };
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start_for(&runtime, 15, 25, "Atlas", &host);
+    let (home, away) = (Folder::new(), Folder::new());
+    let mina = open(&home, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&mina), "Atlas");
+    let (jo, there) = joined(&mina, &a, &away, "Jo");
+    let row = |phone: &PhoneSpacesProfile, group: &str| {
+        let info = ask(phone, "groups.info", json!({"groupId": group})).unwrap();
+        let row = info["members"].as_array().unwrap().iter().find(|m| m["name"] == "Jo").unwrap().clone();
+        (row, info["revision"].clone())
+    };
+    // One pixel, still and square.
+    let data = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==";
+    let set = |id: &str, revision: &Value, picture: Value| {
+        ask(&jo, "groups.picture.set", json!({"groupId": there, "opId": id.repeat(16), "expectedRevision": revision, "picture": picture}))
+    };
+    let (_, before) = row(&jo, &there);
+    let mark = "0f".repeat(32);
+    let done = set("a1", &before, json!({"data": data, "follows": mark})).unwrap();
+    let (own, now) = row(&jo, &there);
+    assert_eq!((&own["picture"], &own["follows"], &now), (&done["picture"], &json!(mark), &done["revision"]));
+    let (seen, _) = row(&mina, &atlas);
+    assert_eq!((&seen["picture"], seen["follows"].is_null()), (&done["picture"], true));
+    let read = || ask(&mina, "groups.picture.read", json!({"groupId": atlas, "memberId": seen["memberId"], "picture": seen["picture"]}));
+    assert_eq!(read().unwrap()["data"], data);
+
+    // Decided on what the Group was before: another device may have been faster.
+    let SpacesError::Failed { code } = set("a2", &before, Value::Null).unwrap_err();
+    assert_eq!(code, "stale_revision");
+    set("a3", &now, Value::Null).unwrap();
+    assert!(row(&mina, &atlas).0["picture"].is_null());
+    let SpacesError::Failed { code } = read().unwrap_err();
+    assert_eq!(code, "gone");
+}
+
 /// Two people's phones and a real server: one sends a file with no words, which goes up in pieces and goes on where it
 /// stopped, and the other reads the same bytes.
 #[test]

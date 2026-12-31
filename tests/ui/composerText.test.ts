@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { botMention, botTag, caretOffChip, expandBotTokens, markFill, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, threadMention, visibleLength, welcomeLine, withoutCutThreads, withThreadLinks } from '../../src/ui/lib/composerText'
+import { botMention, botTag, caretOffChip, expandBotTokens, likeliestNames, markFill, mentionQuery, namedBots, nameQuery, nameThreadLinks, nameTyped, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, threadMention, visibleLength, welcomeLine, withoutCutThreads, withThreadLinks } from '../../src/ui/lib/composerText'
 
 describe('welcome line', () => {
   it('picks a line by the hour and keeps one per thread', () => {
@@ -50,6 +50,63 @@ describe('caret queries', () => {
   it('counts what a person sees, an emoji as one', () => {
     expect(visibleLength('😀'.repeat(100))).toBe(100)
     expect(visibleLength('abc')).toBe(3)
+  })
+})
+
+describe('names of a Group', () => {
+  const names = ['Sam', 'Anna Berg', 'José', 'Rosa Diaz', 'Lisa', 'Scout'].map((name) => ({ id: name, name, ...(name === 'Scout' ? { onlyPicked: true as const } : {}) }))
+
+  it('finds the @ a name is typed after, with spaces in it', () => {
+    expect(nameQuery('Hi @Anna B')).toEqual({ query: 'Anna B', start: 3 })
+    for (const none of ['me@mail.com x', 'Hi Anna', '```\n@Anna', `@${'a'.repeat(80)}`]) expect(nameQuery(none), none).toBeUndefined()
+  })
+
+  it('has first who begins with what is typed, then a later word, then who only holds it, each in the order given', () => {
+    const found = (query: string) => likeliestNames(names, query).map(({ name }) => name)
+    expect(found('')).toEqual(names.map(({ name }) => name))
+    expect(found('s')).toEqual(['Sam', 'Scout', 'José', 'Rosa Diaz', 'Lisa'])
+    expect(found('b')).toEqual(['Anna Berg'])
+    expect(found('di')).toEqual(['Rosa Diaz'])
+    expect(found('jose')).toEqual(['José'])
+    // Past a space it is a name only while one begins with it.
+    expect(found('anna b')).toEqual(['Anna Berg'])
+    expect([found('a b'), found('sam '), found(' ')]).toEqual([[], [], []])
+    expect(likeliestNames(Array.from({ length: 70 }, (_, n) => ({ id: `${n}`, name: `Sam ${n}` })), 'sam')).toHaveLength(50)
+  })
+
+  const typed = (previous: string, next: string, caret = next.length) => nameTyped(previous, next, caret, () => names)
+  it.each<[string, string, string, number?]>([
+    ['Hi @sam', 'Hi @sam ', 'Sam'],
+    ['Hi @Sam', 'Hi @Sam,', 'Sam'],
+    ['(@Sam', '(@Sam)', 'Sam'],
+    ['@anna berg', '@anna berg\n', 'Anna Berg'],
+    // The end of the name, with the space, from the keyboard's own suggestions.
+    ['@Sa', '@Sam ', 'Sam'],
+    ['@', '@Sam ', 'Sam'],
+    ['@Sam now', '@Sam  now', 'Sam', 5],
+  ])('names a person by the whole name: %j, then %j', (previous, next, name, caret) => {
+    expect(typed(previous, next, caret)).toEqual({ id: name, name, start: next.indexOf('@'), end: next.indexOf('@') + name.length + 1 })
+  })
+  it.each<[string, string, string]>([
+    ['a bot', '@Scout', '@Scout '],
+    ['a pasted name', 'Hi ', 'Hi @Sam '],
+    ['part of a name', '@Anna', '@Anna '],
+    ['more than a name', '@Samu', '@Samu '],
+    ['words that were there', '@Sam ', '@Sam  '],
+    ['a name that goes on', '@Sa', '@Sam'],
+    ['an address', 'me@Sam', 'me@Sam '],
+    ['the space before a deleted word', '@Sam x', '@Sam '],
+  ])('does not name anybody by %s', (_, previous, next) => { expect(typed(previous, next)).toBeUndefined() })
+  it('names nobody by a name that two have', () => {
+    expect(nameTyped('@Sam', '@Sam ', 5, () => [...names, { id: 'other', name: 'sam' }])).toBeUndefined()
+  })
+  it('keeps the second of two names when the first is cut out', () => {
+    const lee = { id: 'Lee', name: 'Lee', start: 5, end: 9 }
+    expect(remapBotTokens('@Sam @Lee', '@Lee', [{ id: 'Sam', name: 'Sam', start: 0, end: 4 }, lee], 0)).toEqual([{ ...lee, start: 0, end: 4 }])
+  })
+  it('names whoever is named also with an emoji or a dash after the name', () => {
+    const sam = [{ id: 'Sam', name: 'Sam', start: 0, end: 4 }]
+    expect([namedBots('@Sam👍', sam), namedBots('@Sam…', sam), namedBots('@Samuel', sam), namedBots('@Sam-x', sam)]).toEqual([['Sam'], ['Sam'], [], []])
   })
 })
 

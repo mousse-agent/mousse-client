@@ -135,6 +135,37 @@ had its update.
   reply that was edited since says so, without its new words, until the person
   who asked chooses it again.
 
+### Naming somebody
+
+`@` offers bots and people in one list, and `@channel` at its end: the best match
+first, then who wrote last, never oneself. A message carries whom it names by ID,
+in `mentions` (bots), `people` and `everyone`. `draftNames` (`groupMentions.tsx`)
+is the one place that says whom a draft names. The desktop has the same rules:
+
+- The list stays as it was when it opened, so no row moves under a finger. It
+  goes on through the second word of a name.
+- A person's whole name, typed, counts as picked: with the space or sign after
+  it, or with Send. A bot's never does, as a bot answers. A pasted name is words.
+- Whom the box names is marked in it, and stays with the draft, with Retry and
+  with an edit.
+- `@channel` is offered only in the channel's own box, as not everybody sees a
+  reply, and an edit tells nobody. The box says so when an edit adds a name. A
+  private box offers its bots alone. `@here` is shown and never offered.
+- In a message each name is a chip where the words say it, or after them. The
+  words alone make none, and one who left the Group has none (`groupNames.ts`).
+- A message that names whoever reads it has a warm row, with "@You" in it.
+
+`namedLook` (`GroupChip.tsx`) is the one place for the face and colour of whom
+the box, the list and a message name.
+
+### Reactions
+
+A person can put several emoji on a message. A tap on one under it adds or takes
+back one's own, a hold names who reacted, "You" first, and the last button asks
+for another. After the last of an emoji went, what moved into its place takes no
+tap for 0.4 s. An emoji pops in and its number rolls only for a change that
+comes while the message shows, and not with less motion asked for.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.
@@ -413,24 +444,39 @@ channels never wait for a whole file.
 - Pictures stay in memory, and go with the access to their channel, as do an
   opened file and what was picked for the channel.
 
+### Pictures of people
+
+A person with a picture has it wherever the app draws them, and everybody in the Group sees the same one. Without one it
+is their letter in its colour. `PersonFace.tsx` is that face, the only one there is for people. The rules are the
+desktop's (its `docs/group-chats.md`, "Pictures of people"), so a phone and a computer of one person agree.
+
+- **The picture of the Mousse ID** is in every Group by itself (`myPicture.ts`), 3 seconds after the Groups were read or
+  the profile got another picture. The app asks Mousse ID at each start and return. Whoever never chose one there has none
+  here. The phone changes a picture only from what the Group and Mousse ID say at that moment, never because the Group's
+  picture changed. So two devices don't undo each other's work, and one that was off for long brings no old picture back.
+- **Another one for one Group:** a tap on your own face or name opens your card (`OwnPicture.tsx`), which has the way to
+  the phone's photos and the way back. It shows at once (`setOwn`), and what was there is back if the Group doesn't take
+  it. An iPhone offers only the way back: a Group takes WebP alone, which Safari's canvas can't write.
+- **A Group on a server from before pictures** shows letters and offers nothing (`groups.features`).
+- **Reading them** (`groupPictures.ts`). `groups.info` names each picture by the SHA-256 of its bytes. A face on screen or
+  close to it is looked up on the phone first. Only then its Group is asked, one picture at a time, the face seen last
+  first. The client puts that behind everything else: a message waits for the end of one picture for 2 seconds at most.
+- **Kept** sealed with the key of the saved Groups, in an IndexedDB of its own: 1,000 pictures or 30 MB, those used last.
+  The 40 shown last are read when the app starts, so a channel opens with its faces. They go with their Group, once
+  nobody there has them any more, and at a sign-out.
+
 ## Bots
 
-A Group bot hears only of a message that carries its ID in `mentions`. The box
-gives one only to a bot picked from its `@` list, which has the active bots of
-the channel. A typed or pasted `@Name` is only words, as on the desktop. The
-picks stay with the draft, and Retry sends the same ones. A picked bot that left
-the channel stops the send, and the box says so.
+A Group bot hears only of a message that carries its ID in `mentions`, which only
+a pick from the `@` list gives. The list has the active bots of the channel. A
+picked bot that left the channel stops the send, and the box says so.
 
 Personal bots do not answer in Groups. A bot's question shows its words, choices
 and outcome with nothing to answer. Past messages keep their authors, mentions
 and answers.
 
-A message draws a chip, a face or initial and the name, for each bot and person
-in its `mentions`: where their `@name` stands in the words, or after them when
-it does not. The words alone make no chip, and one who left the Group has none.
-A bot has the look its Group shares (`look`), else a face worked out from its ID.
-Both rules are the desktop's (`groupNames.ts`, `groupLooks.ts`), so a bot looks
-the same on both.
+A bot has the look its Group shares (`look`), else a face worked out from its ID
+(`groupLooks.ts`), so it looks the same on the desktop.
 
 A tap on a picture, a name or a chip opens the card of that person or bot
 (`GroupCard.tsx`), a sheet from below that says what the desktop's card says. One
@@ -498,9 +544,13 @@ client does, and the Group's server. The screens show what they are told and sen
 - **Adding a bot of one's own** goes through its owner's computer (the desktop's `docs/plans/groups-phone-admission.md`).
   The bot and its key stay there. The phone leaves a request, the person reviews it in Mousse on that computer, presses
   Add there and confirms with the system. `src/ui/groups/ownerComputer.ts` holds the three calls
-  (`groups.phone.personal.list`, `.add`, `.status`) and checks their answers.
-  - It shows only where a paired computer of this same person, with Full access, offers all three. The Group's own client
-    is never asked for it.
+  (`groups.phone.personal.list`, `.add`, `.status`, version 2) and checks their answers.
+  - It shows only where a paired computer that gives this phone Full access offers all three. The level alone decides:
+    the computer refuses them to any other phone. The Group's own client is never asked for it.
+  - The Group is named by the person's `memberId` there, which is the same on all of their devices. A `groupId` holds on
+    one device only, so the phone's is never sent, and an answer has to name the same `memberId`.
+  - Each time Group info opens, each such computer is asked for its list. One that answers `not_in_group` offers nothing
+    here. Any other failure is told of in the sheet, with Try again.
   - The ID is kept in secure storage before anything is sent (`keptAdds.ts`): with the computer, Group, member, bot and
     person, and nothing else. If it cannot be kept, nothing is sent.
   - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as

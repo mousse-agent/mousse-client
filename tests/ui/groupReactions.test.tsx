@@ -3,11 +3,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { LONG_PRESS_MS as HOLD_ROW_MS } from '../../src/ui/components/MessageSelection'
 import { forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
 import { LONG_PRESS_MS as HOLD_CHIP_MS } from '../../src/ui/hooks/useLongPress'
+import { closeTopLayer, resetBackLayers } from '../../src/ui/state/backLayers'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { resetToasts } from '../../src/ui/toast/toastStore'
 import { worldChat } from './worldChat'
 
-afterEach(() => { cleanup(); forgetUnconfirmedSends(); resetToasts(); vi.useRealTimers() })
+afterEach(() => { cleanup(); forgetUnconfirmedSends(); resetToasts(); resetBackLayers(); vi.useRealTimers(); delete (navigator as { vibrate?: unknown }).vibrate })
 
 type Chat = ReturnType<typeof worldChat>
 /** #design of Atlas for Jo with two messages of Sam's, and these reactions on the first: `['👍', 'Sam', 'Jo']`. */
@@ -228,4 +229,86 @@ it('leaves nothing on screen once access is lost, nor with a late answer', async
   await chat.waiting.shift()!.answer()
   expect(screen.queryByText('m1')).toBeNull()
   expect(document.querySelector('.mg-reaction')).toBeNull()
+})
+
+it('has a button after the last emoji for another one, in the pill over the message', async () => {
+  const chat = chatWith(['👍', 'Sam', 'Jo'])
+  await chat.open()
+  const add = (id: string) => within(row(id)).queryByRole('button', { name: 'Add another reaction' })
+  // A message without any has none.
+  expect([!!add('id1'), !!add('id2')]).toEqual([true, false])
+  fireEvent.click(add('id1')!)
+  expect(row('id1')).toHaveClass('is-selected')
+  fireEvent.click(within(pill('React')).getByRole('button', { name: 'React ❤️' }))
+  expect([under('id1'), screen.queryByRole('toolbar')]).toEqual([['*👍 2: You, Sam', '*❤️ 1: You'], null])
+  await chat.settle()
+  // All emoji are one more tap away, and one step back leaves it.
+  fireEvent.click(add('id1')!)
+  fireEvent.click(within(pill('React')).getByRole('button', { name: 'More reactions' }))
+  expect(screen.getByRole('searchbox')).toBeInTheDocument()
+  act(() => { closeTopLayer() })
+  expect([screen.queryByRole('dialog'), row('id1').classList.contains('is-selected')]).toEqual([null, false])
+  // While several messages are picked, it is not about one.
+  holdRow('id2')
+  fireEvent.click(within(pill()).getByRole('button', { name: 'More' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Select more' }))
+  fireEvent.click(add('id1')!)
+  expect([screen.queryByRole('toolbar', { name: 'React' }), row('id2').classList.contains('is-selected')]).toEqual([null, true])
+})
+
+it('has no such button where nobody can react now', async () => {
+  const chat = chatWith(['👍', 'Sam'])
+  await chat.open({ writable: false })
+  expect(screen.queryByRole('button', { name: 'Add another reaction' })).toBeNull()
+})
+
+it('does not take the second tap of two for the emoji that moved under the finger', async () => {
+  const chat = chatWith(['👍', 'Jo'], ['🎉', 'Sam'])
+  await chat.open()
+  fireEvent.click(chip('id1', '👍'))
+  expect(under('id1')).toEqual(['🎉 1: Sam'])
+  fireEvent.click(chip('id1', '🎉'))
+  fireEvent.click(within(row('id1')).getByRole('button', { name: 'Add another reaction' }))
+  expect([under('id1'), screen.queryByRole('toolbar')]).toEqual([['🎉 1: Sam'], null])
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)) })
+  fireEvent.click(chip('id1', '🎉'))
+  // Two emoji that both stay can be tapped as fast as one likes.
+  expect(under('id1')).toEqual(['*🎉 2: You, Sam'])
+  fireEvent.click(chip('id1', '🎉'))
+  expect(under('id1')).toEqual(['🎉 1: Sam'])
+  await chat.settle()
+  expect(picks(chat)).toEqual(['-👍', '+🎉', '-🎉'])
+})
+
+it('moves only what changes while it is on screen: a new emoji, the number, and whose it was', async () => {
+  const chat = chatWith(['👍', 'Sam'])
+  await chat.open()
+  await chat.live()
+  const moves = (emoji: string) => {
+    const one = chip('id1', emoji), shown = one.querySelector<HTMLElement>('.mg-reaction__emoji')!, count = one.querySelector<HTMLElement>('.mg-reaction__count > span')!
+    return { comes: 'comes' in one.dataset, more: shown.dataset.more, count: count.dataset.from && `${count.dataset.from} ${count.dataset.way} ${count.textContent}` }
+  }
+  expect(moves('👍')).toEqual({ comes: false, more: undefined, count: undefined })
+  await chat.does(() => reacts(chat, 'Lee', 'id1', '👍'))
+  expect(moves('👍')).toEqual({ comes: false, more: 'other', count: '1 up 2' })
+  fireEvent.click(chip('id1', '👍'))
+  await chat.settle()
+  expect(moves('👍')).toEqual({ comes: false, more: 'me', count: '2 up 3' })
+  await chat.does(() => reacts(chat, 'Lee', 'id1', '👍', false))
+  expect(moves('👍')).toEqual({ comes: false, more: undefined, count: '3 down 2' })
+  await chat.does(() => reacts(chat, 'Lee', 'id1', '🎉'))
+  expect(moves('🎉')).toEqual({ comes: true, more: undefined, count: undefined })
+})
+
+it('gives a light tap in the hand for a reaction of one’s own, not for those of others', async () => {
+  const felt = vi.fn()
+  navigator.vibrate = felt
+  const chat = chatWith(['👍', 'Sam'])
+  await chat.open()
+  await chat.live()
+  await chat.does(() => reacts(chat, 'Lee', 'id1', '👍'))
+  expect(felt).not.toHaveBeenCalled()
+  fireEvent.click(chip('id1', '👍'))
+  await chat.settle()
+  expect(felt.mock.calls).toEqual([[10]])
 })

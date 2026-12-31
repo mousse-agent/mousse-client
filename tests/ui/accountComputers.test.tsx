@@ -127,7 +127,7 @@ describe('the app signed in to Mousse ID with nothing paired', () => {
 
 describe('Settings › Account', () => {
   it('opens Your computers', async () => {
-    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), accounts: createFakeAccounts(), routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), accounts: createFakeAccounts(), routes: [{ name: 'home' }, { name: 'settings', page: 'account' }] })
     fireEvent.click(await screen.findByTestId('plus-computers'))
     expect(await screen.findByText('Mac')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Connect to Linux computer' })).toBeTruthy()
@@ -136,19 +136,19 @@ describe('Settings › Account', () => {
 
 describe('Settings › Devices', () => {
   it('lists the account’s computers this phone isn’t reaching, with Connect', async () => {
-    renderApp({ plus: createFakePlus({ linked: true }), accounts: createFakeAccounts({ answerAfterMs: 50 }), routes: [{ name: 'home' }, { name: 'settings' }] })
-    const group = await screen.findByRole('group', { name: 'On your Mousse ID account' })
-    expect(group.textContent).toContain('macOS arm64 · Not connected')
+    renderApp({ plus: createFakePlus({ linked: true }), accounts: createFakeAccounts({ answerAfterMs: 50 }), routes: [{ name: 'home' }, { name: 'settings', page: 'devices' }] })
+    const group = await screen.findByRole('region', { name: 'On your Mousse ID account' })
+    expect(group.textContent).toContain('macOS arm64')
     expect(group.textContent).toContain('Linux computer')
-    expect(screen.queryByText('No paired computers yet.')).toBeNull()
+    expect(screen.queryByText('No paired computers yet')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Connect to Mac' }))
     expect(await screen.findByText('Waiting for Mac to allow this phone')).toBeTruthy()
   })
 
   it('lists none when this phone isn’t signed in to Mousse ID', async () => {
-    renderApp({ signedIn: true, plus: createFakePlus({ linked: false }), accounts: createFakeAccounts(), routes: [{ name: 'home' }, { name: 'settings' }] })
-    await screen.findByRole('heading', { name: 'Devices' })
-    expect(screen.queryByRole('group', { name: 'On your Mousse ID account' })).toBeNull()
+    renderApp({ signedIn: true, plus: createFakePlus({ linked: false }), accounts: createFakeAccounts(), routes: [{ name: 'home' }, { name: 'settings', page: 'devices' }] })
+    await screen.findByRole('region', { name: 'Devices' })
+    expect(screen.queryByRole('region', { name: 'On your Mousse ID account' })).toBeNull()
   })
 })
 

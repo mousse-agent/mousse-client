@@ -85,5 +85,6 @@ describe('which screen a route shows', () => {
     expect(screenKey({ name: 'thread', nodeId: 'n', threadId: 't' }, false)).not.toBe(screenKey({ name: 'thread', nodeId: 'n', threadId: 'u' }, false))
     expect(screenKey({ name: 'thread', nodeId: 'n', threadId: 't' }, true)).toBe('home')
     expect(screenKey({ name: 'settings' }, false)).toBe('settings')
+    expect(screenKey({ name: 'settings', page: 'models', nodeId: 'mac', kind: 'dictation' }, false)).toBe('settings:models:mac:dictation')
   })
 })

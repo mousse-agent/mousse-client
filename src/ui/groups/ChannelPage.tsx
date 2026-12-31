@@ -3,8 +3,7 @@ import { createPortal } from 'react-dom'
 import { ChevronLeft } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
 import { useBackLayer } from '../state/backLayers'
-import { CardOf } from './GroupWho'
-import { GroupPeople } from './Roster'
+import { CardOf, GroupPeople, PeopleOf } from './GroupWho'
 
 /**
  * A channel's chat as a screen of its own, as a thread's or a bot's chat: the whole screen, a top bar with Back, and
@@ -47,7 +46,7 @@ export function ChannelPage({ title, subtitle, actions, people, cardOf, onBack, 
     <main ref={page} className="m-screen mg-page" role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}>
       <TopBar title={title} subtitle={subtitle} trailing={actions}
         leading={<IconButton label="Back" autoFocus onClick={onBack}><ChevronLeft size={22} /></IconButton>} />
-      <div className="mg-page__body"><GroupPeople.Provider value={people ?? around}><CardOf.Provider value={cardOf ?? cards}>{children}</CardOf.Provider></GroupPeople.Provider></div>
+      <div className="mg-page__body"><PeopleOf group={people ?? around}><CardOf.Provider value={cardOf ?? cards}>{children}</CardOf.Provider></PeopleOf></div>
     </main>,
     document.body,
   )

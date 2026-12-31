@@ -1,6 +1,6 @@
-// A chat adds elements in many steps as it opens and as a reply is written. In a bot's chat Chromium looks up from each
-// one to the page, which a `:has()` rule asks about (`body:has(.m-selection-bar) .bot-header`), and one other `:has()`
-// rule for any element (`… > *`) then restyles the whole page each time. So the app's stylesheets may hold none. Locally
+// A chat adds elements in many steps as it opens and as a reply is written. Where a `:has()` rule asks about the page
+// (`body:has(…)`), Chromium looks up from each one to the page, and one other `:has()` rule for any element (`… > *`)
+// then restyles the whole page each time. So the app's stylesheets may not hold the two. Locally
 // it runs when Playwright's Chromium is installed (`npx playwright install chromium`); CI installs it.
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
@@ -38,8 +38,8 @@ it.skipIf(!existsSync(chromium.executablePath()) && !process.env.CI)('restyles o
       return count
     }
     expect(await restyled()).toBeLessThan(50)
-    // The count sees the problem: one such rule restyles most of the page.
-    await page.addStyleTag({ content: '.m-composer__attachments:has(.m-tile) > * { flex: none; }' })
+    // The count sees the problem: two such rules restyle most of the page.
+    await page.addStyleTag({ content: 'body:has(.m-selection-bar) .bot-header { visibility: hidden; } .m-composer__attachments:has(.m-tile) > * { flex: none; }' })
     expect(await restyled()).toBeGreaterThan(1500)
   } finally {
     await browser.close()

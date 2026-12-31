@@ -15,6 +15,11 @@ function putOut(): void {
   lit = undefined
 }
 
+/** Brings a message into the middle of `view`, its scrolling conversation, at once: one too long for that, from its start. */
+export function bringInView(element: HTMLElement, view: HTMLElement | null): void {
+  element.scrollIntoView?.({ block: view && element.offsetHeight > view.clientHeight * 0.7 ? 'start' : 'center' })
+}
+
 /** Lights `element` (the one lit before goes out); shown again, it starts over. */
 export function lightUp(element: HTMLElement): void {
   putOut()

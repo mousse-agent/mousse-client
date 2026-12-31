@@ -1,7 +1,6 @@
-import type { CSSProperties } from 'react'
 import { Lock } from '../components/icons'
-import { chatColor } from '../sidebar/model'
 import type { GroupInfo, PrivateConversation } from './contract'
+import { PersonFace } from './PersonFace'
 import { GroupBotFace } from './Roster'
 
 type Replier = NonNullable<PrivateConversation['repliers']>[number]
@@ -13,7 +12,7 @@ function Face({ replier, group }: { replier: Replier; group: Pick<GroupInfo, 'me
   const { botId } = replier
   if (botId) return <GroupBotFace bot={group.bots.find(one => one.botId === botId) ?? { botId }} size={20} className="mg-branch__face" />
   const name = group.members.find(one => one.memberId === replier.memberId)?.name ?? 'Former member'
-  return <span className="mg-branch__face is-initial" style={{ '--chat-hue': `var(--hue-${chatColor(name) + 1})` } as CSSProperties}>{[...name][0]?.toUpperCase()}</span>
+  return <PersonFace id={replier.memberId} name={name} className="mg-branch__face is-initial" />
 }
 
 export const repliesWords = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'reply' : 'replies'}`

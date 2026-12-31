@@ -281,9 +281,9 @@ it('names in a change whom the message named, as long as the words still do, and
   says(chat, 'Jo', 'For @Sam and @Lee, @channel', { people: [idOf('Sam'), idOf('Lee')], everyone: 'channel' })
   await chat.open()
   pick(row('For @Sam and @Lee, @channel'), 'Edit')
+  // First one name goes, then another comes.
+  fireEvent.change(editor()!, { target: { value: 'For @Lee, @channel', selectionStart: 4, selectionEnd: 4 } })
   type(editor()!, 'For @Lee, @channel @Sc')
-  editor()!.setSelectionRange(22, 22)
-  fireEvent.select(editor()!)
   fireEvent.click(screen.getByRole('option', { name: /Scout/ }))
   expect(screen.getByText('A bot does not answer an edited message. To ask it, write a new one.')).toBeInTheDocument()
   save()

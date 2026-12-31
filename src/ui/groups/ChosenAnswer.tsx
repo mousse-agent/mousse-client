@@ -114,7 +114,7 @@ export function ChosenAnswer({ message, people, files, answers: { of, brief, sho
       <div>
         {text && (
           <Short of={text} files={files}>
-            <Named text={text} ids={reply!.mentions ?? []} people={people}><GroupMessageText text={text} by={reply!.botId ? 'bot' : isOwn(reply!, people.myMemberId) ? 'me' : 'person'} messageId={reply!.messageId} /></Named>
+            <Named text={text} by={reply!} people={people}><GroupMessageText text={text} by={reply!.botId ? 'bot' : isOwn(reply!, people.myMemberId) ? 'me' : 'person'} messageId={reply!.messageId} /></Named>
           </Short>
         )}
         {files && reply && <MessageFiles message={left > 0 ? { ...reply, files: reply.files!.slice(0, MOST_FILES) } : reply} files={files} />}

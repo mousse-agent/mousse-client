@@ -3,7 +3,7 @@ import { ChevronRight, Lock, UserPlus } from '../components/icons'
 import { Composer } from '../components/Composer'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { HeldMessageActions, MessageSelectionContext, useMessageSelection } from '../components/MessageSelection'
-import { namedBots, type BotToken } from '../lib/composerText'
+import type { BotToken } from '../lib/composerText'
 import { AddPeopleSheet } from './AddPeopleSheet'
 import { replyQuote } from './replyQuote'
 import { draftBody, draftPicks, dropDraft, takeDraft, useLockedDraft } from './privateDraftSync'
@@ -15,7 +15,7 @@ import { groupLine } from './groupWords'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type Message, type PrivateConversation } from './contract'
 import { Branches, GroupMessages, messageWords, senderName, UnderMessage } from './GroupMessages'
 import { joinHistory } from './history'
-import { mentionChoices } from './groupMentions'
+import { draftNames, useBoxNames } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { attempt, BringSheet, isGone, NotAvailable, OtherDrafts, SendingCard } from './PrivateBox'
 import { sendingOf, written, type PrivateSending } from './privateStore'
@@ -164,11 +164,12 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
     if (old.state !== 'changed') return void send(old)
     if (audience) void send({ ...old, audience, input: { ...old.input, clientMessageId: old.tried ? old.input.clientMessageId : operationId(), audienceVersion: audience.version } })
   }
-  const bots = group.bots.filter(bot => audience?.bots.some(one => one.botId === bot.botId))
+  const botIds = audience?.bots.map(bot => bot.botId) ?? [], here = { ...group, bots: group.bots.filter(bot => botIds.includes(bot.botId)) }
+  const names = useBoxNames(group, { botIds }, 'bots', messages)
   const draft = useLockedDraft({
     directory, features, groupId, channelId, conversationId, slot, empty: !text,
-    body: gone ? null : draftBody({ text, mentions: namedBots(text, written.get(slot)?.picks ?? []), conversationId }),
-    take: body => fill(body?.text ?? '', body ? draftPicks(body, bots) : []),
+    body: gone ? null : draftBody({ text, mentions: draftNames(text, written.get(slot)?.picks, group).mentions, conversationId }),
+    take: body => fill(body?.text ?? '', body ? draftPicks(body.text, body.mentions, here) : []),
   })
   // A long press selects, as in the channel. Bringing words there is a choice of its own, with who will read them.
   const eligible = useMemo(() => new Set(messages.map(message => message.messageId)), [messages])
@@ -215,13 +216,13 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
           <div className="mg-chat__dock">
             <div className="mg-chat__notices">
               <SendingCard slot={slot} now={audience} again={again} drop={({ draftId }) => void dropDraft(directory.session, { groupId, channelId }, slot, draftId)} disabled={!writable || !audience}
-                {...(text ? {} : { keep: ({ input }: PrivateSending) => fill(input.text, draftPicks(input, bots)) })} />
+                {...(text ? {} : { keep: ({ input }: PrivateSending) => fill(input.text, draftPicks(input.text, input.mentions, here)) })} />
               <OtherDrafts drafts={draft.others} empty={!text} open={draft.open} remove={one => void draft.remove(one)} />
               {said && <Notice tone="info">{said}</Notice>}
             </div>
             {features.has('groups.private.send') && <Composer key={box} active={false} sendable={writable} placeholder="Message privately" initialText={text} onTextChange={next => { setText(next); setSaid('') }}
               speech={speech} {...(speechComputer ? { dictationComputer: speechComputer } : {})}
-              taggableBots={mentionChoices(group, { botIds: audience?.bots.map(bot => bot.botId) ?? [] })} botPicks={{ initial: written.get(slot)?.picks, onChange: picks => { written.set(slot, { text: written.get(slot)?.text ?? '', picks }); repicked(n => n + 1) } }}
+              names={names} botPicks={{ initial: written.get(slot)?.picks, onChange: picks => { written.set(slot, { text: written.get(slot)?.text ?? '', picks }); repicked(n => n + 1) } }}
               onSend={(typed, { mentions = [] }) => {
                 if (!messageText(typed)) return false
                 const words = sendingOf(slot) ? 'Send or remove the message above first.' : !audience ? 'Can’t check who may read this right now. What you wrote is saved.' : ''

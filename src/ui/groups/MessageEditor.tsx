@@ -5,13 +5,13 @@ import { Composer, type SendExtras, type SendResult } from '../components/Compos
 import { Pencil, X } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import type { useSpeechOffComputer } from '../hooks/connection'
-import { namedBots } from '../lib/composerText'
 import { useBackLayer } from '../state/backLayers'
 import { editBox, picks, useBoxText } from './boxDrafts'
 import { messageText, type ChannelMessage } from './contract'
 import type { GroupEdit } from './groupChanges'
 import { filesOf } from './groupFiles'
-import { mentionChoices } from './groupMentions'
+import { draftNames, namesOf, useBoxNames } from './groupMentions'
+import { namesIn } from './groupNames'
 import { channelOf } from './groupUploads'
 import { groupLine } from './groupWords'
 import { endEdit, lostWords, saveEdit, sawWords, type Editing, type Place } from './messageChanges'
@@ -23,10 +23,12 @@ const TOO_SOON_MS = 700
  * The words of a message in the box at the foot of the chat, in place of a new message. `message`: as it stands now,
  * when it is among those read. Back, or the cross, leaves it as it was.
  */
-export function MessageEditor({ place, editing: { message: first, newer }, message = first, expired, longBody, ready, speech, speechComputer }: {
+export function MessageEditor({ place, editing: { message: first, newer }, message = first, said, expired, longBody, ready, speech, speechComputer }: {
   place: Place
   editing: Editing
   message?: ChannelMessage
+  /** The messages over the box. */
+  said: readonly ChannelMessage[]
   /** It is no longer kept. */
   expired: boolean
   longBody?(): boolean
@@ -48,19 +50,22 @@ export function MessageEditor({ place, editing: { message: first, newer }, messa
   const long = longBody?.() === true, files = filesOf(message).length
   const tooLong = !messageText(text, long) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   const [, repicked] = useState(0)
+  const names = useBoxNames(group, channel, 'people', said)
+  const named = draftNames(text, picks.get(editBox(slot, messageId)), group), before = namesIn(message)
   function save(words: string, { mentions = [] }: SendExtras): SendResult {
     if ((newer !== undefined && Date.now() - newer < TOO_SOON_MS) || (!messageText(words, long) && (words || !files))) return false
-    saveEdit(place, message, words, mentions)
+    saveEdit(place, message, words, namesOf(mentions, group))
     return true
   }
-  const asks = namedBots(text, picks.get(editBox(slot, messageId)) ?? []).some(id => !message.mentions?.includes(id))
+  const added = (ids: string[]) => ids.some(id => !before.includes(id)), asks = added(named.mentions), tells = added(namesIn({ ...named, mentions: [] }))
   return (
     <>
-      {(newer !== undefined || tooLong || asks) && (
+      {(newer !== undefined || tooLong || asks || tells) && (
         <div className="mg-chat__notices">
           {newer !== undefined && <Notice tone="info">The message was changed meanwhile. Save puts your words in place of these.</Notice>}
           {tooLong && <Notice tone="error">Shorten your message to save it.</Notice>}
           {asks && <Notice tone="info">A bot does not answer an edited message. To ask it, write a new one.</Notice>}
+          {tells && <Notice tone="info">Nobody is told about an edit. To tell them, write a new message.</Notice>}
         </div>
       )}
       <div className="mg-edit">
@@ -80,7 +85,7 @@ export function MessageEditor({ place, editing: { message: first, newer }, messa
         speech={speech}
         {...(speechComputer ? { dictationComputer: speechComputer } : {})}
         onDictated={typed.dictated}
-        taggableBots={mentionChoices(group, channel)}
+        names={names}
         botPicks={{ initial: picks.get(editBox(slot, messageId)), onChange: tokens => {
           picks.set(editBox(slot, messageId), tokens)
           repicked(n => n + 1)

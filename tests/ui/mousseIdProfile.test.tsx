@@ -17,6 +17,9 @@ vi.mock('../../src/plus/avatarImage', async (importOriginal) => ({
   prepareAvatar: (file: Blob) => avatarImage.prepare(file),
 }))
 
+const askMousseId = vi.hoisted(() => vi.fn())
+vi.mock('../../src/ui/groups/myPicture', async (original) => ({ ...(await original<typeof import('../../src/ui/groups/myPicture')>()), askMousseId }))
+
 /** The fake's Plus address, where its pictures are. */
 const PLUS = 'https://api.mousse.work'
 
@@ -28,6 +31,9 @@ beforeEach(() => {
   URL.createObjectURL = vi.fn(() => 'blob:preview')
   URL.revokeObjectURL = vi.fn()
 })
+
+/** Settings › Account, over Settings. */
+const ACCOUNT = [{ name: 'home' as const }, { name: 'settings' as const }, { name: 'settings' as const, page: 'account' as const }]
 
 async function signIn(plus: ReturnType<typeof createFakePlus>) {
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
@@ -82,6 +88,9 @@ describe('Choose your Mousse ID after sign-in', () => {
     await signIn(plus)
     fireEvent.click(await screen.findByRole('button', { name: 'Not now' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
+    const card = await screen.findByTestId('account-card')
+    expect(card).toHaveTextContent('Choose your Mousse ID')
+    fireEvent.click(card)
     const row = await screen.findByTestId('plus-profile')
     expect(row).toHaveTextContent('Choose your Mousse ID')
     fireEvent.click(row)
@@ -102,9 +111,10 @@ describe('Choose your Mousse ID after sign-in', () => {
     await signIn(plus)
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const card = await screen.findByTestId('account-card')
+    expect(within(card).getByText('Mousse ID')).toBeInTheDocument()
+    fireEvent.click(card)
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
-    const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
-    expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
     expect(screen.queryByTestId('plus-profile')).not.toBeInTheDocument()
   })
 })
@@ -117,6 +127,7 @@ describe('a Plus with no profiles yet', () => {
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Choose your Mousse ID' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    fireEvent.click(await screen.findByTestId('account-card'))
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
     expect(screen.queryByTestId('plus-profile')).not.toBeInTheDocument()
   })
@@ -125,7 +136,7 @@ describe('a Plus with no profiles yet', () => {
 describe('Settings › Mousse ID and picture', () => {
   it('uploads a picture from the photo picker and saves it', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     fireEvent.click(await screen.findByTestId('plus-profile'))
     expect(await screen.findByRole('heading', { name: 'Your Mousse ID' })).toBeInTheDocument()
     expect(screen.getByText('This is your Mousse ID.')).toBeInTheDocument()
@@ -144,7 +155,7 @@ describe('Settings › Mousse ID and picture', () => {
 
   it('refuses only a picture the phone can’t open, and sends nothing', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     fireEvent.click(await screen.findByTestId('plus-profile'))
     avatarImage.prepare.mockRejectedValueOnce(Object.assign(new Error('undecodable'), { code: 'avatar_decode' }))
     const broken = new File(['not a picture'], 'me.jpg', { type: 'image/jpeg' })
@@ -340,14 +351,13 @@ describe('saving a profile', () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
     let reads = 0
     const flaky = { ...plus, profile: async () => { if (++reads > 1) throw new Error('offline'); return plus.profile!() } }
-    renderApp({ signedIn: true, plus: flaky, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus: flaky, routes: ACCOUNT })
     fireEvent.click(await screen.findByTestId('plus-profile'))
     fireEvent.change(field(), { target: { value: 'alexandra' } })
     await screen.findByText('Available')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const account = await screen.findByTestId('plus-account')
-    const section = account.closest('section')!
-    expect(await within(section).findByText('alexandra')).toBeInTheDocument()
+    expect(await within(account).findByText('alexandra')).toBeInTheDocument()
   })
 })
 
@@ -466,6 +476,23 @@ describe('the profile in the app', () => {
     expect(screen.getByTestId('name')).toHaveTextContent('alex')
     act(() => state.acceptProfile({ username: 'fresh', avatarUrl: null, revision: 9 }, state.link))
     expect(screen.getByTestId('name')).toHaveTextContent('fresh')
+  })
+
+  it('tells the Groups of another picture, and of nothing else', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={plus}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    askMousseId.mockClear()
+    const { avatarUrl } = state.profile!
+    act(() => state.acceptProfile({ username: 'alexa', avatarUrl, revision: 8 }, state.link))
+    expect(askMousseId).not.toHaveBeenCalled()
+    act(() => state.acceptProfile({ username: 'alexa', avatarUrl: `${PLUS}/v1/avatars/new.webp`, revision: 9 }, state.link))
+    expect(askMousseId).toHaveBeenCalledTimes(1)
   })
 
   it('never rolls back to an older profile, the editor’s stand-in included', async () => {
@@ -608,7 +635,7 @@ describe('Continue after a sign-in from Settings', () => {
     fireEvent.click(next)
     fireEvent.click(next)
     // Back to Settings, once: Settings is still there, with Home under it.
-    expect(await screen.findByTestId('plus-account')).toBeInTheDocument()
+    expect(await screen.findByTestId('account-card')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
   })

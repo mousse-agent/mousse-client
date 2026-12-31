@@ -182,7 +182,8 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .mg-msg__by > time { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .mg-msg__by > .m-sending-clock { flex: none; align-self: center; }
-.mg-msg .m-sending-clock { color: var(--text-secondary); }
+/* Not half transparent, as elsewhere: a WebView can lose what it paints after that, and the message would show no words. */
+.mg-msg .m-sending-clock { color: var(--text-secondary); opacity: 1; }
 .mg-msg__bot { flex: none; padding: 0 5px; border-radius: 5px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--ui-hover); }
 .mg-msg__text { white-space: pre-wrap; }
 /* What a message replies to: 28px to see, 44px to tap. */
@@ -328,19 +329,35 @@ button.mg-picture__ask { height: 100%; font-weight: 500; color: var(--accent-tex
 .mg-reactions { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 0 6px; width: fit-content; margin: -2px 0 -4px; }
 .mg-reaction { display: flex; align-items: center; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; -webkit-tap-highlight-color: transparent; }
 .mg-reaction__chip {
-  display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; height: 32px; padding: 0 10px; box-sizing: border-box;
+  /* An emoji that peeks out from behind another one stays over the chip. */
+  isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; height: 32px; padding: 0 10px; box-sizing: border-box;
   border: 1px solid transparent; border-radius: 16px; background: var(--ui-chip); box-shadow: var(--ui-chip-edge); color: var(--text-secondary);
   font-size: 13.5px; font-weight: 550; line-height: 20px; font-variant-numeric: tabular-nums; transition: background-color .15s ease;
 }
 /* An emoji is drawn as faint as its words are. */
-.mg-reaction__chip > :first-child { font-size: 16px; color: var(--text-primary); }
+.mg-reaction__emoji { position: relative; font-size: 16px; color: var(--text-primary); }
+/* Another one, after the others. */
+.mg-reaction.is-add > .mg-reaction__chip { padding: 0; background: none; box-shadow: none; }
 .mg-reaction:is([aria-pressed="true"], [data-mine]) > .mg-reaction__chip { border-color: rgba(var(--accent-rgb), .6); background: var(--accent-tint-strong); box-shadow: none; color: var(--accent-text); }
 .mg-reaction:active > .mg-reaction__chip { background: var(--ui-chip-pressed); }
 .mg-reaction:focus-visible { outline: none; }
 .mg-reaction:focus-visible > .mg-reaction__chip { outline: 2px solid var(--accent); outline-offset: 1px; }
-.mg-reaction[data-picked] > .mg-reaction__chip > :first-child { animation: mg-reaction-pop .2s ease-out; }
-@keyframes mg-reaction-pop { from { transform: scale(.4); } 65% { transform: scale(1.2); } }
-@media (prefers-reduced-motion: reduce) { .mg-reaction[data-picked] > .mg-reaction__chip > :first-child { animation: none; } }
+/* A new one pops in. In one that was there the number rolls on, one's own makes the emoji jump, and somebody else's peeks
+   out from behind it. As on the desktop. */
+.mg-reaction[data-comes] { animation: mg-reaction-in .28s cubic-bezier(.34, 1.5, .64, 1); }
+.mg-reaction__emoji[data-more="me"] { animation: mg-reaction-pop .34s ease-out; }
+.mg-reaction__emoji[data-more="other"]::before { content: attr(data-emoji); position: absolute; z-index: -1; inset: 0; opacity: 0; animation: mg-reaction-peek .9s ease-in-out; }
+.mg-reaction__count { overflow: hidden; }
+.mg-reaction__count > span { position: relative; display: block; }
+.mg-reaction__count > [data-from] { --way: 100%; animation: mg-reaction-roll .22s cubic-bezier(.2, .8, .3, 1); }
+.mg-reaction__count > [data-way="down"] { --way: -100%; }
+/* The number before goes out on the side the new one doesn't come from. */
+.mg-reaction__count > [data-from]::before { content: attr(data-from); position: absolute; inset-inline: 0; bottom: var(--way); text-align: center; }
+@keyframes mg-reaction-in { from { opacity: 0; scale: .5; } }
+@keyframes mg-reaction-pop { 35% { scale: 1.45; rotate: -10deg; } 70% { scale: .94; } }
+@keyframes mg-reaction-peek { 25%, 65% { opacity: 1; translate: 8px -5px; rotate: 16deg; } }
+@keyframes mg-reaction-roll { from { translate: 0 var(--way); } }
+@media (prefers-reduced-motion: reduce) { .mg-reaction, .mg-reaction *, .mg-reaction *::before { animation: none !important; } }
 /* Who reacted, each with their own. */
 .mg-reacted { list-style: none; margin: 0; padding: 0; }
 .mg-reacted > li { display: flex; align-items: center; gap: 12px; min-height: 52px; font-size: 16px; }
@@ -360,7 +377,32 @@ td .mg-tag, th .mg-tag { max-width: 100%; }
 .mg-tag__face > .m-chat-avatar { display: inline-flex; width: 16px; height: 16px; font-size: 9px; line-height: 1; }
 /* The `@` it was written with: not drawn, but there for who listens to it or copies the sentence. */
 .mg-tag__at { font-size: 0; }
+.mg-tag:is(.is-me, .is-everyone) { --tag-colour: var(--accent); padding-inline: 6px; }
+.mg-tag__you { -webkit-user-select: none; user-select: none; }
+/* What names the person who reads it stands out from the rest: a warm band across the screen, and the name in it. */
+.mg-msg.is-for-me, .mg-tag.is-me { --called: #f2b84b; }
+.mg-msg.is-for-me::before { content: ''; position: absolute; z-index: -1; inset: 0 -16px; background: color-mix(in srgb, var(--called) 11%, transparent); pointer-events: none; }
+.mg-msg.is-for-me.is-group-start::before { top: -4px; }
+.mg-tag.is-me, .mg-msg.is-for-me .mg-tag.is-everyone { --tag-colour: var(--warning); background: color-mix(in srgb, var(--called) 24%, transparent); }
+/* Whom the message box can name, a row each: a face, the name, and whose bot it is. */
+.m-command-suggestions[data-names] .m-command { justify-content: center; }
+.m-command-suggestions[data-names] .m-command__head { gap: 10px; }
+.m-command-suggestions[data-names] .m-command__name { overflow: hidden; font-family: inherit; font-size: 15px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.m-command-suggestions[data-names] .m-command__head > :first-child { flex: none; justify-content: center; width: 24px; height: 24px; font-size: 12px; }
+/* A picked name in the message box, under the letters typed there: its face lies over the `@`. */
+.m-composer__marks > mark.is-name { --tag-colour: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--tag-colour) 24%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tag-colour) 24%, transparent); }
+.m-composer__marks > mark.is-name > span > span { position: absolute; z-index: 1; inset: 0; display: grid; place-content: center; border-radius: 6px 0 0 6px; background: color-mix(in srgb, var(--tag-colour) 24%, var(--ui-raised)); }
+.m-composer__marks > mark.is-name .m-chat-avatar { width: 16px; height: 16px; font-size: 9px; line-height: 1; }
 
+/* A person: their picture, over the letter only while it fades in. */
+.mg-face { position: relative; overflow: hidden; }
+.mg-face.mg-face:has(> img) { color: transparent; background: none; }
+.mg-face > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mg-face:has(> .is-late) { animation: mg-face-letter .2s step-end; }
+.mg-face > .is-late { animation: mg-face-picture .2s ease-out; }
+@keyframes mg-face-letter { from { color: var(--chat-ink); background: var(--chat-hue); } }
+@keyframes mg-face-picture { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mg-face:has(> .is-late), .mg-face > .is-late { animation: none; } }
 /* A picture, a name or a chip that opens the card of who it is: it looks as it does where it can't be pressed. */
 .mg-who { cursor: pointer; }
 .mg-who:active { opacity: 0.6; }
@@ -392,6 +434,8 @@ td .mg-tag, th .mg-tag { max-width: 100%; }
 .mg-profile small { font-size: 14px; font-weight: 400; color: var(--text-secondary); }
 .mg-profile__body { display: flex; flex-direction: column; gap: 16px; padding-top: 8px; outline: none; font-size: 15px; overflow-wrap: anywhere; }
 .mg-profile__body:empty { display: none; }
+.mg-own-picture { display: flex; flex-direction: column; gap: 8px; outline: none; }
+.mg-own-picture p { margin: 0; color: var(--text-secondary); }
 .mg-profile__body .is-checking { color: var(--text-secondary); }
 .mg-profile__bots { display: flex; flex-wrap: wrap; gap: 8px; }
 .mg-profile__bots .mg-tag { max-width: 100%; margin: 0; padding: 0 14px 0 8px; font-size: 15px; line-height: 44px; border-radius: 22px; clip-path: none; }
@@ -512,13 +556,13 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-branch__face:nth-child(1) { z-index: 4; }
 .mg-branch__face:nth-child(2) { z-index: 3; }
 .mg-branch__face:nth-child(3) { z-index: 2; }
-.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
+.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
 /* Its number starts past the 6px and the ring of the face that lies over it. */
 .mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; border-radius: 10px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
 /* In the list of private conversations: three at most, so the names begin at one line. */
 .mg-private-row > .mg-branch__faces { min-width: 48px; }
 .mg-private-row .mg-branch__face { box-shadow: 0 0 0 1.5px var(--ui-float-fill); background-color: transparent; }
-.mg-private-row .mg-branch__face.is-initial { background: var(--chat-hue); }
+.mg-branch__faces > .mg-face { background: var(--chat-hue); }
 .mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
 .mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

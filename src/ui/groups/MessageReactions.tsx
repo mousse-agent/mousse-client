@@ -1,13 +1,15 @@
 // What people reacted with, under a channel's message: each emoji with how many chose it. A tap adds this person's or
-// takes it away, and holding one names who reacted. The message carries them (`ChannelMessage`).
+// takes it away, holding one names who reacted, and after the last is a button for another. The message carries them
+// (`ChannelMessage`).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SmilePlus } from '../components/icons'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { Sheet } from '../components/Sheet'
 import { useLongPress } from '../hooks/useLongPress'
 import { showToast } from '../toast/toastStore'
 import type { ChannelMessage, GroupInfo, Message, Reaction, Request } from './contract'
 import { codeOf } from './problems'
-import { Portrait } from './Roster'
+import { PersonFace } from './PersonFace'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members'>
 
@@ -17,8 +19,6 @@ export type RowReactions = {
   of(message: Message): readonly Reaction[]
   /** Puts one of this person's emoji on a message, or takes it away. Missing while none can be given here. */
   react?(messageId: string, emoji: string, on: boolean): void
-  /** The last one given on this screen, which pops in. */
-  picked?: { messageId: string; emoji: string }
 }
 
 function withPicks(reactions: readonly Reaction[], picks: ReadonlyMap<string, boolean>, me: string): readonly Reaction[] {
@@ -48,7 +48,6 @@ export function useChannelReactions({ groupId, channelId, me, request, may, put,
   const [picks, setPicks] = useState<ReadonlyMap<string, ReadonlyMap<string, boolean>>>(new Map())
   const latest = useRef({ request, picks })
   latest.current.request = request
-  const [picked, setPicked] = useState<RowReactions['picked']>()
   const react = useCallback(async (messageId: string, emoji: string, on: boolean) => {
     const pickOf = () => latest.current.picks.get(messageId)?.get(emoji)
     function pick(now?: boolean) {
@@ -62,7 +61,7 @@ export function useChannelReactions({ groupId, channelId, me, request, may, put,
     }
     const sending = pickOf() !== undefined
     pick(on)
-    setPicked({ messageId, emoji })
+    navigator.vibrate?.(10)
     // The one on its way goes on with this.
     if (sending) return
     try {
@@ -88,8 +87,8 @@ export function useChannelReactions({ groupId, channelId, me, request, may, put,
   }, [groupId, channelId, put, hold])
   return useMemo(() => ({
     of: message => withPicks(message.reactions ?? NONE, picks.get(message.messageId) ?? NO_PICKS, me),
-    picked, ...(may ? { react } : {}),
-  }), [picks, me, picked, may, react])
+    ...(may ? { react } : {}),
+  }), [picks, me, may, react])
 }
 
 /** This person first, as they look for themselves. */
@@ -97,26 +96,53 @@ const meFirst = (memberIds: readonly string[], me: string) => [...memberIds].sor
 const nameOf = (memberId: string, people: People) =>
   memberId === people.myMemberId ? 'You' : people.members.find(member => member.memberId === memberId)?.name ?? 'Former member'
 
-function Chip({ emoji, names, mine, picked, onTap, onHold }: { emoji: string; names: string[]; mine: boolean; picked: boolean; onTap?(): void; onHold(): void }) {
-  const press = useLongPress(onHold)
+function Chip({ emoji, names, mine, comes, onTap, onHold }: { emoji: string; names: string[]; mine: boolean; comes: boolean; onTap?(): void; onHold(): void }) {
+  const press = useLongPress(onHold), count = names.length, [came] = useState(comes)
+  // What changed last: the number rolls on from the one before, and the emoji shows whether it was this person's.
+  const [now, setNow] = useState<{ count: number; mine: boolean; from?: number; by?: 'me' | 'other' }>({ count, mine })
+  if (now.count !== count || now.mine !== mine) setNow({ count, mine, from: now.count, by: now.mine === mine ? 'other' : 'me' })
+  const { from = count, by } = now
   return (
-    <button type="button" className="mg-reaction" aria-label={`${emoji} ${names.length}: ${names.join(', ')}`} data-picked={picked || undefined}
+    <button type="button" className="mg-reaction" aria-label={`${emoji} ${count}: ${names.join(', ')}`} data-comes={came || undefined}
       {...(onTap ? { 'aria-pressed': mine } : { 'data-mine': mine || undefined })} {...press} onClick={onTap ?? onHold}>
-      <span className="mg-reaction__chip" aria-hidden><span>{emoji}</span><span>{names.length}</span></span>
+      <span className="mg-reaction__chip" aria-hidden>
+        <span key={`${count} ${mine}`} className="mg-reaction__emoji" data-more={count > from ? by : undefined} data-emoji={emoji}>{emoji}</span>
+        <span className="mg-reaction__count"><span key={count} data-from={from === count ? undefined : from} data-way={count > from ? 'up' : 'down'}>{count}</span></span>
+      </span>
     </button>
   )
 }
 
-export function MessageReactions({ of: message, people, reactions, onHold }: { of: Message; people: People; reactions: RowReactions; onHold(emoji: string): void }) {
-  const { react, picked } = reactions, { messageId } = message, me = people.myMemberId, shown = reactions.of(message)
+/** The second tap of two comes this soon after the first. */
+const DOUBLE_TAP_MS = 400
+
+/** `onAdd`: another emoji is asked for. */
+export function MessageReactions({ of: message, people, reactions, onAdd, onHold }: { of: Message; people: People; reactions: RowReactions; onAdd?(): void; onHold(emoji: string): void }) {
+  const { react } = reactions, { messageId } = message, me = people.myMemberId, shown = reactions.of(message)
+  // One that comes while its message shows pops in. Those that were there are simply there.
+  const [there, setThere] = useState(false)
+  useEffect(() => setThere(true), [])
+  // The last one of an emoji goes, and what is after it takes its place: the second tap of two is not for that.
+  const gone = useRef(-Infinity), meant = () => Date.now() - gone.current > DOUBLE_TAP_MS
   if (!shown.length) return null
   return (
     <div className="mg-reactions" role="group" aria-label="Reactions" data-not-words {...{ [OWN_TAPS_ATTRIBUTE]: '' }}>
-      {shown.map(({ emoji, memberIds }) => (
-        <Chip key={emoji} emoji={emoji} names={meFirst(memberIds, me).map(id => nameOf(id, people))} mine={memberIds.includes(me)}
-          picked={picked?.messageId === messageId && picked.emoji === emoji}
-          onTap={react && (() => react(messageId, emoji, !memberIds.includes(me)))} onHold={() => onHold(emoji)} />
-      ))}
+      {shown.map(({ emoji, memberIds }) => {
+        const mine = memberIds.includes(me)
+        return (
+          <Chip key={emoji} emoji={emoji} names={meFirst(memberIds, me).map(id => nameOf(id, people))} mine={mine} comes={there} onHold={() => onHold(emoji)}
+            onTap={react && (() => {
+              if (!meant()) return
+              if (mine && memberIds.length === 1) gone.current = Date.now()
+              react(messageId, emoji, !mine)
+            })} />
+        )
+      })}
+      {react && onAdd && (
+        <button type="button" className="mg-reaction is-add" aria-label="Add another reaction" onClick={() => { if (meant()) onAdd() }}>
+          <span className="mg-reaction__chip"><SmilePlus size={18} aria-hidden /></span>
+        </button>
+      )}
     </div>
   )
 }
@@ -135,7 +161,7 @@ export function ReactedSheet({ held, people, reactions, onClose }: { held?: { me
       <ul className="mg-reacted">
         {last.current.flatMap(({ emoji, memberIds }) => meFirst(memberIds, people.myMemberId).map(id => (
           <li key={id + emoji}>
-            <Portrait name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
+            <PersonFace id={id} name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
             <span className="mg-name">{nameOf(id, people)}</span>
             <span className="mg-reacted__emoji">{emoji}</span>
           </li>

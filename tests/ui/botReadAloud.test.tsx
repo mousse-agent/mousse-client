@@ -84,8 +84,6 @@ describe('read aloud in a bot chat', () => {
     const stop = within(tools('m1')).getByRole('button', { name: 'Stop reading' })
     expect(stop.getAttribute('data-read-aloud')).toBe('loading')
     expect(screen.getByRole('region', { name: 'Read aloud' })).toBeTruthy()
-    // Its tools stay in view while it reads (a finger has no hover): bots.css shows them while not idle.
-    expect(tools('m1').querySelector('[data-read-aloud]:not([data-read-aloud="idle"])')).toBe(stop)
 
     fireEvent.click(stop)
     expect(reads[0]!.signal?.aborted).toBe(true)
@@ -103,7 +101,7 @@ describe('read aloud in a bot chat', () => {
     expect(screen.queryByRole('region', { name: 'Read aloud' })).toBeNull()
   })
 
-  it('a long press on a bot reply offers Read aloud in the selection bar, not on the owner’s messages', async () => {
+  it('a long press on a bot reply offers Read aloud by the thumb, not on the owner’s messages', async () => {
     const { speech, reads } = fakeSpeech()
     render(<BotChat bot={bot('bot-read-3')} bots={stubBots(chat)} speech={speech} />)
     await screen.findByText('Hello there')
@@ -116,13 +114,15 @@ describe('read aloud in a bot chat', () => {
     longPress(within(article('m1')).getByText('Hello there'))
     const bar = screen.getByRole('toolbar', { name: 'Selected messages' })
     const read = within(bar).getByRole('button', { name: 'Read aloud' })
-    // A full touch target, like the bar's other buttons.
-    expect(read.className).toBe('m-selection-bar__button')
+    // With its name under it, as the bar's other actions, in the message box's place.
+    expect(read.className).toBe('m-message-dock__action')
+    expect(read).toHaveTextContent('Read aloud')
+    expect(bar.closest('.m-thread__composer')).not.toBeNull()
     fireEvent.click(read)
     expect(reads.map((entry) => entry.text)).toEqual(['Hello there'])
-    // The tap ends the selection; the reply's own tools show the read and stop it.
+    // The tap ends the selection; the bar over the message box shows the read and stops it.
     expect(screen.queryByRole('toolbar', { name: 'Selected messages' })).toBeNull()
-    expect(within(tools('m1')).getByRole('button', { name: 'Stop reading' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Read aloud' })).getByRole('button', { name: 'Stop reading' })).toBeTruthy()
 
     // Selected again while it reads, the bar offers Stop.
     longPress(within(article('m1')).getByText('Hello there'))
@@ -196,8 +196,32 @@ describe('read aloud in a bot chat', () => {
     expect(reads.map((read) => read.text)).toEqual(['Hello there', 'Second reply'])
   })
 
-  it('bots.css keeps a reading reply’s tools shown', () => {
-    const css = readFileSync(resolve(process.cwd(), 'src/ui/bots/bots.css'), 'utf8')
-    expect(css).toMatch(/\.bot-msg__tools:has\(\[data-read-aloud\]:not\(\[data-read-aloud="idle"\]\)\) \{ clip-path: none; \}/)
+  it('nothing covers a reply while it is read: the bar over the message box is all that shows, and its words go to the reply', async () => {
+    const { speech } = fakeSpeech()
+    const scrolled = vi.fn()
+    const before = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element, options) { scrolled(this.getAttribute('data-message-id'), options) }
+    try {
+      render(<BotChat bot={bot('bot-read-8')} bots={stubBots(chat)} speech={speech} />)
+      await screen.findByText('Hello there')
+      longPress(within(article('m1')).getByText('Hello there'))
+      fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Read aloud' }))
+      // Its tools stay out of sight, as every message's do for a finger.
+      const css = readFileSync(resolve(process.cwd(), 'src/ui/bots/bots.css'), 'utf8')
+      expect(css).not.toMatch(/\.bot-msg__tools:has\(/)
+      expect(tools('m1').matches('.bot-msg__tools:not(:focus-within)')).toBe(true)
+
+      const bar = screen.getByRole('region', { name: 'Read aloud' })
+      expect(within(bar).getByRole('status')).toHaveTextContent('Loading voice')
+      fireEvent.click(within(bar).getByRole('button', { name: 'Go to the message being read: Hello there' }))
+      await waitFor(() => expect(scrolled).toHaveBeenCalledWith('m1', { block: 'center' }))
+      expect(article('m1')).toHaveAttribute('data-quote-shown')
+
+      // Selected words read aloud belong to no message: their bar only says what is read.
+      act(() => { readAloud.stop(); readAloud.toggle(speech, 'selection', 'there') })
+      expect(within(screen.getByRole('region', { name: 'Read aloud' })).queryByRole('button', { name: /^Go to/ })).toBeNull()
+    } finally {
+      Element.prototype.scrollIntoView = before
+    }
   })
 })
