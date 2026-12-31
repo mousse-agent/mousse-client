@@ -8,6 +8,7 @@ use mousse_net_io::{rng::random_bytes, store::hex};
 use mousse_spaces::Server;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use serde_json::{json, Value};
+use spaces_client::{Kept, SignIn, SigningIn};
 use spaces_store::Service;
 use std::{
     path::PathBuf,
@@ -18,7 +19,11 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use tokio::{runtime::Runtime, sync::oneshot};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    runtime::Runtime,
+    sync::oneshot,
+};
 
 struct Folder(PathBuf);
 
@@ -432,6 +437,27 @@ struct Relay {
     address: String,
     holds: Arc<AtomicBool>,
     taken: Arc<AtomicUsize>,
+    /// How many are open now.
+    open: Arc<AtomicUsize>,
+    /// While true, what comes waits here; `waits` counts it.
+    pauses: tokio::sync::watch::Sender<bool>,
+    waits: Arc<AtomicUsize>,
+}
+
+async fn pass_on(
+    mut from: impl AsyncRead + Unpin,
+    mut to: impl AsyncWrite + Unpin,
+    mut pauses: tokio::sync::watch::Receiver<bool>,
+    waits: &AtomicUsize,
+) {
+    let mut piece = [0; 4096];
+    while let Ok(n @ 1..) = from.read(&mut piece).await {
+        waits.fetch_add(usize::from(*pauses.borrow()), SeqCst);
+        let _ = pauses.wait_for(|pauses| !pauses).await;
+        if to.write_all(&piece[..n]).await.is_err() {
+            return;
+        }
+    }
 }
 
 impl Relay {
@@ -442,23 +468,30 @@ impl Relay {
             .block_on(tokio::net::TcpListener::bind(format!("[::1]:{port}")))
             .unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let (holds, taken) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicUsize::new(0)),
-        );
+        let holds = Arc::new(AtomicBool::new(false));
+        let [taken, open, waits] = [0; 3].map(|n| Arc::new(AtomicUsize::new(n)));
+        let pauses = tokio::sync::watch::Sender::new(false);
         let (to, hold, count) = (to.to_owned(), holds.clone(), taken.clone());
+        let (now, pause, wait) = (open.clone(), pauses.clone(), waits.clone());
         runtime.spawn(async move {
             while let Ok((mut phone, _)) = listener.accept().await {
                 count.fetch_add(1, SeqCst);
                 let (to, held) = (to.clone(), hold.load(SeqCst));
+                let (now, pause, wait) = (now.clone(), pause.clone(), wait.clone());
+                now.fetch_add(1, SeqCst);
                 tokio::spawn(async move {
                     if held {
                         // Until the phone lets go of it.
                         let _ = tokio::io::copy(&mut phone, &mut tokio::io::sink()).await;
-                        return;
+                    } else {
+                        let mut server = tokio::net::TcpStream::connect(to).await.unwrap();
+                        let ((from_phone, to_phone), (from_server, to_server)) = (phone.split(), server.split());
+                        tokio::select! {
+                            () = pass_on(from_phone, to_server, pause.subscribe(), &wait) => {}
+                            () = pass_on(from_server, to_phone, pause.subscribe(), &wait) => {}
+                        }
                     }
-                    let mut server = tokio::net::TcpStream::connect(to).await.unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut phone, &mut server).await;
+                    now.fetch_sub(1, SeqCst);
                 });
             }
         });
@@ -466,7 +499,21 @@ impl Relay {
             address,
             holds,
             taken,
+            open,
+            pauses,
+            waits,
         }
+    }
+
+    fn open(&self) -> usize {
+        self.open.load(SeqCst)
+    }
+
+    /// How many connections `ask` needs.
+    fn made(&self, ask: impl Fn()) -> usize {
+        let before = self.taken();
+        ask();
+        self.taken() - before
     }
 
     fn taken(&self) -> usize {
@@ -972,4 +1019,123 @@ fn a_file_goes_from_one_person_to_another() {
     }
     jo.shutdown().unwrap();
     mina.shutdown().unwrap();
+}
+
+#[test]
+fn a_message_says_when_the_server_took_it() {
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let chat = Chat::start();
+    let before = now();
+    let taken = chat.send(4).unwrap()["committed"].as_u64().unwrap();
+    assert!((before..=now()).contains(&taken));
+    let input = json!({"groupId": chat.group, "channelId": chat.server.general});
+    let page = ask(&chat.phone, "groups.open", input).unwrap();
+    assert_eq!(page["messages"][3]["committed"], taken);
+}
+
+/// A connection is kept from one request to the next only in front, and none over a change of network. `ask` is one
+/// request.
+fn is_kept_only_in_front(relay: &Relay, ask: impl Fn() + Sync, front: impl Fn(bool), network: impl Fn()) {
+    let nothing_open = || until(|| relay.open() == 0);
+    front(false);
+    for _ in 0..2 {
+        assert!(relay.made(&ask) > 0);
+        nothing_open();
+    }
+    // The first in front connects, and what follows goes the same way.
+    front(true);
+    soon(&ask);
+    assert_eq!((relay.made(&ask), relay.open()), (0, 1));
+    network();
+    nothing_open();
+    soon(&ask);
+    assert_eq!((relay.made(&ask), relay.open()), (0, 1));
+    front(false);
+    nothing_open();
+    // Also when a request runs as the app leaves the front. It gets its answer.
+    front(true);
+    ask();
+    std::thread::scope(|scope| {
+        let waited = relay.waits.load(SeqCst);
+        relay.pauses.send_replace(true);
+        let asked = scope.spawn(&ask);
+        until(|| relay.waits.load(SeqCst) > waited);
+        front(false);
+        relay.pauses.send_replace(false);
+        asked.join().unwrap();
+    });
+    nothing_open();
+    front(true);
+    soon(&ask);
+}
+
+#[test]
+fn a_private_group_keeps_its_connection_only_in_front() {
+    let chat = Chat::start();
+    // Nobody said yet that the app is in front.
+    until(|| chat.relay.open() == 0);
+    is_kept_only_in_front(
+        &chat.relay,
+        || assert_eq!(chat.texts(), ["m1", "m2", "m3"]),
+        |front| chat.phone.set_foreground(front),
+        || chat.phone.network_changed(),
+    );
+    chat.phone.shutdown().unwrap();
+    until(|| chat.relay.open() == 0);
+}
+
+/// The owner's way into the Group of a server, kept among the connections of a session.
+struct Place {
+    endpoint: spaces_client::Endpoint,
+    key: spaces_store::SoftwareKey,
+    group: [u8; 16],
+    kept: Kept,
+}
+
+impl SignIn<spaces_store::SoftwareKey> for Place {
+    fn sign_in(&self) -> SigningIn<'_, spaces_store::SoftwareKey> {
+        Box::pin(async {
+            let opened = self.endpoint.open_with_signer(&self.key, self.group).await;
+            opened.map(|client| client.keep(&self.kept, &self.endpoint, self))
+        })
+    }
+}
+
+#[test]
+fn a_hosted_group_keeps_its_connection_only_in_front() {
+    let runtime = Runtime::new().unwrap();
+    let server = Private::start_for(&runtime, 11, 21, "Atlas", "[::1]");
+    let relay = Relay::start(&runtime, &server.address);
+    let phone = super::hosted_tests::Phone::start();
+    let hosted = phone.engine.hosted_snapshot(&phone.session).unwrap();
+    // The stand-in for Plus has no Group that answers, so a real one is asked by hand.
+    let place = Place {
+        endpoint: spaces_client::Endpoint::pinned(
+            relay.address.parse::<std::net::SocketAddr>().unwrap(),
+            server.ca.clone(),
+            server.spki.clone().try_into().unwrap(),
+            spaces_store::SoftwareKey::from_secret_bytes(&[server.identity; 32]).unwrap().public_key(),
+        ),
+        key: spaces_store::SoftwareKey::from_secret_bytes(&[server.device; 32]).unwrap(),
+        group: server.group.clone().try_into().unwrap(),
+        kept: Kept::among(&hosted.connections),
+    };
+    is_kept_only_in_front(
+        &relay,
+        || {
+            runtime.block_on(async {
+                let kept = place.kept.take(&place.endpoint, &place.key, place.group, &place).await;
+                let mut client = match kept {
+                    Some(client) => client,
+                    None => place.sign_in().await.unwrap(),
+                };
+                client.group_info().await.unwrap();
+            });
+        },
+        |front| {
+            // The engine itself does not run here, which is all they say.
+            let _ = if front { phone.engine.on_foreground() } else { phone.engine.on_background() };
+        },
+        || phone.engine.on_network_change(),
+    );
 }
