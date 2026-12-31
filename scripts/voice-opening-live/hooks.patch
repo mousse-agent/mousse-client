@@ -87,10 +87,10 @@ index 8daefb24..eef86b19 100644
      this.speeds.push(options.speed)
 diff --git a/src/ui/dev/voiceProbe.ts b/src/ui/dev/voiceProbe.ts
 new file mode 100644
-index 00000000..cd53d16f
+index 00000000..ad68f0df
 --- /dev/null
 +++ b/src/ui/dev/voiceProbe.ts
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,227 @@
 +// TEST ONLY (branch ci/voice-opening-live, never merged): times voice chat in the demo build on an emulator.
 +// On with `?voiceProbe` (`?voiceProbe=provider`: the read aloud voice is a provider's). It
 +// - picks downloaded local models, so voice chat starts with no chooser;
@@ -219,6 +219,45 @@ index 00000000..cd53d16f
 +      mark('awake-off', { awake: seen.awake })
 +    }
 +    return pause.call(this)
++  }
++
++  // The quiet sound played through Web Audio instead: a looped buffer one step of the 16-bit scale from silence. The
++  // waiting sound loops too, but loud; the stand-in microphone's question does not loop.
++  const quiet = new Map<AudioBufferSourceNode, number>()
++  const isQuiet = (node: AudioBufferSourceNode) => {
++    if (!node.loop || !node.buffer) return false
++    const data = node.buffer.getChannelData(0)
++    let max = 0
++    for (let index = 0; index < Math.min(data.length, 256); index++) max = Math.max(max, Math.abs(data[index]))
++    return max > 0 && max <= 1.001 / 32768
++  }
++  const startNode = AudioBufferSourceNode.prototype.start
++  AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, ...args: Parameters<AudioBufferSourceNode['start']>) {
++    if (isQuiet(this)) {
++      const awake = ++awakes
++      quiet.set(this, awake)
++      mark('awake-on', { awake, via: 'webaudio', rate: this.context.sampleRate })
++    }
++    return startNode.apply(this, args)
++  }
++  const stopNode = AudioScheduledSourceNode.prototype.stop
++  AudioBufferSourceNode.prototype.stop = function (this: AudioBufferSourceNode, ...args: Parameters<AudioBufferSourceNode['stop']>) {
++    const awake = quiet.get(this)
++    if (awake !== undefined) {
++      quiet.delete(this)
++      mark('awake-off', { awake })
++    }
++    return stopNode.apply(this, args)
++  }
++  // A context closed under it ends it too.
++  const closeContext = AudioContext.prototype.close
++  AudioContext.prototype.close = function (this: AudioContext) {
++    for (const [node, awake] of quiet) {
++      if (node.context !== this) continue
++      quiet.delete(node)
++      mark('awake-off', { awake, by: 'context-closed' })
++    }
++    return closeContext.call(this)
 +  }
 +
 +  // The microphone: silence, and the recorded question when the driver says so.

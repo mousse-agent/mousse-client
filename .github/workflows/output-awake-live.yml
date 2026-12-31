@@ -1,6 +1,10 @@
 # TEST ONLY, never merged: the verification of the voice chat fix that keeps the phone's sound output awake while a reply
-# is on its way (branch mousse/fix-android-voice-leading-words-clipped), on a GitHub-hosted Android emulator. Reuses the
-# infrastructure of ci/voice-opening-live. It runs on a push to ci/output-awake-live and on nothing else.
+# is on its way (PR #585), on a GitHub-hosted Android emulator. Reuses the infrastructure of ci/voice-opening-live. It
+# runs on a push to ci/output-awake-live and on nothing else.
+# Second run: the quiet sound plays through the microphone's audio context (branch exp/output-awake-webaudio, 0081a901)
+# instead of a looped audio element (81a6ad4e, run 52917065369), where nearly every reply clip stalled as it began. The
+# base APK of that run is used again, checked by its hash: main is the same commit, and its probe logs the same clip
+# events (only the head can have the quiet sound).
 # The emulator runs with -no-audio: it has no real output to fall asleep, so it cannot show the effect the fix is for (a
 # cold output losing a reply's first words). It shows the timing and order of the reply's sound, and when the quiet
 # sound that keeps the output awake comes on and goes off.
@@ -27,7 +31,7 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: b7657d856f1d0bee50d305a85921e0d042a4c472
-  AFTER_SHA: 81a6ad4e75f101ca9241a5fbe76938ff4b92d061
+  AFTER_SHA: 0081a9011898a3bdedb6152026d5f11bdaa53115
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -89,7 +93,7 @@ jobs:
           git -C before rev-parse HEAD; git -C after rev-parse HEAD
           test "$(git -C before rev-parse HEAD)" = "$BEFORE_SHA"; test "$(git -C after rev-parse HEAD)" = "$AFTER_SHA"
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff.txt" || true
-          test "$(grep -v -E 'voiceMode.ts|VoiceChat.tsx|outputAwake.ts|voiceMode.test.ts|outputAwake.test.ts|CHANGELOG.md|vite.config.ts' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
+          test "$(grep -v -E 'voiceMode.ts|VoiceChat.tsx|voiceMic.ts|outputAwake.ts|voiceMode.test.ts|outputAwake.test.ts|fakeMicrophone.ts|botVoiceMessages.test.ts|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
           for tree in before after; do git -C "$tree" apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/voice-opening-live/hooks.patch"; git -C "$tree" status --short; done
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff-probed.txt" || true
 
@@ -160,7 +164,7 @@ jobs:
             grep -q 'lib/x86_64/libmousse_phone_net.so' "x-$apk.list" || { echo "$apk has no x86_64 engine library"; exit 1; }
             mkdir -p "x-$apk" && unzip -q -o $apk.apk 'assets/public/*' -d "x-$apk"
             probe=$( (grep -l -r 'voiceProbe' "x-$apk/assets/public" || true) | wc -l)
-            # Told, not gated: the quiet sound's WAV header adds one "WAVE" to the demo's own (the runtime check gates).
+            # Told, not gated: the demo's own WAV headers (the quiet sound has none any more; the runtime check gates).
             wave=$( (grep -o -r -F '"WAVE"' "x-$apk/assets/public" || true) | wc -l)
             echo "$apk: $(sha256sum $apk.apk | cut -d' ' -f1); files with the probe: $probe; \"WAVE\" strings: $wave"
             test "$probe" -gt 0

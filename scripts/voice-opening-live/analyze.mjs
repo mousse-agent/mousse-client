@@ -44,9 +44,9 @@ function clipsOf(slice) {
   const clips = new Map()
   for (const event of slice) {
     if (!['play-call', 'playing', 'pause', 'ended', 'resume-call'].includes(event.ev)) continue
-    const clip = clips.get(event.clip) ?? { clip: event.clip, resumes: 0, ends: 0, starts: 0, holds: 0 }
+    const clip = clips.get(event.clip) ?? { clip: event.clip, resumes: 0, ends: 0, starts: 0, holds: 0, plays: [] }
     if (event.ev === 'play-call') clip.call ??= event.t
-    if (event.ev === 'playing') { clip.playing ??= event.t; clip.duration = event.duration; clip.starts++ }
+    if (event.ev === 'playing') { clip.playing ??= event.t; clip.duration = event.duration; clip.starts++; clip.plays.push(event) }
     if (event.ev === 'pause') {
       clip.pause ??= event.t
       // A pause before the clip's end (an element also says pause as it ends).
@@ -71,6 +71,9 @@ export function turnsOf(events) {
     const clips = clipsOf(slice)
     const played = [...clips.values()].filter((clip) => clip.playing !== undefined).sort((a, b) => a.playing - b.playing)
     const first = played.find((clip) => text && clip.playing >= text.t)
+    // A clip that says playing, then again a moment later with hardly any of it played: it stalled as it began.
+    const stalls = played.filter((clip) => clip.plays.length > 1 && clip.plays[1].at < 100 && !clip.resumes).map((clip) => Math.round(clip.plays[1].t - clip.plays[0].t))
+    const flowing = first ? (first.plays.length > 1 && first.plays[1].at < 100 && !first.resumes ? first.plays[1].t : first.playing) : undefined
     const gaps = []
     for (let index = 1; index < played.length; index++) {
       const before = played[index - 1]
@@ -95,6 +98,10 @@ export function turnsOf(events) {
       // Clips that played for less than they last, other than one cut by a tap.
       clipsCutShort: played.filter((clip) => clip.ended === undefined && !(tap && clip.pause >= tap.t)).map((clip) => clip.clip),
       resumes: played.reduce((sum, clip) => sum + clip.resumes, 0),
+      startStallsMs: stalls,
+      soundFlowingMs: flowing !== undefined && text ? Math.round(flowing - text.t) : null,
+      // Each clip's time from first playing to ended, less its length.
+      overrunMs: played.filter((clip) => clip.ended !== undefined).map((clip) => Math.round(clip.ended - clip.playing - clip.duration)),
       awakeOnBeforeReplyMs: spell ? Math.round(start.t - spell.on) : null,
       awakeOnBeforeSoundMs: spell && first ? Math.round(first.playing - spell.on) : null,
       awakeOffAfterLastSoundMs: spell?.off !== undefined && played.length ? Math.round(spell.off - lastSound) : null,
@@ -136,6 +143,11 @@ export function summary(rows) {
       allSpokenEqualReply: mine.every((row) => row.spokenEqualsReply),
       anyRepeats: mine.some((row) => row.repeats),
       maxGapMs: Math.max(0, ...mine.flatMap((row) => row.gapsMs)),
+      soundFlowingMedianMs: median(mine.map((row) => row.soundFlowingMs)),
+      clips: mine.reduce((sum, row) => sum + row.clips, 0),
+      clipsStalledAtStart: mine.reduce((sum, row) => sum + row.startStallsMs.length, 0),
+      stallMedianMs: median(mine.flatMap((row) => row.startStallsMs)),
+      overrunMedianMs: median(mine.flatMap((row) => row.overrunMs)),
     }
   })
 }
@@ -182,6 +194,7 @@ export function endsOf(events) {
       clipStartsOnce: played.every((clip) => clip.call !== undefined && clip.ends <= 1),
       resumes: played.reduce((sum, clip) => sum + clip.resumes, 0),
       midClipPauses: played.reduce((sum, clip) => sum + clip.holds, 0),
+      startStallsMs: played.filter((clip) => clip.plays.length > 1 && clip.plays[1].at < 100 && !clip.resumes).map((clip) => Math.round(clip.plays[1].t - clip.plays[0].t)),
       held: slice.some((event) => event.ev === 'say-start' && event.short),
       // From the first clip's audio arriving to its play: a held reply waits here, then plays it from its start.
       firstClipWaitedMs: first && find('speak-clips') ? Math.round(first.call - find('speak-clips').t) : null,
