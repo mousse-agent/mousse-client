@@ -322,10 +322,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
             let waitedMs = (DispatchTime.now().uptimeNanoseconds - asked) / 1_000_000
             do {
                 let reply = try backend.request(method, inputJson, waitedMs)
-                guard let object = try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any] else {
-                    return call.reject("unavailable", "unavailable")
-                }
-                call.resolve(object)
+                if let object = try mousseAnswer(reply) { call.resolve(object) } else { call.resolve() }
             } catch let failure as MousseGroupsFailure {
                 call.reject(failure.code, failure.code)
             } catch {
