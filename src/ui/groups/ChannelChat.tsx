@@ -19,7 +19,8 @@ import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './Priva
 import { draftBody, draftPicks, forgetDraftSync, useLockedDraft } from './privateDraftSync'
 import { lockOf, setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
-import { ArrowDown, Check, Pencil, Trash2, Undo2 } from '../components/icons'
+import { Check, Pencil, Trash2, Undo2 } from '../components/icons'
+import { JumpToLatest } from '../components/JumpToLatest'
 import { HeldMessageActions, MessageSelectionContext, useMessageSelection, type HeldAction, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
@@ -836,7 +837,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
           {over?.(timeline)}
           {/* Away from the newest messages: one tap goes back to them, as in a bot's chat. Gone once there, and while
               messages are selected: a tap outside them only lets go of them. */}
-          {away && !selection.selecting && !!messages?.length && <button type="button" onClick={goToEnd}><ArrowDown size={14} aria-hidden />Go to latest</button>}
+          {!!messages?.length && <JumpToLatest shown={away && !selection.selecting} onClick={goToEnd} />}
         </div>
       )}
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
