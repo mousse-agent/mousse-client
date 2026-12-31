@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
 - More commands work in a thread: /goal, /clear, /fork, /sidechat, /rename, /archive and /usage.
 - A message that starts with a / no longer fails with "Invalid workflow request identity" while the agent replies.
+- Pictures you send in a thread are larger and stand above your message. Swipe sideways when there are several.
 - When the agent can't start, the thread now says why and has a Retry button that sends your message again.
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.

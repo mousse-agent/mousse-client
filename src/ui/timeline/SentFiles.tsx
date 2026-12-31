@@ -5,7 +5,7 @@
 // a file is read from the thread's attachment folder on its computer (`thread.attachedFile`), the video then playing in
 // a full-screen viewer, the file opening the way a file a reply hands over does (`replyFiles.ts`). A file this phone
 // sent, or read once, is kept on the phone (`mediaCache.ts`) and opens from there without reading it again.
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react'
 import type { AttachedFileEntry } from '../../connection/attachedFilesMarker'
 import { isThreadAttachmentPath } from '../../connection/attachedFiles'
 import type { ChatImage, SentTile } from '../../connection/types'
@@ -70,6 +70,29 @@ function fetchSent(source: ThreadPictureSource, key: string, path: string, name:
 /** Why a file that was tapped did not open, shown under the row. */
 type Problem = { name: string; why: string }
 
+/** How tall a picture sent alone is, and how many times its own size at most, so a tiny one is not a blur. */
+const ALONE_HEIGHT = 200
+const MOST_ENLARGED = 2
+
+/**
+ * The row of what was sent with a message. Over its bubble (`m-tl-user__message`) the tiles share the message's width,
+ * and four or more scroll sideways with the next one cut (sentFiles.css); a `picture` alone keeps its own shape.
+ */
+export function SentTiles({ count, picture, children }: { count: number; picture: boolean; children: ReactNode }) {
+  const [small, setSmall] = useState<CSSProperties>()
+  const alone = picture && count === 1
+  const measure = ({ target }: SyntheticEvent) => {
+    if (!(target instanceof HTMLImageElement)) return
+    const height = target.naturalHeight * MOST_ENLARGED
+    if (height && height < ALONE_HEIGHT) setSmall({ height, maxWidth: target.naturalWidth * MOST_ENLARGED })
+  }
+  return (
+    <div className="m-tile-row m-tl-user__tiles" data-tiles={alone ? 'picture' : count > 3 ? 'many' : count} style={alone ? small : undefined} role="region" aria-label={count === 1 ? 'Attachment' : 'Attachments'} onLoadCapture={alone ? measure : undefined}>
+      {children}
+    </div>
+  )
+}
+
 /**
  * A message's pictures, videos and other files, in that order, as one row of tiles; why a file did not open under it.
  * `queued`: `messageId` is a message the thread does not have yet, which its computer keeps in the queue. `sent`: the
@@ -88,7 +111,7 @@ export function SentAttachments({ messageId, queued = false, images, files, sent
   if (!count) return null
   return (
     <>
-      <div className="m-tile-row m-tl-user__tiles" role="region" aria-label={count === 1 ? 'Attachment' : 'Attachments'}>
+      <SentTiles count={count} picture={images.length === 1}>
         {images.map((image, index) => {
           const src = imageDataUrl(image)
           return src ? (
@@ -105,7 +128,7 @@ export function SentAttachments({ messageId, queued = false, images, files, sent
         {others.map((file, index) => (
           <SentFileTile key={`f${index}`} source={source} file={file} tile={otherTiles[index]} onView={(src) => setViewing({ src, name: file.name })} onProblem={setProblem} />
         ))}
-      </div>
+      </SentTiles>
       {problem && (
         <p className="m-tl-sent__problem" role="alert">
           {problem.name}: {problem.why}

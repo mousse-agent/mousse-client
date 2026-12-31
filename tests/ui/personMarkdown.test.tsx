@@ -202,7 +202,7 @@ describe('a queued message', () => {
     const remove = vi.fn()
     const from = (id: string, words: string, title: string) => waiting(id, `[header]\n\n${words}`, { agent: { threadId: `t-${title}`, title }, agentWords: words })
     const { container } = render(<QueuedMessages queue={queueOf([from('a1', 'Use the new port.', 'Release'), waiting('q1', 'Mine'), from('a2', 'Rename it too.', 'Release')], { steer, remove })} />)
-    expect([...container.querySelectorAll('.m-queued__bubble')].map((bubble) => bubble.textContent)).toEqual(['Mine'])
+    expect([...container.querySelectorAll('.m-queued__message')].map((bubble) => bubble.textContent)).toEqual(['Mine'])
     expect(screen.queryByText('Use the new port.')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '2 messages from Agent “Release”' }))
     const rows = screen.getAllByRole('note', { name: 'Message from an agent' })
@@ -216,7 +216,7 @@ describe('a queued message', () => {
 
   it('shows its words as Markdown, with the same guard', () => {
     const { container } = render(<QueuedMessages queue={queueOf([waiting('q1', 'Then **ship** it\n---\nsoon')])} />)
-    const bubble = container.querySelector('.m-queued__bubble')!
+    const bubble = container.querySelector('.m-queued__message')!
     expect(bubble.querySelector('strong')).toHaveTextContent('ship')
     expect(bubble.querySelector('h1, h2, hr')).toBeNull()
     expect(bubble.textContent).toBe('Then ship it\n---\nsoon')

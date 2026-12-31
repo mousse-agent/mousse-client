@@ -1,11 +1,22 @@
-/* What a person sent with a message (SentFiles.tsx): one row of the composer's tiles (attachmentTile.css) inside the
-   bubble, its words under it. The bubble is 8px inside around the row; the words keep the plain bubble's 14px by 10px
-   inset. */
-.m-tl-user__bubble--attached { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; }
-.m-tl-user__bubble--attached > .m-tl-user__text { padding: 0 6px 2px; }
-.m-tl-user__bubble--attached .m-fold__toggle { margin: -6px 6px -2px; }
-.m-tl-user__bubble--attached > .m-agent-sender { margin: 2px 6px 0; }
+/* What a person sent with a message (SentFiles.tsx): one row of the composer's tiles (attachmentTile.css). */
 .m-tl-user__tiles { max-width: 100%; white-space: normal; }
+/* Over the bubble: equal tiles the whole width of the message, however short its words, as on the desktop. Up to three
+   share it; more scroll sideways with the next one cut, so it shows there are more. The width asks for all there is. */
+.m-tl-user__message > .m-tl-user__tiles { --tile-height: 112px; gap: 8px; width: 100vw; scroll-snap-type: x proximity; }
+.m-tl-user__message > .m-tl-user__tiles > * { flex: 1 0 0; min-width: 0; scroll-snap-align: start; }
+.m-tl-user__message > .m-tl-user__tiles .m-tile { width: 100%; height: var(--tile-height); }
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='2'] { --tile-height: 140px; }
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='many'] > * { flex: 0 0 calc((100% - 16px) / 2.6); }
+/* A video or file sent alone is one tile. */
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='1'] { width: 160px; }
+/* A picture sent alone keeps its own shape, and widens to its bubble when that is wider. */
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='picture'] { display: block; width: 100%; height: 200px; overflow: visible; }
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='picture'] > * { width: 100%; height: 100%; min-width: 88px; }
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='picture'] .m-tile { height: 100%; }
+.m-tl-user__message > .m-tl-user__tiles[data-tiles='picture'] .m-tile__media { position: static; display: block; }
+.m-tl-user__message > .m-tl-user__tiles .m-tile__media { object-position: 50% 20%; }
+/* Its edge, over the picture: dark pictures side by side stay apart, and from the page. */
+.m-tl-user__message > .m-tl-user__tiles .m-tile::after { content: ''; position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--text-primary) 24%, transparent); border-radius: inherit; pointer-events: none; }
 /* A tile in a slot of its own: a picture still being read, one that can't be shown, or a video whose poster may fail. */
 .m-tl-tile-slot { position: relative; flex: none; display: block; padding: 0; border: 0; border-radius: 14px; background: none; color: inherit; font: inherit; }
 button.m-tl-tile-slot { cursor: pointer; }
