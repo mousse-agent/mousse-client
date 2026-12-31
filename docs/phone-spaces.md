@@ -59,8 +59,8 @@ after its messages.
 The watch answers as soon as its events come. What it then still owes, to tell
 the Group what this phone takes past the old caps and to read what all of the
 owner's devices take, is done once the app asked nothing for 300 ms, and gives
-way to any request (`Turns::quiet`). So `coverage` and `resumed` may come
-without `uncapped`: nobody said "no" then, and `uncapped` follows by itself.
+way to any request (`Turns::quiet`). So the first `coverage` may come without
+`uncapped`: the old caps hold until it follows by itself.
 Approval cards are left to the owner's computer.
 
 The embedded client keeps the connection of a request for the next one to the

@@ -229,6 +229,37 @@ it('keeps the open channel through every return to the app while its Group gives
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
 })
 
+it('says why a Group can not be opened when it is more than no answer, and lists none of its channels', async () => {
+  const { state, open, away, back } = await mount()
+  await open()
+  await away()
+  Object.assign(state.groups[0]!, { unreachable: 'trust_failed' })
+  await back()
+  expect(await screen.findByText(/^Atlas can’t be opened right now. Its server could not prove/)).toBeVisible()
+  expect(screen.queryByText(/^No connection to Atlas/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByText('Not trusted')).toBeVisible()
+  expect(screen.queryByLabelText('Open #general')).toBeNull()
+})
+
+it('takes no message as the member the person was before they left and came back', async () => {
+  const { state, open, away, back } = await mount()
+  const box = await open()
+  await away()
+  const [group] = state.groups
+  group.bots = group.bots.filter(bot => bot.ownerMemberId !== group.myMemberId)
+  group.myMemberId = group.members[0].memberId = 'mina-again'
+  changedElsewhere(state.groups[0])
+  const details = held<void>()
+  state.details = details.promise
+  await back()
+  await settle()
+  fireEvent.change(box, { target: { value: 'I am back' } })
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  await details.answer()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+})
+
 it('takes a message at once on return, and sends it once the channel says it may go', async () => {
   const { state, open, away, back, since } = await mount()
   state.takes = true

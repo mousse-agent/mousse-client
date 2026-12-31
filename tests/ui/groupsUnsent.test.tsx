@@ -464,8 +464,15 @@ describe('sent only where it was written', () => {
     // No network, and the app starts: the Group gives no answer, and what the phone has of it stays.
     server.state.groups[0]!.unreachable = 'unavailable'
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    let read!: () => void
+    phone.reading = new Promise(resolve => { read = resolve })
     const app = await start()
     expect(app.screen.getByRole('button', { name: /Atlas, not reachable right now: No answer/ })).toBeVisible()
+    expect(app.screen.queryByLabelText('Open #general')).toBeNull()
+    // Its channels come from the phone's storage, also when that takes longer than to hear that nobody answers.
+    await app.act(async () => read())
+    await app.settle()
+    expect(app.screen.getByLabelText('Open #general')).toBeVisible()
     expect(app.screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const asked = server.sends.length
