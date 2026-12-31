@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Tap a picture, video or file in the message box to open it before you send it.
+- Backspace in an empty message box no longer removes your pictures and files.
 - When the agent can't start, the thread now says why and has a Retry button that sends your message again.
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
