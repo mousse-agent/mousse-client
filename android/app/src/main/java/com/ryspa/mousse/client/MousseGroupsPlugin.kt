@@ -138,19 +138,24 @@ internal object MousseGroupsThreads : ThreadFactory {
 }
 
 /**
- * Runs each call of the profile off the main thread, one after the other. Only older pages (`groups.history`) run beside
- * them, as they may take long and nobody waits for them: the profile itself lets every other call go first.
+ * Runs each call of the profile off the main thread, one after the other. Only older pages (`groups.history`) and
+ * pictures of people (`groups.picture.read`) run beside them, as they may take long and nobody waits for them: the
+ * profile itself lets every other call go first.
  */
 internal class MousseGroupsCalls {
-    // PhoneSpacesProfile wants one caller at a time but for older pages, outside any Tokio runtime.
+    // PhoneSpacesProfile wants one caller at a time but for [BESIDE], outside any Tokio runtime.
     private val worker = Executors.newSingleThreadExecutor(MousseGroupsThreads)
-    private val older = Executors.newCachedThreadPool(MousseGroupsThreads)
+    private val beside = Executors.newCachedThreadPool(MousseGroupsThreads)
 
     /** [call] is told how long it waited for its turn, so a read the app gave up on meanwhile is not made. */
     fun run(operation: String = "", call: (waitedMs: Long) -> Unit) {
         val asked = System.nanoTime()
-        val lane = if (operation == "groups.history") older else worker
+        val lane = if (operation in BESIDE) beside else worker
         lane.execute { call(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - asked)) }
+    }
+
+    private companion object {
+        val BESIDE = setOf("groups.history", "groups.picture.read")
     }
 }
 

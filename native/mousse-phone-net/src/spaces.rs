@@ -250,7 +250,7 @@ pub(crate) const LONG_NAMES: &str = "groups.names";
 
 /// What this build can do with a message besides reading and sending it, named to the app too: an app newer than its
 /// native part then offers nothing that would only fail. Whether a Group's server takes them is for the server to say.
-pub(crate) const MESSAGE_METHODS: [&str; 9] = [
+pub(crate) const MESSAGE_METHODS: [&str; 11] = [
     "groups.messages.get",
     "groups.messages.read",
     "groups.messages.edit",
@@ -260,6 +260,8 @@ pub(crate) const MESSAGE_METHODS: [&str; 9] = [
     "groups.files.begin",
     "groups.files.part",
     "groups.files.read",
+    "groups.picture.read",
+    "groups.picture.set",
 ];
 
 /// Whether `groups.names {"long":true}` was answered in this process. It
@@ -452,9 +454,10 @@ impl PhoneSpacesProfile {
     }
 
     /// Call from a native worker. A concurrent or reentrant call fails fast.
-    /// Only `groups.history` may be asked for next to another request, from a
-    /// worker of its own: it gives way to that request, and ends with
-    /// `cancelled` once a newer one was asked for. `waited_ms` is how long the
+    /// Only `groups.history` and `groups.picture.read` may be asked for next to
+    /// another request, from a worker of their own: they give way to that
+    /// request, and older pages end with `cancelled` once newer ones were asked
+    /// for. `waited_ms` is how long the
     /// call waited for its worker: a read the app gave up on does not run.
     /// Only the embedded library parses the original JSON object. A
     /// `groups.private.*` operation fails with `no_watch` unless the watch of
@@ -471,8 +474,8 @@ impl PhoneSpacesProfile {
         if !watch_allows(&self.watches, &operation, &input_json) {
             return Err(failure("no_watch"));
         }
-        let older = operation == "groups.history";
-        let _busy = if older { None } else { Some(acquire(&self.busy)?) };
+        let gives_way = matches!(operation.as_str(), "groups.history" | "groups.picture.read");
+        let _busy = if gives_way { None } else { Some(acquire(&self.busy)?) };
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
             .map_err(|_| failure("unsupported"))?;
@@ -480,9 +483,12 @@ impl PhoneSpacesProfile {
             return Err(failure("unsupported"));
         }
         let left = READ_LIMIT.saturating_sub(Duration::from_millis(waited_ms));
-        let result = if older {
+        let result = if gives_way {
             let read = async |profile: &mut _| ask(profile, op, &input_json).await;
             runtime.block_on(within(left, async {
+                if matches!(op, Operation::PictureRead) {
+                    return self.profile.last(read).await;
+                }
                 let done = self.profile.aside(read).await;
                 done.unwrap_or_else(|| Err(failure("cancelled")))
             }))?
@@ -746,6 +752,8 @@ fn offered(op: Operation) -> bool {
             | Operation::FilesBegin
             | Operation::FilesPart
             | Operation::FilesRead
+            | Operation::PictureRead
+            | Operation::PictureSet
             | Operation::JoinPreview
             | Operation::Join
             | Operation::JoinStatus
@@ -1748,11 +1756,14 @@ impl PhoneNetEngine {
         input: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, SpacesError>> + 'a>> {
         let current = move || hosted.is_current(self);
-        if method == "groups.history" {
+        if matches!(method, "groups.history" | "groups.picture.read") {
             return Box::pin(within(READ_LIMIT, async move {
                 let read = async |profile: &mut Profile| {
                     ask_as(profile, hosted, method, input, current).await
                 };
+                if method == "groups.picture.read" {
+                    return hosted.profile.last(read).await;
+                }
                 let done = hosted.profile.aside(read).await;
                 done.unwrap_or_else(|| Err(failure("cancelled")))
             }));

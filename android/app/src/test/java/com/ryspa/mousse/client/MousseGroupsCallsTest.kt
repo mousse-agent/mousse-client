@@ -31,6 +31,19 @@ class MousseGroupsCallsTest {
     }
 
     @Test
+    fun aPictureThatIsStillReadHoldsNothingBack() {
+        val answer = CountDownLatch(1)
+        calls.run("groups.picture.read") {
+            answer.await()
+            done.add("picture")
+        }
+        calls.run("groups.send") { done.add("send") }
+        assertEquals("send", done.poll(5, SECONDS))
+        answer.countDown()
+        assertEquals("picture", done.poll(5, SECONDS))
+    }
+
+    @Test
     fun everythingElseRunsOneAfterTheOtherAndIsToldHowLongItWaited() {
         val answer = CountDownLatch(1)
         val waits = LinkedBlockingQueue<Long>()
