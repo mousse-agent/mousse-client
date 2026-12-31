@@ -27,9 +27,13 @@ import { codeOf } from './problems'
 export const canOpenPrivate = (features: Features) => features.has('groups.private.open')
 /** The build can, but the Group's live watch is down: nobody can say now who may read what is private there. */
 export const watchDown = (directory: Directory, groupId: string) => directory.session.listsPrivate?.(groupId) === false
-/** The private conversations of a channel this person can open. Of any other, nothing at all is known here. */
+/**
+ * The private conversations of a channel this person can open. Of any other, nothing at all is known here. A list read
+ * before a change was heard there is gone at once (`changesHeard`); one read again with nothing changed stays meanwhile.
+ */
 export function usePrivateList(directory: Directory, features: Features, groupId: string, channelId: string) {
-  return useRead(directory, canOpenPrivate(features) && features.has('groups.private.list') ? JSON.stringify([groupId, channelId]) : undefined, async () => {
+  const heard = directory.changesHeard?.[groupId] ?? 0
+  return useRead(directory, canOpenPrivate(features) && features.has('groups.private.list') ? JSON.stringify([groupId, channelId, heard]) : undefined, async () => {
     const { conversations } = await directory.session.request('groups.private.list', { groupId, channelId })
     return conversations.filter(one => one.groupId === groupId && one.channelId === channelId)
   }, { keep: true, ready: settled(directory, groupId) })

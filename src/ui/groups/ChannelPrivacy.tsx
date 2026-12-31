@@ -32,10 +32,10 @@ export function useChannelPrivacy({ directory, features, group, channel, writabl
   const list = usePrivateList(directory, features, groupId, channelId)
   const requests = useRequests(directory, features, { groupId, channelId })
   const conversations = list.value
-  // The way to them shows only while the Group has confirmed them for this person: not from before a change, nor while
-  // they cannot be read again. As on the desktop, a list read again with nothing changed meanwhile stays while it is
-  // read: each new list of Groups (a message read, one in another channel) reads it again.
-  const confirmed = settled(directory, groupId) && !list.behind && !list.failed ? conversations : undefined
+  // The way to them shows only while the Group has confirmed them for this person: not from before a change (the list
+  // is gone then until it is read anew), nor while they cannot be read again. As on the desktop, a list read again with
+  // nothing changed stays while it is read: each new list of Groups (a message read, one in another channel) reads it.
+  const confirmed = settled(directory, groupId) && !list.failed ? conversations : undefined
   // The channel's messages as its chat has them now: a message gone from there is quoted nowhere.
   const [held, holding] = useState<readonly Message[]>()
   function branches(message: Message): ReactNode {
