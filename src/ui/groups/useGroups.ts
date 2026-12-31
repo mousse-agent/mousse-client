@@ -33,6 +33,10 @@ function namedFor({ profileId, sessionId }: Session) {
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
+export type Counts = ReadonlyMap<string, number>
+/** One more for this Group. */
+const counted = (counts: Counts, groupId: string): Counts => new Map(counts).set(groupId, (counts.get(groupId) ?? 0) + 1)
+
 export type Directory = {
   session: Session
   sessionVersion: number
@@ -45,10 +49,10 @@ export type Directory = {
   permissionsPending?: ReadonlySet<string>
   /** Counts each word that something may wait for this person's yes, also while they are elsewhere: it marks nothing as read. */
   approvalsHeard?: number
-  /** Counts each live watch that came up. What changed just before it is told by nobody, and more may be offered since. */
-  watchesBegun?: number
-  /** Counts each word that may have taken access away in some Group (`mayTakeAccess`): nothing read before it shows. */
-  accessHeard?: number
+  /** By Group, counts each time its live watch came up. What changed just before is told by nobody, and more may be offered since. */
+  watchesBegun?: Counts
+  /** By Group, counts each word that may have taken access away there (`mayTakeAccess`): nothing read before it shows. */
+  accessHeard?: Counts
   /** Groups whose server, or this app, needs an update first (a code), as their live watch said. */
   behind?: ReadonlyMap<string, string>
   status: 'loading' | 'ready' | 'failed'
@@ -180,12 +184,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
      * then. That list, and those before it, may still have them. */
     const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
     const permissionsPending = new Map<string, number>()
-    let accessHeard = 0
+    let accessHeard: Counts = new Map()
     // A list and an audience at the same revision may both be older than a change this sign-in already saw.
     const revisions = new Map<string, bigint>()
     let sessionVersion = 0
     let signInCheck = 0
-    let watchesBegun = 0
+    let watchesBegun: Counts = new Map()
     /** Counts each time what is on screen is about to be replaced, before React does it. */
     let screen = 0
     let stop: (() => void) | undefined
@@ -364,6 +368,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const view = listed
       const before = view?.groups.find(group => group.groupId === groupId)
       if (!owner || !view?.current() || !before || before.unreachable || before.discovered || refused.has(groupId)) return false
+      const scope = cache, since = scope?.mark(GROUPS_LIST_KEY), under = scope?.begin()
       try {
         const now = await owner.request('groups.info', { groupId })
         // A list in view that began meanwhile has it.
@@ -371,12 +376,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const unread = new Map(now.channels.map(({ channelId, unread, unreadReplies }) => [channelId, { unread, unreadReplies }]))
         if (now.groupId !== groupId || now.revision !== before.revision || now.myMemberId !== before.myMemberId || !readable(now)
           || unread.size !== before.channels.length || !before.channels.every(channel => unread.has(channel.channelId))) return false
-        setDirectory(shown => shown?.current === view.current ? {
-          ...shown,
-          groups: shown.groups.map(group => group.groupId === groupId
-            ? { ...group, channels: group.channels.map(channel => ({ ...channel, ...unread.get(channel.channelId) })) }
-            : group),
-        } : shown)
+        const recounted = (groups: GroupSummary[]) => groups.map(group => group.groupId === groupId
+          ? { ...group, channels: group.channels.map(channel => ({ ...channel, ...unread.get(channel.channelId) })) }
+          : group)
+        setDirectory(shown => shown?.current === view.current ? { ...shown, groups: recounted(shown.groups) } : shown)
+        // Saved too: without a connection the saved list shows, and what was read elsewhere would count as unread again.
+        const saved = cachedGroups(scope?.peek(GROUPS_LIST_KEY))
+        if (saved) scope!.write(GROUPS_LIST_KEY, savedList(recounted(saved), Date.now()), since, under)
         return true
       } catch (reason) {
         if (live && view.current() && isRefusal(codeOf(reason))) refuse(groupId)
@@ -395,7 +401,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         permissionsPending.set(event.groupId, started)
         const pending = new Set(permissionsPending.keys())
         const asks = event.reason === 'permissions' && event.what === 'approvals'
-        if (mayTakeAccess(event)) ++accessHeard
+        if (mayTakeAccess(event)) accessHeard = counted(accessHeard, event.groupId)
         setDirectory(shown => shown && { ...shown, permissionsPending: pending, ...(asks ? { approvalsHeard: (shown.approvalsHeard ?? 0) + 1 } : {}), accessHeard })
       }
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
@@ -448,7 +454,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'capabilities') return
       if (event?.reason === 'uncapped') return setDirectory(shown => shown && { ...shown })
       if (event?.reason === 'watched') {
-        ++watchesBegun
+        watchesBegun = counted(watchesBegun, event.groupId)
         setDirectory(shown => shown && { ...shown, watchesBegun })
         return sendWaiting()
       }

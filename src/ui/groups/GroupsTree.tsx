@@ -150,6 +150,25 @@ function WithPrivateUnread({ directory, group, covered, children }: { directory:
   return <>{children(usePrivateUnread(directory, group, covered))}</>
 }
 
+/**
+ * Hears a Group live for as long as the list is on screen, so its numbers are those of now. Draws nothing. It begins once
+ * the Group can be read, never for one that is out of reach. One that stops answering later is left to the engine, which
+ * waits longer after each try.
+ */
+function HeardInList({ directory, group: { groupId, unreachable, channels } }: { directory: Directory; group: GroupSummary }) {
+  const { watch, unwatch } = directory.session
+  const ids = useRef<string[]>([])
+  // One that does not answer for now is listed without its channels.
+  if (directory.status === 'ready' && !(unreachable && passes(unreachable))) ids.current = channels.map(channel => channel.channelId)
+  const on = ids.current.length > 0
+  useEffect(() => {
+    if (!on) return
+    void watch?.(groupId, ids.current, {}, 'list').catch(() => {})
+    return () => { void unwatch?.(groupId, 'list').catch(() => {}) }
+  }, [groupId, on])
+  return null
+}
+
 /** Its messages and the replies that count for this person. */
 const unreadIn = ({ unread, unreadReplies = 0 }: Pick<ChannelSummary, 'unread' | 'unreadReplies'>) => unread + unreadReplies
 /** What is unread in a channel, or in a folded Group. Private messages count apart, with a lock: the channel's own count leaves them out. */
@@ -489,6 +508,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
             reload={(next, notice, quiet) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice, quiet)} />
         )
       )}
+      {!target && groups.map(group => <HeardInList key={group.groupId} directory={directory} group={group} />)}
     </>
   )
 }

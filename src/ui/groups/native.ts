@@ -1,6 +1,6 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { FILE_METHODS, GROUP_PERMISSION_METHODS, PICTURE_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
+import { FILE_METHODS, GROUP_PERMISSION_METHODS, PICTURE_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped, type WatchedBy } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import { mousseIdPicture } from './mousseIdPicture'
@@ -183,12 +183,12 @@ type Standing = { /** The Group's live watch is up. */ watched(groupId: string):
 function liveWatches() {
   // `asked`: what this page asked last, a watch or none. `up`: the one that is, by the ID the engine gives it, if it does.
   const asked = new Map<string, boolean>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
+  /** Who wants the watch of each Group now. */
+  const wanted = new Map<string, Set<WatchedBy>>()
   // What the watch of each Group, up now, said its server takes past the old caps.
   const lifted = new Map<string, Partial<Limits>>()
   // What the watch of each Group, up now, said the owner's devices all take past the old caps.
   const owned = new Map<string, Partial<Uncapped>>()
-  /** Those of `asked` that no screen asked for. */
-  const spares = new Set<string>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
@@ -198,7 +198,11 @@ function liveWatches() {
    * whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
    */
   const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
-  const clear = () => { asked.clear(); spares.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
+  const clear = () => {
+    // What still waits for its turn is not wanted any more either.
+    for (const wants of wanted.values()) wants.clear()
+    asked.clear(); wanted.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++
+  }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -223,29 +227,39 @@ function liveWatches() {
             const said = watched(groupId) ? owned.get(groupId) : undefined
             return { approvals: said?.approvals === true, botText: said?.botText === true }
           },
-          watch: (groupId: string, channelIds: string[], places: Record<string, string> = {}, spare = false) => inOrder(async () => {
-            if (spare && asked.get(groupId)) return
-            if (spare && current === sessionId) spares.add(groupId)
-            else spares.delete(groupId)
-            // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
-            // one that goes on: it is begun anew, and says so.
-            if (current === sessionId && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
-            if (current === sessionId) asked.set(groupId, true)
-            return calls.watch(groupId, channelIds, places).catch(reason => {
-              if (spares.delete(groupId)) asked.set(groupId, false)
-              throw reason
+          watch: async (groupId: string, channelIds: string[], places: Record<string, string> = {}, by: WatchedBy = 'screen') => {
+            if (current !== sessionId) throw { code: 'closed' }
+            const wants = wanted.get(groupId) ?? new Set()
+            wanted.set(groupId, wants)
+            if (by === 'waiting' && wants.size) return
+            if (by === 'screen') wants.delete('waiting')
+            wants.add(by)
+            return inOrder(async () => {
+              // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
+              // one that goes on: it is begun anew, and says so.
+              if (!asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
+              // Let go before its turn came, or there is one already: only a screen says from where it goes on.
+              if (!wants.has(by) || (by !== 'screen' && asked.get(groupId))) return
+              asked.set(groupId, true)
+              return calls.watch(groupId, channelIds, places).catch(reason => {
+                if (wants.delete(by)) asked.set(groupId, false)
+                throw reason
+              })
             })
-          }),
-          unwatch: (groupId: string, spare = false) => inOrder(async () => {
-            if (!spares.delete(groupId) && spare) return
-            if (current === sessionId) {
-              asked.set(groupId, false)
-              lifted.delete(groupId)
-              owned.delete(groupId)
-              if (up.delete(groupId)) changed(groupId)
-            }
-            await calls.unwatch(groupId)
-          }),
+          },
+          unwatch: async (groupId: string, by: WatchedBy = 'screen') => {
+            const wants = wanted.get(groupId)
+            if (current !== sessionId || !wants?.delete(by) || wants.size) return
+            // At once, so what a screen that opens now asks is asked without it. The list says nothing of it: that screen
+            // asks by itself, and a read of the whole list for each Group in it would hold that up.
+            lifted.delete(groupId)
+            owned.delete(groupId)
+            if (up.delete(groupId)) (by === 'list' ? bump : changed)(groupId)
+            return inOrder(async () => {
+              if (current === sessionId) asked.set(groupId, false)
+              await calls.unwatch(groupId)
+            })
+          },
         },
       }
     },
@@ -259,7 +273,7 @@ function liveWatches() {
           // The end of an older one says nothing of the one that took its place.
           const now = up.get(groupId)
           if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
-          const began = (reason === 'coverage' || reason === 'resumed') && asked.get(groupId) === true && !up.has(groupId)
+          const began = (reason === 'coverage' || reason === 'resumed') && !!wanted.get(groupId)?.size && !up.has(groupId)
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
           // Each watch says it anew, and its server during it. A watch that ended said nothing of the next, and a word
           // with no values takes back what was lifted: a `true` from before never lets a send past an old cap.

@@ -216,12 +216,16 @@ export type Session = Availability & {
   longNames?: boolean
   /**
    * `places`: the channels whose messages are kept, each with the place it goes on from, or `''` for one that starts now.
-   * `spare`: only while no screen asks for one, for something that waits to go. A screen's takes its place.
+   * `by`: who wants it, an open screen unless said otherwise. It is on for as long as one of them does.
    */
-  watch?(groupId: string, channelIds: string[], places?: Record<string, string>, spare?: boolean): Promise<unknown>
-  /** `spare`: ends only a spare one. */
-  unwatch?(groupId: string, spare?: boolean): Promise<void>
+  watch?(groupId: string, channelIds: string[], places?: Record<string, string>, by?: WatchedBy): Promise<unknown>
+  unwatch?(groupId: string, by?: WatchedBy): Promise<void>
 }
+/**
+ * Who wants a Group's live watch: a screen of the Group, the list of Groups, or a message that waits to go. That one asks
+ * only where nobody else has a watch, and a screen's takes its place.
+ */
+export type WatchedBy = 'screen' | 'list' | 'waiting'
 export type Changed = Group & {
   state?: string
   revision?: string

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { base64ToBytes } from '../../src/connection/speech'
 import type { ThreadCacheBackend, ThreadCacheRow } from '../../src/connection/threadCache'
-import { FILE_METHODS, type Changed, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
+import { FILE_METHODS, type Changed, type GroupInfo, type GroupsSource, type Message, type Request, type Send, type WatchedBy } from '../../src/ui/groups/contract'
 import { atlas } from './atlas'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { hold } from './held'
@@ -61,7 +61,7 @@ function world() {
     /** What is written behind a lock, as the other devices of the person see it. */
     drafts: [] as { id: string; draft: unknown }[] }
   /** Nothing private goes without the Group's live watch, nor before it was asked what the Group offers since it came up. */
-  let live: { for?: 'screen' | 'message'; up?: boolean; offered?: boolean } = {}
+  let live: { by: Set<WatchedBy>; up?: boolean; offered?: boolean } = { by: new Set() }
   const sends: Send[] = [], edits: { opId: string; text: string }[] = [], uploads = new Map<string, { name: string; sha256: string; size: number; had: number[] }>()
   /** The next calls of a method, instead of the usual answer. */
   const next: Record<string, ((usual: () => Promise<unknown>) => Promise<unknown>)[]> = {}
@@ -145,28 +145,29 @@ function world() {
     async session() {
       if (state.trouble) throw { code: state.trouble }
       if (!state.profile) return undefined
-      live = {}
+      live = { by: new Set() }
       return {
         profileId: state.profile, sessionId: `s${state.session}`, writable: false, manage: true, chat: true, request, listsPrivate: () => live.up === true,
-        async watch(groupId, _, __, spare) {
-          if (spare && live.for) return
-          live.for = spare ? 'message' : 'screen'
+        async watch(groupId, _, __, by = 'screen') {
+          if (by === 'waiting' && live.by.size) return
+          if (by === 'screen') live.by.delete('waiting')
+          live.by.add(by)
           if (live.up || !state.watched) return
           live.up = true
           tell({ groupId, reason: 'coverage' })
           tell({ groupId, reason: 'watched' })
         },
-        async unwatch(groupId, spare) {
-          if (spare && live.for !== 'message') return
+        async unwatch(groupId, by = 'screen') {
+          if (!live.by.delete(by) || live.by.size) return
           const { up } = live
-          live = {}
+          live = { by: new Set() }
           if (up) tell({ groupId, reason: 'permissions', what: 'private' })
         },
       }
     },
     listen: async (notify, signedIn) => { tell = notify; again = () => notify({ groupId: '', reason: 'discovery' }); reset = signedIn; return () => {} },
   }
-  return { state, sends, edits, uploads, next, source, watches: () => live.up && live.for, listAgain: () => again(), signInChanged: () => reset() }
+  return { state, sends, edits, uploads, next, source, watches: () => (live.up ? [...live.by].join() : undefined), listAgain: () => again(), signInChanged: () => reset() }
 }
 let server: ReturnType<typeof world>
 let end: (() => Promise<void>) | undefined
@@ -783,8 +784,8 @@ describe('a private message', () => {
       expect(server.sends[1]).toEqual(server.sends[0])
       expect(said()).toEqual([['Can you swap?']])
       expect(store.rows.size).toBe(0)
-      // The watch begun for it is over.
-      expect(server.watches()).toBeUndefined()
+      // The watch begun for it is over: only the list, which is on screen, has one.
+      expect(server.watches()).toBe('list')
       server.next['groups.private.send'] = [lost]
       await talk(next)
       await answer(next, 'On Friday')
@@ -951,10 +952,10 @@ describe('a private message', () => {
     await left('For Jo')
     server.next['groups.private.send'] = [fails('unavailable')]
     const app = await start()
-    expect(server.watches()).toBe('message')
+    expect(server.watches()).toBe('waiting,list')
     server.state.groups[0]!.channels.pop()
     await app.listAgain()
-    expect([kept(), server.watches()]).toEqual([[], undefined])
+    expect([kept(), server.watches()]).toEqual([[], 'list'])
   })
 
   it('leaves the watch to a chat that is opened meanwhile', async () => {
@@ -962,7 +963,7 @@ describe('a private message', () => {
     // Access changed as it went: nothing was sent.
     server.next['groups.private.send'] = [fails('not_available')]
     const app = await start()
-    expect(server.watches()).toBe('message')
+    expect(server.watches()).toBe('waiting,list')
     await app.open('plans')
     expect(server.watches()).toBe('screen')
     await app.listAgain()

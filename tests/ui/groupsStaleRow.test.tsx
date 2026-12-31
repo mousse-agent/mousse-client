@@ -14,7 +14,7 @@ vi.mock('../../src/ui/groups/native', async importOriginal => ({
 }))
 
 /*
- * With only the list on screen, a private server has no way to say that this person was removed: the Group's row stays.
+ * Until the Group's live watch is up, a private server has no way to say that this person was removed: the row stays.
  * What was read before is on this phone still, read-only, until the server is asked. These say what a tap on that row does.
  */
 let profile = 0

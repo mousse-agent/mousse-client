@@ -186,7 +186,7 @@ describe('who can read a channel', () => {
     const { asked, update } = setup()
     await flush()
     await act(async () => asked[0]!.resolve(audience()))
-    await update({ watchesBegun: 1 })
+    await update({ watchesBegun: new Map([['atlas', 1]]) })
     await flush()
     expect(screen.getByText(/you and Sam/)).toBeTruthy()
     expect(asked).toHaveLength(1)

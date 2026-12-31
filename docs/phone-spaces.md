@@ -37,7 +37,10 @@ the app opens. Groups from other devices are listed only when
 Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 
 While a Group is open and the app is in front, the engine keeps one live watch
-of all its channels (`spaces/live.rs`). Whatever ends it, it goes on in each
+of all its channels (`spaces/live.rs`). While the list of Groups is on screen it
+keeps one for each Group in it that can be read, so the numbers there change at
+once. A Group has one watch, on for as long as an open screen, the list or a
+message that waits wants it (`WatchedBy`). Whatever ends it, it goes on in each
 channel from the last `place` it had, so nothing in between is missed. The open
 channel goes on from the place its chat holds, also after a start of the app.
 It renews its pass once for each start and in place while it is up. Only a lost
@@ -416,8 +419,8 @@ removed it. Nothing is sent while the app is closed.
   that fails deletes nothing. What does not open with the key is deleted; while the key can't be read, everything stays.
 - **A private message** is kept in the same place, with the box it was written in and who would read it then. After a
   start one whose sending was cut off goes by itself, with the same ID and the same `audienceVersion`: to the readers it
-  was written for, or to nobody. It needs the Group's live watch: with no chat open it begins a `spare` one, which ends
-  once nothing waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
+  was written for, or to nobody. It needs the Group's live watch: with none on it begins one, which ends once nothing
+  waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
   was written, with Retry and Remove, as does one that had failed before. Once its Group or channel is not listed any
   more, or others are listed and its conversation isn't, it is deleted with its words. No conversation listed at all is
   no word: the client also answers so when it can't read who owns the Group. It is not shown under Unsent messages.
@@ -495,8 +498,9 @@ is not added back.
 
 The phone cannot remove a bot today. Hosted and private sessions both say
 `writable: false`, and the requests allowed on the phone hold no bot removal
-and no `groups.channels.update`. The controls that remove a bot work only in a
-session that is `writable`. Until then, remove a bot on the desktop.
+and no `groups.channels.update`. What only a `writable` session can change is not
+shown, and the info of a Group on a private server says "You can change this
+Group on your computer." Until then, remove a bot on the desktop.
 
 ## Who can ask and who can read
 
@@ -524,8 +528,8 @@ client does, and the Group's server. The screens show what they are told and sen
 - **Putting an old backup of a server back is not supported yet.** An old copy may not know of access that was taken away,
   or of an approval that was used, since it was made. The phone can't find that out for certain: the server it asks is the
   one that forgot. Don't put one back into use for a Group with private conversations, approvals or personal bots.
-- **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch. The phone
-  keeps one only for the Group whose chat is open, so the list shows none until it keeps more.
+- **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch: each one
+  that can be read, while the list is on screen.
 - **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
 - **A lost answer.** The same change goes again with the same `opId` and the version it was made for. The client must
   look up the `opId` before it compares versions, or a change that was made would read as somebody else's.
