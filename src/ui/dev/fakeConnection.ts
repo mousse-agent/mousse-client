@@ -122,6 +122,8 @@ export interface FakeConnectionOptions {
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
   manyThreads?: boolean
+  /** The computers have listened and spoken before: models on them, online ones, and a voice picked (fakeSpeech.ts). */
+  speechSet?: boolean
   /** What Studio Mac gives whoever holds this phone (`fakeReader.ts`); everything without it. */
   access?: AccessLevel
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -453,7 +455,7 @@ export class FakeSession implements ComputerSession {
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
-    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
+    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar, opts.speechSet)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
@@ -1258,6 +1260,7 @@ export class FakeMousseConnection implements MousseConnection {
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
+      speechSet: options.speechSet ?? false,
       access: options.access ?? 'full',
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,

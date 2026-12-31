@@ -19,6 +19,9 @@ vi.mock('@capacitor/browser', () => ({ Browser: browser }))
 const forgetUnsent = vi.hoisted(() => vi.fn())
 vi.mock('../../src/ui/groups/unsentStore', async original => ({ ...await original<typeof import('../../src/ui/groups/unsentStore')>(), forgetUnsent }))
 
+/** Settings › Account, over Settings. */
+const ACCOUNT = [{ name: 'home' as const }, { name: 'settings' as const }, { name: 'settings' as const, page: 'account' as const }]
+
 beforeEach(() => {
   installMatchMedia()
   browser.open.mockClear()
@@ -137,7 +140,7 @@ describe('the first screen', () => {
 describe('the account email in Settings › Account', () => {
   it('is scrambled and blurred until the eye is tapped, and hidden again on the way out of the app', async () => {
     const plus = createFakePlus({ linked: true })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     const email = await screen.findByTestId('account-email')
     expect(email).toHaveTextContent('al•••@e•••.com')
     expect(email).toHaveClass('m-email__text--hidden')
@@ -161,13 +164,17 @@ describe('the account email in Settings › Account', () => {
     expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
   })
 
-  it('is hidden again after leaving Settings and coming back', async () => {
+  it('is hidden again after leaving the page and coming back', async () => {
     const plus = createFakePlus({ linked: true })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     fireEvent.click(await screen.findByRole('button', { name: 'Show email' }))
     expect(screen.getByTestId('account-email')).toHaveTextContent('alex.morgan@example.com')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
+    // Settings names the account by its Mousse ID, with no email on it at all.
+    const card = await screen.findByTestId('account-card')
+    expect(card).toHaveTextContent(/alex.*Renews 1 Jan.*Plus/)
+    expect(screen.queryByTestId('account-email')).not.toBeInTheDocument()
+    fireEvent.click(card)
     expect(await screen.findByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
     expect(document.body).not.toHaveTextContent('alex.morgan@example.com')
   })
@@ -177,20 +184,19 @@ describe('Settings › Account with Mousse ID', () => {
   it('shows the email, plan and dashboard, and Sign out unlinks the phone', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const plus = createFakePlus({ linked: true, plan: 'active' })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
-    await screen.findByTestId('plus-account')
-    const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
+    const account = await screen.findByTestId('plus-account')
     // The account by its Mousse ID and picture; the email shows here, in Settings › Account, only.
     expect(await within(account).findByText('alex')).toBeInTheDocument()
-    expect(within(account).getByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(account).toHaveTextContent('al•••@e•••.com')
     expect(within(account).queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
-    expect(within(account).getByTestId('plus-profile')).toHaveTextContent('Mousse ID and picture')
-    expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^Active · renews/)
+    expect(within(account).getByTestId('plus-profile')).toHaveTextContent('ID and picture')
+    expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^PlanActive · renews/)
     expect(within(account).queryByText('Mousse Plus')).not.toBeInTheDocument()
     fireEvent.click(within(account).getByRole('button', { name: /Manage in dashboard/ }))
     expect(open).toHaveBeenCalledWith('https://dash.mousse.work', '_blank', 'noopener,noreferrer')
 
-    fireEvent.click(within(account).getByRole('button', { name: 'Sign out' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     await waitFor(() => expect(plus.calls).toContain('unlink'))
     // A legacy session keeps the app open here: back home.
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
@@ -199,14 +205,14 @@ describe('Settings › Account with Mousse ID', () => {
 
   it('after Sign out with nothing else to go on, goes back to the first screen', async () => {
     const plus = createFakePlus({ linked: true })
-    renderApp({ plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ plus, routes: ACCOUNT })
     fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
   })
 
   it('signs out only the account shown: after a switch to another Plus URL it says so and unlinks nothing', async () => {
     const plus = createFakePlus({ linked: true })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     await screen.findByTestId('plus-account')
     // A code the browser brought back switched the engine to another Plus URL, after Settings read its status.
     await plus.open('https://plus.example.test')
@@ -218,7 +224,7 @@ describe('Settings › Account with Mousse ID', () => {
   it('says when Sign out failed and stays signed in', async () => {
     const plus = createFakePlus({ linked: true })
     plus.unlink = async () => { throw Object.assign(new Error('x'), { code: 'unreachable' }) }
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     await screen.findByTestId('plus-account')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByText(/Couldn’t sign out/)).toBeInTheDocument()
@@ -228,13 +234,14 @@ describe('Settings › Account with Mousse ID', () => {
   it('a phone that came in by pairing signs in from Settings', async () => {
     const plus = createFakePlus()
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('Not signed in')
+    // One quiet card: the app needs no account.
+    expect(await screen.findByRole('region', { name: 'Account' })).toHaveTextContent('No account needed')
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     expect(plus.calls).toContain('linkStart')
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(await screen.findByTestId('account-card')).toHaveTextContent('alex')
   })
 
   it('after a sign-in from Settings that sent no event, shows the account on return', async () => {
@@ -246,11 +253,11 @@ describe('Settings › Account with Mousse ID', () => {
     plus.finish('approved')
     // No event: the screen finds out by reading the status.
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }, { timeout: 4000 }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(await screen.findByTestId('account-card')).toHaveTextContent('alex')
   })
 
-  it('Advanced sets the Mousse ID address, with no old Mousse ID server field', async () => {
-    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: [{ name: 'home' }, { name: 'settings' }] })
+  it('About › Advanced sets the Mousse ID address, with no old Mousse ID server field', async () => {
+    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: [{ name: 'home' }, { name: 'settings', page: 'about' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }))
     const field = await screen.findByLabelText('Mousse ID address')
     expect(field).toHaveValue('')
@@ -269,6 +276,7 @@ describe('the ?plus demo route', () => {
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
+    fireEvent.click(await screen.findByTestId('account-card'))
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
@@ -320,7 +328,7 @@ describe('the Plus status', () => {
 describe('Manage in dashboard', () => {
   it('follows the Plus the account is linked to, not the address kept for the next sign-in', async () => {
     setPlusAddress('https://plus.example.test')
-    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: ACCOUNT })
     await screen.findByTestId('plus-account')
     expect(screen.getByRole('button', { name: /Manage in dashboard/ })).toBeInTheDocument()
   })
@@ -328,7 +336,7 @@ describe('Manage in dashboard', () => {
   it('is not offered for an account on another Plus', async () => {
     const plus = createFakePlus({ linked: true })
     await plus.open('https://plus.example.test')
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    renderApp({ signedIn: true, plus, routes: ACCOUNT })
     await screen.findByTestId('plus-account')
     expect(screen.queryByRole('button', { name: /Manage in dashboard/ })).not.toBeInTheDocument()
   })

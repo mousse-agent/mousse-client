@@ -135,6 +135,10 @@ import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon'
 import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
+import Sun03Icon from '@hugeicons/core-free-icons/Sun03Icon'
+import LaptopIcon from '@hugeicons/core-free-icons/LaptopIcon'
+import ComputerSettingsIcon from '@hugeicons/core-free-icons/ComputerSettingsIcon'
+import LanguageCircleIcon from '@hugeicons/core-free-icons/LanguageCircleIcon'
 import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
 import WifiDisconnected02Icon from '@hugeicons/core-free-icons/WifiDisconnected02Icon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
@@ -310,6 +314,11 @@ export const Subagent = /* @__PURE__ */ createIcon('Subagent', AiNetworkIcon)
 export const Repeat = /* @__PURE__ */ createIcon('Repeat', RepeatIcon)
 export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquare02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
+export const Sun = /* @__PURE__ */ createIcon('Sun', Sun03Icon)
+/** The theme that follows the phone's own. */
+export const MonitorCog = /* @__PURE__ */ createIcon('MonitorCog', ComputerSettingsIcon)
+export const Laptop = /* @__PURE__ */ createIcon('Laptop', LaptopIcon)
+export const Languages = /* @__PURE__ */ createIcon('Languages', LanguageCircleIcon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
 export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiDisconnected02Icon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)

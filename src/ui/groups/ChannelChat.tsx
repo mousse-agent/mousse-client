@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Button, Notice } from '../components/primitives'
 import { Composer, type SendExtras, type SendResult } from '../components/Composer'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
-import { lightUp } from '../lib/lightUp'
 import { flushSync } from 'react-dom'
 import { boxesOf, draftOf, draftSlots, fillBox, forgetDrafts, picks, useBoxText } from './boxDrafts'
 import { createChannelHistory, listState, type ChannelHistory, type ChannelState } from './channelHistory'
@@ -38,6 +37,7 @@ import { useChannelReactions, type RowReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
+import { bringInView, lightUp } from '../lib/lightUp'
 import { showToast } from '../toast/toastStore'
 import { chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, toldGroupAnswered } from '../../connection/groupsCache'
 
@@ -715,6 +715,15 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
   }, [rows, group.myMemberId, groupId, channelId])
+  const goToRead = (key: string) => {
+    const id = rows.find(one => key === `group:${groupId}:${channelId}:${one.messageId}`)?.messageId
+    return id && (() => {
+      const row = timeline.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
+      if (!row) return
+      bringInView(row, timeline.current)
+      lightUp(row)
+    }) || undefined
+  }
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
   // So is one tried again, as it is the newest then.
   const unsent = useSyncExternalStore(onSend, () => outbox.list(slot))
@@ -823,7 +832,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
       </div>
       {!refused && over?.(timeline)}
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
-      {!refused && <div className="mg-chat__playing"><ReadAloudBar /></div>}
+      {!refused && <div className="mg-chat__playing"><ReadAloudBar goTo={goToRead} /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}
       {!refused && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
       {refused ? <KeptText key={[...unsent, ...changes.list(slot)].map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => typed.setText('')} />

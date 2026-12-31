@@ -59,8 +59,7 @@ afterEach(() => {
 })
 
 async function openReportAProblem() {
-  const group = (await screen.findByRole('heading', { level: 2, name: 'Error reports' })).closest('section')!
-  fireEvent.click(within(group).getByRole('button', { name: /Report a problem/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Report a problem' }))
   return screen.findByRole('dialog', { name: 'Report a problem' })
 }
 
@@ -231,7 +230,7 @@ describe('an error’s Report', () => {
   it('opens the error’s draft, cleaned, and reads Reported · #N once filed', async () => {
     const { reports } = setup()
     renderApp({ signedIn: true, routes: SETTINGS, reports })
-    await screen.findByRole('heading', { level: 2, name: 'Error reports' })
+    await screen.findByRole('button', { name: 'Report a problem' })
     act(() => reportError({ title: 'Provider error', message: failed.error!.message, code: 'provider_overloaded', surface: 'thread' }))
     const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
     const details = await within(sheet).findByLabelText('Details')
@@ -248,7 +247,7 @@ describe('an error’s Report', () => {
   it('sends a screen’s iOS stack in one press, its frames kept', async () => {
     const { server, reports } = setup()
     renderApp({ signedIn: true, routes: SETTINGS, reports })
-    await screen.findByRole('heading', { level: 2, name: 'Error reports' })
+    await screen.findByRole('button', { name: 'Report a problem' })
     act(() => reportError({
       title: 'Something went wrong',
       message: 'undefined is not an object',
@@ -548,7 +547,7 @@ describe('when File waits for the context', () => {
   it('takes late addresses out of a draft nobody has touched when they land', async () => {
     const { reports } = setup()
     const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
-    await screen.findByRole('heading', { level: 2, name: 'Error reports' })
+    await screen.findByRole('button', { name: 'Report a problem' })
     const land = slowReaches(connection)
     act(() => reportError({ title: 'Request failed', message: 'No answer from studio.tail1234.ts.net:7443.', surface: 'thread' }))
     const details = await within(await screen.findByRole('dialog', { name: 'Report a problem' })).findByLabelText('Details')

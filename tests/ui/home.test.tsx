@@ -124,6 +124,8 @@ describe('one thread list', () => {
       expect(screen.queryByText(/too old for this app/)).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+      // The row says something is wrong; the page behind it says what.
+      fireEvent.click(await screen.findByRole('button', { name: 'Devices 1 can’t connect' }))
       const devices = await screen.findByRole('region', { name: 'Devices' })
       expect(within(devices).getByText('Travel laptop runs a Mousse that is too old for this app.')).toBeInTheDocument()
       const before = opened.mock.calls.length

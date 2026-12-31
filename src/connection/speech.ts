@@ -75,8 +75,34 @@ export interface SpeechOptions {
    * writes the words Voice Learning learned; dictation never gets them). Older computers do not say, and refuse the key.
    */
   takesVoice?: boolean
+  /** Read aloud only: the voices of the chosen model, with a name where the id says nothing. Absent when not said. */
+  voices?: SpeechVoice[]
+  /** Dictation only: the language the chosen model listens for (`auto` detects it); absent when it takes none. */
+  language?: string
+  /** Another computer runs this for it: it does not use `selection` itself until a model is chosen on it. */
+  runsElsewhere?: boolean
+  /** False when the computer keeps its models to itself: its person turned that off there. */
+  shares?: boolean
   providers: SpeechProviderModel[]
+  /**
+   * Online models that get a recording only once a person picked one of them: never taken by the phone itself, so they
+   * are kept apart from `providers`.
+   */
+  onlyWhenPicked?: SpeechProviderModel[]
   local: SpeechLocalModel[]
+}
+
+/** A voice of a read aloud model. `label` only where the provider's id says nothing to a person. */
+export interface SpeechVoice {
+  id: string
+  label?: string
+}
+
+/** A change to the computer's own speech settings (`speech.configure`). */
+export interface SpeechConfig {
+  speed?: number
+  voice?: { selection: SpeechChoice; voice: string }
+  language?: string
 }
 
 /** One clip of speech, ready to play: clips play in order. */
@@ -143,6 +169,12 @@ export interface ComputerSpeech {
   choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection>
   /** Downloads a local model on the computer; `onState` follows its progress. Abort cancels it. */
   download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState>
+  /** Stops a download on the computer, also one this phone did not start. */
+  cancelDownload?(kind: SpeechKind, modelId: string): Promise<void>
+  /** Takes a downloaded model off the computer. */
+  remove?(kind: SpeechKind, modelId: string): Promise<LocalModelState>
+  /** Changes the computer's own voice, speed or language. */
+  configure?(change: SpeechConfig): Promise<void>
   /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
   startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
   /**
@@ -272,6 +304,23 @@ function selection(value: unknown): SpeechSelection | null {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+function providerModels(value: unknown): SpeechProviderModel[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((row): SpeechProviderModel[] =>
+    isObject(row) && typeof row.providerId === 'string' && typeof row.modelId === 'string'
+      ? [{ providerId: row.providerId, providerLabel: text(row.providerLabel) || row.providerId, modelId: row.modelId, label: text(row.label) || row.modelId }]
+      : [])
+}
+
+function voices(ids: unknown, labels: unknown): SpeechVoice[] {
+  if (!Array.isArray(ids)) return []
+  return ids.flatMap((id, index): SpeechVoice[] => {
+    if (typeof id !== 'string' || !id) return []
+    const label = Array.isArray(labels) ? text(labels[index]) : ''
+    return [{ id, ...(label ? { label } : {}) }]
+  })
 }
 
 export function base64ToBytes(base64: string): Uint8Array {
@@ -419,6 +468,8 @@ export class LeafComputerSpeech implements ComputerSpeech {
       this.dictationVoice = takesVoice && linkAfter === linkBefore && (!this.link || linkAfter !== undefined)
       this.dictationLink = linkAfter
     }
+    const named = kind === 'readAloud' ? voices(value.modelVoices, value.modelVoiceLabels) : []
+    const onlyWhenPicked = providerModels(value.onlyWhenPicked)
     return {
       kind,
       selection: selection(value.selection),
@@ -427,12 +478,12 @@ export class LeafComputerSpeech implements ComputerSpeech {
       ...(kind === 'readAloud' && typeof value.processingCues === 'boolean' ? { processingCues: value.processingCues } : {}),
       ...(warmKeepsListening ? { warmKeepsListening } : {}),
       ...(takesVoice ? { takesVoice } : {}),
-      providers: Array.isArray(value.providers)
-        ? value.providers.flatMap((row): SpeechProviderModel[] =>
-            isObject(row) && typeof row.providerId === 'string' && typeof row.modelId === 'string'
-              ? [{ providerId: row.providerId, providerLabel: text(row.providerLabel) || row.providerId, modelId: row.modelId, label: text(row.label) || row.modelId }]
-              : [])
-        : [],
+      ...(named.length > 0 ? { voices: named } : {}),
+      ...(kind === 'dictation' && typeof value.language === 'string' ? { language: value.language } : {}),
+      ...(value.runsElsewhere === true ? { runsElsewhere: true } : {}),
+      ...(typeof value.serveRemoteSpeech === 'boolean' ? { shares: value.serveRemoteSpeech } : {}),
+      providers: providerModels(value.providers),
+      ...(onlyWhenPicked.length > 0 ? { onlyWhenPicked } : {}),
       local: Array.isArray(value.local)
         ? value.local.flatMap((row): SpeechLocalModel[] =>
             isObject(row) && typeof row.id === 'string'
@@ -472,6 +523,18 @@ export class LeafComputerSpeech implements ComputerSpeech {
       'speech.download',
     )
     return state(value.state)
+  }
+
+  async cancelDownload(kind: SpeechKind, modelId: string): Promise<void> {
+    answer(await this.rpc('speech.cancelDownload', { kind, modelId }, { idem: crypto.randomUUID() }).catch(unsupported), 'speech.cancelDownload')
+  }
+
+  async remove(kind: SpeechKind, modelId: string): Promise<LocalModelState> {
+    return state(answer(await this.rpc('speech.delete', { kind, modelId }, { idem: crypto.randomUUID() }).catch(unsupported), 'speech.delete').state)
+  }
+
+  async configure(change: SpeechConfig): Promise<void> {
+    answer(await this.rpc('speech.configure', change, { idem: crypto.randomUUID() }).catch(unsupported), 'speech.configure')
   }
 
   whose(): Access | undefined {

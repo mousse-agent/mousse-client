@@ -1,4 +1,4 @@
-// Which Mousse Plus this phone signs in to. Empty means the hosted service; Settings › Advanced (and the sign-in
+// Which Mousse Plus this phone signs in to. Empty means the hosted service; Settings › About › Advanced (and the sign-in
 // screen's Advanced) set another one for testing. A change counts from the next sign-in.
 
 /** The hosted Mousse Plus API. */

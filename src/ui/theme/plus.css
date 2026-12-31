@@ -84,8 +84,6 @@
 .m-plus-address__hint { font-size: 13px; color: var(--text-secondary); }
 .m-plus-address__error { font-size: 13px; color: var(--danger-text); }
 
-/* Settings › Account: the Mousse Plus card. */
-.m-plus-card__email { overflow-wrap: anywhere; }
 /* The account email (HiddenEmail.tsx): scrambled and blurred until the eye is tapped. */
 .m-email { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .m-email__text { min-width: 0; overflow-wrap: anywhere; }

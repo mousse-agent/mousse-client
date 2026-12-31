@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
+- Download, pick and delete a computer's voice models from your phone, and set its voice, speed and language.
+- Hold a message in a thread or a bot's chat and everything you can do with it comes up at the bottom, by your thumb.
+- While a bot's reply is read aloud, nothing covers its words. Tap the bar above the message box to go to that reply.
+- React to a bot's message with any emoji. If your thumb slips, tap Undo.
 - Tap a picture, video or file in the message box to open it before you send it.
 - Backspace in an empty message box no longer removes your pictures and files.
 - Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
@@ -24,7 +29,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Change or delete a message in a Group: hold it and tap More. A small clock shows until the others see it too.
 - After you delete your own message in a Group, Write it again brings its words and files back into the box.
 - Ask something in a Group, then hold the best reply and tap the tick: it stands under your question as the answer.
-- React to one message in a Group with several emoji.
+- Put several emoji on one message in a Group. The new button after the last one adds another.
+- Name people in a Group: type @ and pick a person or a bot, or type a person's whole name.
+- @channel in a Group names everyone in the channel. A message that names you has a warm background and says @You.
 - When a Group's server or this app needs an update, the Group says so. What you write there waits and then goes.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.

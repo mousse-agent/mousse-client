@@ -381,7 +381,7 @@ export function ReportOutcome({ outcome, now }: { outcome: DisplayedOutcome; now
       return (
         <div className="m-report__outcome" role="status">
           <strong>Reported · <IssueLink number={outcome.number} url={outcome.url} /></strong>
-          <p className="m-report__muted">{`Thanks. ${listingText(outcome, 'You can find or revoke it in Settings › Your reports.')}`}</p>
+          <p className="m-report__muted">{`Thanks. ${listingText(outcome, 'You can find or revoke it in Settings, About.')}`}</p>
         </div>
       )
     case 'existing':
@@ -390,7 +390,7 @@ export function ReportOutcome({ outcome, now }: { outcome: DisplayedOutcome; now
           <strong>Added to <IssueLink number={outcome.number} url={outcome.url} /></strong>
           <p className="m-report__muted">
             This problem was already reported, so it got a +1 instead of a new issue.{' '}
-            {listingText(outcome, 'You can revoke it in Settings › Your reports.')}
+            {listingText(outcome, 'You can revoke it in Settings, About.')}
           </p>
         </div>
       )

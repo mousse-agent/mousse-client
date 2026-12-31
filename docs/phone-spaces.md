@@ -135,6 +135,37 @@ had its update.
   reply that was edited since says so, without its new words, until the person
   who asked chooses it again.
 
+### Naming somebody
+
+`@` offers bots and people in one list, and `@channel` at its end: the best match
+first, then who wrote last, never oneself. A message carries whom it names by ID,
+in `mentions` (bots), `people` and `everyone`. `draftNames` (`groupMentions.tsx`)
+is the one place that says whom a draft names. The desktop has the same rules:
+
+- The list stays as it was when it opened, so no row moves under a finger. It
+  goes on through the second word of a name.
+- A person's whole name, typed, counts as picked: with the space or sign after
+  it, or with Send. A bot's never does, as a bot answers. A pasted name is words.
+- Whom the box names is marked in it, and stays with the draft, with Retry and
+  with an edit.
+- `@channel` is offered only in the channel's own box, as not everybody sees a
+  reply, and an edit tells nobody. The box says so when an edit adds a name. A
+  private box offers its bots alone. `@here` is shown and never offered.
+- In a message each name is a chip where the words say it, or after them. The
+  words alone make none, and one who left the Group has none (`groupNames.ts`).
+- A message that names whoever reads it has a warm row, with "@You" in it.
+
+`namedLook` (`GroupChip.tsx`) is the one place for the face and colour of whom
+the box, the list and a message name.
+
+### Reactions
+
+A person can put several emoji on a message. A tap on one under it adds or takes
+back one's own, a hold names who reacted, "You" first, and the last button asks
+for another. After the last of an emoji went, what moved into its place takes no
+tap for 0.4 s. An emoji pops in and its number rolls only for a change that
+comes while the message shows, and not with less motion asked for.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.
@@ -415,22 +446,16 @@ channels never wait for a whole file.
 
 ## Bots
 
-A Group bot hears only of a message that carries its ID in `mentions`. The box
-gives one only to a bot picked from its `@` list, which has the active bots of
-the channel. A typed or pasted `@Name` is only words, as on the desktop. The
-picks stay with the draft, and Retry sends the same ones. A picked bot that left
-the channel stops the send, and the box says so.
+A Group bot hears only of a message that carries its ID in `mentions`, which only
+a pick from the `@` list gives. The list has the active bots of the channel. A
+picked bot that left the channel stops the send, and the box says so.
 
 Personal bots do not answer in Groups. A bot's question shows its words, choices
 and outcome with nothing to answer. Past messages keep their authors, mentions
 and answers.
 
-A message draws a chip, a face or initial and the name, for each bot and person
-in its `mentions`: where their `@name` stands in the words, or after them when
-it does not. The words alone make no chip, and one who left the Group has none.
-A bot has the look its Group shares (`look`), else a face worked out from its ID.
-Both rules are the desktop's (`groupNames.ts`, `groupLooks.ts`), so a bot looks
-the same on both.
+A bot has the look its Group shares (`look`), else a face worked out from its ID
+(`groupLooks.ts`), so it looks the same on the desktop.
 
 A tap on a picture, a name or a chip opens the card of that person or bot
 (`GroupCard.tsx`), a sheet from below that says what the desktop's card says. One
