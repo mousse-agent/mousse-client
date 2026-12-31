@@ -390,7 +390,7 @@ it('goes to the newest from further up, in the channel beside what tells of new 
   for (const text of ['r1', 'r2']) says(chat, 'Sam', text, { parentId: 'ask' })
   await chat.open()
   await chat.live()
-  const over = (page: ParentNode) => [...page.querySelectorAll('.mg-chat__float > button')].map(button => button.textContent)
+  const over = (page: ParentNode) => [...page.querySelectorAll('.mg-chat__float > button:not([inert])')].map(button => button.getAttribute('aria-label') ?? button.textContent)
   /** The person scrolls to the end and then up. */
   const scrollUp = (page: ParentNode) => {
     const timeline = page.querySelector<HTMLElement>('.mg-chat__timeline')!

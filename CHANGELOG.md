@@ -8,7 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - One bar above the message box in place of a pile of them. It shows what matters most now, and +2 opens the rest.
 - In threads and bot chats, Go to latest is a small round arrow at the side. It no longer covers what you read.
-- Group channels show a Go to latest button after you scroll up. Tap it to go back to the newest messages.
+- Group channels have the same arrow now, after you scroll up. Tap it to go back to the newest messages.
 - Scrolling up in a Group or bot chat shows a small spinner while earlier messages load, in place of the words.
 - In the bot list, a bot's computer now has its own small line under the message, so more of the message shows.
 - Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
