@@ -43,6 +43,7 @@ import Task01Icon from '@hugeicons/core-free-icons/Task01Icon'
 import Image01Icon from '@hugeicons/core-free-icons/Image01Icon'
 import MoreHorizontalIcon from '@hugeicons/core-free-icons/MoreHorizontalIcon'
 import Add01Icon from '@hugeicons/core-free-icons/Add01Icon'
+import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import AlertCircleIcon from '@hugeicons/core-free-icons/AlertCircleIcon'
 import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon'
 import ArrowLeft01Icon from '@hugeicons/core-free-icons/ArrowLeft01Icon'
@@ -207,6 +208,7 @@ export const CircleCheck = /* @__PURE__ */ createIcon('CircleCheck', CheckmarkCi
 export const Crown = /* @__PURE__ */ createIcon('Crown', CrownIcon)
 export const Folder = /* @__PURE__ */ createIcon('Folder', Folder01Icon)
 export const Info = /* @__PURE__ */ createIcon('Info', InformationCircleIcon)
+export const Key = /* @__PURE__ */ createIcon('Key', Key01Icon)
 export const Link2 = /* @__PURE__ */ createIcon('Link2', Link01Icon)
 export const Loader2 = /* @__PURE__ */ createIcon('Loader2', Loading03Icon)
 export const Lock = /* @__PURE__ */ createIcon('Lock', SquareLock01Icon)

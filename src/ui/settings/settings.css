@@ -250,3 +250,12 @@ button.s-model__end:focus-visible { background: var(--ui-focus-fill); }
 @media (forced-colors: active) {
   .s-model[data-used]::after { border: 1px solid Highlight; }
 }
+
+/* Online providers: the chips that end with one to add a key, and the sheet it opens. */
+.s-chips__set { display: contents; }
+.s-chips .s-chip--add { flex: none; color: var(--text-secondary); background: transparent; box-shadow: inset 0 0 0 1px var(--ui-line); }
+.s-key { --s-desc: var(--text-secondary); display: flex; flex-direction: column; gap: 14px; }
+.s-key__choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.s-key__choices .m-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 12px; font-size: 14px; }
+.s-key__choices .m-chip[aria-checked='true'] { background: var(--accent-tint); box-shadow: none; color: var(--accent-text); }
+.s-key__problem { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--danger-text); overflow-wrap: anywhere; }

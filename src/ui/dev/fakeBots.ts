@@ -395,6 +395,13 @@ export class FakeBots implements ComputerBots {
     this.changed()
   }
 
+  async retry(botId: string): Promise<void> {
+    const entry = this.find(botId)
+    const { retry: _retry, ...rest } = entry.bot
+    entry.bot = { ...rest, state: 'working', chat: { activationId: 'again' } }
+    this.changed()
+  }
+
   async stopWork(botId: string, workId: string): Promise<void> {
     const entry = this.find(botId)
     const work = (entry.bot.work ?? []).filter((item) => item.id !== workId)
