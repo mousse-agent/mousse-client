@@ -1226,7 +1226,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 /* Searching brings the keyboard up under it: the panel is then the search and a few rows of results above the keyboard. */
 html[data-keyboard='open'] .m-emoji-panel[data-searching] { height: auto; max-height: 200px; }
 /* With the panel open the composer has no safe-area padding of its own: the panel holds it (as with the keyboard). */
-.m-thread__composer:has(> .m-composer-wrap > .m-emoji-panel, > .m-thread__box > .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
+.m-thread__composer:not([data-docked]):has(> .m-composer-wrap > .m-emoji-panel, > .m-thread__box > .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
 .m-emoji-panel__search { flex: none; padding: 8px 0 0; }
 .m-emoji-panel .m-emoji__groups { flex: none; margin: 8px -8px 0; padding: 0 8px; }
 .m-emoji-panel__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }

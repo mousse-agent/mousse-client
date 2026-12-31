@@ -37,7 +37,7 @@ import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { DismissibleNotice } from '../components/DismissibleNotice'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
-import { lightUp } from '../lib/lightUp'
+import { bringInView, lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
@@ -425,7 +425,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     }
     letGo.current?.()
     setFollowing(false)
-    element.scrollIntoView({ block: 'center' })
+    bringInView(element, element0)
     lightUp(element)
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
@@ -476,6 +476,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     toEnd()
   }, [toEnd])
   const onShowQuoted = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
+  const goToRead = (key: string) => (thread.items.some((item) => item.id === key) ? () => onShowQuoted({ id: key, text: '' }) : undefined)
+  // The bar for a held message stands in the message box's place.
+  const dock = useRef<HTMLDivElement>(null)
 
   return (
     <SpeechProvider speech={accessLost ? undefined : speech} scope={threadId}>
@@ -534,6 +537,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               }
               windowRef={turnWindow}
               away={away}
+              dock={dock}
               loadingEarlier={thread.loadingEarlier}
               {...(header?.status?.state === 'failed' ? { failure: header.status.error ?? '' } : {})}
               failureShown={!!setupFailure && !setupFailure.passed}
@@ -565,12 +569,13 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
         {thread.items.length > 0 && <JumpToLatest live={thread.replying && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
-        <ReadAloudBar />
+        <ReadAloudBar goTo={goToRead} />
         {writes && <SelectionActions source={scroller} />}
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail jobs={jobs} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} menu={menu} onOpenThread={onOpenThread} />}
+        <div ref={dock} className="m-message-dock-place" />
       </div>}
     </div>
     </SecretSharesContext.Provider>
