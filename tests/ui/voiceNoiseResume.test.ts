@@ -26,8 +26,10 @@ class FakePlayer implements VoicePlayer {
   /** It played to its end; `cutShort`: it was stopped before that. */
   finished = false
   cutShort = false
-  constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
+  constructor(private readonly events: { playing(): void; idle?(): void; done(): void; failed(error: Error): void }) {}
   push(clip: SpeechClip) { this.clips.push(clip); if (!this.paused) this.events.playing() }
+  /** All pushed so far has played and more may come, as ClipPlayer tells it between clips. */
+  drain() { this.events.idle?.() }
   end() { this.ended = true; if (!this.paused) this.finish() }
   pause() { if (!this.paused) this.pauses++; this.paused = true }
   resume() {
@@ -263,6 +265,59 @@ describe('a reply not heard yet waits for a sound no longer than it must (option
     await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ finished: true, cutShort: false }))
     voicedOnce(ctx, ['Hello! How can I help?'])
     expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    ctx.voice.exit()
+  })
+
+  it('plays a reply held between its clips as soon as the sound ends, though its next clip came meanwhile', async () => {
+    const ctx = await opened()
+    // Each read gives its clip and ends when the test says.
+    const reads: Array<{ text: string; clip(): void; finish(): void }> = []
+    ctx.speech.speak = vi.fn((text: string, options: { onClip: (clip: SpeechClip) => void }) => new Promise<void>((resolve) => {
+      reads.push({ text, clip: () => options.onClip({ index: 0, bytes: new Uint8Array(1), mimeType: 'audio/wav', rate: 1 }), finish: resolve })
+    }))
+    ctx.reply('r1', 'One. Two', true)
+    await vi.waitFor(() => expect(reads).toHaveLength(1))
+    reads[0]!.clip()
+    await vi.waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    ctx.reply('r1', 'One. Two three. Four', true)
+    reads[0]!.finish()
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    // All it gave so far has played while the next piece is still being voiced.
+    ctx.players[0]!.drain()
+    // The person speaks between the clips (its words never come back), and the next clip arrives meanwhile.
+    ctx.transcripts.push(never())
+    ctx.mic.speak()
+    reads[1]!.clip()
+    await vi.waitFor(() => expect(ctx.players[0]!.paused).toBe(true))
+    ctx.mic.pause()
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1 }))
+    ctx.voice.exit()
+  })
+
+  it('lets a reply read on after refused words go after MAYBE_SPEECH_HOLD_MS of a sound that may only be speech, not before', async () => {
+    const ctx = await opened()
+    await speaking(ctx)
+    const first = later()
+    const endedAt = await soundOver(ctx, first.promise)
+    await advanceTo(endedAt + HELD + 500)
+    await vi.waitFor(() => expect(ctx.players[0]).toMatchObject({ paused: false, resumes: 1 }))
+    let refuse!: (sent: boolean) => void
+    const send = vi.fn(() => new Promise<boolean>((resolve) => { refuse = resolve }))
+    ctx.change({ send })
+    // Words over the reply wait to be written down while the late ones are refused: what reads it on is held for them.
+    await soundOver(ctx, never())
+    first.resolve('Tell me more')
+    await advanceTo(Date.now() + 2000)
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    ctx.mic.speak(96)
+    refuse(false)
+    await vi.waitFor(() => expect(ctx.players).toHaveLength(2))
+    const t0 = Date.now()
+    await advanceTo(t0 + MAYBE_SPEECH_HOLD_MS - 500)
+    expect(ctx.players[1]!.paused).toBe(true)
+    await advanceTo(t0 + MAYBE_SPEECH_HOLD_MS + 500)
+    expect(ctx.mic.maybeSpeech).toBe(true)
+    await vi.waitFor(() => expect(ctx.players[1]!.paused).toBe(false))
     ctx.voice.exit()
   })
 

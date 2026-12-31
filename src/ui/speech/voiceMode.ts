@@ -406,6 +406,11 @@ interface ReplyTurn {
   held: boolean
   /** When it was held (`this.now()`). */
   heldAt?: number
+  /**
+   * It was not playing when held: nothing of it heard yet, or all of it so far heard and more to come. Taken when the
+   * hold starts, as a clip arriving meanwhile changes `played` (unholdNotHeardYet).
+   */
+  heldQuiet?: boolean
   controller: AbortController
 }
 
@@ -757,6 +762,7 @@ export class VoiceModeController {
     if (!turn || turn.held) return
     turn.held = true
     turn.heldAt = this.now()
+    turn.heldQuiet = !turn.sounding || turn.played
     turn.player?.pause()
   }
 
@@ -767,7 +773,7 @@ export class VoiceModeController {
    */
   private unholdNotHeardYet(now: number): void {
     const { turn } = this
-    if (!turn?.held || (turn.sounding && !turn.played)) return
+    if (!turn?.held || !turn.heldQuiet) return
     if (this.speaking) return
     if (this.mic?.maybeSpeech && now - (turn.heldAt ?? now) < (this.deps.maybeSpeechHoldMs ?? MAYBE_SPEECH_HOLD_MS)) return
     const late = this.unsent.splice(0)
@@ -974,7 +980,7 @@ export class VoiceModeController {
     const turn: ReplyTurn = {
       ...replyTurn(older.said, older.sentAt),
       seen: older.seen, sent: older.sent, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
-      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, origin: older.origin ?? older,
+      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, heldAt: this.now(), heldQuiet: true, origin: older.origin ?? older,
     }
     this.turn = turn
     this.show({ said: older.said })
