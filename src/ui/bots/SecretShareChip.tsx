@@ -8,6 +8,7 @@ import type { SecretShareView } from '../../connection/botSecrets'
 import type { ComputerBots } from '../../connection/bots'
 import { Lock } from '../components/icons'
 import { secretShareStatus, secretShareTitle } from './secform'
+import './bots.css'
 
 const changes = new Set<(botId: string) => void>()
 

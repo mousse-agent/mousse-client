@@ -223,6 +223,9 @@ describe('a thread’s other commands', () => {
     run('/usage')
     expect(await screen.findByRole('heading', { name: /^Usage/ })).toBeInTheDocument()
     expect(session.sent).toEqual([])
+    // Back in the thread, the command is not left in the box.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(box()).toHaveValue(''))
   })
 })
 

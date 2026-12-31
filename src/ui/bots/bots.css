@@ -2,7 +2,7 @@
  * buttons are at least 36px, a long press selects a message, and side panels / dialogs open as bottom sheets. */
 
 /* Bot buttons draw their own look: no browser border or fill. */
-:where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner, .bot-sandbox-sheet, .bot-sysinstr-sheet) button:where(:not(.m-button):not(.m-icon-button)) {
+:where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner, .bot-sandbox-sheet, .bot-sysinstr-sheet, .bot-secform, .bot-secret-share) button:where(:not(.m-button):not(.m-icon-button)) {
   border: 0;
   background: none;
   -webkit-tap-highlight-color: transparent;

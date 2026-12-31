@@ -28,6 +28,7 @@ import { Segmented } from '../components/primitives'
 import { holdPrivateScreen, onAppHidden, revealAllowed } from '../lib/privateScreen'
 import { PermissionSwitch } from './BotAboutSections'
 import { cleanSecretName, isKeyName, secformExpiryLabel, secretValueProblem, type SecformField } from './secform'
+import './bots.css'
 
 /** One press of Save securely: every time it is sent it is request `requestId`, so the computer keeps it once. */
 export interface SecformSubmission {

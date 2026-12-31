@@ -853,7 +853,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return draftKey ? handoverOf(draftKey) : 0
   }
 
+  /** Runs a command whose words left the box; false: they are a message instead. */
   async function runCommand(command: ParsedCommand): Promise<boolean> {
+    // It may close the box at once (`/usage`, `/new`), before the empty text is saved: its words would be back as the draft.
+    if (draftKey && !keepSaved) saveDraft(draftKey, '', draftOrigin)
     if (ownCommands?.list.some((own) => own.name === command.name)) {
       const since = handoverNow()
       setNote((current) => (current === UNCERTAIN_NOTE ? current : undefined))
