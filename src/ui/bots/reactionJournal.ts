@@ -8,13 +8,6 @@ import type { BotChatMessage } from '../../connection/bots'
 /** Desktop's six quick reactions (`QUICK_REACTIONS`). */
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const
 
-/** Desktop's emoji for a bot chat (`BOT_EMOJI`), shown after "More reactions". */
-export const BOT_EMOJI = [
-  '😀', '😂', '🙂', '😉', '😍', '🥰', '😎', '🤔', '😅', '😬', '🙃', '😴', '😮', '😢', '😡', '🤯',
-  '👍', '👎', '👌', '🙏', '👏', '🙌', '💪', '👋', '❤️', '🔥', '✅', '❌', '⭐', '🎉', '💡', '⚠️',
-  '☕', '🍕', '🌧️', '☀️', '📌', '📎', '🗓️', '⏰',
-] as const
-
 /** At most this many reactions wait per bot chat, and in all, in at most this many UTF-8 bytes on this phone. */
 export const MAX_PENDING_PER_BOT = 32
 const MAX_PENDING = 64

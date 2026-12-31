@@ -1,7 +1,7 @@
 // Message selection, as the mobile app's (ChatMessageActions MessageSelection and MessageSelectionBar): a long press
-// selects a message and taps add or remove more; a bar over the top then offers Reply and Select text (one message),
-// Copy and Share (the selected messages, oldest first). In a Group a pill over the message comes first
-// (HeldMessageActions). A tap on the words of the one selected message opens them for
+// selects a message and taps add or remove more. In a thread and a bot's chat the bar in the message box's place then
+// offers Reply and Select text (one message), Copy and Share (the selected messages, oldest first): MessageDock.tsx. In a
+// Group a pill over the message comes first (HeldMessageActions), and the bar is over the top. A tap on the words of the one selected message opens them for
 // picking too, from the word tapped; Back leaves either step. A swipe to the left replies to a message (as Telegram's); a
 // swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
 // one message's words for picking with the phone's own handles, and the bar beside the selection (SelectionActions)
@@ -48,9 +48,36 @@ export interface MessageSelection {
   /** Where its words were tapped: picking starts from the word there. */
   textAt?: Point
   toggle(id: string): void
+  /** Selects this message and no other. */
+  only(id: string): void
   clear(): void
   pickText(id: string, at?: Point): void
   endText(): void
+}
+
+/**
+ * Some browsers send a click as the finger that held a message lifts. The bar that came meanwhile moved what is under
+ * the finger, so that click could be on another message or on a button: it does nothing. The next touch counts again.
+ */
+function ignoreLiftedClick(): void {
+  const end = () => {
+    document.removeEventListener('mousedown', ignore, true)
+    document.removeEventListener('click', ignore, true)
+    document.removeEventListener('pointerdown', end, true)
+    document.removeEventListener('touchstart', end, true)
+  }
+  const ignore = (event: MouseEvent) => {
+    if (event.type === 'click') end()
+    // A keyboard's or a screen reader's click (detail 0) is no finger's.
+    if (event.type === 'click' && event.detail === 0) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  document.addEventListener('mousedown', ignore, true)
+  document.addEventListener('click', ignore, true)
+  // No pointer goes down for the lifted finger's own click, so one that does is a new touch, or a mouse.
+  document.addEventListener('pointerdown', end, { capture: true, passive: true })
+  document.addEventListener('touchstart', end, { capture: true, passive: true })
 }
 
 /** Marks the page with the input last used, so text is held back from selection only while a finger drives the rows. */
@@ -94,6 +121,10 @@ export function useMessageSelection(resetKey: string | undefined, eligible: Read
       return next
     })
   }, [])
+  const only = useCallback((id: string) => {
+    setTextOf(undefined)
+    setIds(new Set([id]))
+  }, [])
   const clear = useCallback(() => setIds(new Set()), [])
   const pickText = useCallback((id: string, at?: Point) => {
     setIds(new Set())
@@ -119,7 +150,7 @@ export function useMessageSelection(resetKey: string | undefined, eligible: Read
       window.removeEventListener(COMPOSER_QUOTE_EVENT, onQuote)
     }
   }, [selecting, textOf, clear, endText])
-  return useMemo(() => ({ ids, selecting, textOf, textAt, toggle, clear, pickText, endText }), [ids, selecting, textOf, textAt, toggle, clear, pickText, endText])
+  return useMemo(() => ({ ids, selecting, textOf, textAt, toggle, only, clear, pickText, endText }), [ids, selecting, textOf, textAt, toggle, only, clear, pickText, endText])
 }
 
 interface RowContext {
@@ -215,6 +246,7 @@ export function useMessageRow(id: string): MessageRowProps {
         // link opens its own menu (links/LinkMenu.tsx).
         if ((target as Element | null)?.closest?.('button, a, input, textarea, select')) return
         swallowClick = true
+        ignoreLiftedClick()
         window.getSelection()?.removeAllRanges()
         navigator.vibrate?.(10)
         latest.current.context?.selection.toggle(latest.current.id)
@@ -322,12 +354,6 @@ export function useMessageRow(id: string): MessageRowProps {
   }
 }
 
-/** While this message alone is selected, the function that ends the selection; otherwise undefined. */
-export function useSoleSelection(id: string): (() => void) | undefined {
-  const selection = useContext(MessageSelectionContext)?.selection
-  return selection?.ids.size === 1 && selection.ids.has(id) ? selection.clear : undefined
-}
-
 /** The named Select action beside a message's Copy, for screen readers and keyboards (and anyone without a long press). */
 export function SelectMessageButton({ id, className = 'm-tl-action' }: { id: string; className?: string }) {
   const context = useContext(MessageSelectionContext)
@@ -404,10 +430,10 @@ export interface MessageSelectionBarProps {
   readAloud?: (message: SelectedMessage) => { speechKey: string; text: string } | undefined
 }
 
-type MessageAction = { label: string; icon: IconComponent; run(): void; disabled?: boolean } | { speech: { speechKey: string; text: string } }
+export type MessageAction = { label: string; icon: IconComponent; run(): void; disabled?: boolean } | { speech: { speechKey: string; text: string } }
 
 /** What can be done with the selected messages, in order: Reply (one), Copy, Share, Read aloud and Select text (one). */
-function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud, shareFiles }: MessageSelectionBarProps): MessageAction[] {
+export function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud, shareFiles }: MessageSelectionBarProps): MessageAction[] {
   const one = picked.length === 1 ? picked[0] : undefined
   const words = joinMessages(picked.map((message) => message.text))
   const speech = one && readAloud?.(one)
@@ -436,7 +462,7 @@ function messageActions({ selection, picked, onReply, onAskPrivately, onBring, c
 }
 
 /**
- * The bar over the top while messages are selected: close and how many, then what can be done with them. While one
+ * A Group's bar over the top while messages are selected: close and how many, then what can be done with them. While one
  * message's words are open for picking it reads "Select text" with Done.
  */
 export function MessageSelectionBar(props: MessageSelectionBarProps) {

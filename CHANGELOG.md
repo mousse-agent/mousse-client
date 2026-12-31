@@ -8,6 +8,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
 - Download, pick and delete a computer's voice models from your phone, and set its voice, speed and language.
+- Hold a message in a thread or a bot's chat and everything you can do with it comes up at the bottom, by your thumb.
+- While a bot's reply is read aloud, nothing covers its words. Tap the bar above the message box to go to that reply.
+- React to a bot's message with any emoji. If your thumb slips, tap Undo.
 - Tap a picture, video or file in the message box to open it before you send it.
 - Backspace in an empty message box no longer removes your pictures and files.
 - Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
