@@ -8,7 +8,7 @@ import { codeOf, isRefusal } from './problems'
 import { anyUnsent, openUnsent } from './unsentStore'
 import type { Directory } from './useGroups'
 
-/** How long after a look at a Group that failed it is looked at again. */
+/** How long after a look at a Group that failed, or was not answered, it is looked at again. */
 const AGAIN_MS = 10_000
 let latest: Directory | undefined
 let again: ReturnType<typeof setTimeout> | undefined
@@ -22,7 +22,11 @@ export function sendWaiting(directory = latest) {
   for (const slot of outbox.slots()) {
     const [groupId, channelId] = slot.split('/') as [string, string], group = groups.find(one => one.groupId === groupId)
     // Out of reach for now, or not opened here yet: that says nothing of the channel.
-    if (group && (group.discovered || (group.unreachable && !isRefusal(group.unreachable)))) continue
+    if (group && (group.discovered || (group.unreachable && !isRefusal(group.unreachable)))) {
+      // Nothing else asks a Group again that gave no answer since the app started, also once the phone is back online.
+      if (outbox.list(slot).some(one => one.state === 'sending')) askAgain(directory)
+      continue
+    }
     if (!group?.channels.some(channel => channel.channelId === channelId)) {
       if (!isLost(groupId, channelId)) loseChannel(groupId, channelId)
       outbox.keepWords(slot)
@@ -40,6 +44,16 @@ export function sendWaiting(directory = latest) {
       again = setTimeout(sendWaiting, AGAIN_MS)
     })
   }
+}
+
+/** Reads the list again, behind what is on screen, until one comes: that one says what is next. */
+function askAgain(directory: Directory) {
+  clearTimeout(again)
+  again = setTimeout(() => {
+    if (!directory.current()) return
+    askAgain(directory)
+    if (navigator.onLine) directory.reread?.()
+  }, AGAIN_MS)
 }
 
 /** The phone may keep some that nobody read yet. */

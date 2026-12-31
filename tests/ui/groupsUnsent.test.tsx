@@ -179,7 +179,7 @@ beforeEach(() => {
   server = world()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
-afterEach(async () => { await end?.(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(async () => { await end?.(); vi.useRealTimers(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('after the app was closed', () => {
   it.each([['the request was lost', () => never()], ['the answer was lost', async (usual: () => Promise<unknown>) => { await usual(); return never() }]] as const)(
@@ -396,16 +396,32 @@ describe('sent only where it was written', () => {
     expect(store.rows.size).toBe(0)
   })
 
-  it('waits while its Group can’t be reached, and is not called lost', async () => {
+  it('waits while its Group can’t be reached, is not called lost, and goes soon after the Group answers again', async () => {
     await leave(['Later'])
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     server.state.groups[0]!.unreachable = 'timeout'
-    const app = await start()
+    const app = await start(), later = async () => { await app.act(async () => { await vi.advanceTimersByTimeAsync(10_000) }); await app.settle() }
     expect(app.screen.queryByText('Unsent messages')).toBeNull()
+    await later()
+    // A list that fails altogether ends nothing.
+    server.next['groups.list'] = [fails('offline')]
+    await later()
+    expect(app.screen.getByRole('button', { name: /Atlas, not reachable right now/ })).toBeVisible()
+    delete server.state.groups[0]!.unreachable
+    // Nothing is asked without a network.
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    await later()
     expect(server.sends).toEqual([])
     expect(kept()).toHaveLength(1)
-    delete server.state.groups[0]!.unreachable
-    await app.listAgain()
+    online.mockReturnValue(true)
+    await later()
     expect(server.state.taken.map(({ text }) => text)).toEqual(['Later'])
+    expect(app.screen.getByLabelText('Open #general')).toBeVisible()
+    // With nothing left to go the Groups are not read again.
+    const list = vi.fn(fails('offline'))
+    server.next['groups.list'] = [list]
+    await later()
+    expect(list).not.toHaveBeenCalled()
   })
 
   it.each(['before', 'after'])('has its Group and channels saved through starts without a connection, the first list there %s what was saved', async first => {
