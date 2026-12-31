@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { attempt, READERS_NOT_READY, SendingCard } from '../../src/ui/groups/PrivateBox'
+import { attempt, readersNotReady, SendingCard } from '../../src/ui/groups/PrivateBox'
 import { forgetPrivate, sendingOf, type PrivateSending } from '../../src/ui/groups/privateStore'
 
 afterEach(() => { cleanup(); forgetPrivate() })
@@ -11,16 +11,21 @@ const sending: PrivateSending = {
   input: { clientMessageId: 'op1', text: 'See you Thursday', mentions: [], audienceVersion: 1, memberIds: ['kim'], botIds: [] },
 }
 
-it('says plainly that somebody chosen cannot read it yet, sent nothing, and keeps the words and the people', async () => {
+it('says plainly who cannot read it yet, that nothing was sent, and keeps the words and the people', async () => {
   await attempt('club:dev', sending, () => Promise.reject({ code: 'readers_not_ready' }))
   // Not sent, not "may have been sent": the person may send it again, also with fewer people.
   expect(sendingOf('club:dev')).toMatchObject({ state: 'failed', input: { text: 'See you Thursday', memberIds: ['kim'] } })
   expect(sendingOf('club:dev')?.tried).toBeFalsy()
   render(<SendingCard slot="club:dev" again={vi.fn()} keep={vi.fn()} drop={vi.fn()} disabled={false} />)
-  expect(screen.getByText(READERS_NOT_READY)).toBeInTheDocument()
+  expect(screen.getByText('Kim hasn’t opened this Group on a device yet, so nothing was sent.')).toBeInTheDocument()
   expect(screen.getByText('See you Thursday')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Keep as draft' })).toBeInTheDocument()
-  expect(READERS_NOT_READY).not.toMatch(/Kim/)
+})
+
+it('names who it can be, also the owner that nobody chose, and nobody among many: the client does not say who', () => {
+  const [me, kim] = sending.audience.readers, lee = { memberId: 'lee', name: 'Lee', why: 'group_owner' as const }, sam = { memberId: 'sam', name: 'Sam', why: 'chosen' as const }
+  const says = (...readers: typeof sending.audience.readers) => readersNotReady({ readers: [me!, ...readers], bots: [] }).replace(' hasn’t opened this Group on a device yet, so nothing was sent.', '')
+  expect([says(lee), says(kim!, lee), says(kim!, sam, lee), says()]).toEqual(['Lee, the Group’s owner,', 'Kim or Lee, the Group’s owner,', 'Somebody who would read this', 'Somebody who would read this'])
 })
 
 it('says no more than "not sent" once the next try was refused for another reason', async () => {
