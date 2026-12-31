@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Lock, UserPlus } from '../components/icons'
 import { Composer } from '../components/Composer'
 import { Button, IconButton, Notice } from '../components/primitives'
@@ -12,7 +12,7 @@ import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/con
 import { ChannelPage } from './ChannelPage'
 import { isMessage, messageText, operationId, type ChannelInfo, type GroupAudience, type GroupInfo, type Message, type PrivateConversation } from './contract'
 import { Branches, GroupMessages, messageWords, senderName, UnderMessage } from './GroupMessages'
-import { joinHistory } from './history'
+import { isRun, joinHistory } from './history'
 import { mentionChoices } from './groupMentions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { attempt, BringSheet, isGone, NotAvailable, OtherDrafts, SendingCard } from './PrivateBox'
@@ -22,6 +22,8 @@ import { RequestLine } from './RequestLine'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 import { codeOf } from './problems'
+import { useKeptPlace } from './useKeptPlace'
+import { useScrollBack } from './useScrollBack'
 
 /** Without it no way into a private conversation shows: it would lead nowhere. */
 export const canOpenPrivate = (features: Features) => features.has('groups.private.open')
@@ -95,16 +97,35 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
     if (!Array.isArray(page.messages) || !page.messages.every(isMessage)) throw { code: 'cannot_check' }
     return page
   }, { keep: true, ready })
+  // Older messages read as the person scrolls up, a page at a time (`readEarlier`). `paging`: the page on its way.
   const [older, setOlder] = useState<Message[]>([])
-  const [reading, setReading] = useState(false)
-  const [oldFailed, setOldFailed] = useState(false)
+  const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const paging = useRef<object>()
+  // The conversation starts at this message: an older page was empty.
+  const startsAt = useRef<string>()
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false; paging.current = undefined }
+  }, [])
+  /** Lets go of a page on its way: its answer shows nothing. */
+  const stopEarlier = () => {
+    paging.current = undefined
+    setEarlier('idle')
+  }
   // Not before the Group said what works here: until then it is not known to be gone.
   const gone = isGone(read.failed) || (!listing && !conversation && ready && features.known)
   const unsure = gone && !canOpenPrivate(features) && watchDown(directory, groupId)
-  useEffect(() => { setOlder(known => (known.length ? [] : known)) }, [gone, directory.accessHeard])
+  // Gone, access taken away or another sign-in: what older pages gave goes, and an answer still on its way shows nothing.
+  useEffect(() => {
+    setOlder(known => (known.length ? [] : known))
+    startsAt.current = undefined
+    stopEarlier()
+  }, [gone, directory.accessHeard, directory.sessionVersion])
+  const historyAllowed = features.has('groups.private.history')
+  useEffect(() => { if (!historyAllowed) stopEarlier() }, [historyAllowed])
   const page = gone ? undefined : read.value
-  const history = page && (joinHistory(older, page) ?? page)
-  const messages = history?.messages ?? []
+  const history = useMemo(() => page && (joinHistory(older, page) ?? page), [older, page])
   const readers = useReaders(directory, features, gone ? undefined : place, group.myMemberId)
   const requests = useRequests(directory, features, place)
   const approvals = useApprovals(directory, features, groupId)
@@ -128,26 +149,64 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const [adding, setAdding] = useState<GroupAudience>()
   const [said, setSaid] = useState('')
   const timeline = useRef<HTMLDivElement>(null)
-  const end = messages.at(-1)?.messageId
-  useEffect(() => { if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight }, [end])
+  // As in a channel: at the end the chat follows new messages, and someone who scrolled up keeps what they read in place.
+  const { messages: drawn, list: shownMessages, show, goToEnd } = useKeptPlace(timeline, () => undefined)
+  useLayoutEffect(() => show(history?.messages), [history, show])
+  const messages = drawn ?? []
   const speech = useSpeechOffComputer()
   const speechComputer = useSpeechComputerOffComputer()
 
-  async function more() {
-    const before = messages[0]?.sequence
-    if (!before || reading) return
-    setReading(true)
-    setOldFailed(false)
-    try {
-      const got = await request('groups.private.history', { groupId, conversationId, before })
-      if (got.messages.every(isMessage)) setOlder(known => joinHistory(got.messages, { head: before, messages: known.length ? known : messages })?.messages ?? known)
-    } catch (reason) {
-      if (isGone(codeOf(reason))) void read.again()
-      else setOldFailed(true)
-    } finally {
-      setReading(false)
-    }
+  /** Whether messages older than those shown can still be read: not past the start, nor from before this person reads. */
+  const olderLeft = () => {
+    const lowest = shownMessages.current?.[0]?.sequence
+    return !!lowest && /^[1-9]\d*$/.test(lowest) && BigInt(lowest) > 1n && lowest !== startsAt.current && !since && historyAllowed
   }
+  /**
+   * Reads the page of messages before the oldest shown, as the person scrolls up to them, and joins it under them. One at
+   * a time. An answer after the screen closed, the app left, access changed or another sign-in shows nothing; one that
+   * does not join with no gap shows nothing either, and says it could not load. Refused: the conversation is read anew.
+   */
+  function readEarlier() {
+    const list = shownMessages.current
+    if (paging.current || gone || !list?.length || document.visibilityState !== 'visible' || !olderLeft()) return
+    const before = list[0]!.sequence
+    const token = {}
+    paging.current = token
+    setEarlier('loading')
+    const mine = () => {
+      if (paging.current !== token) return false
+      paging.current = undefined
+      return live.current
+    }
+    request('groups.private.history', { groupId, conversationId, before }).then(got => {
+      if (!mine()) return
+      const now = shownMessages.current
+      if (!Array.isArray(got?.messages) || !now?.length) return setEarlier('failed')
+      // What shows begins elsewhere now: the next scroll reads from there.
+      if (now[0]!.sequence !== before) return setEarlier('idle')
+      if (!got.messages.length) {
+        startsAt.current = before
+        return setEarlier('idle')
+      }
+      if (!isRun(got.messages) || BigInt(got.messages.at(-1)!.sequence) >= BigInt(before)) return setEarlier('failed')
+      const longer = joinHistory(got.messages, { head: now.at(-1)!.sequence, messages: now })
+      if (!longer) return setEarlier('failed')
+      setOlder(longer.messages)
+      setEarlier('idle')
+    }, reason => {
+      if (!mine()) return
+      if (!isGone(codeOf(reason))) return setEarlier('failed')
+      setEarlier('idle')
+      void read.again()
+    })
+  }
+  useScrollBack(timeline, readEarlier, earlier === 'failed')
+  // Leaving the app lets go of a page on its way: its answer shows nothing.
+  useEffect(() => {
+    const left = () => { if (document.visibilityState !== 'visible' && paging.current) stopEarlier() }
+    document.addEventListener('visibilitychange', left)
+    return () => document.removeEventListener('visibilitychange', left)
+  }, [])
   async function send(next: PrivateSending) {
     const { clientMessageId, text, mentions, audienceVersion } = next.input
     if (!await attempt(slot, next, () => request('groups.private.send', { groupId, conversationId, clientMessageId, text, mentions, audienceVersion }))) return
@@ -170,8 +229,17 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const context = useMemo(() => ({ selection, eligible }), [selection, eligible])
   const picked = messages.filter(message => selection.ids.has(message.messageId)).map(message => ({ id: message.messageId, text: message.text }))
   const quoteOf = (ids: readonly string[]) => messages.filter(message => ids.includes(message.messageId)).map(message => replyQuote(senderName(message, group), messageWords(message))).join('')
-  const first = messages[0]?.sequence
   const since = conversation?.readsFrom
+  // Above the messages, as in a channel: where older ones load as the person scrolls up. Keyboards and screen readers
+  // load them with a button that shows only when it has focus.
+  const moreEarlier = !!page && olderLeft()
+  const earlierLine = !page || (!moreEarlier && earlier === 'idle') ? null : (
+    <div className="mg-earlier">
+      <span role="status">{earlier === 'loading' ? 'Loading earlier messages…' : earlier === 'failed' ? 'Couldn’t load earlier messages' : ''}</span>
+      {earlier === 'failed' && <> · <button type="button" onClick={() => { setEarlier('idle'); readEarlier() }}>Retry</button></>}
+      {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={readEarlier}>Load earlier messages</button>}
+    </div>
+  )
   return (
     <ChannelPage title="Private conversation" subtitle={`#${channel.name}`} onBack={onBack}
       actions={!gone && audience && features.has('groups.private.people') && <IconButton label="Add people" onClick={() => setAdding(audience)}><UserPlus size={20} /></IconButton>}>
@@ -184,8 +252,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
               {about && <blockquote className="mg-about" dir="auto"><b>{senderName(about, group)}</b>{messageWords(about)}</blockquote>}
               {read.failed && <><Notice>Could not load messages.</Notice><Button onClick={() => void read.again()}>Reload messages</Button></>}
               {since && <p className="mg-since">{since.reason === 'added' ? 'You were added here. You read what came after that.' : 'You own the Group now. Earlier private messages aren’t shown to you.'}</p>}
-              {first && /^[1-9]\d*$/.test(first) && BigInt(first) > 1n && !since && features.has('groups.private.history')
-                && <Button variant="ghost" busy={reading} onClick={() => void more()}>{oldFailed ? 'Try again' : 'Earlier messages'}</Button>}
+              {earlierLine}
               {!page && !read.failed && <p role="status">Loading messages…</p>}
               {page && (
                 <Branches.Provider value={undefined}><UnderMessage.Provider value={message => {
@@ -222,6 +289,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
                 if (words) { setTimeout(() => setSaid(words)); return false }
                 const draftId = takeDraft(slot)
                 void send({ state: 'sending', audience: audience!, ...(draftId ? { draftId } : {}), input: { clientMessageId: operationId(), text: typed, mentions, audienceVersion: audience!.version, botIds: [], memberIds: [] } })
+                goToEnd()
                 return true
               }}
               onStop={() => {}} oneRow />}

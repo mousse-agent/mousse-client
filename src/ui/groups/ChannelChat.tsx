@@ -21,6 +21,7 @@ import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
+import { useScrollBack } from './useScrollBack'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
@@ -769,42 +770,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       setEarlier(refused(codeOf(reason)) || codeOf(reason) === UNSEEN ? 'idle' : 'failed')
     })
   }
-  const earlierNow = useRef(readEarlier)
-  earlierNow.current = readEarlier
-  const earlierFailed = useRef(false)
-  earlierFailed.current = earlier === 'failed'
-  // Only the person's own scroll up near the top asks for older messages: never a timer, nor a move the chat made itself
-  // (a page that came in moves the view down, a new message to the end). Each drawing takes where the view is anew, so
-  // a move made while drawing counts as none. At the top, or in a chat too short to scroll, a wheel or a drag downwards
-  // asks too. A page that failed is asked again only with Retry.
-  const scrollSeen = useRef(0)
-  useLayoutEffect(() => { if (timeline.current) scrollSeen.current = timeline.current.scrollTop })
-  useEffect(() => {
-    const box = timeline.current
-    if (!box) return
-    let touchY: number | undefined
-    const near = () => box.scrollTop <= Math.max(80, box.clientHeight)
-    const ask = () => { if (earlierFailed.current === false) earlierNow.current() }
-    const scrolled = () => {
-      const up = box.scrollTop < scrollSeen.current
-      scrollSeen.current = box.scrollTop
-      if (up && near()) ask()
-    }
-    const wheeled = (event: WheelEvent) => { if (event.deltaY < 0 && box.scrollTop <= 0) ask() }
-    const touched = (event: TouchEvent) => {
-      const y = event.touches[0]?.clientY
-      if (y !== undefined && touchY !== undefined && y > touchY && box.scrollTop <= 0) ask()
-      touchY = event.type === 'touchend' ? undefined : y
-    }
-    box.addEventListener('scroll', scrolled, { passive: true })
-    box.addEventListener('wheel', wheeled, { passive: true })
-    for (const type of ['touchstart', 'touchmove', 'touchend'] as const) box.addEventListener(type, touched, { passive: true })
-    return () => {
-      box.removeEventListener('scroll', scrolled)
-      box.removeEventListener('wheel', wheeled)
-      for (const type of ['touchstart', 'touchmove', 'touchend'] as const) box.removeEventListener(type, touched)
-    }
-  }, [])
+  // The person's own scroll up near the top asks for older messages; after a failed page, only Retry does.
+  useScrollBack(timeline, readEarlier, earlier === 'failed')
   // Leaving the app lets go of a page on its way: its answer shows nothing.
   useEffect(() => {
     const left = () => { if (document.visibilityState !== 'visible' && paging.current) stopEarlier() }
