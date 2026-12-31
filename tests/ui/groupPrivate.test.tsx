@@ -348,7 +348,7 @@ describe('the list of a channel’s private conversations', () => {
   it('names who else is in each, whoever reads along last and with why', async () => {
     const { add } = setup()
     add('p2', undefined, [], ['kim', 'sam'], [])
-    add('p3', undefined, [], [], [])
+    add('p3', undefined, [], [], [{ memberId: 'lee', text: '' }])
     fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
     expect((await rows()).map(words)).toEqual(['Scout, Sam (Scout’s owner) and Lee (Group owner)', 'Kim, Sam and Lee (Group owner)', 'Lee (Group owner)'])
     // A bot has its picture, a person their letter.
@@ -360,10 +360,13 @@ describe('the list of a channel’s private conversations', () => {
   it('counts some of those who were chosen when there are many, never who reads along', async () => {
     const { add } = setup()
     add('p2', undefined, ['scout'], ['kim', 'ana', 'ben', 'cem'], [])
+    add('p3', undefined, ['scout'], ['kim'], [])
     fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
     const many = (await rows())[1]!
     expect(words(many)).toBe('Scout, Sam (Scout’s owner), Lee (Group owner) and 4 more')
     expect(faces(many)).toHaveLength(3)
+    // Four are not many.
+    expect(words((await rows())[2]!)).toBe('Scout, Kim, Sam (Scout’s owner) and Lee (Group owner)')
   })
 
   it('names nobody while the Group has not confirmed who it is', async () => {
