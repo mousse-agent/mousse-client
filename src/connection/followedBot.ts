@@ -8,16 +8,12 @@ import { joinPage, savedChat, upsertMessages, type BotChatCacheScope } from './b
 import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotChatPage, type BotTalkUsage, type ListBot } from './bots'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
-/** A message the bot's chat turn writes: voice chat says it before it is posted, if it ever is (`botVoiceMessages`). */
+/** A text the bot's chat turn writes: voice chat says it before it is posted (`BotChatMessage.streamedAs`), and as the same one after. */
 export interface BotLine {
   id: string
   text: string
-  /** The turn that writes it. */
-  turn: string
-  /** The newest message of the chat when it began. */
-  after: number
-  /** The chat's message it was posted as. */
-  posted?: string
+  /** The owner's message it answers. */
+  answers?: string
 }
 
 /** A bot's chat as it shows. */
@@ -32,7 +28,7 @@ export interface BotChatShown {
   missing?: true
   /** The bot's row as the computer has it now; only while the view is live. */
   bot?: ListBot
-  /** What the bot's last chat turn wrote so far, oldest first. */
+  /** What the bot's chat turn writes, oldest first, and the messages above as they were written. */
   lines?: readonly BotLine[]
   state: LiveState
   /** The computer answered but did not give the chat, or is offline. */
@@ -50,6 +46,9 @@ const USAGE_WAIT_MS = 6_000
 const TOO_OLD = 'Update Mousse on this computer to see new messages here.'
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** The turn of a bot's `chat`, as its row has it. */
+const turnOf = (chat: unknown): unknown => (isObject(chat) ? chat.activationId : undefined)
 
 /** Whether a message asks its owner something they have not answered. */
 const asksYou = (message: BotChatMessage): boolean => message.waiting === true || message.question?.status === 'open'
@@ -113,8 +112,7 @@ export class FollowedBot implements LiveModel {
   apply(batch: LiveBatch): void {
     if ('full' in batch) {
       this.replace(batch.full)
-      // What was posted and written while the phone was away.
-      this.messages?.forEach((message) => this.landed(message))
+      // What is written now.
       const { replies } = batch.full as { replies?: unknown }
       if (Array.isArray(replies)) for (const reply of replies) if (isObject(reply)) this.write(reply)
     } else for (const { type, data } of batch.changes) if (isObject(data)) this.change(type, data)
@@ -234,7 +232,9 @@ export class FollowedBot implements LiveModel {
     const page = isObject(full) ? this.read(full.page) : undefined
     if (!isObject(full) || !page) throw new Error('The computer sent an unreadable chat.')
     this.replaceMessages(page)
-    this.row = { ...(isObject(full.bot) ? full.bot : {}), status: page.live?.status }
+    const row = isObject(full.bot) ? full.bot : {}
+    this.row = { ...row, status: page.live?.activationId === turnOf(row.chat) ? page.live?.status : undefined }
+    this.turnEnded()
     // The page's messages and its `open` may each lack what the other has.
     this.open = [...new Map([...page.messages, ...(page.open ?? [])].filter(asksYou).map((message) => [message.id, message])).values()]
   }
@@ -242,6 +242,8 @@ export class FollowedBot implements LiveModel {
   private replaceMessages(page: BotChatPage): void {
     const { messages } = page
     const held = this.messages?.filter(({ id }) => !this.unseen.has(id))
+    // Sent after the computer read this page: the view brings them next.
+    const newer = messages.length ? (this.messages ?? []).filter(({ id, seq }) => this.unseen.has(id) && seq > messages.at(-1)!.seq) : []
     this.unseen.clear()
     this.early.clear()
     if (messages.length && held?.length) {
@@ -253,12 +255,14 @@ export class FollowedBot implements LiveModel {
         this.show(messages, true)
       }
       this.meet(messages)
-      return
+    } else {
+      this.empty()
+      this.show(messages, messages.length > 0)
+      // The chat was cleared on the computer: the phone's copy goes too.
+      if (!messages.length) this.saved?.remove(this.botId)
     }
-    this.empty()
-    this.show(messages, messages.length > 0)
-    // The chat was cleared on the computer: the phone's copy goes too.
-    if (!messages.length) this.saved?.remove(this.botId)
+    this.messages = upsertMessages(this.messages!, newer)
+    for (const { id } of newer) this.unseen.add(id)
   }
 
   /** Joins what was held to the messages read since, once `page` (the oldest of them) reaches it. */
@@ -339,44 +343,45 @@ export class FollowedBot implements LiveModel {
 
   private change(type: string, data: Record<string, unknown>): void {
     const { row } = this
-    const turn = (of: unknown): unknown => (isObject(of) ? of.activationId : undefined)
+    const turn = turnOf(row.chat)
     if (type === 'bots.message') {
       const message = parseBotMessage(data.message)
       if (!message) return
       this.take(message)
       this.unseen.delete(message.id)
-      if (!message.waiting) this.landed(message)
+      if (message.kind === 'error' && message.activationId === turn) this.turnEnded()
     } else if (type === 'bots.reply') {
       this.write(data)
     } else if (type === 'bots.changed' && isObject(data.bot)) {
-      this.row = { ...data.bot, status: turn(data.bot.chat) === turn(row.chat) ? row.status : undefined }
+      const same = turnOf(data.bot.chat) === turn
+      this.row = { ...data.bot, status: same ? row.status : undefined }
+      if (!same) this.turnEnded()
       // A bot with no last message has an empty chat: it was cleared on the computer.
       if (!data.bot.last && this.messages?.length) {
         this.empty()
         this.show([], false)
         this.saved?.remove(this.botId)
       }
-    } else if (type === 'bots.activity') {
+    } else if (type === 'bots.activity' && data.activationId === turn) {
+      // What its work does beside the chat is not what the chat's turn does.
       this.row = { ...row, activity: data.chip, status: data.status ?? (data.chip ? row.status : undefined) }
     }
   }
 
   /** Words of the bot's chat turn as it writes them (`bots.reply`); a turn that answers another bot is not for the owner. */
-  private write({ messageId: id, text, role, kind = 'message', botMessageActivationId }: Record<string, unknown>): void {
-    const turn = isObject(this.row.chat) ? this.row.chat.activationId : undefined
-    if (typeof id !== 'string' || typeof text !== 'string' || !text.trim() || typeof turn !== 'string') return
+  private write({ messageId: id, text, role, kind = 'message', botMessageActivationId, answers }: Record<string, unknown>): void {
+    const { chat } = this.row
+    if (typeof id !== 'string' || typeof text !== 'string' || !text.trim() || !isObject(chat) || chat.fromBot) return
     if (role !== 'assistant' || kind !== 'message' || botMessageActivationId) return
-    const lines = this.lines.filter((line) => line.turn === turn)
-    this.lines = lines.some((line) => line.id === id)
-      ? lines.map((line) => (line.id === id ? { ...line, text } : line))
-      : [...lines, { id, text, turn, after: this.messages?.at(-1)?.seq ?? 0 }]
+    const line = { id, text, ...(typeof answers === 'string' ? { answers } : {}) }
+    const held = this.lines.some((other) => other.id === id)
+    this.lines = held ? this.lines.map((other) => (other.id === id ? line : other)) : [...this.lines, line]
   }
 
-  /** A reply was posted: it is the last line its turn wrote. */
-  private landed({ id, author, kind, activationId }: BotChatMessage): void {
-    const last = this.lines.at(-1)
-    if (author !== 'bot' || kind !== 'text' || !last || last.posted || last.turn !== activationId || this.lines.some((line) => line.posted === id)) return
-    this.lines = [...this.lines.slice(0, -1), { ...last, posted: id }]
+  /** What the turn wrote and never posted is gone with it. */
+  private turnEnded(): void {
+    const posted = new Set(this.messages?.map(({ streamedAs }) => streamedAs))
+    this.lines = this.lines.filter(({ id }) => posted.has(id))
   }
 
   private show(messages: BotChatMessage[], hasMore: boolean): void {

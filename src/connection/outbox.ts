@@ -163,7 +163,7 @@ export class Outbox {
     })
   }
 
-  /** What is queued, oldest first, then what failed; the same array until something changes. */
+  /** What is queued or failed, oldest first; the same array until something changes. */
   items(): readonly OutboxItem[] {
     return this.snapshot
   }
@@ -387,7 +387,7 @@ export class Outbox {
   }
 
   private changed(): void {
-    this.snapshot = [...this.queue.map((entry) => entry.item), ...this.failed.map((entry) => entry.item)]
+    this.snapshot = [...this.failed, ...this.queue].map((entry) => entry.item).sort((a, b) => a.queuedAt - b.queuedAt)
     for (const listener of [...this.listeners]) listener()
   }
 }

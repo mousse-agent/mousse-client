@@ -239,8 +239,35 @@ export function waitingItems(open: readonly BotChatMessage[]): WaitingItem[] {
 }
 
 /**
+ * Whether the chat itself stands at a card, which holds what the owner says until it is answered on screen, as on the
+ * computer: a question the chat asked, or a permission its turn for one of the owner's messages stopped at. A question of
+ * its work or of a thread, and one of its own accord, hold nothing. `open`: every message that waits on the owner.
+ */
+export function chatWaits(open: readonly BotChatMessage[], messages: readonly BotChatMessage[]): boolean {
+  return open.some(({ aside, question }) => !aside && question?.status === 'open' && !question.beside) ||
+    messages.some(({ aside, ask, activationId }) => !aside && ask?.status === 'open' && activationId !== undefined &&
+      messages.some((other) => other.author === 'owner' && other.activationId === activationId))
+}
+
+/** `rows` with the messages that could not be sent where they were sent (`seq`: the message before them), and the others on their way after all. */
+export function withPending(rows: BotChatRow[], pending: readonly BotChatMessage[], failed: ReadonlyMap<string, unknown>): BotChatRow[] {
+  if (!pending.length) return rows
+  const next = (seq: number): number => {
+    const at = rows.findIndex((row) => row.kind === 'message' && row.message.seq > seq)
+    if (at < 0) return rows.length
+    const [before, row] = [rows[at - 1], rows[at]!]
+    // The line of what a reply started belongs to that reply.
+    return before?.kind === 'system' && row.kind === 'message' && before.id === `${row.message.id}:started` ? at - 1 : at
+  }
+  const placed = pending.map((message) => ({ at: failed.has(message.id) ? next(message.seq) : rows.length, row: { kind: 'message' as const, message } }))
+  const from = (index: number) => placed.filter(({ at }) => at === index).map(({ row }) => row)
+  return [...rows.flatMap((row, index) => [...from(index), row]), ...from(rows.length)]
+}
+
+/**
  * What stands above the reply at `index` besides its turn's own messages (what the bot said before a step): the index of
- * that row, and whether one of those messages already quotes what the reply answers. `folds`: rows in another bot's run.
+ * that row, and whether one of those messages already quotes what the reply answers. One that quotes another message
+ * stands above it: the reply answers something else. `folds`: rows in another bot's run.
  */
 export function aboveTurn(rows: readonly BotChatRow[], index: number, folds: ReadonlyMap<number, unknown>): { at: number; quoted: boolean } {
   const row = rows[index]
@@ -249,7 +276,7 @@ export function aboveTurn(rows: readonly BotChatRow[], index: number, folds: Rea
   for (; reply && !folds.has(at); at -= 1) {
     const own = rows[at]
     if (own?.kind !== 'message' || own.message.author !== 'bot' || own.message.activationId !== reply.activationId) break
-    if (reply.replyTo && own.message.replyTo?.id === reply.replyTo.id) return { at, quoted: true }
+    if (reply.replyTo && own.message.replyTo) return { at, quoted: own.message.replyTo.id === reply.replyTo.id }
   }
   return { at, quoted: false }
 }

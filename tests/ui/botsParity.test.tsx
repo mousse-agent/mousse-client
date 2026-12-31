@@ -726,7 +726,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
 
     // Failed turn shows Retry button and resends the owner's prompt (#1630).
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('bot_pip', 'Summarize bills', undefined, expect.any(String)))
+    await waitFor(() => expect(send).toHaveBeenCalledWith('bot_pip', 'Summarize bills', undefined, expect.any(String), [], expect.anything()))
 
     // Slash commands execute locally or show computer-only note (#1266).
     const input = screen.getByPlaceholderText('Message Pip')
@@ -1818,6 +1818,17 @@ describe('BotChat folds messages from the owner’s other bots, as on the comput
     expect(await show([question, owner(1.5, 'o2', 'And a list', { at: '2026-11-12T10:00:30.000Z' }), line, reply])).toEqual(['l2'])
     // The owner wrote between the two: the reply says it again.
     expect(await show([question, line, owner(2.5, 'o2', 'And a list', { at: '2026-11-12T10:01:02.000Z' }), reply])).toEqual(['r3'])
+    // The same turn read the owner's next message too and answers that: the line between them answers something else.
+    const next = owner(1.5, 'o2', 'And a list', { at: '2026-11-12T10:00:30.000Z' })
+    expect(await show([question, next, line, { ...reply, replyTo: { id: 'o2', author: 'owner' as const, text: 'And a list' } }])).toEqual(['l2', 'r3'])
+  })
+
+  it('says under a reply cut off in the middle that it was stopped', async () => {
+    const messages = [owner(1, 'o1', 'Tell me all'), stubMessage({ seq: 2, id: 'r2', text: 'First of', cut: true }), stubMessage({ seq: 3, id: 'r3', text: 'All of it.' })]
+    const { container } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    await screen.findByText('All of it.')
+    expect(within(article(container, 'r2')!).getByText('Stopped')).toBeInTheDocument()
+    expect(within(article(container, 'r3')!).queryByText('Stopped')).toBeNull()
   })
 
   it('leaves a reader who opened a run at the end where they are when the chat updates', async () => {

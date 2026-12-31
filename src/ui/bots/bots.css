@@ -488,7 +488,9 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   .bot-typing-row:not(.is-still) .bot-typing-status { color: inherit; background: none; animation: none; }
 }
 
-/* Worked for / Steps & memory tag. */
+/* Worked for / Steps & memory tag. A reply cut off in the middle is muted, and says "Stopped". */
+.bot-msg.is-cut .bot-msg__text { opacity: .7; }
+.bot-cut-mark { font-size: var(--bot-meta); color: var(--text-secondary); }
 .bot-bubble-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .bot-worked {
   display: inline-flex;

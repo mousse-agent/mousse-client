@@ -175,6 +175,8 @@ export interface BotChatQuestion {
   answeredWith?: 'choice' | 'text'
   by?: 'chat' | 'default'
   waits?: true
+  /** Its work or a thread asked it: it waits beside the chat, and holds nothing said there. */
+  beside?: true
   default?: string
   defaultAt?: string
   late?: string
@@ -523,6 +525,12 @@ export interface BotChatMessage {
    * (`BotChatPage.open`), until it is brought up (`bringUp`) or its question closes.
    */
   waiting?: true
+  /** The bot was cut off in the middle of these words (a Stop, a failure): the chat says so under them. */
+  cut?: true
+  /** The id its words were written under as they came (`bots.reply`): it takes their place. */
+  streamedAs?: string
+  /** The owner said it while a question of the bot's was open: the bot reads it once that is answered. */
+  waitsForAnswer?: true
   /** A quiet line for secrets the owner shared with `/secform`: the chat shows the form's chip (`bots.secrets.list`). */
   secretShare?: { shareId: string }
   text: string
@@ -622,8 +630,8 @@ export interface ListBot {
   unread: number
   createdAt: string
   homeThreadId?: string
-  /** The chat turn that runs now; absent while the chat is free. */
-  chat?: { activationId: string; offline?: true }
+  /** The chat turn that runs now; absent while the chat is free. `fromBot`: no person started it (a wake-up, another bot's message). */
+  chat?: { activationId: string; offline?: true; fromBot?: true }
   work?: BotWorkItem[]
   threads?: BotLaunchedThread[]
   watchers?: BotWatcherItem[]
@@ -863,6 +871,8 @@ export interface BotSendOptions {
    * (`BOT_SPOKEN_SEND_VERSION`); an older one gets the message without it.
    */
   spoken?: boolean
+  /** The newest message of the chat (its `seq`) as this one was sent: where it stays when it can't be sent. Kept on the phone. */
+  after?: number
 }
 
 /** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one refuses the key. */
@@ -915,7 +925,8 @@ export interface ComputerBots {
   onVoiceAsk?(botId: string, listener: (ask: VoiceAsk) => void): () => void
   /** Answers such an ask with how voice chat is set on this phone now. */
   voiceAnswer?(botId: string, askId: string, values: VoiceValues): Promise<void>
-  stop(botId: string): Promise<void>
+  /** Stops the chat turn that shows, `activationId` (`ListBot.chat`). */
+  stop(botId: string, activationId?: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
   /**
@@ -1519,6 +1530,7 @@ function parseQuestion(value: unknown): BotChatQuestion | undefined {
     ...(value.answeredWith === 'choice' || value.answeredWith === 'text' ? { answeredWith: value.answeredWith } : {}),
     ...(value.by === 'chat' || value.by === 'default' ? { by: value.by } : {}),
     ...(value.waits === true ? { waits: true as const } : {}),
+    ...(value.work === true || isObject(value.thread) ? { beside: true as const } : {}),
     ...(str(value.default) ? { default: value.default as string } : {}),
     ...(str(value.defaultAt) ? { defaultAt: value.defaultAt as string } : {}),
     ...(str(value.late) ? { late: value.late as string } : {}),
@@ -1690,6 +1702,9 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(value.scheduled === true ? { scheduled: true as const } : {}),
     ...(value.aside === true ? { aside: true as const } : {}),
     ...(value.waiting === true ? { waiting: true as const } : {}),
+    ...(value.cut === true ? { cut: true as const } : {}),
+    ...(str(value.streamedAs) ? { streamedAs: value.streamedAs as string } : {}),
+    ...(value.waitsForAnswer === true ? { waitsForAnswer: true as const } : {}),
     ...(isObject(value.secretShare) && str(value.secretShare.shareId) ? { secretShare: { shareId: value.secretShare.shareId as string } } : {}),
     ...wordsOf(value),
     chips: listOf(value.chips, parseChip),
@@ -1796,7 +1811,7 @@ export function parseBot(value: unknown): ListBot | undefined {
     ? { text: value.last.text, at: value.last.at as string, author: author(value.last.author) }
     : undefined
   const chat = isObject(value.chat) && str(value.chat.activationId)
-    ? { activationId: value.chat.activationId as string, ...(value.chat.offline === true ? { offline: true as const } : {}) }
+    ? { activationId: value.chat.activationId as string, ...(value.chat.offline === true ? { offline: true as const } : {}), ...(value.chat.fromBot === true ? { fromBot: true as const } : {}) }
     : undefined
   const workItems = Array.isArray(value.work) ? listOf(value.work, work) : undefined
   const threads = Array.isArray(value.threads) ? listOf(value.threads, parseLaunchedThread) : undefined
@@ -2784,8 +2799,8 @@ export class SessionBots implements ComputerBots {
     await this.call('bots.chat.voiceAnswer', { botId, askId, values }, false)
   }
 
-  async stop(botId: string): Promise<void> {
-    await this.call('bots.chat.stop', { botId }, true)
+  async stop(botId: string, activationId?: string): Promise<void> {
+    await this.call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }, true)
   }
 
   async stopWork(botId: string, workId: string): Promise<void> {
