@@ -33,7 +33,9 @@ function computer() {
   const scope: GroupsCacheScope = groupsCache(memoryThreadCacheBackend()).scope('acct', `node${Math.random()}`)
   bindGroupsScope(request, scope)
   const answer = (method: string, at = 0) => asked.get(method)?.[at]
-  return { request, scope, answer, asked }
+  // With nothing saved in memory, the details are asked once the phone's storage has been looked in.
+  const asking = (method = 'groups.info', at = 0) => waitFor(() => expect(answer(method, at)).toBeDefined())
+  return { request, scope, answer, asked, asking }
 }
 
 function screenFor(request: Session['request'], group = summary) {
@@ -100,9 +102,10 @@ it('replaces saved details with the live ones without reading the messages twice
 })
 
 it('saves the live details, so the next open shows the chat at once', async () => {
-  const { request, scope, answer } = computer()
+  const { request, scope, answer, asking } = computer()
   const view = screenFor(request)
   expect(screen.getByText('Loading…')).toBeTruthy()
+  await asking()
   await act(async () => {
     answer('groups.info')!.resolve(info)
     answer('groups.channels.info')!.resolve(channel)
@@ -127,10 +130,11 @@ it('takes away saved details and history when access is refused', async () => {
 })
 
 it('does not save details answered after a refusal', async () => {
-  const { request, scope, answer } = computer()
+  const { request, scope, answer, asking } = computer()
   // Two screens of the channel: the details read of the first is still on the way when the second is refused.
   const first = screenFor(request)
   const second = screenFor(request)
+  await asking('groups.info', 1)
   await act(async () => answer('groups.info', 1)!.reject({ code: 'access_denied' }))
   await act(async () => {
     answer('groups.info', 0)!.resolve(info)
@@ -143,8 +147,9 @@ it('does not save details answered after a refusal', async () => {
 })
 
 it('keeps the error and no history when nothing is saved and the details fail', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   screenFor(request)
+  await asking()
   await act(async () => answer('groups.info')!.reject({ code: 'offline' }))
   await waitFor(() => expect(screen.getByText('Could not load this channel.')).toBeTruthy())
   expect(screen.queryByLabelText('Message')).toBeNull()
@@ -300,7 +305,7 @@ it('the info page takes what was saved away for a refusal after an offline failu
 
 it('a late refusal of an old info page read keeps details and history saved from a later answer', async () => {
   const { GroupSheet } = await import('../../src/ui/groups/GroupSheet')
-  const { request, scope, answer } = computer()
+  const { request, scope, answer, asking } = computer()
   const directory: Directory = {
     session: { profileId: 'me', sessionId: 's', writable: true, request },
     sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
@@ -311,6 +316,7 @@ it('a late refusal of an old info page read keeps details and history saved from
   sheet.unmount()
   // The chat opens later and saves what the computer answered.
   screenFor(request)
+  await asking('groups.info', 1)
   await act(async () => {
     answer('groups.info', 1)!.resolve(info)
     answer('groups.channels.info', 1)!.resolve(channel)
@@ -321,8 +327,10 @@ it('a late refusal of an old info page read keeps details and history saved from
 })
 
 it('an older refusal keeps a newer saved copy, but hides history until a newer read allows the channel again', async () => {
-  const { request, scope, answer, asked } = computer()
-  screenFor(request).unmount()
+  const { request, scope, answer, asked, asking } = computer()
+  const first = screenFor(request)
+  await asking()
+  first.unmount()
   // A later read saved the channel; it now opens from that copy.
   seed(scope)
   const under = scope.begin()
@@ -348,8 +356,9 @@ it('an older refusal keeps a newer saved copy, but hides history until a newer r
 })
 
 it('an earlier send refused while a newer read fails offline keeps history hidden and the text kept', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   const { unmount } = screenFor(request)
+  await asking()
   await act(async () => {
     answer('groups.info')!.resolve(info)
     answer('groups.channels.info')!.resolve(channel)
@@ -390,7 +399,7 @@ it('a channel opened again lets go of saved messages an earlier refused read too
 })
 
 it('an open chat stays, read-only with its draft, when reading it again fails for want of a connection', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   const directory = (current: () => boolean): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request },
     sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
@@ -398,6 +407,7 @@ it('an open chat stays, read-only with its draft, when reading it again fails fo
   })
   const target = { groupId: 'g1', channelId: 'general' }
   const view = render(<ChannelScreen directory={directory(() => true)} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  await asking()
   await act(async () => {
     answer('groups.info')!.resolve(info)
     answer('groups.channels.info')!.resolve(channel)
@@ -416,7 +426,7 @@ it('an open chat stays, read-only with its draft, when reading it again fails fo
 })
 
 it('an open chat stays read-only, with the reason, while its Group is out of reach for now', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   const target = { groupId: 'g1', channelId: 'general' }
   const directory: Directory = {
     session: { profileId: 'me', sessionId: 's', writable: true, request },
@@ -424,6 +434,7 @@ it('an open chat stays read-only, with the reason, while its Group is out of rea
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
   }
   const view = render(<ChannelScreen directory={directory} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  await asking()
   await act(async () => {
     answer('groups.info')!.resolve(info)
     answer('groups.channels.info')!.resolve(channel)
@@ -476,6 +487,7 @@ async function chatThenAway() {
   })
   const target = { groupId: 'g1', channelId: 'general' }
   const view = render(<ChannelScreen directory={directory(summary)} summary={summary} target={target} show={() => {}} reload={reload} />)
+  await c.asking()
   await act(async () => {
     c.answer('groups.info')!.resolve(info)
     c.answer('groups.channels.info')!.resolve(channel)
@@ -636,8 +648,10 @@ it('a refusal when checking again after the Group answered keeps the person’s 
 })
 
 it('Remove after a refusal keeps the channel refused: opened again, it shows no saved history', async () => {
-  const { request, scope, answer } = computer()
-  screenFor(request).unmount()
+  const { request, scope, answer, asking } = computer()
+  const first = screenFor(request)
+  await asking()
+  first.unmount()
   seed(scope)
   const under = scope.begin()
   scope.write(details, { kind: 'details', group: info, channel, savedAt: 2 }, undefined, under)
@@ -653,8 +667,10 @@ it('Remove after a refusal keeps the channel refused: opened again, it shows no 
 })
 
 it('a chat opened again before the channel is allowed again shows no saved history', async () => {
-  const { request, scope, answer } = computer()
-  screenFor(request).unmount()
+  const { request, scope, answer, asking } = computer()
+  const first = screenFor(request)
+  await asking()
+  first.unmount()
   // A later read saved the channel, so its copy outlives the older refusal below.
   seed(scope)
   const under = scope.begin()
@@ -671,9 +687,10 @@ it('a chat opened again before the channel is allowed again shows no saved histo
 })
 
 it.each([['member', true], ['admin', false]] as const)('in a channel only admins post in, a %s cannot post: %s', async (role, off) => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   const group = { ...summary, role }
   screenFor(request, group)
+  await asking()
   await act(async () => {
     answer('groups.info')!.resolve({ ...info, role, members: [{ memberId: 'me', name: 'Me', role }] })
     answer('groups.channels.info')!.resolve({ ...channel, adminsOnly: true })
@@ -689,7 +706,7 @@ it.each([['member', true], ['admin', false]] as const)('in a channel only admins
 })
 
 it('posting turned to admins only while the chat is open stops a member posting, and a late answer from before does not bring it back', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   const target = { groupId: 'g1', channelId: 'general' }
   const directory = (group: GroupSummary): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request },
@@ -697,6 +714,7 @@ it('posting turned to admins only while the chat is open stops a member posting,
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
   })
   const view = render(<ChannelScreen directory={directory(summary)} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  await asking()
   // The list is read again with the new revision before the first read of the channel answers.
   const changed = { ...summary, revision: '2' }
   view.rerender(<ChannelScreen directory={directory(changed)} summary={changed} target={target} show={() => {}} reload={vi.fn()} />)
@@ -716,8 +734,9 @@ it('posting turned to admins only while the chat is open stops a member posting,
 })
 
 it('in a channel only admins post in, an admin can send a message', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   screenFor(request, { ...summary, role: 'admin' })
+  await asking()
   await act(async () => {
     answer('groups.info')!.resolve({ ...info, role: 'admin', members: [{ memberId: 'me', name: 'Me', role: 'admin' }] })
     answer('groups.channels.info')!.resolve({ ...channel, adminsOnly: true })
@@ -735,7 +754,7 @@ it('in a channel only admins post in, an admin can send a message', async () => 
 })
 
 it('a member posting in an open chat loses Send when posting turns admins only, a late answer does not bring it back, and the text stays', async () => {
-  const { request, answer } = computer()
+  const { request, answer, asking } = computer()
   const target = { groupId: 'g1', channelId: 'general' }
   const directory = (group: GroupSummary): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request },
@@ -744,6 +763,7 @@ it('a member posting in an open chat loses Send when posting turns admins only, 
   })
   const at = (group: GroupSummary) => <ChannelScreen directory={directory(group)} summary={group} target={target} show={() => {}} reload={vi.fn()} />
   const view = render(at(summary))
+  await asking()
   await act(async () => {
     answer('groups.info', 0)!.resolve(info)
     answer('groups.channels.info', 0)!.resolve(channel)
@@ -775,4 +795,93 @@ it('a member posting in an open chat loses Send when posting turns admins only, 
   })
   await waitFor(() => expect(screen.getByLabelText('Message')).toBeTruthy())
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+})
+
+/** After a restart: the channel's saved details and messages are in the phone's storage, not in memory. */
+async function restarted(backend = memoryThreadCacheBackend()) {
+  seed(groupsCache(backend).scope('acct', 'node'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const c = computer()
+  const scope = groupsCache(backend).scope('acct', 'node')
+  bindGroupsScope(c.request, scope)
+  return { ...c, scope }
+}
+const methods = (request: Session['request']) => vi.mocked(request).mock.calls.map(([method]) => method as string)
+
+it('after a restart, asks for the newest messages before the details, and posts only once they answer', async () => {
+  const { request, answer, asking } = await restarted()
+  screenFor(request)
+  await waitFor(() => expect(screen.getByText('m2')).toBeTruthy())
+  await asking()
+  const asked = methods(request)
+  expect(asked).toContain('groups.open')
+  expect(asked.indexOf('groups.open')).toBeLessThan(asked.indexOf('groups.info'))
+  expect(asked.indexOf('groups.open')).toBeLessThan(asked.indexOf('groups.channels.info'))
+  typed()
+  expect(send().disabled).toBe(true)
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  await waitFor(() => expect(send().disabled).toBe(false))
+  expect(methods(request).filter(method => method === 'groups.open')).toHaveLength(1)
+})
+
+it('with nothing saved, asks for the details first and opens the chat once they answer', async () => {
+  const { request, answer, asked, asking } = computer()
+  screenFor(request)
+  await asking()
+  expect(answer('groups.channels.info')).toBeDefined()
+  expect(asked.get('groups.open')).toBeUndefined()
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  await waitFor(() => expect(answer('groups.open')).toBeDefined())
+})
+
+it.each(['fails', 'never answers'])('asks for the details when reading what was saved %s', async how => {
+  const backend = memoryThreadCacheBackend()
+  const { request, answer, asking } = await restarted(backend)
+  backend.get = () => how === 'fails' ? Promise.reject(new Error('disk')) : new Promise<never>(() => {})
+  screenFor(request)
+  await asking()
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  await waitFor(() => expect(answer('groups.open')).toBeDefined())
+})
+
+it('after a restart, a refusal of the live details takes away what was saved and keeps what was typed', async () => {
+  const { request, scope, answer, asking } = await restarted()
+  screenFor(request)
+  await waitFor(() => expect(screen.getByText('m2')).toBeTruthy())
+  typed()
+  await asking()
+  await act(async () => answer('groups.info')!.reject({ code: 'access_denied' }))
+  await waitFor(() => expect(screen.queryByText('m2')).toBeNull())
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('hello')
+  await waitFor(async () => expect(await scope.read(details)).toBeUndefined())
+  await waitFor(async () => expect(await scope.read(chat)).toBeUndefined())
+})
+
+it('after a restart, details that answer once the chat closed are neither shown nor saved', async () => {
+  const { request, scope, answer, asking } = await restarted()
+  const view = screenFor(request)
+  await asking()
+  view.unmount()
+  await act(async () => {
+    answer('groups.info')!.resolve({ ...info, name: 'Renamed' })
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  expect(cachedDetails(await scope.read(details))?.group.name).toBe('Group g1')
+})
+
+it('a chat closed before what was saved is read asks the computer nothing', async () => {
+  const { request } = await restarted()
+  screenFor(request).unmount()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)) })
+  expect(methods(request)).not.toContain('groups.info')
+  expect(methods(request)).not.toContain('groups.channels.info')
 })
