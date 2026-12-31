@@ -3,12 +3,12 @@
 // Changes, Pull request, Side chats. With no panel picked yet it lists them to pick from. Only the panel shown is
 // mounted: switching unmounts the last one, which closes its terminals, streams and reads. A swipe always opens the
 // list. A panel's Back goes to the list, and the list's Back to the thread. Under the list, the app's Queue or Steer
-// choice for messages sent while the agent replies, as in Settings › Messages.
+// choice for messages sent while the agent replies, as in Settings (Steer replies).
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { LinkedPullRequest, ThreadPanelKind, ThreadPanelView } from '../state/router'
 import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, Terminal, Zap, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
-import { SendModeChoice } from '../components/SendModeChoice'
+import { SteerRow } from '../components/SteerRow'
 import type { GitHubApi } from '../../connection/github'
 import type { ThreadPanelsApi } from '../../connection/threadPanels'
 import { GitHubPanel } from '../github/GitHubPanel'
@@ -80,19 +80,6 @@ function PanelChooser({ offers, onPick }: { offers: PanelOffers; onPick(kind: Th
   )
 }
 
-/** Under the list of panels: Queue or Steer for messages sent while the agent replies, the same choice as in Settings. */
-function SendModeRow() {
-  return (
-    <div className="m-panels__setting">
-      <div className="m-panels__setting-name">
-        <span className="m-panels__icon" aria-hidden="true"><MessageSquare size={20} /></span>
-        <span className="m-panels__name" aria-hidden="true">While the agent replies</span>
-      </div>
-      <SendModeChoice label="While the agent replies" />
-    </div>
-  )
-}
-
 export interface ThreadPanelPageProps {
   nodeId: string
   threadId: string
@@ -144,7 +131,8 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
         <TopBar leading={toThread} title="Panels" subtitle={threadTitle} />
         <div className="m-scroll" data-overscroll="">
           <PanelChooser offers={offers} onPick={onShow} />
-          <SendModeRow />
+          {/* Where a message sent while the agent replies goes: the same switch as in Settings. */}
+          <div className="m-panels__setting"><SteerRow lead={<span className="m-panels__icon" aria-hidden="true"><MessageSquare size={20} /></span>} /></div>
         </div>
       </div>
     )

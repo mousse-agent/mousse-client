@@ -1319,7 +1319,7 @@ function rendererName(gl: Pick<WebGLRenderingContext, 'getExtension' | 'getParam
   return typeof name === 'string' ? name : null
 }
 
-/** What Settings shows about the 3D faces (Settings → Advanced → Bot faces). */
+/** What Settings shows about the 3D faces (Settings → About → Advanced → Bot faces). */
 export interface FaceDiagnostics {
   /** Where the faces are drawn: in a Worker, on the page's own context, or nowhere yet. */
   path: 'worker' | 'page' | null

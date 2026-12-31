@@ -221,7 +221,7 @@ export function faceGuardTripped(): boolean {
   return phase === 'off' && offBecause === 'tripped'
 }
 
-/** Where the guard is, for Settings → Advanced. */
+/** Where the guard is, for Settings → About → Advanced. */
 export function faceGuardState(): { guarded: boolean; phase: Phase; offBecause: FaceGuardOffReason | null; retrying: boolean; confirmed: boolean } {
   return { guarded: !!store, phase, offBecause: phase === 'off' ? offBecause : null, retrying, confirmed }
 }
