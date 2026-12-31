@@ -1,4 +1,4 @@
-# TEST ONLY, never merged. Third use: PR #595's verification report, its base main fef65dbe against its head e50a38dc
+# TEST ONLY, never merged. Third use: PR #595's verification report, its base main f31a3b92 against its head 40822729
 # (option 2), PLAN=verify (the options turns, an attempt at the 2 s maybe-speech release, and a false hold over a reply
 # already speaking), then a film of each. Second use: three hold policies for a reply that a sound in the room holds back, on main (with
 # #574), option 1 (fix/voice-reply-starts-over-noise: a reply still to come is never held) and option 2
@@ -41,10 +41,10 @@ jobs:
       matrix:
         include:
           - name: base
-            sha: fef65dbee44e5d9afd949656a7e5d7aded0a8c89
+            sha: f31a3b9239b75b3c1868c61c6130f087f212b375
             patch: hooks-base.patch
           - name: head
-            sha: e50a38dc23fbf35ed06e96e8b379ea09cfccdc6c
+            sha: 40822729ddffde800187618e047f37d8c0dca779
             patch: hooks-head.patch
     defaults:
       run:
@@ -170,7 +170,7 @@ jobs:
       - name: Timed turns, the builds alternately
         timeout-minutes: 55
         env:
-          PLAN: verify
+          PLAN: slim
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           for run in base-p1 head-p1 base-p2 head-p2; do

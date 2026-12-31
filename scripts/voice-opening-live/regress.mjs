@@ -122,6 +122,23 @@ try {
       await sleep(1500)
       await phone.run(['pull', '/sdcard/voice-film.mp4', join(out, `${name}-film.mp4`)], { timeout: 60_000 }).catch((error) => log('no film:', error.message))
     }
+  } else if (process.env.PLAN === 'slim') {
+    // PR #595 after its merge of main: the cases that matter most, (g) twice (its timing sits on a clip's end).
+    await turn('cold-install', 'greeting')
+    await turn('warm', 'greeting')
+    await turn('warm', 'comma')
+    await turn('warm', 'greeting', BABBLE)
+    await turn('warm', 'greeting', BABBLE_LONG)
+    await turn('warm', 'greeting', SPEAKS_ON)
+    await turn('warm', 'greeting', SPEAKS_SHORT)
+    await turn('warm', 'greeting', TAG_LATE)
+    await turn('warm', 'greeting', SLOW_3S)
+    await turn('warm', 'greeting', FAILS)
+    await turn('warm', 'greeting', SLOW_12S)
+    await turn('warm', 'comma', FALSE_HOLD)
+    await turn('warm', 'comma', BETWEEN)
+    await turn('warm', 'comma', BETWEEN)
+    await turn('warm', 'greeting')
   } else if (process.env.PLAN === 'options' || process.env.PLAN === 'verify') {
     await turn('cold-install', 'greeting')
     await turn('warm', 'greeting')
