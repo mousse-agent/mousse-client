@@ -30,12 +30,16 @@ export interface PlayerAudio {
   focus?(held: (held: boolean) => void, refused?: () => void): { release(): void }
   /** Web Audio could not be made, or never ran: the next player should not count on it. */
   broken?(): void
-  /** Where the context renders now, from watching when its clock moves (`watchClock`); `currentTime` without one. */
-  observedNow?(): number
+  /** How far the context's clock moves at a time, as watched (`watchClock`); 0 until known. */
+  clockStep?(): number
 }
 
 /** Audio is scheduled this far ahead of now, so the first samples are not cut. */
 const LEAD_S = 0.03
+/** A clock that moves more than this at a time is coarse: a first piece then starts a whole step ahead. */
+const COARSE_STEP_S = 0.03
+/** Added to a coarse step for a first piece's lead. */
+const STEP_MARGIN_S = 0.01
 
 
 interface WavFormat {
@@ -467,7 +471,11 @@ export class StreamingClipPlayer {
    */
   private startFrom(ctx: AudioContext): number {
     if (this.live.size > 0) return ctx.currentTime + LEAD_S
-    return renderTime(ctx) + LEAD_S
+    // On a clock that moves in coarse steps (91 ms on the emulator), the reading can be most of a step old: a first
+    // piece is started a whole step ahead, so it never starts in the past and overlaps what follows. Elsewhere the
+    // short lead is enough.
+    const step = this.audio.clockStep?.() ?? 0
+    return renderTime(ctx) + (step > COARSE_STEP_S ? step + STEP_MARGIN_S : LEAD_S)
   }
 
   /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
@@ -492,10 +500,7 @@ export class StreamingClipPlayer {
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.connect(ctx.destination)
-    // Asked to start in the past (a clock read a step late), it starts at once: what follows goes on from when it really
-    // starts, or it would overlap it.
-    const startsAt = Math.max(start, this.audio.observedNow?.() ?? start)
-    const span = { start: startsAt, end: startsAt + buffer.duration - offset }
+    const span = { start, end: start + buffer.duration - offset }
     const live: Live = { clip, buffer, offset, span, source, gap }
     source.onended = () => {
       this.live.delete(live)
@@ -523,7 +528,7 @@ export class StreamingClipPlayer {
         }
         this.events.playing()
       }
-      this.playingTimer = setTimeout(tell, Math.max(0, (startsAt - now + outputLatency(ctx)) * 1000))
+      this.playingTimer = setTimeout(tell, Math.max(0, (start - now + outputLatency(ctx)) * 1000))
     }
     this.watchRunning(ctx)
   }
@@ -711,56 +716,28 @@ export function renderTime(ctx: AudioContext): number {
 /** How often `watchClock` looks at the context's clock, in ms. */
 const WATCH_MS = 10
 
-/** A clock step assumed until one is measured: the emulator's is 91 ms. */
-const STEP_GUESS_S = 0.1
-
 /**
- * Watches when a context's clock moves, to tell where it renders between its steps: `currentTime` stays put for a whole
- * step (91 ms on the emulator), so the time since it last moved is added, plus the time between the two looks it moved
- * between, as it moved somewhere in there. A piece then follows another with at most that much silence, never
- * overlapping it.
- *
- * That holds only while the clock is watched without a break: after looks were missed (a busy or throttled page), or
- * while the context did not run, a move may be long past or not seen at all. Until a move is seen again without a
- * break, one step of the clock is added instead (as measured between two moves seen in time, or STEP_GUESS_S until
- * then), so a piece can be followed by a short silence, not an overlap. Never more than AHEAD_MAX_S ahead of the
- * reading, nor any while the context does not run.
+ * Watches how far a context's clock moves at a time: the smallest move seen between two readings that differ, while it
+ * runs. A look that misses a move sees two or more steps at once, so the smallest one seen is the step, whatever the
+ * page's timers do. 0 until a move is seen; never more than AHEAD_MAX_S.
  */
-export function watchClock(ctx: AudioContext): { now(): number; stop(): void } {
+export function watchClock(ctx: AudioContext): { step(): number; stop(): void } {
   let value = ctx.currentTime
-  let seenAt = performance.now()
-  let lookedAt = seenAt
-  /** How long before `seenAt` the last move may have been: the time since the look before it. */
-  let slack = 0
-  /** The last move was seen without a break in the watch, so `seenAt` and `slack` tell when it happened. */
-  let inTime = false
-  /** The clock's step, as measured between two moves seen in time; 0 until then. */
   let step = 0
   const look = () => {
-    const at = performance.now()
-    const since = at - lookedAt
-    lookedAt = at
-    // A break in the watch may hide a move, or time the context did not run: nothing seen before it counts.
-    if (since > 3 * WATCH_MS || ctx.state !== 'running') {
-      inTime = false
-      if (ctx.state !== 'running') return
+    if (ctx.state !== 'running') {
+      value = ctx.currentTime
+      return
     }
     const read = ctx.currentTime
-    if (read === value) return
-    const unbroken = since <= 3 * WATCH_MS
-    if (inTime && unbroken) step = Math.min(AHEAD_MAX_S, Math.max(step, read - value))
+    if (read > value) step = Math.min(step || AHEAD_MAX_S, read - value, AHEAD_MAX_S)
     value = read
-    seenAt = at
-    slack = since
-    inTime = unbroken
   }
   const timer = setInterval(look, WATCH_MS)
   return {
-    now: () => {
+    step: () => {
       look()
-      if (ctx.state !== 'running') return value
-      const ahead = inTime ? (performance.now() - seenAt + slack) / 1000 : step || STEP_GUESS_S
-      return value + Math.min(ahead, AHEAD_MAX_S)
+      return step
     },
     stop: () => clearInterval(timer),
   }
@@ -824,7 +801,7 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void; usab
     context: open,
     element: audioElement,
     focus: audioFocus,
-    observedNow: () => clock?.now() ?? ctx?.currentTime ?? 0,
+    clockStep: () => clock?.step() ?? 0,
     warm: () => {
       if (broken) return
       try {
