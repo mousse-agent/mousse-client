@@ -12,7 +12,6 @@ import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
-const NOT_LOADED = 'Could not load this channel.'
 const NO_ACCESS = 'You no longer have access to this channel.'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
@@ -44,6 +43,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Set once the computer answered or refused: saved details read back later no longer show.
   const settled = useRef(false)
   const [failed, setError] = useState('')
+  /** It failed for want of an answer. */
+  const [unheard, setUnheard] = useState(false)
   // Try again reads the channel anew also when the list it reads again has not changed.
   const [attempt, setAttempt] = useState(0)
   // A stale answer reads the list again once by itself. Should list and channel keep disagreeing, Try again is there.
@@ -133,6 +134,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       // Also a refusal the answers themselves show (no longer a member), and also once this screen is closed.
       if (isRefusal(code ?? '')) refused()
       if (!active || !current()) return
+      setUnheard(isSilence(code ?? ''))
       // A settings change elsewhere: the chat stays while the list is read again behind it, once.
       if (code === 'stale_revision' && staleReads.current++ < 1) {
         if (loaded) return reload({ groupId, channelId }, undefined, true)
@@ -153,7 +155,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       } else if (code === 'stale_revision') {
         // Read again with the newer list. Should that list be no newer, the person can still try again.
         setError('This channel changed.')
-      } else setError(NOT_LOADED)
+      } else setError('Could not load this channel.')
     })
     return () => { active = false }
     // New unread counts change nothing here.
@@ -253,7 +255,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Words are taken on what the phone read last, as the same member: they wait until it is confirmed (`goOnAs`).
   const takes = !!data && data.group.myMemberId === place?.myMemberId
   // Only nobody answers, and what was read before is there: one line says it.
-  const quiet = !!data && !!error && (unreachable ? isSilence(unreachable) : failed === NOT_LOADED)
+  const quiet = !!data && !!error && (unreachable ? isSilence(unreachable) : unheard)
   const again = () => { setAttempt(n => n + 1); reload(target) }
   const features = useFeatures(directory, groupId, true)
   // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
