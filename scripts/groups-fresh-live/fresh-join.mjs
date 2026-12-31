@@ -1213,7 +1213,7 @@ function builtLines(afterKey, pr, changed) {
     `- **After:** #${pr} head \`${env[`${up}_SHA`] ?? '?'}\`, CI debug APK (\`android-debug-apk\`) of pull_request run [${env[`${up}_RUN`] ?? '?'}](${runUrl(env[`${up}_RUN`])}). That run built merge commit \`${env[`${up}_MERGE`] ?? '?'}\`, read from its own checkout log; this run checked that its tree equals the head's. APK sha256 \`${env[`APK_${up}_SHA256`] ?? '?'}\`.`,
     `- **Before:** main at \`${env.BEFORE_SHA ?? '?'}\` (the head's base), CI debug APK of push run [${env.BEFORE_RUN ?? '?'}](${runUrl(env.BEFORE_RUN)}). APK sha256 \`${env.APK_BEFORE_SHA256 ?? '?'}\`. The two differ only by #${pr}: ${changed}.`,
     '- **Build type:** debug APKs built by CI. No APK was built for this check.',
-    `- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, \`${env.SYSTEM_IMAGE ?? '?'}\` (Android ${env.ANDROID_RELEASE ?? '?'}), pixel_6 profile, 4 GB, 3 cores. One boot for the whole run, shared with the other pull request's check (three APKs in turn).`,
+    `- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, \`${env.SYSTEM_IMAGE ?? '?'}\` (Android ${env.ANDROID_RELEASE ?? '?'}), pixel_6 profile, 4 GB, 3 cores. One boot for the whole run${new Set(timing.blocks.map((one) => one.which)).size > 2 ? `, shared with the other pull request's check (${new Set(timing.blocks.map((one) => one.which)).size} APKs in turn)` : ', both APKs in turn'}.`,
     `- **Groups server:** open-source mousse-spaces \`${(env.SPACES_COMMIT ?? '?').slice(0, 12)}…\`, the revision the app pins, on the runner's private address.`,
     `- **Run:** ${runUrl(env.GITHUB_RUN_ID ?? '?')}. \`timing.json\` (every measured round) is in this run's workflow artifact.`,
   ]

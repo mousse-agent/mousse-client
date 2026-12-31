@@ -40,6 +40,8 @@ jobs:
       AVD: fresh
       SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
       PIN: '2580'
+      # The APKs this run installs, each named by scripts/groups-fresh-live/target-<name>.env.
+      TARGETS: before after577
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,7 +56,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           before=$(. scripts/groups-fresh-live/target-before.env; echo "$HEAD_SHA")
-          for which in before after564 after577; do
+          for which in $TARGETS; do
             file=scripts/groups-fresh-live/target-$which.env
             ( set -a; . "$file"; set +a
               read -r run_head event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event] | @tsv')
@@ -95,7 +97,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for which in before after564 after577; do
+          for which in $TARGETS; do
             upper=$(echo "$which" | tr a-z A-Z); run="${upper}_RUN"
             gh run download "${!run}" -R "$GITHUB_REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk-$which"
             apk="$RUNNER_TEMP/apk-$which/app-debug.apk"
@@ -170,7 +172,7 @@ jobs:
         env:
           TIMING: '1'
           # Alternating, so neither APK always runs on a warmer emulator. 3 measured rounds a block: n=6 per APK.
-          BLOCKS: before:564,after564:564,before:577,after577:577,before:564,after564:564,before:577,after577:577
+          BLOCKS: before:577,after577:577,before:577,after577:577
           REPS: '3'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
@@ -207,7 +209,7 @@ jobs:
           { echo "SHORT564=${AFTER564_SHA:0:8}"; echo "SHORT577=${AFTER577_SHA:0:8}"; } >> "$GITHUB_ENV"
 
       - name: Keep #564's report
-        if: always()
+        if: always() && env.SHORT564 != ''
         uses: actions/upload-artifact@v4
         with:
           name: groups-564-verification-${{ env.SHORT564 }}
@@ -216,7 +218,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Keep #577's report
-        if: always()
+        if: always() && env.SHORT577 != ''
         uses: actions/upload-artifact@v4
         with:
           name: groups-577-verification-${{ env.SHORT577 }}
