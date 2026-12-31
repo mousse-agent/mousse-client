@@ -91,7 +91,7 @@ export function onSend(listener: (slot: string, delivered?: Delivered) => void) 
 }
 /** Whether a chat of the channel is open: it says itself when the channel can be written to. */
 export const hasChat = (slot: string) => [...openChats].some(chat => chat.slot === slot)
-const mayPost = (group: GroupInfo, channel: ChannelInfo) => !channel.adminsOnly || group.role !== 'member'
+export const mayPost = (group: GroupInfo, channel: ChannelInfo) => !channel.adminsOnly || group.role !== 'member'
 /**
  * Its Group's server was asked, and this is how the channel stands: what waits for that goes. Not by itself where only
  * admins write now, nor what this person wrote as another member, before they left and came back, nor for a bot that is no
@@ -968,6 +968,10 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   })
   if (door) door.current = secret.offered ? {
     ask: secret.ask,
+    message(memberId) {
+      secret.message(memberId)
+      setPrefill({ text: draftOf(slot) ?? '', key: Date.now() })
+    },
     bring(words) {
       // Never into a box that is locked for somebody.
       if (secret.locked && text.trim()) return false

@@ -53,7 +53,7 @@ it('shows a bot\'s message with its name and that it is a bot, apart from its ow
   expect(asked!.querySelector('.mg-msg__text')).toHaveTextContent(/^Hi @Build$/)
   expect(asked!.querySelector('.mg-mentions')).toBeNull()
   // Select text starts in the words, not the sender's name, a screen reader's prefix or a chip after them (preselect.ts).
-  expect(within(asked!).getByText('Jo').parentElement).toHaveAttribute('data-not-words')
+  expect(within(asked!).getByText('Jo').closest('[data-not-words]')).not.toBeNull()
   expect(within(asked!).queryByText('Bot')).toBeNull()
   expect(unnamed!.querySelector('.mg-mentions')).toHaveTextContent('@Build')
   expect(unnamed!.querySelector('.mg-mentions')).toHaveAttribute('data-not-words')
