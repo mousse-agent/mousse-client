@@ -1,0 +1,197 @@
+# TEST ONLY, never merged, no pull request: verification of mousse-client#578 (voice chat's waiting sound follows the
+# computer's "Play a sound while you wait" switch) beside current main, on a GitHub-hosted Android emulator. It runs on
+# a push to ci/waiting-sound-check and nothing else.
+#
+# No computer exists here, so each head's DEMO web bundle (VITE_FAKE_CONNECTION=1, with the test-only waitingProbe.ts in
+# src/ui/dev) is put into that head's CI debug APK in place of its web bundle and re-signed with a throwaway key. The
+# native part is the head's own CI build. The probe makes the demo's computers answer read aloud's speech.options with
+# the switch each case asks for (or without it, as an older computer), feeds voice chat's microphone a made-up spoken
+# sentence (espeak-ng, synthesized here), and counts the waiting sounds voice chat really starts and how loud their notes
+# get in the audio graph (scripts/waiting-sound-check).
+name: Waiting sound check (test only)
+
+on:
+  push:
+    branches: [ci/waiting-sound-check]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: waiting-sound-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+
+jobs:
+  phone:
+    name: ${{ matrix.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { tag: main, target: MAIN, expect: mainSound }
+          - { tag: pr578, target: PR, expect: sound }
+    defaults:
+      run:
+        shell: bash
+    env:
+      AVD: voice
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Seconds, before anything else: the run is of the head named and its Android job passed; for a pull request run,
+      # the merge commit has exactly the head's tree (so the APK built from it is that head's code).
+      - name: The APK is the head's
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -a; . scripts/waiting-sound-check/targets.env; set +a
+          sha_var="${TARGET}_SHA"; run_var="${TARGET}_RUN"
+          HEAD_SHA="${!sha_var}"; RUN_ID="${!run_var}"
+          { echo "HEAD_SHA=$HEAD_SHA"; echo "RUN_ID=$RUN_ID"; } >> "$GITHUB_ENV"
+          read -r run_head event status conclusion pr < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none"), ((.pull_requests[0].number // 0) | tostring)] | @tsv')
+          echo "run $RUN_ID: head $run_head, $event, $status, $conclusion, pr $pr"
+          test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
+          android=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .conclusion] | join(",")')
+          echo "Android job: $android"
+          [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass (yet)"; exit 1; }
+          if [ "$event" = pull_request ]; then
+            git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR_NUMBER/merge:refs/remotes/origin/pr-merge"
+            echo "merge commit $(git rev-parse origin/pr-merge), parents $(git rev-list --parents -n1 origin/pr-merge | cut -d' ' -f2-)"
+          fi
+
+      - name: Download the debug APK of that run
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n android-debug-apk -D "$RUNNER_TEMP/apk"
+          apk="$RUNNER_TEMP/apk/app-debug.apk"
+          test -s "$apk"
+          echo "CI_APK_SHA256=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: espeak-ng and ffmpeg
+        timeout-minutes: 5
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends espeak-ng ffmpeg > /dev/null && espeak-ng --version
+      - name: The head's demo web bundle, with the probe and a made-up spoken sentence
+        timeout-minutes: 10
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$HEAD_SHA"
+          node scripts/waiting-sound-check/probe.mjs app
+          git -C app status --short
+          espeak-ng -v en-us -s 150 -w "$RUNNER_TEMP/said.wav" "Could you check whether the build finished, and tell me what failed?"
+          ffmpeg -loglevel error -y -i "$RUNNER_TEMP/said.wav" -ar 16000 -ac 1 app/public/probe-speech.wav
+          cd app && npm ci --no-audit --no-fund && VITE_FAKE_CONNECTION=1 npm run build
+          grep -l -r '__wsProbe' dist/assets | head -3
+          test -s dist/probe-speech.wav
+      - name: The demo bundle in place of the CI APK's web bundle, re-signed with a throwaway key
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          work="$RUNNER_TEMP/repack"; mkdir -p "$work/stage/assets"
+          cp "$APK" "$work/in.apk"
+          unzip -l "$work/in.apk" | grep -E 'assets/(native-bridge.js|public/cordova.js)' || { echo "no Capacitor files in the APK"; exit 1; }
+          zip -q -d "$work/in.apk" 'assets/public/assets/*' 'assets/public/index.html'
+          zip -q -d "$work/in.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.MF' || true
+          cp -r app/dist "$work/stage/assets/public"
+          ( cd "$work/stage" && zip -q -r "$work/in.apk" assets/public )
+          unzip -l "$work/in.apk" | grep -q 'assets/public/cordova.js' && unzip -l "$work/in.apk" | grep -q 'assets/public/index.html' || { echo "the web bundle is incomplete"; exit 1; }
+          "$bt/zipalign" -f -p 4 "$work/in.apk" "$work/aligned.apk"
+          "$JAVA_HOME_21_X64/bin/keytool" -genkeypair -keystore "$work/throwaway.jks" -storepass throwaway -keypass throwaway -alias t -keyalg RSA -keysize 2048 -validity 2 -dname "CN=throwaway" > /dev/null 2>&1
+          "$bt/apksigner" sign --ks "$work/throwaway.jks" --ks-pass pass:throwaway --key-pass pass:throwaway --out "$work/demo.apk" "$work/aligned.apk"
+          "$bt/apksigner" verify "$work/demo.apk"
+          unzip -p "$work/demo.apk" 'assets/public/assets/*.js' | grep -c '__wsProbe' || { echo "no probe in the demo APK"; exit 1; }
+          echo "APK=$work/demo.apk" >> "$GITHUB_ENV"
+          echo "demo APK sha256 $(sha256sum "$work/demo.apk" | cut -d' ' -f1)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          if ! { test -r /dev/kvm && test -w /dev/kvm; }; then sudo chmod a+rw /dev/kvm; fi
+
+      - name: The emulator, booted
+        timeout-minutes: 10
+        env:
+          EMULATOR_AUDIO: ''
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/out"
+          echo no | "$tools/avdmanager" create avd --force -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          bash scripts/waiting-sound-check/emulator.sh "$AVD" "$RUNNER_TEMP/emulator.log" "" "$RUNNER_TEMP/out/logcat.txt"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r'), $(timeout 20 "$adb" shell wm size | tr -d '\r'), $(timeout 20 "$adb" shell wm density | tr -d '\r')" | tee "$RUNNER_TEMP/out/emulator.txt"
+          timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
+
+      - name: The check
+        timeout-minutes: 20
+        env:
+          TAG: ${{ matrix.tag }}
+          EXPECT: ${{ matrix.expect }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$TAG: head $HEAD_SHA, CI run $RUN_ID, CI APK sha256 $CI_APK_SHA256, APK installed $(sha256sum "$APK" | cut -d' ' -f1)" | tee "$RUNNER_TEMP/out/build.txt"
+          node scripts/waiting-sound-check/check.mjs "$RUNNER_TEMP/out" "$APK" "$TAG" "$EXPECT"
+
+      - name: Summary
+        if: always()
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          cat "$RUNNER_TEMP/out/$TAG.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no report" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/out/build.txt" "$RUNNER_TEMP/out/emulator.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          for f in "$RUNNER_TEMP"/out/*.mp4; do [ -s "$f" ] || continue; ffmpeg -loglevel error -y -i "$f" -vf 'fps=8,scale=320:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse' "${f%.mp4}.gif" || true; done
+
+      - name: Keep the pictures, films and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.tag }}
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.gif
+            ${{ runner.temp }}/out/*.mp4
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/*.json
+            ${{ runner.temp }}/out/*.md
+            ${{ runner.temp }}/emulator.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: |
+          timeout 20 "$ANDROID_HOME/platform-tools/adb" emu kill > /dev/null 2>&1 || true
+          pkill -f qemu-system-x86_64 || true
