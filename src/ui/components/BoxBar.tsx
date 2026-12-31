@@ -99,9 +99,7 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
     </button>
   )
   return (
-    <section ref={bar} className="m-box-bar" aria-label="Above the message box" data-open={expanded || undefined} style={expanded ? { height } : undefined}
-      // It slides in: only then is it where a toast already on screen goes.
-      onAnimationEnd={(event) => { if (event.target === bar.current) toastFloorMoved() }}>
+    <section ref={bar} className="m-box-bar" aria-label="Above the message box" data-open={expanded || undefined} style={expanded ? { height } : undefined}>
       {/* The first row is at the foot of the card, where the closed bar has it; the rest open above it. */}
       <div id={cardId} className="m-box-bar__card">
         {spoken && (

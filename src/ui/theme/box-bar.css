@@ -1,5 +1,7 @@
 /* The one bar above the message box (components/BoxBar.tsx), in the box's shape and on its surface. */
-.m-box-bar { position: relative; animation: m-box-bar-in 200ms cubic-bezier(.2, .8, .2, 1); }
+.m-box-bar { position: relative; }
+/* The card slides in, not the bar: a toast finds the bar's place right away (toast/ToastHost.tsx). */
+.m-box-bar__card { animation: m-box-bar-in 200ms cubic-bezier(.2, .8, .2, 1); }
 @keyframes m-box-bar-in { from { opacity: 0; transform: translateY(8px); } }
 .m-box-bar__card {
   display: flex;

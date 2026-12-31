@@ -131,6 +131,25 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     await page.close()
   }, 90_000)
 
+  it('puts a toast in its place at once while the bar still slides in, without a hop', async () => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 720 }, reducedMotion: 'no-preference' })
+    await page.addInitScript(() => {
+      const places: string[] = Object.assign(window, { places: [] as string[] }).places
+      const look = () => {
+        const bottom = document.querySelector<HTMLElement>('.m-toaster[data-floored]')?.style.bottom
+        if (bottom && places.at(-1) !== bottom) places.push(bottom)
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await page.goto(new URL('tests/fixtures/boxBar/index.html?toast', server.resolvedUrls!.local[0]).href)
+    await page.locator('.m-toast').waitFor({ timeout: 60_000 })
+    await page.waitForTimeout(700)
+    const foot = await page.evaluate(() => Math.round(innerHeight - document.querySelector('.m-box-bar')!.getBoundingClientRect().bottom))
+    expect(await page.evaluate(() => (window as unknown as { places: string[] }).places)).toEqual([`${foot}px`])
+    await page.close()
+  }, 90_000)
+
   it.each([412, 320])('puts a toast exactly over the closed bar at %i px, so nothing piles up', async (width) => {
     const page = await open(width, '?toast')
     await page.locator('.m-toast').waitFor()
