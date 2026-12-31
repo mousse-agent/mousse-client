@@ -1,0 +1,73 @@
+# Real-app proof for mousse-client#570 (Group reply pills stay during a re-read). A test branch only: it runs on a push
+# to ci/groups-570-reply-pills and on nothing else. Harness from ci/groups-539-check (scripts/groups-fresh-live).
+name: Groups 570 reply pills
+
+on:
+  push:
+    branches: [ci/groups-570-reply-pills]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: groups-570-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.0  # as ci.yml
+
+jobs:
+  # Cheap first: can the creator's native client do what the phone journeys need? No emulator.
+  prereq:
+    name: Native client can start, reply, remove, post
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: The mousse-spaces and mousse-net revisions the phone pins
+        timeout-minutes: 3
+        run: |
+          node scripts/prepare-spaces.mjs
+          { echo "SPACES_COMMIT=$(git -C native/spaces-sources/mousse-spaces rev-parse HEAD)"; echo "NET_COMMIT=$(git -C native/spaces-sources/mousse-net rev-parse HEAD)"; } >> "$GITHUB_ENV"
+      - name: Cached server and native client of those revisions
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spaces-bin
+          key: spaces-bin-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.SPACES_COMMIT }}-${{ env.NET_COMMIT }}
+      - name: Build the server and the native client (only without the cache)
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          cd native/spaces-sources/mousse-spaces && rustup override set "$RUST_VERSION"
+          CARGO_INCREMENTAL=0 cargo build --release --locked -p mousse-spaces -p mousse-spaces-client --target-dir "$RUNNER_TEMP/spaces-target"
+          mkdir -p "$RUNNER_TEMP/spaces-bin"
+          cp "$RUNNER_TEMP/spaces-target/release/mousse-spaces" "$RUNNER_TEMP/spaces-target/release/mousse-spaces-client" "$RUNNER_TEMP/spaces-bin/"
+          echo "$SPACES_COMMIT $NET_COMMIT" > "$RUNNER_TEMP/spaces-bin/REVISIONS"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Private conversation under a message, replies, removal, another channel
+        timeout-minutes: 6
+        run: node scripts/groups-fresh-live/private-prereq.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/out"
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/out/prereq.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prereq
+          path: |
+            ${{ runner.temp }}/out/prereq.json
+            ${{ runner.temp }}/out/server.log
+          retention-days: 7
+          if-no-files-found: warn
