@@ -5,6 +5,8 @@ import { Sheet } from '../components/Sheet'
 import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
+import { useFeatures } from './permissionCalls'
+import { ReadersLine, useReaders } from './Readers'
 import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
@@ -134,6 +136,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // allows meanwhile (a role taken away applies at once).
   const behind = !!data && (data.group.revision !== summary.revision || data.group.myMemberId !== summary.myMemberId
     || data.group.role !== summary.role)
+  // Who can read a channel, said only of details just read against the list now shown, as its chat said it before.
+  const confirmed = directory.status === 'ready' && !!data?.channel && !behind
+  const features = useFeatures(directory, channelId ? groupId : '', confirmed)
+  const readers = useReaders(directory, features, confirmed && channelId ? { groupId, channelId } : undefined, summary.myMemberId)
   const who = JSON.stringify([summary.myMemberId, summary.role])
   const whoNow = useRef(who)
   whoNow.current = who
@@ -329,6 +335,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
                   ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
                 }))} />
             </div>
+            {readers && <div className="mg-card"><ReadersLine shown={readers} place={summary.name} /></div>}
             <Roster title="People" entries={people} />
             {bots.length > 0 && <Roster title="Bots" entries={bots} />}
             {limited && <p>Only these people{bots.length > 0 && ' and bots'} have access.{owners.length > 0 && ` ${joinNames(owners)} can read it too, as the owner${owners.length > 1 ? 's' : ''} of a bot here.`}</p>}
