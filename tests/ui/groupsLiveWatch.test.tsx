@@ -271,6 +271,19 @@ describe('a removal of this person or this device, heard by the Group page itsel
     expect(watch).toHaveBeenCalledTimes(1)
   })
 
+  it('lets go of a Group that is gone by the time its page first reads it, with no watch to say so', async () => {
+    const { watch, list, infos } = await mount()
+    infos.push(() => Promise.reject({ code: 'not_found' }))
+    list.mockResolvedValue({ groups: [] })
+    const reads = list.mock.calls.length
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    expect(await screen.findByText('You no longer have access.')).toBeVisible()
+    expect(list.mock.calls.length).toBeGreaterThan(reads)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull())
+    expect(screen.queryByText('Could not load these details.')).toBeNull()
+    expect(watch).not.toHaveBeenCalled()
+  })
+
   it('watches the Group while its page is open, as its chat does, and stops when it closes', async () => {
     const { watch, unwatch } = await page()
     expect(watch).toHaveBeenCalledTimes(1)

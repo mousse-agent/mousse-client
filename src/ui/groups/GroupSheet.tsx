@@ -211,7 +211,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         caughtUp.current = facts
         return directory.reread ? directory.reread() : directory.refresh()
       }
-      if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
+      if (reason?.code === 'stale_revision') failure(reason)
+      // Gone too: nothing of it stays. The watch, which starts only once the page is loaded, cannot say so.
+      else if (isRefusal(codeOf(reason))) failure({ code: 'access_denied' })
       else setError('Could not load these details.')
     })
     return () => { active = false }
