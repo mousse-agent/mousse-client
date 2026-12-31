@@ -22,7 +22,7 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: 7bfbe743d13353b978b3b84452c4a1b8b3adcc34
-  AFTER_SHA: f12f9e7720b4c80ff255a868cad77850ada8831d
+  AFTER_SHA: 4735e9b4f014fd92273c656a69dd78c07de12af2
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -85,7 +85,8 @@ jobs:
           test "$(git -C before rev-parse HEAD)" = "$BEFORE_SHA"; test "$(git -C after rev-parse HEAD)" = "$AFTER_SHA"
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff.txt" || true
           # The streaming draft's files (or, before it, the early opening's).
-          test "$(grep -v -E 'src/ui/speech/(voiceMode|streamingPlayer).ts|src/ui/speech/VoiceChat.tsx|src/connection/(speech|routedSpeech).ts|tests/ui/(voiceMode|streamingPlayer).test.ts|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
+          # diff -rq names a changed file "Files before/X and after/X differ" and a new one "Only in after/D: F".
+          test "$(grep -v -E 'src/ui/speech/(voiceMode|streamingPlayer)\.ts|src/ui/speech/VoiceChat\.tsx|src/connection/(speech|routedSpeech)\.ts|tests/ui/(voiceMode|streamingPlayer)\.test\.ts|CHANGELOG\.md|^Only in after/src/ui/speech: streamingPlayer\.ts$|^Only in after/tests/ui: streamingPlayer\.test\.ts$' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
           for tree in before after; do git -C "$tree" apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/voice-opening-live/hooks.patch"; git -C "$tree" status --short; done
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff-probed.txt" || true
 
