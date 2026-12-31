@@ -889,6 +889,18 @@ describe('the streaming player', () => {
         steady.stop()
       })
 
+      it('does not take one move alone for the step: a stray small one keeps the step unknown until a second', () => {
+        const fake = fakeAudio()
+        let reading = 70
+        Object.defineProperty(fake.ctx, 'currentTime', { get: () => reading, set: () => undefined, configurable: true })
+        const watch = watchClock(fake.ctx as unknown as AudioContext)
+        reading += 0.005
+        expect(watch.step()).toBe(0)
+        reading += STEP
+        expect(watch.step()).toBeCloseTo(STEP, 9)
+        watch.stop()
+      })
+
       it('counts no move across a time the context did not run', () => {
         const fake = fakeAudio()
         const { clock } = coarse(fake)
@@ -898,7 +910,9 @@ describe('the streaming player', () => {
         clock.trueNow += 3
         vi.advanceTimersByTime(20)
         fake.ctx.state = 'running'
-        // The three seconds it did not run are not a move: the next single step is.
+        // The three seconds it did not run are not a move: the next single steps are.
+        clock.trueNow += STEP
+        vi.advanceTimersByTime(10)
         clock.trueNow += STEP
         vi.advanceTimersByTime(10)
         expect(watch.step()).toBeCloseTo(STEP, 9)

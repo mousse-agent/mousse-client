@@ -725,11 +725,13 @@ const WATCH_MS = 10
 
 /** How many of the clock's latest moves `watchClock` keeps. */
 const MOVES_KEPT = 16
+/** Moves seen before the step counts as known: one alone may be a stray small one. */
+const MOVES_NEEDED = 2
 
 /**
  * Watches how far a context's clock moves at a time: the middle of its latest moves between two readings that differ,
  * while it runs. A look that misses a move sees two or more steps at once, and a stray small move can happen once; the
- * middle of many moves is the step either way. 0 until a move is seen; never more than AHEAD_MAX_S.
+ * middle of many moves is the step either way. 0 until MOVES_NEEDED moves are seen; never more than AHEAD_MAX_S.
  */
 export function watchClock(ctx: AudioContext): { step(): number; stop(): void } {
   let value = ctx.currentTime
@@ -746,7 +748,8 @@ export function watchClock(ctx: AudioContext): { step(): number; stop(): void } 
   return {
     step: () => {
       look()
-      if (!moves.length) return 0
+      if (moves.length < MOVES_NEEDED) return 0
+      // The upper middle: with one stray small move and one step, it is the step.
       const sorted = [...moves].sort((a, b) => a - b)
       return sorted[Math.floor(sorted.length / 2)]!
     },
