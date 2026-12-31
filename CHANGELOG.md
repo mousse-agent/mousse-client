@@ -22,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat, a noise written down as a sound, or an "mm-hmm", no longer stops a reply or goes as a message.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
+- Voice chat makes no waiting sound when it is turned off on your computer, once the computer is updated.
 - A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
 - Set labels, reviewers and assignees, comment on lines of code, review and merge a pull request from your phone.
 - Links to GitHub issues in a thread open in the app too.
