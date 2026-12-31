@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pictures you send in a thread are larger and stand above your message. Swipe sideways when there are several.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.

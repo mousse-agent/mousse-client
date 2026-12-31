@@ -524,8 +524,10 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
    No border: a filled 16px bubble, at most 86% of the row (520px), 14px by 10px inside. The native bubble colour:
    #1c1b1d on dark themes (about the transcript's raised grey), #e8e6eb on light. */
 .m-tl-user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+/* What was sent with it (sentFiles.css) stands above the bubble, never in it. */
+.m-tl-user__message { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: end; gap: 6px; width: fit-content; max-width: min(86%, 520px); }
+.m-tl-user__message > * { max-width: 100%; }
 .m-tl-user__bubble {
-  max-width: min(86%, 520px);
   padding: 10px 14px;
   border-radius: 16px;
   background: var(--an-user-message-bg);
@@ -567,7 +569,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-steers > .m-tl-toolbar { margin-top: 2px; }
 /* A steer the reply has not taken yet: drawn where it will land, a little quieter until the agent has it, with
    "Steering…" or what it waits for where its time will be. */
-.m-tl-user[data-steering] .m-tl-user__bubble { opacity: .72; }
+.m-tl-user[data-steering] .m-tl-user__message { opacity: .72; }
 .m-tl-user__pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: calc(100% - 24px); }
 .m-tl-pill {
   display: inline-flex;
