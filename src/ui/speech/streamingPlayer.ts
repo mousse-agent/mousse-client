@@ -40,6 +40,8 @@ const LEAD_S = 0.03
 const COARSE_STEP_S = 0.03
 /** Added to a coarse step for a first piece's lead. */
 const STEP_MARGIN_S = 0.01
+/** A first piece's lead while the clock's step is not known yet: more than the emulator's 91 ms step. */
+const UNMEASURED_LEAD_S = 0.1
 
 
 interface WavFormat {
@@ -472,10 +474,14 @@ export class StreamingClipPlayer {
   private startFrom(ctx: AudioContext): number {
     if (this.live.size > 0) return ctx.currentTime + LEAD_S
     // On a clock that moves in coarse steps (91 ms on the emulator), the reading can be most of a step old: a first
-    // piece is started a whole step ahead, so it never starts in the past and overlaps what follows. Elsewhere the
-    // short lead is enough.
-    const step = this.audio.clockStep?.() ?? 0
-    return renderTime(ctx) + (step > COARSE_STEP_S ? step + STEP_MARGIN_S : LEAD_S)
+    // piece is started a whole step ahead of it, so it never starts in the past and overlaps what follows (nor is held
+    // at a place it never reached). Until the step is known, a lead longer than such a step. Elsewhere the short lead,
+    // from the clock brought up to now.
+    const step = this.audio.clockStep?.()
+    if (step === undefined) return renderTime(ctx) + LEAD_S
+    if (step === 0) return ctx.currentTime + UNMEASURED_LEAD_S
+    if (step > COARSE_STEP_S) return ctx.currentTime + step + STEP_MARGIN_S
+    return renderTime(ctx) + LEAD_S
   }
 
   /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
@@ -496,7 +502,8 @@ export class StreamingClipPlayer {
   private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number, gap = 0): void {
     if (!this.focus && this.audio.focus) this.focus = this.audio.focus((held) => this.phoneHeld(held), () => this.focusRefused())
     const ctx = this.context()
-    const now = renderTime(ctx)
+    // `playing` is timed from where the context has really rendered: an estimate ahead of it would tell it too soon.
+    const now = ctx.currentTime
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.connect(ctx.destination)
@@ -716,28 +723,32 @@ export function renderTime(ctx: AudioContext): number {
 /** How often `watchClock` looks at the context's clock, in ms. */
 const WATCH_MS = 10
 
+/** How many of the clock's latest moves `watchClock` keeps. */
+const MOVES_KEPT = 16
+
 /**
- * Watches how far a context's clock moves at a time: the smallest move seen between two readings that differ, while it
- * runs. A look that misses a move sees two or more steps at once, so the smallest one seen is the step, whatever the
- * page's timers do. 0 until a move is seen; never more than AHEAD_MAX_S.
+ * Watches how far a context's clock moves at a time: the middle of its latest moves between two readings that differ,
+ * while it runs. A look that misses a move sees two or more steps at once, and a stray small move can happen once; the
+ * middle of many moves is the step either way. 0 until a move is seen; never more than AHEAD_MAX_S.
  */
 export function watchClock(ctx: AudioContext): { step(): number; stop(): void } {
   let value = ctx.currentTime
-  let step = 0
+  const moves: number[] = []
   const look = () => {
-    if (ctx.state !== 'running') {
-      value = ctx.currentTime
-      return
-    }
     const read = ctx.currentTime
-    if (read > value) step = Math.min(step || AHEAD_MAX_S, read - value, AHEAD_MAX_S)
+    if (ctx.state === 'running' && read > value) {
+      moves.push(Math.min(read - value, AHEAD_MAX_S))
+      if (moves.length > MOVES_KEPT) moves.shift()
+    }
     value = read
   }
   const timer = setInterval(look, WATCH_MS)
   return {
     step: () => {
       look()
-      return step
+      if (!moves.length) return 0
+      const sorted = [...moves].sort((a, b) => a - b)
+      return sorted[Math.floor(sorted.length / 2)]!
     },
     stop: () => clearInterval(timer),
   }

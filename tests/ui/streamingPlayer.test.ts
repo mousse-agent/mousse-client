@@ -802,14 +802,54 @@ describe('the streaming player', () => {
       expect(actual[1]!).toBeCloseTo(actual[0]! + first!.duration, 9)
     })
 
-    it('keeps the short lead on a fine clock, or one not measured yet', () => {
-      for (const step of [0, 0.003]) {
+    it('keeps the short lead on a fine clock, and a longer one than a coarse step while it is not measured yet', () => {
+      for (const [step, lead] of [[0.003, 0.03], [0, 0.1]] as const) {
         const fake = fakeAudio()
         fake.ctx.currentTime = 5
         fake.audio.clockStep = () => step
         const ctx = player(fake)
         ctx.player.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
-        expect(ctx.scheduled[0]!.start).toBeCloseTo(5.03, 9)
+        expect(ctx.scheduled[0]!.start).toBeCloseTo(5 + lead, 9)
+      }
+    })
+
+    it('lets a first piece overlap nothing, and a hold skip nothing, before the step is measured', () => {
+      const fake = fakeAudio()
+      const { clock, actual } = coarse(fake)
+      fake.audio.clockStep = () => 0
+      const ctx = player(fake)
+      clock.trueNow = Math.floor(10 / STEP) * STEP + 0.061
+      const clip = parts(0, wav(RATE), 12_000)
+      ctx.player.pushPart(clip[0]!)
+      ctx.player.pushPart(clip[1]!)
+      const [first] = ctx.scheduled
+      expect(actual[0]!).toBeCloseTo(first!.start, 9)
+      expect(actual[1]!).toBeCloseTo(actual[0]! + first!.duration, 9)
+      // Held 30 ms after it really began: it plays on from no later than that.
+      clock.trueNow = actual[0]! + 0.03
+      ctx.player.pause()
+      ctx.player.resume()
+      expect(ctx.scheduled.at(-2)!.offset).toBeLessThanOrEqual(0.03 + 1e-9)
+    })
+
+    it('leads by no more than about one step on a coarse clock, and tells playing no sooner than the sound', () => {
+      const fake = fakeAudio()
+      fake.ctx.currentTime = 5
+      fake.audio.clockStep = () => 0.2
+      Object.assign(fake.ctx, { getOutputTimestamp: () => ({ contextTime: 5, performanceTime: 100_000 - 300 }) })
+      const ctx = player(fake)
+      vi.useFakeTimers()
+      const pinned = vi.spyOn(performance, 'now').mockReturnValue(100_000)
+      try {
+        ctx.player.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
+        expect(ctx.scheduled[0]!.start).toBeLessThanOrEqual(5 + 0.21 + 1e-9)
+        vi.advanceTimersByTime(200)
+        expect(ctx.events.playing).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(20)
+        expect(ctx.events.playing).toHaveBeenCalledTimes(1)
+      } finally {
+        pinned.mockRestore()
+        vi.useRealTimers()
       }
     })
 
@@ -827,15 +867,26 @@ describe('the streaming player', () => {
         watch.stop()
       })
 
-      it('finds it still when looks are late and miss moves, as long as one single move is seen', () => {
+      it('never finds less than the step when looks are late and miss moves, nor after one stray small move', () => {
         const fake = fakeAudio()
         const { clock } = coarse(fake)
         clock.trueNow = 30
         const watch = watchClock(fake.ctx as unknown as AudioContext)
-        // A busy page: looks only every 150 ms, so most see two steps at once.
+        // A busy page: looks only every 150 ms, so many see two steps at once.
         for (let i = 0; i < 20; i++) { clock.trueNow += 0.15; watch.step() }
-        expect(watch.step()).toBeCloseTo(STEP, 9)
+        expect(watch.step()).toBeGreaterThanOrEqual(STEP - 1e-9)
+        expect(watch.step()).toBeLessThanOrEqual(2 * STEP + 1e-9)
         watch.stop()
+        // A stray 5 ms move, then steady steps.
+        const other = fakeAudio()
+        let reading = 50
+        Object.defineProperty(other.ctx, 'currentTime', { get: () => reading, set: () => undefined, configurable: true })
+        const steady = watchClock(other.ctx as unknown as AudioContext)
+        reading += 0.005
+        steady.step()
+        for (let i = 0; i < 20; i++) { reading += STEP; steady.step() }
+        expect(steady.step()).toBeCloseTo(STEP, 9)
+        steady.stop()
       })
 
       it('counts no move across a time the context did not run', () => {
