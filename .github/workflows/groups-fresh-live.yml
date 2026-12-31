@@ -6,7 +6,7 @@
 #
 # Reuses the fresh-install harness of ci/groups-539-check (fresh-join.mjs, phone.mjs, spaces.mjs, emulator.sh) with
 # TIMING set. A test branch only: it runs on a push to ci/groups-564-timing and on nothing else. No APK is built here.
-name: Groups 564 timings
+name: Groups 564 timings (now #577)
 
 on:
   push:
@@ -162,9 +162,9 @@ jobs:
       - name: Timings, both APKs in turn on this emulator
         timeout-minutes: 75
         env:
-          TIMING: '1'
+          TIMING: '577'
           BLOCKS: before,after,before,after
-          REPS: '3'
+          REPS: '4'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           export EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
@@ -174,12 +174,15 @@ jobs:
         if: always()
         run: |
           cd "$RUNNER_TEMP/phone" 2> /dev/null || { echo "no phone folder"; exit 0; }
-          for which in before after; do
-            [ -d "frames-$which" ] || { echo "no frames for $which"; continue; }
-            # Each frame shown for as long as it was on screen (its time in frames-$which/list.txt), scaled to 360 wide.
-            ffmpeg -loglevel error -y -f concat -safe 0 -i "frames-$which/list.txt" \
-              -vf "scale=360:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse" -loop 0 "$which-group-info.gif" \
-              && ls -la "$which-group-info.gif" || echo "no GIF for $which"
+          for dir in frames-*; do
+            [ -f "$dir/list.txt" ] || continue
+            name=${dir#frames-}
+            # #564's folders are named by the APK alone (Group info), #577's "<apk>-restart" (#general after a restart).
+            case "$name" in *-*) gif="$name-open.gif" ;; *) gif="$name-group-info.gif" ;; esac
+            # Each frame shown for as long as it was on screen (its time in list.txt), scaled to 360 wide.
+            ffmpeg -loglevel error -y -f concat -safe 0 -i "$dir/list.txt" \
+              -vf "scale=360:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse" -loop 0 "$gif" \
+              && ls -la "$gif" || echo "no GIF from $dir"
           done
 
       - name: Summary
