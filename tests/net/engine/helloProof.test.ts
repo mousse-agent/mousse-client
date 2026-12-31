@@ -31,7 +31,7 @@ function keyPair() {
 const enrollment = () => b64url(newChallenge())
 
 /** A desktop's hello gate: proves itself to a proving phone, checks its `hello.proof`, answers `hello.ok`. */
-function desk(options: { plain?: boolean; key?: ReturnType<typeof keyPair>; tamper?: (header: Record<string, unknown>) => void; refuseProof?: boolean } = {}) {
+function desk(options: { plain?: boolean; says?: string; key?: ReturnType<typeof keyPair>; tamper?: (header: Record<string, unknown>) => void; refuseProof?: boolean } = {}) {
   const key = options.key ?? keyPair()
   const own = enrollment()
   const seen: { proven?: ComputerId; transcript?: ProofTranscript; key?: Uint8Array } = {}
@@ -39,7 +39,7 @@ function desk(options: { plain?: boolean; key?: ReturnType<typeof keyPair>; tamp
     const h = message.header
     if (h.t === 'hello') {
       const proof = readHelloProof(h)
-      if (!proof || options.plain) return stream.send({ t: 'hello', name: 'Desk', features: ['one-way'] })
+      if (!proof || options.plain) return stream.send({ t: 'hello', name: 'Desk', features: ['one-way'], ...(options.says ? { computerId: options.says } : {}) })
       if (proof === 'malformed') return stream.send({ t: 'error', error: { code: 'peer_key_mismatch' } })
       const challenge = newChallenge()
       const transcript: ProofTranscript = {
@@ -122,6 +122,13 @@ describe('hello computer proof', () => {
     const answer = await new EngineClient(new FakeConnection(desk({ plain: true }).handler)).hello('Phone', undefined, undefined, me.port)
     expect(answer).toEqual({ name: 'Desk', features: ['one-way'] })
     expect(me.pins.computerOf(DESK_ENDPOINT)).toBeUndefined()
+  })
+
+  it('takes the id a plain answer says for what it is: said, not proven', async () => {
+    const id = keyPair().computer
+    const plain = (says: string) => new EngineClient(new FakeConnection(desk({ plain: true, says }).handler)).hello('Phone')
+    expect(await plain(id)).toEqual({ name: 'Desk', features: ['one-way'], saidComputer: id })
+    expect(await plain('cmp_nope')).toEqual({ name: 'Desk', features: ['one-way'] })
   })
 
   it('refuses a plain answer from a computer that proved this pairing before (no downgrade)', async () => {

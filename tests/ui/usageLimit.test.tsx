@@ -149,7 +149,7 @@ describe('a bot at its usage limit', () => {
   })
 
   it('never folds away a usage-limit message that also asks a question or shows an applet', () => {
-    const asks = { ...limitMessage('q1'), question: { id: 'q', text: 'Which inbox?', options: [{ label: 'Work' }] } }
+    const asks = { ...limitMessage('q1'), questions: [{ id: 'q', text: 'Which inbox?', options: [{ label: 'Work' }] }] }
     const applet = { ...limitMessage('a1'), applets: [{ reference: { appletId: 'x', revisionId: 'r' } }] }
     expect(collapseBotLimits([asks, limitMessage('m9')]).map((message) => message.id)).toEqual(['q1', 'm9'])
     // The pause line itself shows under the chat (m9), and the applet message before it stays.

@@ -4,8 +4,8 @@
  * GROUP_GAP_MS of the one before it and on the same day, form a group: the sender's name shows once, on the first, and
  * one time shows under the last. A new day starts with a day line ("Today", "Yesterday", "3 Nov").
  *
- * A message without a time (`at` left out: a Group's, until Spaces sends one) never opens a gap or a day. It stays with
- * its sender's messages, and the next one's gap is counted from the last time known before it.
+ * A message without a time (`at` left out) never opens a gap or a day. It stays with its sender's messages, and the next
+ * one's gap is counted from the last time known before it.
  */
 
 /** Ten minutes between two messages from one sender keeps them in one group. */

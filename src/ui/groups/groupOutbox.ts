@@ -28,7 +28,7 @@ export type Unsent = {
   found?: true
 }
 /** `copy`: the server's, when a page says it arrived instead of a receipt. */
-export type Delivered = Pick<Unsent, 'input' | 'files'> & { messageId: string; sequence: string; copy?: Message }
+export type Delivered = Pick<Unsent, 'input' | 'files' | 'since'> & { messageId: string; sequence: string; copy?: Message }
 
 /** Tried again quietly for this long before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
@@ -118,14 +118,14 @@ export function createGroupOutbox(port: {
     put(slot, list(slot).map(other => (other === one ? { ...one, state: 'failed' as const } : other)))
     port.failed(slot, !!one.maybe)
   }
-  function deliver(slot: string, one: Unsent, { messageId, sequence }: Pick<Message, 'messageId' | 'sequence'>, copy?: Message) {
-    const { input, files } = one, at = list(slot).indexOf(one)
+  function deliver(slot: string, one: Unsent, { messageId, sequence, committed }: Pick<Message, 'messageId' | 'sequence' | 'committed'>, copy?: Message) {
+    const { input, files, since } = one, at = list(slot).indexOf(one)
     // Its pictures stay as the message's own.
     if (files) keepSent({ ...input, messageId }, files)
     letGoOfFiles(files)
     took.set(slot, Date.now())
     put(slot, list(slot).flatMap((other, index) => (other === one ? [] : [index < at && other.state === 'failed' && !other.before ? { ...other, before: sequence } : other])),
-      { input, files, messageId, sequence, copy })
+      { input, files, since: committed ?? since, messageId, sequence, copy })
   }
 
   /** The turn of a message: its files first, then the message itself, tried again for a while when that may help. */

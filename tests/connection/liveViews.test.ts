@@ -244,7 +244,7 @@ describe('a bot’s chat', () => {
     open.batch(full(1, 'run-1', page([said(1), said(2)], { activationId: 'a1', status: 'Reading mail' })))
     expect(texts()).toEqual(['m1', 'm2'])
     expect(shown()).toMatchObject({ state: 'live', bot: { state: 'working', status: 'Reading mail' } })
-    open.batch(changes(3, { type: 'bots.activity', data: { botId: 'b1', chip: { kind: 'tool', label: 'Search' }, status: 'Searching' } }, { type: 'bots.message', data: { botId: 'b1', message: said(3) } }))
+    open.batch(changes(3, { type: 'bots.activity', data: { botId: 'b1', activationId: 'a1', chip: { kind: 'tool', label: 'Search' }, status: 'Searching' } }, { type: 'bots.message', data: { botId: 'b1', message: said(3) } }))
     expect(texts()).toEqual(['m1', 'm2', 'm3'])
     expect(shown().bot).toMatchObject({ status: 'Searching' })
     // The turn is over: what it was doing goes with it. An edited message replaces the older text.

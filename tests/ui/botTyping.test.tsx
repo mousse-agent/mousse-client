@@ -110,13 +110,29 @@ describe('the typing bubble', () => {
     expect(bubble()).toHaveTextContent('Words from the lists')
     full([answer, asked], turning(), { activationId: 'a1', status: 'Reading the AC manual' })
     expect(bubble()).toHaveTextContent('Reading the AC manual')
-    send({ type: 'bots.activity', data: { botId: 'b', chip: { icon: 'read', text: 'Reading' }, status: 'Checking the relay' } })
+    send({ type: 'bots.activity', data: { botId: 'b', activationId: 'a1', chip: { icon: 'read', text: 'Reading' }, status: 'Checking the relay' } })
+    expect(bubble()).toHaveTextContent('Checking the relay')
+    // Its work beside the chat says what that does, not what the chat's turn does.
+    send({ type: 'bots.activity', data: { botId: 'b', activationId: 'w1', chip: { icon: 'read', text: 'Reading' }, status: 'Sorting the newsletters' } })
     expect(bubble()).toHaveTextContent('Checking the relay')
     // Its row, sent again within the turn, says nothing of its words: the last ones stay.
     send({ type: 'bots.changed', data: { botId: 'b', bot: turning({ unread: 1 }) } })
     expect(bubble()).toHaveTextContent('Checking the relay')
     send({ type: 'bots.changed', data: { botId: 'b', bot: turning({ chat: { activationId: 'a2' } }) } })
     expect(bubble()).toHaveTextContent('Working…')
+  })
+
+  it('is of the turn that Stop and /stop stop, also when the lists still have another', async () => {
+    const { bots, full } = liveChat()
+    const stop = vi.fn(async () => undefined)
+    render(<BotChat bot={turning()} bots={{ ...bots, stop }} />)
+    full([answer, asked], turning({ chat: { activationId: 'a2' } }), { activationId: 'a2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(stop.mock.calls).toEqual([['b', 'a2']])
+    fireEvent.change(screen.getByPlaceholderText('Message Chat'), { target: { value: '/stop' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    expect(await screen.findByText('Stopped 1 thing.')).toBeInTheDocument()
+    expect(stop.mock.calls).toEqual([['b', 'a2'], ['b', 'a2']])
   })
 
   it('ignores a stale turn in saved lists', async () => {
