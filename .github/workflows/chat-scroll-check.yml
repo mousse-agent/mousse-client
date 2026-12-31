@@ -158,12 +158,12 @@ jobs:
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           work="$RUNNER_TEMP/repack"; mkdir -p "$work/stage/assets"
           cp "$APK" "$work/in.apk"
-          unzip -l "$work/in.apk" | grep -E 'assets/public/(native-bridge|cordova)' || { echo "no Capacitor bridge files in the APK"; exit 1; }
+          unzip -l "$work/in.apk" | grep -E 'assets/(native-bridge.js|public/cordova.js)' || { echo "no Capacitor files in the APK"; exit 1; }
           zip -q -d "$work/in.apk" 'assets/public/assets/*' 'assets/public/index.html'
           zip -q -d "$work/in.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.MF' || true
           cp -r app/dist "$work/stage/assets/public"
           ( cd "$work/stage" && zip -q -r "$work/in.apk" assets/public )
-          unzip -l "$work/in.apk" | grep -q 'assets/public/native-bridge.js' || { echo "the bridge was lost"; exit 1; }
+          unzip -l "$work/in.apk" | grep -q 'assets/public/cordova.js' && unzip -l "$work/in.apk" | grep -q 'assets/public/index.html' || { echo "the web bundle is incomplete"; exit 1; }
           "$bt/zipalign" -f -p 4 "$work/in.apk" "$work/aligned.apk"
           "$JAVA_HOME_21_X64/bin/keytool" -genkeypair -keystore "$work/throwaway.jks" -storepass throwaway -keypass throwaway -alias t -keyalg RSA -keysize 2048 -validity 2 -dname "CN=throwaway" > /dev/null 2>&1
           "$bt/apksigner" sign --ks "$work/throwaway.jks" --ks-pass pass:throwaway --key-pass pass:throwaway --out "$work/demo.apk" "$work/aligned.apk"
