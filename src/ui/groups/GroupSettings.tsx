@@ -8,6 +8,8 @@ import { validName, type GroupInfo, type Input, type Request } from './contract'
 type Edit = Pick<Input<'groups.rename'>, 'groupId' | 'opId' | 'expectedRevision'>
 export type Write = (action: (edit: Edit) => Promise<{ revision: string; channelId?: string } | { muted: boolean }>) => void
 
+const kept = (days: number) => days === 0 ? 'Forever' : days === 1 ? '1 day' : `${days} days`
+
 export function GroupSettings({ group, manage, write, request, writable, longNames = false }: {
   group: GroupInfo
   manage: boolean
@@ -37,7 +39,7 @@ export function GroupSettings({ group, manage, write, request, writable, longNam
           </Field>
           <Button disabled={!nextName || nextName === group.name}
             onClick={() => nextName && write(edit => request('groups.rename', { ...edit, name: nextName }))}>Rename Group</Button>
-          <Field label="Message retention in days">
+          <Field label="Message retention in days" hint={`Now ${kept(group.retentionDays)}. 0 keeps messages forever.`}>
             <input className="m-input" inputMode="numeric" value={days} onChange={event => setDays(event.target.value)} />
           </Field>
           <Button disabled={!/^\d+$/.test(days) || !Number.isSafeInteger(retentionDays) || retentionDays === group.retentionDays}
@@ -50,7 +52,7 @@ export function GroupSettings({ group, manage, write, request, writable, longNam
             toggle={() => permissions(!group.membersCanAddChannels, group.membersCanInvite)} />
           <Switch label="Members can invite people" disabled={!writable || !admin} checked={group.membersCanInvite}
             toggle={() => permissions(group.membersCanAddChannels, !group.membersCanInvite)} />
-          <div className="mg-row">Message retention <span>{group.retentionDays} days</span></div>
+          <div className="mg-row">Message retention <span>{kept(group.retentionDays)}</span></div>
         </div>
       )}
       <Roster title="People" entries={people} actions={id => {
