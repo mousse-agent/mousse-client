@@ -26,7 +26,7 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: b7657d856f1d0bee50d305a85921e0d042a4c472
-  AFTER_SHA: ecda707f61a0ca6da08c28725daf9573d875d5aa
+  AFTER_SHA: 7036ec55b35c0e8a19355373a5d88b3285d0c9bd
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -182,7 +182,7 @@ jobs:
     needs: [plan, build]
     if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -233,15 +233,15 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           echo "Android $(timeout 20 "$adb" shell getprop ro.build.version.release | tr -d '\r'), $(timeout 20 "$adb" shell getprop ro.product.model | tr -d '\r')" | tee "$RUNNER_TEMP/out/emulator.txt"
           timeout 20 "$adb" shell dumpsys package com.google.android.webview | grep -m1 versionName | tee -a "$RUNNER_TEMP/out/emulator.txt" || true
-      # Base, then head, on one emulator: the four scenarios, each filmed on its own, then a GIF of each film.
-      - name: The four scenarios, base then head
-        timeout-minutes: 22
+      # Base, then head, on one emulator: the five scenarios, each filmed on its own, then a GIF of each film.
+      - name: The five scenarios, base then head
+        timeout-minutes: 36
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           for build in before after; do
             timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true
             timeout 120 adb install -r "$RUNNER_TEMP/apks/$build.apk"
-            timeout 600 node scripts/voice-opening-live/drive-noise.mjs "$RUNNER_TEMP/out" "$build" || echo "$build failed"
+            timeout 900 node scripts/voice-opening-live/drive-noise.mjs "$RUNNER_TEMP/out" "$build" || echo "$build failed"
           done
           cd "$RUNNER_TEMP/out"
           command -v ffmpeg > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg > /dev/null; }
