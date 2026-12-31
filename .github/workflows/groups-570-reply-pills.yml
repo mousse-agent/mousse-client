@@ -91,6 +91,7 @@ jobs:
       SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
       PIN: '2580'
       SIDE: ${{ matrix.side }}
+      DELAY_MS: '150'
     steps:
       - uses: actions/checkout@v4
         with:
