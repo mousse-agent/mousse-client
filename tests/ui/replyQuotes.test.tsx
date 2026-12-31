@@ -288,7 +288,11 @@ describe('replies in a bot chat', () => {
     fireEvent.click(within(other).getByRole('button', { name: 'Reply' }))
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Which one?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    const row = (await within(log).findByText('Which one?')).closest<HTMLElement>('[data-message-id]')!
+    const row = await waitFor(() => {
+      const sent = within(log).getByText('Which one?').closest<HTMLElement>('[data-message-id]')!
+      expect(sent).not.toHaveClass('is-pending')
+      return sent
+    })
     fireEvent.click(within(row).getByRole('button', { name: /Replying to.*two ways/ }))
     await waitFor(() => expect(source).toHaveAttribute('data-quote-shown'))
     expect(other).not.toHaveAttribute('data-quote-shown')
