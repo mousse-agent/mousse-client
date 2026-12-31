@@ -16,7 +16,7 @@ import {
   type ComputerBots,
   type ListBot,
 } from '../../src/connection/bots'
-import type { ComputerLists } from '../../src/connection/types'
+import { LinkDownError, type ComputerLists } from '../../src/connection/types'
 import { botChatCache } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
@@ -1271,6 +1271,28 @@ describe('BotChat asks for earlier messages', () => {
     expect(await screen.findByText('Earlier')).toBeInTheDocument()
     expect(older).toBe(2)
     expect(screen.queryByText(/Couldn’t load earlier messages/)).not.toBeInTheDocument()
+    // Once a page came, scrolling up asks by itself again.
+    fireEvent.scroll(view, { target: { scrollTop: 40 } })
+    await waitFor(() => expect(older).toBe(3))
+  })
+
+  it('leaves a link that is down to the connection notice, and goes on asking as the reader scrolls', async () => {
+    let older = 0
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => {
+      if (page?.beforeSeq === undefined) return Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Hello' })] })
+      older += 1
+      return older === 1 ? Promise.reject(new LinkDownError()) : new Promise<never>(() => {})
+    })
+    const { container } = render(<BotChat bot={stubBot()} bots={stubBots({ chat })} />)
+    await screen.findByText('Hello')
+    const view = container.querySelector('.m-thread__scroll')!
+    Object.defineProperties(view, { scrollHeight: { value: 574 }, clientHeight: { value: 500 } })
+    fireEvent.scroll(view, { target: { scrollTop: 44 } })
+    await waitFor(() => expect(older).toBe(1))
+    await waitFor(() => expect(screen.queryByText('Loading earlier messages…')).not.toBeInTheDocument())
+    expect(screen.queryByText(/Couldn’t load earlier messages/)).not.toBeInTheDocument()
+    fireEvent.scroll(view, { target: { scrollTop: 30 } })
+    await waitFor(() => expect(older).toBe(2))
   })
 })
 
