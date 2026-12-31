@@ -1643,6 +1643,15 @@ fn a_profile_offers_files_and_waits_for_each_piece_sent() {
     }
 }
 
+/// People have pictures. One's own is a write, so the app waits for its outcome.
+#[test]
+fn a_profile_offers_pictures_and_waits_for_a_change_of_ones_own() {
+    for (op, name) in [(Operation::PictureRead, "groups.picture.read"), (Operation::PictureSet, "groups.picture.set")] {
+        assert!(offered(op) && hosted_offered(name));
+    }
+    assert!(!bounded(Operation::PictureSet) && !is_hosted_read("groups.picture.set"));
+}
+
 /// The app offers what one does with a message only with a client that has it.
 #[test]
 fn the_app_is_told_what_the_embedded_client_does_with_a_message() {

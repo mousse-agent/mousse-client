@@ -80,6 +80,8 @@ export interface ThreadCacheScope<T = CachedThread> {
   clear(): Promise<void>
   /** Forgets the entries of this account and computer that `keep` rejects. */
   retain(keep: (threadId: string) => boolean): Promise<void>
+  /** So many of the entries on the phone, those used last first. */
+  recent(count: number): Promise<string[]>
 }
 
 /**
@@ -209,6 +211,10 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       },
       clear: () => (current() ? this.clearScope(accountId, nodeId, () => false) : Promise.resolve()),
       retain: (keep) => (current() ? this.clearScope(accountId, nodeId, keep) : Promise.resolve()),
+      recent: async (count) => {
+        const rows = [...(await this.rows()).values()].filter((row) => row.accountId === accountId && row.nodeId === nodeId)
+        return rows.sort((a, b) => b.usedAt - a.usedAt).slice(0, count).map((row) => row.threadId)
+      },
     }
   }
 

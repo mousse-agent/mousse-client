@@ -1,8 +1,9 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { FILE_METHODS, GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
+import { FILE_METHODS, GROUP_PERMISSION_METHODS, PICTURE_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
+import { mousseIdPicture } from './mousseIdPicture'
 import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
 import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from './creation'
 
@@ -70,6 +71,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const trusts = !plus && SERVER_TRUST.every(method => names.includes(method))
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
   const files = new Set<string>(FILE_METHODS.every(method => names.includes(method)) ? FILE_METHODS : [])
+  const pictures = PICTURE_METHODS.every(method => names.includes(method))
   const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
   const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
   /** The latest time each Group was asked. A failed answer that a later ask overtook takes nothing back. */
@@ -98,6 +100,8 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
     const works = privatelyOffered(asked, names, standing.watched(groupId))
     let methods = asked.filter(method => (has.has(method) || files.has(method)) && method !== 'groups.features' && works(method))
+    // Its server came to know pictures with the messages as they are now, and does not name them.
+    if (pictures && (asked as string[]).includes('groups.messages.get')) methods.push('groups.picture.set' as GroupPermissionMethod)
     if (turn > (answered.get(groupId) ?? 0)) {
       answered.set(groupId, turn)
       said.set(groupId, { at, methods: new Set(methods) })
@@ -332,7 +336,7 @@ const hosted: GroupsSource = {
     })
     return {
       profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }), namesReaders: audienceV1 === true,
-      request: phoneRequests(send, { audienceV1, permissionMethods }, standing, true), ...session,
+      request: phoneRequests(send, { audienceV1, permissionMethods }, standing, true), ...session, mousseId: mousseIdPicture(hostedEngine()),
       creation: {
         pending: pending ? { request: pending } : undefined,
         port: {

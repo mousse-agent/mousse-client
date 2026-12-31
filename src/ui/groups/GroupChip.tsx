@@ -5,7 +5,8 @@ import type { GroupInfo, MessageNames } from './contract'
 import { groupBotLook } from './groupLooks'
 import { groupNames, namesIn, nameable, splitNames, type GroupNames } from './groupNames'
 import { Who } from './GroupWho'
-import { GroupBotFace, Portrait } from './Roster'
+import { PersonFace } from './PersonFace'
+import { GroupBotFace } from './Roster'
 
 type People = Pick<GroupInfo, 'members' | 'bots'>
 
@@ -15,7 +16,7 @@ export function namedLook(id: string, { members, bots }: People) {
   return name === undefined ? undefined : {
     name,
     style: { '--tag-colour': bot ? BOT_COLOUR_HEX[groupBotLook(bot).colour] : `var(--hue-${chatColor(name) + 1})` } as CSSProperties,
-    face: (size: number) => (bot ? <GroupBotFace bot={bot} size={size} /> : <Portrait name={name} />),
+    face: (size: number) => (bot ? <GroupBotFace bot={bot} size={size} /> : <PersonFace id={id} name={name} />),
   }
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cachedCopy, cachedDetails, cachedGroups, chatKey, detailsKey, encryptedBackend, forgetGroups, groupsCache, GROUPS_CACHE_CHAT, GROUPS_CACHE_FORMAT, GROUPS_LIST_KEY,
-  isOfGroup, keptEntries, openGroupsScope, savedChat, savedList, secureCacheKey, type CachedGroups,
+  isOfGroup, keptEntries, openGroupsScope, pictureKey, savedChat, savedList, secureCacheKey, type CachedGroups,
 } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend, ThreadCache, type ThreadCacheBackend } from '../../src/connection/threadCache'
 
@@ -259,6 +259,34 @@ describe('groups cache on disk', () => {
     expect(isOfGroup('g1', chatKey('g10', 'general'))).toBe(false)
     expect(isOfGroup('g1', detailsKey('g10', 'general'))).toBe(false)
     expect(isOfGroup('g1', GROUPS_LIST_KEY)).toBe(false)
+  })
+
+  it('keeps people\'s pictures apart, sealed, and takes them away with their Group, a refusal and a sign-out', async () => {
+    const disk = memoryThreadCacheBackend(), crypto = globalThis.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']) as Promise<CryptoKey>
+    const kind = { format: 1, parse: (value: Record<string, unknown>) => value as { data: string; savedAt: number } }
+    const cache = groupsCache(memoryThreadCacheBackend()), faces = new ThreadCache(encryptedBackend(disk, () => crypto), { kind, memoryThreads: 1 })
+    const scope = openGroupsScope('groups:hosted', 'jo', cache, faces), settle = async () => { await new Promise(go => setTimeout(go, 5)); await faces.settle() }
+    const left = async () => { await settle(); return (await disk.rows()).map(row => JSON.parse(row.threadId)[1]).sort() }
+    const save = () => { for (const id of ['g1', 'g2', 'g3']) scope.pictures!.write(pictureKey(id, 'cat'), { data: 'meow', savedAt: 1 }) }
+    save()
+    expect(await left()).toEqual(['g1', 'g2', 'g3'])
+    expect(await disk.get((await disk.rows())[0]!.key)).not.toContain('meow')
+    // The Group is refused, or goes from the list. One out of reach stays.
+    await scope.retain(key => !isOfGroup('g1', key))
+    expect(await left()).toEqual(['g2', 'g3'])
+    await scope.retain(keptEntries([group('g3', { unreachable: 'offline' })], () => false))
+    expect(await left()).toEqual(['g3'])
+    save()
+    await scope.retain(keptEntries([group('g1'), group('g2', { unreachable: 'access_denied' })], code => code === 'access_denied'))
+    expect(await left()).toEqual(['g1'])
+    await scope.refused(scope.begin())
+    expect(await left()).toEqual([])
+    save()
+    openGroupsScope('groups:hosted', 'sam', cache, faces)
+    expect(await left()).toEqual([])
+    openGroupsScope('groups:hosted', 'sam', cache, faces).pictures!.write(pictureKey('g1', 'cat'), { data: 'meow', savedAt: 1 })
+    await forgetGroups('groups:hosted', cache, faces)
+    expect(await left()).toEqual([])
   })
 
   it('keeps the details of listed channels and of a Group out of reach for now, and drops the rest', () => {

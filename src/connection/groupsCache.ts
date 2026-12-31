@@ -38,7 +38,17 @@ export type CachedGroups =
   | { kind: 'chat'; copy: PackedCopy; savedAt: number }
   | { kind: 'details'; group: GroupInfo; channel?: ChannelInfo; savedAt: number }
 
-export type GroupsCacheScope = ThreadCacheScope<CachedGroups>
+/** Somebody's picture (a WebP in base64), under what it is: another one has another key. */
+type SavedPicture = { data: string; savedAt: number }
+export const pictureKey = (groupId: string, picture: string) => JSON.stringify(['picture', groupId, picture])
+export const PICTURES_CACHE_DB = 'mousse-groups-pictures'
+const PICTURES_KIND: CacheEntryKind<SavedPicture> = {
+  format: 1,
+  parse: ({ data, savedAt }) => (typeof data === 'string' && typeof savedAt === 'number' ? { data, savedAt } : undefined),
+}
+
+/** `pictures`: the people of these Groups. Counted apart, so that many faces push no channel out, and forgotten with them. */
+export type GroupsCacheScope = ThreadCacheScope<CachedGroups> & { pictures?: ThreadCacheScope<SavedPicture> }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -125,9 +135,9 @@ export const cachedCopy = (entry: CachedGroups | undefined) => (entry?.kind === 
 export const cachedDetails = (entry: CachedGroups | undefined) =>
   (entry?.kind === 'details' ? { group: entry.group, channel: entry.channel } : undefined)
 
-/** Whether a saved key belongs to this Group's channels: their messages or details. */
-export const isOfGroup = (groupId: string, key: string) =>
-  ['chat', 'details'].some(kind => key.startsWith(JSON.stringify([kind, groupId]).slice(0, -1) + ','))
+/** Whether a saved key belongs to this Group: the messages and details of its channels, and its people's pictures. */
+export const isOfGroup = (groupId: string, key: string, kinds = ['chat', 'details', 'picture']) =>
+  kinds.some(kind => key.startsWith(JSON.stringify([kind, groupId]).slice(0, -1) + ','))
 
 // In slices: one call with every byte of a large entry as an argument goes past the engine's limit.
 function toBase64(bytes: Uint8Array) {
@@ -195,11 +205,16 @@ export function secureCacheKey(storage: { get(): Promise<string | null>; set(val
 /** The one key of all that this phone keeps of Groups. */
 export const groupsKey = secureCacheKey()
 
+/** Encrypted on disk in the app, in memory only where secure storage is not native. */
+function onPhone(name: string) {
+  const disk = Capacitor.isNativePlatform() && globalThis.crypto?.subtle ? indexedDbThreadCacheBackend(undefined, name) : undefined
+  return disk && encryptedBackend(disk, groupsKey)
+}
+
 let shared: ThreadCache<CachedGroups> | undefined
-/** The phone's saved Groups: encrypted on disk in the app, in memory only where secure storage is not native. */
+/** The phone's saved Groups. */
 function sharedGroupsCache(): ThreadCache<CachedGroups> {
-  const disk = Capacitor.isNativePlatform() && globalThis.crypto?.subtle ? indexedDbThreadCacheBackend(undefined, GROUPS_CACHE_DB) : undefined
-  return shared ??= new ThreadCache<CachedGroups>(disk && encryptedBackend(disk, groupsKey), {
+  return shared ??= new ThreadCache<CachedGroups>(onPhone(GROUPS_CACHE_DB), {
     kind: GROUPS_KIND,
     maxThreads: GROUPS_CACHE_MAX_ENTRIES,
     maxBytes: GROUPS_CACHE_MAX_BYTES,
@@ -207,13 +222,25 @@ function sharedGroupsCache(): ThreadCache<CachedGroups> {
   })
 }
 
+let sharedFaces: ThreadCache<SavedPicture> | undefined
+/** The pictures of people in them. `groupPictures.ts` has those that show in memory. */
+function sharedPictures(): ThreadCache<SavedPicture> {
+  return sharedFaces ??= new ThreadCache<SavedPicture>(onPhone(PICTURES_CACHE_DB), { kind: PICTURES_KIND, maxThreads: 1_000, maxBytes: 30 * 1024 * 1024, memoryThreads: 1 })
+}
+
 /**
  * The saved Groups of one sign-in (`account` names the Groups source, `profileId` the person). Opening it forgets
  * what any other sign-in of that source saved, so a phone that signs in as someone else never shows the last one's.
  */
-export function openGroupsScope(account: string, profileId: string, cache = sharedGroupsCache()): GroupsCacheScope {
-  void cache.retainComputers(account, new Set([profileId])).catch(() => undefined)
-  return cache.scope(account, profileId)
+export function openGroupsScope(account: string, profileId: string, cache = sharedGroupsCache(), faces = sharedPictures()): GroupsCacheScope {
+  for (const one of [cache, faces]) void one.retainComputers(account, new Set([profileId])).catch(() => undefined)
+  const scope = cache.scope(account, profileId), pictures = faces.scope(account, profileId)
+  // Whatever takes a Group away takes its people's pictures along.
+  return {
+    ...scope, pictures,
+    retain: async keep => { await Promise.all([scope.retain(keep), pictures.retain(keep)]) },
+    refused: async (request, key) => { await Promise.all([scope.refused(request, key), key === undefined && pictures.clear()]) },
+  }
 }
 
 // What lost access takes away (a refused Group, a channel taken away) before any scope of its source opened, as during
@@ -230,9 +257,9 @@ export function takeDeferred(account: string): Array<(scope: GroupsCacheScope) =
 }
 
 /** Forgets every saved Group of a source: on sign-out. */
-export function forgetGroups(account: string, cache = sharedGroupsCache()): Promise<void> {
+export async function forgetGroups(account: string, cache = sharedGroupsCache(), faces = sharedPictures()): Promise<void> {
   // At once for every scope of the source, also one that has saved nothing yet but has a read under way.
-  return cache.clearAccount(account).catch(() => undefined)
+  await Promise.all([cache, faces].map(one => one.clearAccount(account).catch(() => undefined)))
 }
 
 // The saved Groups behind a session's request function, so the channel chat reads and saves the messages of the
@@ -249,7 +276,8 @@ export function keptEntries(groups: readonly GroupSummary[], refusal: (code: str
     keep.add(chatKey(group.groupId, channel.channelId))
     keep.add(detailsKey(group.groupId, channel.channelId))
   }
-  return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key))
+  const listed = groups.filter(group => !group.unreachable).map(group => group.groupId)
+  return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key)) || listed.some(groupId => isOfGroup(groupId, key, ['picture']))
 }
 
 // A channel this phone may no longer read: its saved messages and details go, and screens are told, whichever screen

@@ -21,7 +21,8 @@ import { Who } from './GroupWho'
 import { groupLine } from './groupWords'
 import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
-import { GroupBotFace, Portrait } from './Roster'
+import { PersonFace } from './PersonFace'
+import { GroupBotFace } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
 
@@ -171,7 +172,7 @@ function MessageRow({ message, people, starts, onWriteAgain, answer, about, unde
       {/* For a keyboard or screen reader, which have no long press. */}
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       <div className="mg-msg__side">
-        {!starts ? sending : <Who id={botId ?? message.memberId} face>{botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <Portrait name={name} />}</Who>}
+        {!starts ? sending : <Who id={botId ?? message.memberId} face>{botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <PersonFace id={message.memberId} name={name} />}</Who>}
       </div>
       <div className="mg-msg__body">
         {starts ? (
