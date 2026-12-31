@@ -113,9 +113,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The "before" of main 9299727c is already taken (run 52973233976): only "after" runs here.
         include:
-          - shots: before
-            target: target-before.env
           - shots: after
             target: target.env
     runs-on: ubuntu-24.04
