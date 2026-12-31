@@ -18,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
 - Who can read a Group channel, and the plus for files, show much sooner after you open it.
 - Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
+- The list of private conversations in a Group channel shows who is in each one.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
 - Share on a message in a Group gives its photos and files together with its words.
