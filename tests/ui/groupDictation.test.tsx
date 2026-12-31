@@ -66,7 +66,7 @@ it('reads whose the phone is on the computer as a Group recording begins, and di
   await startDictation()
   await waitFor(() => expect(started).toHaveBeenCalled())
   // The third argument is the guard: the holder as the recording began.
-  expect((started.mock.calls[0] as unknown[])[2]).toEqual({ began: expect.objectContaining({ level: 'full', isMe: true, generation: expect.any(Number) }) })
+  expect((started.mock.calls[0] as unknown[])[2]).toEqual({ began: expect.objectContaining({ level: 'full', generation: expect.any(Number) }) })
   fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(FAKE_TRANSCRIPT))
 })
@@ -82,9 +82,9 @@ it('reads the holder anew for each Group recording, so one begun after the phone
   fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: '' } })
   await startDictation()
   await waitFor(() => expect(started).toHaveBeenCalledTimes(2))
-  const [first, second] = started.mock.calls.map(call => (call as unknown[])[2] as { began: { isMe: boolean } })
-  expect(first!.began.isMe).toBe(true)
-  expect(second!.began.isMe).toBe(false)
+  const [first, second] = started.mock.calls.map(call => (call as unknown[])[2] as { began: { level: string } })
+  expect(first!.began.level).toBe('full')
+  expect(second!.began.level).toBe('read')
 })
 
 it('guards a Group recording on the computer picked for voice, else on the first computer', async () => {

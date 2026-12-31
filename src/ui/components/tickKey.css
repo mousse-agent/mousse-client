@@ -1,0 +1,56 @@
+/* The desktop's switch (mousse/src/renderer/styles/tick.css): raised with a dash when off, pressed down and lit with a
+   tick when on. 34 x 26, a step up from the desktop's 28 x 22. */
+.m-key {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 34px;
+  height: 26px;
+  color: color-mix(in srgb, var(--text-primary) 50%, transparent);
+}
+/* The well the cap sinks into. */
+.m-key::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 9%, var(--app-window-bg));
+}
+.m-key__cap {
+  position: absolute;
+  inset: -1px 1px 5px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 7px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--text-primary) 30%, var(--app-window-bg)), color-mix(in srgb, var(--text-primary) 19%, var(--app-window-bg)));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+  transition: transform 130ms ease-out;
+}
+/* The light in the cap. */
+.m-key__cap::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 72%, #ffffff), color-mix(in srgb, var(--accent) 84%, #ffffff));
+  transition: opacity 200ms;
+}
+.m-key svg { position: relative; width: 14px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.m-key path { d: path('M1.5 7.5L7.5 7.5L19.5 7.5'); transition: d 300ms cubic-bezier(0.3, 1.25, 0.45, 1); }
+.m-key[data-on] { color: #15121b; }
+.m-key[data-on] .m-key__cap { transform: translateY(3px); }
+.m-key[data-on] .m-key__cap::before { opacity: 1; }
+.m-key[data-on] path { d: path('M1.5 7.5L7.5 13.5L19.5 1.5'); }
+html[data-theme='light'] .m-key__cap { background: linear-gradient(180deg, #ffffff, color-mix(in srgb, var(--ui-ink) 9%, #ffffff)); box-shadow: 0 1px 2px rgba(20, 16, 30, 0.16); }
+:disabled > .m-key, [aria-disabled='true'] > .m-key { opacity: 0.45; }
+
+@media (forced-colors: active) {
+  .m-key { color: ButtonText; }
+  .m-key__cap { forced-color-adjust: none; background: ButtonFace; box-shadow: inset 0 0 0 1px ButtonText; }
+  .m-key[data-on] { color: HighlightText; }
+  .m-key[data-on] .m-key__cap::before { background: Highlight; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-key__cap, .m-key__cap::before, .m-key path { transition: none; }
+}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowDown } from '../components/icons'
-import { Button, Notice } from '../components/primitives'
+import { Button, LoadingEarlier, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendExtras, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
@@ -32,6 +32,7 @@ import { useChannelReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
+import { bringInView, lightUp } from '../lib/lightUp'
 import { showToast } from '../toast/toastStore'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
@@ -1069,6 +1070,15 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
   }, [messages, group.myMemberId, groupId, channelId])
+  const goToRead = (key: string) => {
+    const id = messages?.find(one => key === `group:${groupId}:${channelId}:${one.messageId}`)?.messageId
+    return id && (() => {
+      const row = timeline.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
+      if (!row) return
+      bringInView(row, timeline.current)
+      lightUp(row)
+    }) || undefined
+  }
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
   // So is one tried again, as it is the newest then.
   const written = unsent.at(-1)?.order ?? 0, followed = useRef(0)
@@ -1105,7 +1115,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   const removed = !moreEarlier && !!oldestShown && /^\d+$/.test(oldestShown) && retention.current > 0n && BigInt(oldestShown) <= retention.current + 1n
   const earlierLine = !messages?.length || refusedNow || (!moreEarlier && !removed && earlier === 'idle') ? null : (
     <div className="mg-earlier">
-      <span role="status">{earlier === 'loading' ? 'Loading earlier messages…' : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
+      <span role="status">{earlier === 'loading' ? <LoadingEarlier /> : earlier === 'failed' ? 'Couldn’t load earlier messages' : removed ? 'Older messages were removed.' : ''}</span>
       {earlier === 'failed' && <> · <button type="button" onClick={() => { setEarlier('idle'); readEarlier() }}>Retry</button></>}
       {earlier === 'idle' && moreEarlier && <button type="button" className="mg-earlier__load" onClick={readEarlier}>Load earlier messages</button>}
     </div>
@@ -1134,7 +1144,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
         </div>
       )}
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
-      {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
+      {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar goTo={goToRead} /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}
       {!refusedNow && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
       {refusedNow ? <KeptText key={unsent.map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />

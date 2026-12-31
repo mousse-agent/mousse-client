@@ -193,8 +193,6 @@
   border-radius: 10px; border: 1px solid var(--ui-line); background: var(--ui-raised);
 }
 .bot-msg__tools:not(:focus-within) { clip-path: inset(50%); }
-/* While this reply is read aloud, its tools stay in view: the speaker shows it is playing, and a tap on it stops. */
-.bot-msg__tools:has([data-read-aloud]:not([data-read-aloud="idle"])) { clip-path: none; }
 .bot-msg__tools [data-read-aloud]:not([data-read-aloud="idle"]) { color: var(--accent); }
 @media (hover: hover) and (pointer: fine) {
   .bot-msg:hover .bot-msg__tools { clip-path: none; }
@@ -336,32 +334,6 @@
 button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .bot-reaction.is-mine { background: var(--accent-tint); color: var(--accent-text); }
 .bot-reaction.is-pending { opacity: .6; }
-.bot-react-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  width: max-content;
-  max-width: 100%;
-  margin-top: 6px;
-  padding: 4px;
-  border-radius: 999px;
-  border: 1px solid var(--ui-line);
-  background: var(--ui-raised);
-}
-.bot-react-picker.is-all { display: grid; grid-template-columns: repeat(auto-fill, 38px); justify-content: center; border-radius: 14px; width: 100%; box-sizing: border-box; }
-.bot-react-emoji {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 999px;
-  font-size: 21px;
-  line-height: 1;
-  color: var(--text-secondary);
-  background: transparent;
-}
-.bot-react-emoji.is-mine { background: rgba(var(--accent-rgb), .2); }
-.bot-react-emoji:active { background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
 
 /* Replies & quotes. */
 .bot-quote {
@@ -418,6 +390,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-load-state > svg { color: var(--accent-text); }
 .bot-load-state.is-failed button { min-height: 36px; padding: 6px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-loading-older { margin: 4px 0 0; text-align: center; font-size: var(--bot-meta); color: var(--text-secondary); }
+.bot-loading-older button { position: relative; min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); }
+.bot-loading-older button::after { content: ''; position: absolute; inset: -14px -4px; }
 
 /* Typing bubble (#1275), drawn as the desktop's (BotChatView's TypingDots): a bot bubble, its corner beside the bot
    squared, three dots rising in turn and the bot's words beside them on one line, under a soft shimmer. */

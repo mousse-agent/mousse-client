@@ -290,16 +290,24 @@ it('removing Jo from Design keeps Jo and Build in the Group', async () => {
 
 it('uses only the refreshed general ID after a channel write is denied', async () => {
   const { group, session, channels } = mount()
+  const original = session.request
   const send = vi.spyOn(session, 'request')
   fireEvent.click(await screen.findByLabelText('Open #Design'))
   const mute = await screen.findByRole('switch', { name: 'Mute notifications' })
   group.channels[0].channelId = 'new-general'
   channels.find(c => c.groupId === group.groupId && c.isGeneral)!.channelId = 'new-general'
-  send.mockRejectedValueOnce({ code: 'access_denied' })
+  // Only the mute is refused: channel info also asks what works in the Group.
+  let denied = false
+  send.mockImplementation(((method: string, input: unknown) => {
+    if (method !== 'groups.channels.mute' || denied) return original(method as never, input as never)
+    denied = true
+    return Promise.reject({ code: 'access_denied' })
+  }) as unknown as typeof original)
   fireEvent.click(mute)
   await screen.findByText('Everyone in this Group')
+  expect(denied).toBe(true)
   expect(screen.getAllByLabelText('Open #general')[0]).toHaveAttribute('aria-current', 'true')
-  expect(send).toHaveBeenLastCalledWith('groups.channels.info', { groupId: 'atlas', channelId: 'new-general' })
+  expect(send.mock.calls.filter(([method]) => method === 'groups.channels.info').at(-1)).toEqual(['groups.channels.info', { groupId: 'atlas', channelId: 'new-general' }])
   expect(screen.queryByText('#Design')).toBeNull()
 })
 

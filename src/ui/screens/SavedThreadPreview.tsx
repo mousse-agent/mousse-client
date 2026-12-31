@@ -35,6 +35,7 @@ export function SavedThreadPreview({ threadId, items, computerName, connecting =
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const top = useRef<HTMLDivElement>(null)
+  const dock = useRef<HTMLDivElement>(null)
   useTopRoom(top, scroller)
   const { following, away, land, toEnd } = useFollowEnd(scroller, transcript)
   useKeptPlace(place, scroller, threadId, following)
@@ -50,12 +51,13 @@ export function SavedThreadPreview({ threadId, items, computerName, connecting =
       <div ref={top} className="m-thread-top"><div className="m-thread-notice">{notice}</div></div>
       <div ref={scroller} className="m-thread__scroll" data-overscroll="">
         <div ref={transcript} className="m-transcript" role="log">
-          <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} away={away} />
+          <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} away={away} dock={dock} />
         </div>
       </div>
-      {connecting && <div className="m-thread__composer">
-        <div className="m-loading" role="status"><Spinner label={`Connecting to ${computerName}`} /><span>Connecting to {computerName}…</span></div>
-      </div>}
+      <div className="m-thread__composer" data-bare={connecting ? undefined : ''}>
+        {connecting && <div className="m-loading" role="status"><Spinner label={`Connecting to ${computerName}`} /><span>Connecting to {computerName}…</span></div>}
+        <div ref={dock} className="m-message-dock-place" />
+      </div>
     </div>
   )
 }

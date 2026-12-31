@@ -59,6 +59,7 @@ export function screenKey(route: Route, wide: boolean): string {
     case 'bot': return wide ? 'home' : `bot:${route.nodeId}:${route.botId}`
     case 'speed': return `speed:${route.nodeId}`
     case 'accountConnect': return `accountConnect:${route.identity}`
+    case 'settings': return ['settings', route.page, route.nodeId, route.kind].filter(Boolean).join(':')
     default: return route.name
   }
 }
@@ -91,7 +92,7 @@ function RouteScreen({ route }: { route: Route }) {
     case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId, ...(route.panel ? { panel: route.panel, path: route.path, file: route.file, pullRequest: route.pullRequest } : {}) }} />
     case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId, ...(route.panel ? { panel: route.panel } : {}) }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
-    case 'settings': return <SettingsScreen />
+    case 'settings': return <SettingsScreen page={route.page} nodeId={route.nodeId} kind={route.kind} />
     case 'usage': return <UsageScreen />
     case 'changelog': return <ChangelogScreen />
     case 'pair':

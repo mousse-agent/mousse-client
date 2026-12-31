@@ -16,9 +16,11 @@ function setup({ methods, bots = 0, files }: { methods?: GroupPermissionMethod[]
   const sample = atlasPrivate(atlasChat({ readers: 'told', files }))
   // More bots in #design, Sam's, named Bot1 and on.
   const extra = Array.from({ length: bots }, (_, n) => ({ botId: `b${n + 1}`, name: `Bot${n + 1}`, ownerMemberId: 'sam', online: true }))
+  /** How often what works here was answered, where the test says what that is. */
+  let featuresAnswered = 0
   if (methods) {
     const all = sample.request
-    sample.session.request = ((method, input) => (method === 'groups.features' ? Promise.resolve({ methods }) : all(method, input))) as typeof all
+    sample.session.request = ((method, input) => (method === 'groups.features' ? Promise.resolve({ methods }).finally(() => { featuresAnswered++ }) : all(method, input))) as typeof all
   }
   if (bots) {
     sample.group.bots.push(...extra)
@@ -39,7 +41,7 @@ function setup({ methods, bots = 0, files }: { methods?: GroupPermissionMethod[]
   const element = (more?: object) => <ChannelScreen directory={directory(more)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />
   const view = render(element())
   const sent = (method: string) => sample.calls.filter(call => call.method === method).map(call => call.input as Record<string, unknown>)
-  return { ...sample, sent, element, update: (more: object) => act(async () => { view.rerender(element(more)) }) }
+  return { ...sample, sent, element, featuresAnswered: () => featuresAnswered, update: (more: object) => act(async () => { view.rerender(element(more)) }) }
 }
 const box = () => screen.getByRole('textbox', { name: 'Message' })
 const write = (text: string) => fireEvent.change(box(), { target: { value: text } })
@@ -305,15 +307,18 @@ describe('when what the Group can do changes', () => {
     await act(async () => { render(sample.element()) })
     await screen.findByText('They look lovely.')
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
-    expect(screen.getByText('Checking who can read this…')).toBeVisible()
+    // Who can read it is said in the channel's info, not over its chat.
+    expect(screen.queryByText(/who can read this/)).toBeNull()
   })
 })
 
 describe('what others see', () => {
   it('offers and shows nothing where the Group lacks any part of it', async () => {
-    const { sent } = setup({ methods: ['groups.audience', 'groups.private.preview', 'groups.private.start'] })
+    const { sent, featuresAnswered } = setup({ methods: ['groups.audience', 'groups.private.preview', 'groups.private.start'] })
     await screen.findByText('They look lovely.')
-    await screen.findByRole('button', { name: /^Can read/ })
+    // What works here was answered, and has landed, before looking for what it would offer.
+    await waitFor(() => expect(featuresAnswered()).toBeGreaterThan(0))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
     expect(screen.queryByText('Private')).toBeNull()
     expect(sent('groups.private.list')).toEqual([])
