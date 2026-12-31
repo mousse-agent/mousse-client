@@ -61,32 +61,31 @@ function closePage() {
 }
 
 describe('a thread’s page', () => {
-  it('shows the app’s Queue or Steer choice under the panels, and a change there reaches the composer and Settings', async () => {
+  it('shows the app’s Steer replies switch under the panels, and a change there reaches the composer and Settings', async () => {
     setSendModeWhileReplying('steer')
     // A thread whose reply is running, so its composer says where a message goes.
     const live = { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-showcase-live' }
     renderApp({ signedIn: true, routes: [{ name: 'home' }, live, { ...live, panel: 'choose' }] })
     const list = await screen.findByRole('list', { name: 'Panels' })
-    const choice = screen.getByRole('tablist', { name: 'While the agent replies' })
+    const steer = screen.getByRole('switch', { name: 'Steer replies' })
     // Under the list of panels, not one of its rows.
-    expect(list).not.toContainElement(choice)
-    expect(within(choice).getByRole('tab', { name: 'Steer' })).toHaveAttribute('aria-selected', 'true')
+    expect(list).not.toContainElement(steer)
+    expect(steer).toBeChecked()
     const box = screen.getByLabelText('Message')
     await waitFor(() => expect(box).toHaveAttribute('placeholder', 'Steer the reply'))
 
     // The composer under the page follows a change at once.
-    fireEvent.click(within(choice).getByRole('tab', { name: 'Queue' }))
-    expect(within(choice).getByRole('tab', { name: 'Queue' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(steer)
+    expect(steer).not.toBeChecked()
     expect(box).toHaveAttribute('placeholder', 'Queue a message')
     expect(sendModeWhileReplying()).toBe('queue')
-    fireEvent.click(within(choice).getByRole('tab', { name: 'Steer' }))
+    fireEvent.click(steer)
     expect(box).toHaveAttribute('placeholder', 'Steer the reply')
 
-    // Settings › Messages shows the choice made here.
+    // Settings shows the choice made here.
     cleanup()
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-    const settings = within(screen.getByRole('region', { name: 'Messages' })).getByRole('tablist', { name: 'While the agent replies, send messages to' })
-    expect(within(settings).getByRole('tab', { name: 'Steer' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('switch', { name: 'Steer replies' })).toBeChecked()
   })
 
   it('opens on a swipe right on the list of panels, and Back returns to the thread', async () => {

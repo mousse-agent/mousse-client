@@ -5,6 +5,7 @@ import {
   type ComputerSpeech,
   type LocalModelState,
   type SpeechChoice,
+  type SpeechConfig,
   type SpeakOptions,
   type SpeechKind,
   type SpeechLocalModel,
@@ -30,6 +31,29 @@ const LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
     { id: 'kokoro-82m', label: 'Kokoro 82M', description: 'English voices, runs on this computer', parameters: '82M', license: 'Apache-2.0', homepage: 'https://huggingface.co/hexgrad/Kokoro-82M', bytes: 93_000_000 },
   ],
 }
+
+/** More of what a computer lists, for the demo (`speechSet`): one of every sort of row the models page has. */
+const more = (id: string, label: string, description: string, megabytes: number): Omit<SpeechLocalModel, 'state'> =>
+  ({ id, label, description, parameters: '', license: '', homepage: '', bytes: megabytes * 1_000_000 })
+const MORE_LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
+  dictation: [
+    more('parakeet-unified-en-0.6b', 'Parakeet Unified English', 'English with punctuation', 663), more('parakeet-tdt-0.6b-v3', 'Parakeet TDT 0.6B v3', '25 European languages', 670),
+    more('whisper-small', 'Whisper Small', '99 languages', 252), more('whisper-base', 'Whisper Base', '99 languages', 80),
+    more('cohere-transcribe-2-nano', 'Cohere Transcribe 2 Nano', '14 languages', 285), more('tinyasr-en-es-it-pt', 'TinyASR', '4 languages, smallest download', 34), more('moonshine-tiny', 'Moonshine Tiny', 'English, fastest', 32),
+  ],
+  readAloud: [more('supertonic-3', 'Supertonic 3', '31 languages', 399), more('phonon-31m', 'Phonon 31M', 'English voices', 162), more('pocket-tts-en', 'Pocket TTS English', 'English voices', 180)],
+}
+const MORE_PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
+  dictation: ['Whisper Large v3 Turbo', 'Whisper Large v3'].map((label) => ({ providerId: 'speech-groq', providerLabel: 'Groq', modelId: label.toLowerCase().replace(/ /g, '-'), label })),
+  readAloud: [{ providerId: 'speech-groq', providerLabel: 'Groq', modelId: 'orpheus-english', label: 'Orpheus English' }],
+}
+const VOICES: Record<string, string[]> = {
+  'kokoro-82m': ['af_heart', 'af_bella', 'af_nicole', 'af_kore', 'am_michael', 'am_puck', 'bf_emma', 'bm_george'],
+  'supertonic-3': ['F1', 'F2', 'M1', 'M2'],
+  'gpt-4o-mini-tts': ['alloy', 'ash', 'coral', 'sage'],
+}
+/** Models told which language to listen for. */
+const TAKES_LANGUAGE = /^(whisper|cohere|tinyasr)/
 
 export const FAKE_TRANSCRIPT = 'Dictated on the phone'
 
@@ -76,19 +100,44 @@ export class FakeComputerSpeech implements ComputerSpeech {
   /** The computer's waiting sound switch for voice chat; unsaid, as from an older computer, when undefined. */
   processingCues: boolean | undefined
 
-  /** `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment). */
-  constructor(private readonly delayMs = 5, private readonly msPerChar = 0) {}
+  /** The models on the computer, as it lists them. */
+  readonly local: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = { dictation: [...LOCAL.dictation], readAloud: [...LOCAL.readAloud] }
+  /** What the computer is set to, changed by `configure`; a voice by the model it is of. */
+  readonly voices: Record<string, string> = {}
+  speed = 1
+  language = 'auto'
+  /** Downloads running, by model id, and what stops each. */
+  private readonly downloads = new Map<string, AbortController>()
+
+  /**
+   * `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment).
+   * `set`: it has listened and spoken before, with models on it and online ones (a demo of Settings, Voice).
+   */
+  constructor(private readonly delayMs = 5, private readonly msPerChar = 0, private readonly set = false) {
+    if (!set) return
+    for (const kind of ['dictation', 'readAloud'] as const) {
+      this.local[kind].push(...MORE_LOCAL[kind])
+      this.providers[kind] = [...MORE_PROVIDERS[kind]]
+    }
+    for (const id of ['moonshine-base', 'parakeet-unified-en-0.6b', 'kokoro-82m']) this.states[id] = { status: 'downloaded' }
+    this.selections.dictation = { source: 'local', modelId: 'parakeet-unified-en-0.6b', label: 'Parakeet Unified English' }
+    this.selections.readAloud = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' }
+  }
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
     await wait(this.delayMs)
+    const used = this.selections[kind]?.modelId
+    const voices = (kind === 'readAloud' && used && VOICES[used]) || []
     return {
       kind,
       selection: this.selections[kind],
-      ...(kind === 'readAloud' && this.selections.readAloud ? { voice: 'af_heart' } : {}),
-      ...(kind === 'readAloud' ? { speed: 1 } : {}),
+      ...(kind === 'readAloud' && used ? { voice: this.voices[used] ?? voices[0] ?? 'af_heart' } : {}),
+      ...(voices.length ? { voices: voices.map((id) => ({ id })) } : {}),
+      ...(kind === 'readAloud' ? { speed: this.speed } : {}),
+      ...(kind === 'dictation' && used && TAKES_LANGUAGE.test(used) ? { language: this.language } : {}),
       ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
       providers: this.providers[kind],
-      local: LOCAL[kind].map((model) => ({
+      local: this.local[kind].map((model) => ({
         ...model,
         state: this.states[model.id] ?? { status: 'not-downloaded' },
         ...(kind === 'dictation' && model.id === this.recommendedDictation ? { recommended: true } : {}),
@@ -103,27 +152,53 @@ export class FakeComputerSpeech implements ComputerSpeech {
       if (!model) throw new SpeechError('invalid', 'That model is no longer offered by the providers on this computer.')
       return (this.selections[kind] = { source: 'provider', providerId: model.providerId, modelId: model.modelId, label: `${model.providerLabel} · ${model.label}` })
     }
-    const model = LOCAL[kind].find((entry) => entry.id === choice.modelId)
+    const model = this.local[kind].find((entry) => entry.id === choice.modelId)
     if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
     if (this.states[model.id]?.status !== 'downloaded') throw new SpeechError('unavailable', `${model.label} is not downloaded on this computer yet.`)
     return (this.selections[kind] = { source: 'local', modelId: model.id, label: model.label })
   }
 
   async download(kind: SpeechKind, modelId: string, options: { onState?: (state: LocalModelState) => void; signal?: AbortSignal } = {}): Promise<LocalModelState> {
-    const model = LOCAL[kind].find((entry) => entry.id === modelId)
+    const model = this.local[kind].find((entry) => entry.id === modelId)
     if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
-    for (let step = 1; step <= 4; step++) {
-      try {
-        await wait(this.delayMs, options.signal)
-      } catch {
-        this.states[modelId] = { status: 'not-downloaded' }
-        throw new SpeechError('failed', 'The download was cancelled.')
+    const stop = new AbortController()
+    options.signal?.addEventListener('abort', () => stop.abort(), { once: true })
+    if (options.signal?.aborted) stop.abort()
+    this.downloads.set(modelId, stop)
+    // The demo's takes some seconds, so its bar can be seen to fill.
+    const steps = this.set ? 60 : 4
+    try {
+      for (let step = 1; step <= steps; step++) {
+        await wait(this.set ? 90 : this.delayMs, stop.signal)
+        const state: LocalModelState = { status: 'downloading', receivedBytes: (model.bytes * step) / steps, totalBytes: model.bytes }
+        this.states[modelId] = state
+        options.onState?.(state)
       }
-      const state: LocalModelState = { status: 'downloading', receivedBytes: (model.bytes * step) / 4, totalBytes: model.bytes }
-      this.states[modelId] = state
-      options.onState?.(state)
+    } catch {
+      this.states[modelId] = { status: 'not-downloaded' }
+      throw new SpeechError('failed', 'The download was cancelled.')
+    } finally {
+      this.downloads.delete(modelId)
     }
     return (this.states[modelId] = { status: 'downloaded' })
+  }
+
+  async cancelDownload(_kind: SpeechKind, modelId: string): Promise<void> {
+    await wait(this.delayMs)
+    this.downloads.get(modelId)?.abort()
+  }
+
+  async remove(kind: SpeechKind, modelId: string): Promise<LocalModelState> {
+    await wait(this.delayMs)
+    if (this.selections[kind]?.source === 'local' && this.selections[kind]?.modelId === modelId) this.selections[kind] = null
+    return (this.states[modelId] = { status: 'not-downloaded' })
+  }
+
+  async configure({ speed, voice, language }: SpeechConfig): Promise<void> {
+    await wait(this.delayMs)
+    if (speed !== undefined) this.speed = speed
+    if (voice) this.voices[voice.selection.modelId] = voice.voice
+    if (language !== undefined) this.language = language
   }
 
   startRecording(_mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {

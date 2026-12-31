@@ -106,14 +106,14 @@ describe("What's new", () => {
 describe('Settings, About', () => {
   it('lists every version, newest first, with dates, on its own page', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
-    const about = screen.getByRole('region', { name: 'About' })
-    fireEvent.click(within(about).getByRole('button', { name: /Changelog/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^About/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Changelog' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Changelog' })).toBeInTheDocument()
     const page = screen.getByRole('main')
     expect(within(page).getByRole('region', { name: 'Mousse 0.4.7' })).toHaveTextContent('11 Dec 2026')
     expect(within(page).queryByText(/more change/)).not.toBeInTheDocument()
     fireEvent.click(within(page).getByRole('button', { name: 'Back' }))
-    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'About' })).toBeInTheDocument()
   })
 })
 

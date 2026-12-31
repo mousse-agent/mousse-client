@@ -98,7 +98,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
   const [prefill, setPrefill] = useState<ComposerProps['prefill']>()
-  // Where a message sent while a reply runs goes: one choice for the app, set in Settings › Messages.
+  // Where a message sent while a reply runs goes: one choice for the app, set in Settings (Steer replies).
   const sendMode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
   const scope = `${session.nodeId}.${threadId}`
   const signal = store?.threadSendSignal(threadId)
