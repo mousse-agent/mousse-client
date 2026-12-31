@@ -180,9 +180,12 @@ export interface BotChatQuestion {
   default?: string
   defaultAt?: string
   late?: string
-  nudge?: true
-  nudged?: true
+  /** The owner skipped it (`answered`, or `defaulted` with the bot's default). */
+  skipped?: true
 }
+
+/** The owner's answer to one question: the button they tapped, or their own words. */
+export type BotQuestionAnswer = { choice: string } | { text: string }
 
 export type BotSnoozeChoice = '10m' | '1h' | 'tomorrow'
 
@@ -540,7 +543,8 @@ export interface BotChatMessage {
   expiredActionSchedule?: string
   actionSentAt?: string
   reminder?: BotMessageReminder
-  question?: BotChatQuestion
+  /** What the message asks, in the order its words number them: one question, or several. */
+  questions?: BotChatQuestion[]
   answers?: { questionId: string; tapped: boolean }
   cards?: RemoteBotCard[]
   plainFrom?: number
@@ -559,6 +563,9 @@ export interface BotChatMessage {
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
 }
+
+/** Whether a message asks its owner something still open. */
+export const asksOwner = (message: BotChatMessage): boolean => message.questions?.some((question) => question.status === 'open') === true
 
 export type BotWakeEvent =
   | { kind: 'thread'; threadId: string; title?: string }
@@ -976,7 +983,7 @@ export interface ComputerBots {
   fileAccess?(botId: string): Promise<BotFileAccessView>
   /** The owner's change of them (`bots.fileAccess.set`), under the revision shown; `BotStaleError` when it moved. */
   setFileAccess?(botId: string, change: BotFileAccessChange, expectedRevision: number): Promise<BotFileAccessView>
-  answerQuestion?(botId: string, questionId: string, choice: string, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }>
+  answerQuestion?(botId: string, questionId: string, answer: BotQuestionAnswer, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }>
   snoozeReminder?(botId: string, messageId: string, choice: BotSnoozeChoice): Promise<BotChatMessage>
   get(botId: string): Promise<BotDetail>
   pause(botId: string): Promise<ListBot>
@@ -1517,7 +1524,6 @@ function parseQuestion(value: unknown): BotChatQuestion | undefined {
     isObject(entry) && str(entry.label)
       ? { label: entry.label as string, ...(str(entry.detail) ? { detail: entry.detail as string } : {}) }
       : undefined)
-  if (!choices.length) return undefined
   return {
     questionId: value.questionId as string,
     choices,
@@ -1532,8 +1538,7 @@ function parseQuestion(value: unknown): BotChatQuestion | undefined {
     ...(str(value.default) ? { default: value.default as string } : {}),
     ...(str(value.defaultAt) ? { defaultAt: value.defaultAt as string } : {}),
     ...(str(value.late) ? { late: value.late as string } : {}),
-    ...(value.nudge === true ? { nudge: true as const } : {}),
-    ...(value.nudged === true ? { nudged: true as const } : {}),
+    ...(value.skipped === true ? { skipped: true as const } : {}),
   }
 }
 
@@ -1678,7 +1683,8 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   const applets = listOf(value.applets, (entry) => (isObject(entry) ? parseAppletRef(entry.reference) : undefined)).slice(0, APPLETS_PER_MESSAGE)
   const asked = ask(value.ask)
   const action = parseActionCard(value.action)
-  const question = parseQuestion(value.question)
+  // One that asks a single question says it as `question` alone.
+  const questions = listOf(Array.isArray(value.questions) ? value.questions : [value.question], parseQuestion)
   const cards = listOf(value.cards, parseCard)
   const error = botError(value.error)
   const reply = quote(value.replyTo)
@@ -1710,7 +1716,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(str(value.expiredActionSchedule) ? { expiredActionSchedule: value.expiredActionSchedule as string } : {}),
     ...(str(value.actionSentAt) ? { actionSentAt: value.actionSentAt as string } : {}),
     ...(reminder ? { reminder } : {}),
-    ...(question ? { question } : {}),
+    ...(questions.length ? { questions } : {}),
     ...(answers ? { answers } : {}),
     ...(cards.length ? { cards } : {}),
     ...(str(value.reaction) ? { reaction: value.reaction as string } : {}),
@@ -2982,10 +2988,10 @@ export class SessionBots implements ComputerBots {
   async answerQuestion(
     botId: string,
     questionId: string,
-    choice: string,
+    answer: BotQuestionAnswer,
     clientRequestId: string = crypto.randomUUID(),
   ): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
-    const value = await this.call('bots.questions.answer', { botId, questionId, choice, clientRequestId }, true)
+    const value = await this.call('bots.questions.answer', { botId, questionId, ...answer, clientRequestId }, true)
     const message = isObject(value) ? parseBotMessage(value.message) : undefined
     if (!message) throw new Error('The computer sent an unexpected answer to bots.questions.answer.')
     const question = isObject(value) && value.question ? parseBotMessage(value.question) : undefined

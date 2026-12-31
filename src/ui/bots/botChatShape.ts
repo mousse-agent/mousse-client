@@ -3,6 +3,7 @@
 import type {
   BotAskCard,
   BotChatMessage,
+  BotChatQuestion,
   BotChecklistState,
   BotChip,
   BotLaunchedThread,
@@ -97,7 +98,7 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
   const starts = message.chips.filter(isWorkStart)
   const noted = message.chips.some(isNotePassed)
   if (!starts.length && !noted) return null
-  const only = message.kind === 'text' && !message.text.trim() && !message.ask && !message.action && !message.error && !message.question &&
+  const only = message.kind === 'text' && !message.text.trim() && !message.ask && !message.action && !message.error && !message.questions &&
     !message.attachments?.length && !message.cards?.length &&
     message.chips.every((chip) => isWorkStart(chip) || isNotePassed(chip))
   const details = message.chips.filter((chip) => isWorkStart(chip) || isNotePassed(chip)).flatMap((chip) => (chip.title ? [chip.title] : []))
@@ -108,7 +109,7 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
 export function backgroundOnly(message: BotChatMessage): boolean {
   return message.author === 'bot' && message.kind === 'text' && Boolean(message.cards?.length) &&
     message.cards!.every((card) => card.type === 'watcher') &&
-    !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.question &&
+    !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.questions &&
     !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
     !message.applets?.length && !message.reminder
 }
@@ -201,6 +202,44 @@ export function openingLine(message: Pick<BotChatMessage, 'text' | 'plainFrom'>)
   return line.length > OPENING_LINE_CHARS ? `${line.slice(0, OPENING_LINE_CHARS - 1).join('').trimEnd()}…` : line.join('')
 }
 
+/** A message's words without the plain copy of what is drawn below them: its questions' buttons, its cards and applets. */
+export function shownText({ text, plainFrom, questions, cards, applets }: Pick<BotChatMessage, 'text' | 'plainFrom' | 'questions' | 'cards' | 'applets'>): string {
+  // A question with no buttons has its answers in that copy alone.
+  const drawn = questions?.every(({ choices }) => choices.length) || cards?.length || applets?.length
+  return drawn && plainFrom !== undefined ? text.slice(0, plainFrom).trimEnd() : text
+}
+
+const NUMBERS = new Intl.ListFormat('en-GB')
+
+/**
+ * The quiet lines a message's settled questions leave under it: one for all that ended the same way, named by their
+ * numbers ("2 and 3 · Skipped") unless they are all it asked ("Skipped").
+ */
+export function settledQuestionLines(questions: readonly BotChatQuestion[]): string[] {
+  const ended = new Map<string, string[]>()
+  for (const [index, question] of questions.entries()) {
+    const line = settledQuestionLine(question)
+    if (line) ended.set(line, [...(ended.get(line) ?? []), String(index + 1)])
+  }
+  return [...ended].map(([line, numbers]) => (numbers.length === questions.length ? line : `${NUMBERS.format(numbers)} · ${line}`))
+}
+
+/** How a question ended; nothing while it is open, nor when the owner answered it: their own message says so. */
+function settledQuestionLine(question: BotChatQuestion): string | undefined {
+  if (question.status === 'open') return undefined
+  if (question.status === 'withdrawn') return 'No longer needed'
+  if (question.status === 'moved_on') return 'You wrote something else'
+  if (question.status === 'defaulted') {
+    const went = question.answer ? `went with ${question.answer}` : 'went ahead'
+    if (question.skipped) return `Skipped · ${went}`
+    if (question.late) return `${went.charAt(0).toUpperCase()}${went.slice(1)} · you said ${question.late}`
+    return `No answer · ${went}`
+  }
+  if (question.skipped) return 'Skipped'
+  if (question.by === 'chat') return question.answer ? `Answered in chat: ${question.answer}` : 'Answered in chat'
+  return undefined
+}
+
 /** One question the owner has not answered, as the list above the message box shows it (BotWaiting.tsx). */
 export interface WaitingItem {
   /** Its message. */
@@ -216,9 +255,10 @@ export interface WaitingItem {
 /** What waits for the owner, in the list's order: what the chat has asked before what it has not yet, the newest first. */
 export function waitingItems(open: readonly BotChatMessage[]): WaitingItem[] {
   return [...open].sort((a, b) => Number(Boolean(a.waiting)) - Number(Boolean(b.waiting)) || b.seq - a.seq).map((message) => {
-    const { question } = message
+    const open = message.questions?.filter(({ status }) => status === 'open') ?? []
+    const question = open.length === 1 ? open[0] : undefined
     const answer = question?.choices[0]?.label
-    return { id: message.id, words: question?.words ?? openingLine(message), ...(question ? { questionId: question.questionId } : {}), ...(answer ? { answer } : {}), listed: message.waiting === true }
+    return { id: message.id, words: open.length > 1 ? `${open.length} questions` : question?.words ?? openingLine(message), ...(question ? { questionId: question.questionId } : {}), ...(answer ? { answer } : {}), listed: message.waiting === true }
   })
 }
 
@@ -228,7 +268,7 @@ export function waitingItems(open: readonly BotChatMessage[]): WaitingItem[] {
  * its work or of a thread, and one of its own accord, hold nothing. `open`: every message that waits on the owner.
  */
 export function chatWaits(open: readonly BotChatMessage[], messages: readonly BotChatMessage[]): boolean {
-  return open.some(({ aside, question }) => !aside && question?.status === 'open' && !question.beside) ||
+  return open.some(({ aside, questions }) => !aside && questions?.some((question) => question.status === 'open' && !question.beside)) ||
     messages.some(({ aside, ask, activationId }) => !aside && ask?.status === 'open' && activationId !== undefined &&
       messages.some((other) => other.author === 'owner' && other.activationId === activationId))
 }
@@ -281,7 +321,7 @@ function startedLine(botName: string, titles: readonly string[], queued: boolean
 
 export function askOnlyNotice(message: BotChatMessage, botName: string): boolean {
   return message.author === 'bot' && !!message.ask && message.text === `${botName} wants to ${message.ask.title}.` &&
-    !message.error && !message.question && !message.action && !message.attachments?.length && !message.cards?.length
+    !message.error && !message.questions && !message.action && !message.attachments?.length && !message.cards?.length
 }
 
 export function askAnsweredLine(botName: string, ask: Pick<BotAskCard, 'title' | 'status'> & Partial<Pick<BotAskCard, 'note' | 'allowedOnce'>>): string | undefined {

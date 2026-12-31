@@ -3,13 +3,14 @@
 // it says of its own accord is a bubble like any other, and a thread's messages to it fold as another bot's do.
 //
 // Inputs: opening the chat and coming back to the app with one, several or nothing waiting; a question on screen, or
-// scrolled away; a picked row; a tapped answer; one the phone can't read the answers of; an older computer.
+// scrolled away; a picked row; a tapped answer; one message that asks several, tapped or in words; one the phone can't read the answers of; an older computer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComputerSession } from '../../src/connection/types'
 import { parseBotMessage, type BotChatMessage } from '../../src/connection/bots'
 import { FollowedBot } from '../../src/connection/followedBot'
-import { botExchanges, nextAloud, waitingItems, type BotChatRow } from '../../src/ui/bots/botChatShape'
+import { botExchanges, nextAloud, settledQuestionLines, shownText, waitingItems, type BotChatRow } from '../../src/ui/bots/botChatShape'
+import { BotQuestions } from '../../src/ui/bots/BotQuestionReplies'
 import type { FakeBots } from '../../src/ui/dev/fakeBots'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -20,8 +21,20 @@ const at = '2026-12-30T10:00:00.000Z'
 const said = (seq: number, over: Partial<BotChatMessage> = {}): BotChatMessage => ({ seq, id: `w${seq}`, at, author: 'bot', kind: 'text', text: `Update ${seq} is done.`, chips: [], aside: true, ...over })
 const waits = (seq: number, words: string, first: string): BotChatMessage => said(seq, {
   text: `About ${words}\n\n${words}`, waiting: true,
-  question: { questionId: `q${seq}`, words, choices: [{ label: first }, { label: 'Later' }], other: true, status: 'open' },
+  questions: [{ questionId: `q${seq}`, words, choices: [{ label: first }, { label: 'Later' }], other: true, status: 'open' }],
 })
+
+/** One message that asks three questions, as the computer sends it. */
+const three = parseBotMessage({
+  seq: 50, id: 'w50', at, author: 'bot', kind: 'text', chips: [],
+  text: 'I found two.\n\n1. Which flat?\n2. Which day?\n3. What budget?\n\n1. Flat A · Flat B\n2. Saturday · Sunday\n3. £1,900 · £2,100', plainFrom: 'I found two.\n\n1. Which flat?\n2. Which day?\n3. What budget?'.length,
+  question: { questionId: 'q1', words: 'Which flat?', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' },
+  questions: [
+    { questionId: 'q1', words: 'Which flat?', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' },
+    { questionId: 'q2', words: 'Which day?', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'open' },
+    { questionId: 'q3', words: 'What budget?', choices: [{ label: '£1,900' }, { label: '£2,100' }], other: true, status: 'open' },
+  ],
+})!
 
 /** Juno's chat, opened with `messages` after what the demo has. */
 async function openChat(messages: BotChatMessage[]): Promise<FakeBots> {
@@ -75,6 +88,92 @@ describe('what the bot kept for its owner', () => {
   })
 })
 
+describe('one message that asks several questions', () => {
+  const row = (number: number) => screen.queryByRole('group', { name: `Question ${number}` })
+  const field = (number: number) => within(row(number)!).getByRole('textbox')
+  const answers = (number: number) => within(row(number)!).queryAllByRole('button').map((button) => button.textContent)
+
+  it('shows every one with its own answers, and a tap answers the one it is under', async () => {
+    const bots = await openChat([three])
+    const answer = vi.spyOn(bots, 'answerQuestion')
+    expect([1, 2, 3].map(answers)).toEqual([['Flat A', 'Flat B'], ['Saturday', 'Sunday'], ['£1,900', '£2,100']])
+    // The plain copy of the answers is not shown beside the buttons.
+    expect(chat()).toContain('What budget?')
+    expect(chat()).not.toContain('Saturday · Sunday')
+    fireEvent.click(within(row(2)!).getByRole('button', { name: 'Sunday' }))
+    await waitFor(() => expect(row(2)).not.toBeInTheDocument())
+    expect(answer).toHaveBeenCalledExactlyOnceWith('bot-release', 'q2', { choice: 'Sunday' })
+    expect([1, 3].map(answers)).toEqual([['Flat A', 'Flat B'], ['£1,900', '£2,100']])
+  })
+
+  it('words typed under one take its row, give it back when emptied, and answer that one alone', async () => {
+    const bots = await openChat([{ ...three, questions: three.questions!.map((question) => ({ ...question, questionId: `typed-${question.questionId}` })) }])
+    const answer = vi.spyOn(bots, 'answerQuestion')
+    const send = vi.spyOn(bots, 'send')
+    expect(within(row(2)!).getByRole('textbox', { name: 'Your answer: Which day?' })).toHaveAttribute('placeholder', 'Other…')
+    fireEvent.change(field(2), { target: { value: 'Sunday after' } })
+    expect(answers(2)).toEqual([''])
+    expect(answers(1)).toEqual(['Flat A', 'Flat B'])
+    fireEvent.keyDown(field(2), { key: 'Escape' })
+    expect(field(2)).toHaveValue('')
+    expect(answers(2)).toEqual(['Saturday', 'Sunday'])
+    fireEvent.change(field(2), { target: { value: 'Sunday afternoon' } })
+    // A touch keyboard's Enter is a new line, as in the message box; the button sends.
+    expect(fireEvent.keyDown(field(2), { key: 'Enter' })).toBe(true)
+    expect(answer).not.toHaveBeenCalled()
+    fireEvent.click(within(row(2)!).getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(row(2)).not.toBeInTheDocument())
+    expect(answer).toHaveBeenCalledExactlyOnceWith('bot-release', 'typed-q2', { text: 'Sunday afternoon' })
+    expect(answers(1)).toEqual(['Flat A', 'Flat B'])
+    expect(answers(3)).toEqual(['£1,900', '£2,100'])
+    // The message box was never part of it.
+    expect(send).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText('Message Juno')).toHaveValue('')
+  })
+
+  it('is one item of the list: how many it still asks, and the last one in its own words with its answer', () => {
+    expect(waitingItems([three])).toMatchObject([{ id: 'w50', words: '3 questions' }])
+    expect(waitingItems([three])[0]).not.toHaveProperty('answer')
+    const last = { ...three, questions: three.questions!.map((question, index) => (index < 2 ? { ...question, status: 'answered' as const } : question)) }
+    expect(waitingItems([last])).toMatchObject([{ words: 'What budget?', questionId: 'q3', answer: '£1,900' }])
+  })
+
+  it('settled ones share a line for each way they ended, by number unless it is all of them', () => {
+    const ended = (...over: Array<Partial<NonNullable<BotChatMessage['questions']>[number]>>) => settledQuestionLines(three.questions!.map((question, index) => ({ ...question, status: 'answered' as const, ...over[index] })))
+    expect(ended({ skipped: true }, { skipped: true }, { skipped: true })).toEqual(['Skipped'])
+    expect(ended({}, { skipped: true }, { skipped: true })).toEqual(['2 and 3 · Skipped'])
+    expect(ended({ status: 'open' }, { status: 'defaulted', answer: 'Sunday' }, { skipped: true })).toEqual(['2 · No answer · went with Sunday', '3 · Skipped'])
+    expect(ended()).toEqual([])
+  })
+
+  it('one whose answers are in the text alone keeps that text, and takes words', () => {
+    const text = 'Which one?\n\n1. A long option'
+    const message = parseBotMessage({ seq: 1, id: 'm', at, author: 'bot', kind: 'text', text, plainFrom: 'Which one?'.length, question: { questionId: 'q', choices: [], other: true, status: 'open' } })!
+    expect(message.questions).toHaveLength(1)
+    expect(shownText(message)).toBe(text)
+  })
+})
+
+it('words not sent yet are under their question again after leaving the chat', () => {
+  const [question] = waits(1, 'Kept?', 'Yes').questions!
+  const shown = render(<BotQuestions questions={[question!]} onAnswer={async () => false} />)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Only for' } })
+  shown.unmount()
+  render(<BotQuestions questions={[question!]} onAnswer={async () => false} />)
+  expect(screen.getByRole('textbox')).toHaveValue('Only for')
+})
+
+it('Enter sends the words from a keyboard beside a mouse, and Shift+Enter does not', () => {
+  installMatchMedia((query) => query === '(pointer: fine)')
+  const onAnswer = vi.fn(async () => true)
+  render(<BotQuestions questions={waits(2, 'Fine?', 'Yes').questions!} onAnswer={onAnswer} />)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Not yet' } })
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', shiftKey: true })
+  expect(onAnswer).not.toHaveBeenCalled()
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith('q2', { text: 'Not yet' })
+})
+
 describe('the list above the message box', () => {
   it('has what the chat asked before what it has not yet, the newest first, each with its likeliest answer', () => {
     const shown = { ...waits(3, 'Shown?', 'Yes'), waiting: undefined }
@@ -83,7 +182,7 @@ describe('the list above the message box', () => {
   })
 
   it('one whose answers this phone can not read is still there, in its opening line', () => {
-    const { question: _question, ...rest } = waits(1, 'Pick?', 'A')
+    const { questions: _questions, ...rest } = waits(1, 'Pick?', 'A')
     expect(waitingItems([{ ...rest, text: 'Two **questions** from Build.\n\n1. …' }])).toEqual([{ id: 'w1', words: 'Two questions from Build.', listed: true }])
   })
 })
@@ -118,7 +217,7 @@ describe('the followed chat', () => {
     const { waiting: _waiting, ...up } = waits(2, 'Right?', 'Yes')
     model.apply(change({ ...up, seq: 7 }) as never)
     expect(now()).toEqual({ messages: ['w1', 'w2'], open: ['w2'] })
-    model.apply(change({ ...up, seq: 7, question: { ...up.question!, status: 'answered' } }) as never)
+    model.apply(change({ ...up, seq: 7, questions: [{ ...up.questions![0]!, status: 'answered' }] }) as never)
     expect(now()).toEqual({ messages: ['w1', 'w2'], open: undefined })
   })
 
@@ -141,7 +240,7 @@ describe('the followed chat', () => {
     const up = { ...rest, seq: 7 }
     model.put([up])
     expect(now()).toEqual({ messages: ['w1', 'w2'], open: ['w2'] })
-    model.apply(change({ ...up, question: { ...up.question!, status: 'answered' } }) as never)
+    model.apply(change({ ...up, questions: [{ ...up.questions![0]!, status: 'answered' }] }) as never)
     model.put([up])
     expect(now()).toEqual({ messages: ['w1', 'w2'], open: undefined })
   })
@@ -150,7 +249,7 @@ describe('the followed chat', () => {
     const old = { ...waits(3, 'Right?', 'Yes'), waiting: undefined }
     const { model, now } = follow()
     model.apply(page([said(9), said(10)], [waits(3, 'Right?', 'Yes')]) as never)
-    model.apply(change({ ...old, question: { ...old.question!, status: 'withdrawn' } }) as never)
+    model.apply(change({ ...old, questions: [{ ...old.questions![0]!, status: 'withdrawn' }] }) as never)
     expect(now()).toEqual({ messages: ['w9', 'w10'], open: undefined })
     const before: number[] = []
     await model.loadOlder(async (seq) => { before.push(seq); return { messages: [said(1), said(2), old, said(4)] } })

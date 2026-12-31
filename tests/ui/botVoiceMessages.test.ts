@@ -207,7 +207,7 @@ describe('only what answers the words is said to them', () => {
   })
 
   it('words said while a question is open wait without a sound, and get their own answer, not the tap’s', async () => {
-    const question = (status: string) => ({ ...reply(1, 'Which flat?', 0), question: { questionId: 'q1', choices: [{ label: 'Flat B' }], other: true, status } }) as unknown as BotChatMessage
+    const question = (status: string) => ({ ...reply(1, 'Which flat?', 0), questions: [{ questionId: 'q1', choices: [{ label: 'Flat B' }], other: true, status }] }) as unknown as BotChatMessage
     const { voice, says, turn, posts, pass, said, sound } = await talk([question('open')])
     await says('Also check the parking', { waitsForAnswer: true, activationId: 'a2' })
     await pass(20_000)
