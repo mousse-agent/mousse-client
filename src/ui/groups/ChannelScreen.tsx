@@ -4,7 +4,7 @@ import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
 import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter, useDraftHandover } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
-import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
+import { FILE_METHODS, type ChannelInfo, type GroupInfo, type GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
 import { useFeatures } from './permissionCalls'
 import { useChannelPrivacy } from './ChannelPrivacy'
@@ -249,6 +249,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
   const features = useFeatures(directory, groupId, confirmed)
+  // What it last said, while it is asked again: the plus in the box does not come and go.
+  const takesFiles = useRef(false)
+  if (features.known) takesFiles.current = FILE_METHODS.every(features.has)
   const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId })
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
@@ -268,7 +271,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
-          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
+          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} reacts={directory.session.reactions} takesFiles={takesFiles.current} hear={directory.hear}
             recount={directory.recount} writable={confirmed} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
             longBody={() => directory.session.limits?.(data.group.groupId).longBody === true}
             unbounded={() => directory.session.limits?.(data.group.groupId).unbounded === true} />,

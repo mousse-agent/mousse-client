@@ -87,7 +87,7 @@ impl Private {
         Self::start_for(runtime, identity, device, name, "127.0.0.1")
     }
 
-    /// One that phones reach at `host`, at the same port.
+    /// One that phones reach at `host`, at the same port: it listens there, or on loopback when that is no plain address.
     fn start_for(runtime: &Runtime, identity: u8, device: u8, name: &str, host: &str) -> Self {
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -105,7 +105,7 @@ impl Private {
         let made = store.create(&key(device), [1; 16], name, "Mina").unwrap();
         let server = runtime
             .block_on(Server::bind_public(
-                "127.0.0.1:0".parse().unwrap(),
+                std::net::SocketAddr::new(host.parse().unwrap_or([127, 0, 0, 1].into()), 0),
                 host,
                 store,
                 cert.der().to_vec(),
@@ -642,7 +642,8 @@ fn a_read_ends_when_the_app_gives_up_on_it_and_a_send_does_not() {
     assert_eq!(chat.texts(), ["m1", "m2", "m3", "m4"]);
 }
 
-/// The app's Groups listener: the reason of each event, for one Group.
+/// The app's Groups listener: the reason of each event, for one Group. Not the word of reactions that comes with every
+/// watch that begins.
 struct Heard(Arc<Mutex<Vec<String>>>);
 
 impl GroupsEvents for Heard {
@@ -650,6 +651,9 @@ impl GroupsEvents for Heard {
         let event: Value = serde_json::from_str(&event_json).unwrap();
         assert_eq!(event["ev"], "groups.changed");
         let reason = event["reason"].as_str().unwrap().to_owned();
+        if reason == "reaction" && event["messageId"].is_null() {
+            return;
+        }
         self.0.lock().unwrap().push(reason);
     }
 }
@@ -810,4 +814,162 @@ fn every_open_declares_before_the_watch_so_the_owners_only_device_lifts_both() {
         assert_eq!(first, json!({"approvals": true, "botText": true}));
         phone.shutdown().unwrap();
     }
+}
+
+/// This computer's own address on its network, if it is on one: no link leads to a server on loopback.
+fn own_address() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // Nothing is sent: it only says which address would be used.
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string())
+}
+
+/// A second person's phone in the Group of `a`, whose owner lets them in: their profile and the Group's ID there.
+fn joined(owner: &Arc<PhoneSpacesProfile>, a: &Private, root: &Folder, name: &str) -> (Arc<PhoneSpacesProfile>, String) {
+    let group = named(&listed(owner), "Atlas");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    // The owner's computer makes the link: a phone is not offered that.
+    let issue = json!({"groupId": group, "opId": "invite", "action": "invite.issue", "purpose": "member", "expires": now + 3_600_000}).to_string();
+    let link = Runtime::new().unwrap().block_on(async {
+        super::ask(&mut *owner.profile.lock().await, super::Operation::Invite, &issue).await
+    });
+    let link = link.unwrap()["locator"].clone();
+    let server = SpacesServer { enrollments: vec![], ..a.server() };
+    let phone = open(root, server, vec![], &[]).unwrap();
+    let asked = ask(&phone, "groups.join", json!({"operationId": "join", "locator": link, "displayName": name})).unwrap();
+    assert_eq!(asked["state"], "pending");
+    let request = ask(owner, "groups.pending.list", json!({"groupId": group})).unwrap()["requests"][0]["requestId"].clone();
+    let revision = ask(owner, "groups.info", json!({"groupId": group})).unwrap()["revision"].clone();
+    let yes = json!({"groupId": group, "opId": "decide", "expectedRevision": revision, "requestId": request, "approve": true});
+    ask(owner, "groups.pending.decide", yes).unwrap();
+    let status = ask(&phone, "groups.join.status", json!({"operationId": "join"})).unwrap();
+    assert_eq!(status["state"], "joined");
+    (phone, status["groupId"].as_str().unwrap().to_owned())
+}
+
+/// The app's Groups listener: every reaction told of, as its message and version.
+struct Reacted(Arc<Mutex<Vec<(String, String)>>>);
+
+impl GroupsEvents for Reacted {
+    fn groups_changed(&self, event_json: String) {
+        let event: Value = serde_json::from_str(&event_json).unwrap();
+        if let (Some("reaction"), Some(message)) = (event["reason"].as_str(), event["messageId"].as_str()) {
+            self.0.lock().unwrap().push((message.into(), event["version"].as_str().unwrap().into()));
+        }
+    }
+}
+
+/// Two people's phones and a real server: one reacts, and the other's phone hears which message it was and reads who
+/// chose what.
+#[test]
+fn a_reaction_goes_from_one_person_to_another() {
+    let Some(host) = own_address() else {
+        eprintln!("skipped: this computer is on no network");
+        return;
+    };
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start_for(&runtime, 13, 23, "Atlas", &host);
+    let (home, away) = (Folder::new(), Folder::new());
+    let mina = open(&home, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&mina), "Atlas");
+    let (jo, there) = joined(&mina, &a, &away, "Jo");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    mina.set_groups_listener(Box::new(Reacted(told.clone())));
+    mina.set_foreground(true);
+    mina.watch(atlas.clone(), vec![a.general.clone()]).unwrap();
+    let message = send(&mina, (&atlas, &a), "one", "Ship it?").unwrap()["messageId"].clone();
+    until(|| mina.watches.lock().unwrap().values().any(|watch| watch.up.is_up()));
+
+    let react = |phone: &PhoneSpacesProfile, group: &str, emoji: Value| {
+        ask(phone, "groups.react", json!({"groupId": group, "channelId": a.general, "messageId": message, "emoji": emoji})).unwrap()
+    };
+    let mine = react(&jo, &there, json!("🎉"));
+    assert_eq!(mine["reactions"][0]["emoji"], "🎉");
+    until(|| !told.lock().unwrap().is_empty());
+    assert_eq!(*told.lock().unwrap(), [(message.as_str().unwrap().to_owned(), mine["version"].as_str().unwrap().to_owned())]);
+
+    let read = |phone: &PhoneSpacesProfile, group: &str| {
+        let input = json!({"groupId": group, "channelId": a.general, "messageIds": [message]});
+        ask(phone, "groups.reactions", input).unwrap()["messages"][0]["reactions"].clone()
+    };
+    let members = ask(&mina, "groups.info", json!({"groupId": atlas})).unwrap()["members"].clone();
+    let id = |name: &str| members.as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()["memberId"].clone();
+    assert_eq!(read(&mina, &atlas), json!([{"emoji": "🎉", "memberIds": [id("Jo")]}]));
+    react(&mina, &atlas, json!("🎉"));
+    assert_eq!(read(&jo, &there)[0]["memberIds"].as_array().unwrap().len(), 2);
+    react(&jo, &there, Value::Null);
+    assert_eq!(read(&jo, &there), json!([{"emoji": "🎉", "memberIds": [id("Mina")]}]));
+    jo.shutdown().unwrap();
+    mina.shutdown().unwrap();
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let n = three.iter().chain([0; 2].iter()).take(3).fold(0u32, |n, byte| (n << 8) | u32::from(*byte));
+        for at in 0..4 {
+            out.push(if at > three.len() { '=' } else { SET[(n >> (18 - 6 * at) & 63) as usize] as char });
+        }
+    }
+    out
+}
+
+/// Two people's phones and a real server: one sends a file with no words, which goes up in pieces and goes on where it
+/// stopped, and the other reads the same bytes.
+#[test]
+fn a_file_goes_from_one_person_to_another() {
+    use sha2::{Digest, Sha256};
+    const PIECE: usize = 128 * 1024;
+    let Some(host) = own_address() else {
+        eprintln!("skipped: this computer is on no network");
+        return;
+    };
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start_for(&runtime, 14, 24, "Atlas", &host);
+    let (home, away) = (Folder::new(), Folder::new());
+    let mina = open(&home, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&mina), "Atlas");
+    let (jo, there) = joined(&mina, &a, &away, "Jo");
+    let features = ask(&jo, "groups.features", json!({"groupId": there})).unwrap();
+    for name in ["groups.files.begin", "groups.files.part", "groups.files.read"] {
+        assert!(features["methods"].as_array().unwrap().iter().any(|method| method == name));
+    }
+
+    let photo: Vec<u8> = (0..300_000u32).map(|n| (n * 31 % 251) as u8).collect();
+    let sha256 = hex(&Sha256::digest(&photo));
+    let about = json!({"groupId": there, "channelId": a.general, "name": "boats.jpg", "type": "image/jpeg", "size": "300000", "sha256": sha256});
+    let part = |upload: &Value, at: usize| {
+        let data = base64(&photo[at..photo.len().min(at + PIECE)]);
+        ask(&jo, "groups.files.part", json!({"uploadId": upload, "offset": at.to_string(), "data": data})).unwrap()
+    };
+    let begun = ask(&jo, "groups.files.begin", about.clone()).unwrap();
+    assert_eq!((&begun["offset"], &begun["complete"]), (&json!("0"), &json!(false)));
+    part(&begun["uploadId"], 0);
+    // Begun again, as after a lost connection: what the server has is not sent twice.
+    let again = ask(&jo, "groups.files.begin", about).unwrap();
+    assert_eq!((&again["uploadId"], &again["offset"]), (&begun["uploadId"], &json!(PIECE.to_string())));
+    part(&again["uploadId"], PIECE);
+    assert_eq!(part(&again["uploadId"], 2 * PIECE)["complete"], true);
+    let message = json!({"groupId": there, "channelId": a.general, "clientMessageId": "f1", "text": "", "mentions": [], "files": [again["uploadId"]]});
+    let sent = ask(&jo, "groups.send", message.clone()).unwrap();
+    assert_eq!(ask(&jo, "groups.send", message).unwrap()["messageId"], sent["messageId"]);
+
+    let page = ask(&mina, "groups.open", json!({"groupId": atlas, "channelId": a.general, "includeMeta": true})).unwrap();
+    let last = page["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["fallback"], true);
+    assert_eq!(last["files"], json!([{"index": 0, "name": "boats.jpg", "type": "image/jpeg", "size": "300000", "sha256": sha256}]));
+    let read = |at: usize| {
+        let input = json!({"groupId": atlas, "channelId": a.general, "messageId": last["messageId"], "index": 0, "offset": at.to_string()});
+        ask(&mina, "groups.files.read", input).unwrap()
+    };
+    for at in [0, PIECE, 2 * PIECE] {
+        let piece = read(at);
+        let end = photo.len().min(at + PIECE);
+        assert_eq!(piece["data"], base64(&photo[at..end]));
+        assert_eq!((&piece["more"], &piece["sha256"]), (&json!(end < photo.len()), &json!(sha256)));
+    }
+    jo.shutdown().unwrap();
+    mina.shutdown().unwrap();
 }

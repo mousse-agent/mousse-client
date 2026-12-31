@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
+- Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
+- In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
+- Save or share a picture you opened in a Group, with the buttons under it.
+- Share on a message in a Group gives its photos and files together with its words.
 - Who can read a Group channel now shows in the channel's info, not over its chat.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.

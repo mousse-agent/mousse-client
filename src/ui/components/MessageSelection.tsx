@@ -6,9 +6,11 @@
 // swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
 // one message's words for picking with the phone's own handles, and the bar beside the selection (SelectionActions)
 // replies with them, reads them aloud or copies them.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefCallback, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Copy, Lock, MoreHorizontal, Reply, SelectMessage, Share, TextSelect, Users, X, type IconComponent } from './icons'
+import { Copy, Lock, MoreHorizontal, Reply, SelectMessage, Share, Smile, TextSelect, Users, X, type IconComponent } from './icons'
+import { EmojiChoices } from './EmojiPanel'
+import { QuickReactions } from './QuickReactions'
 import { Sheet } from './Sheet'
 import { COMPOSER_QUOTE_EVENT } from '../lib/composerQuotes'
 import { joinMessages, shareText } from '../lib/messageShare'
@@ -21,6 +23,7 @@ import '../theme/quotes.css'
 import '../theme/selection.css'
 import { preselectWithHandles, wordAt, type Point } from '../lib/preselect'
 import { useBackLayer } from '../state/backLayers'
+import { toggled } from '../bots/reactionJournal'
 
 /** How long (ms) a finger rests on a message before it is selected. */
 export const LONG_PRESS_MS = 450
@@ -377,6 +380,10 @@ export function SwipeReplyMark() {
 export interface SelectedMessage {
   id: string
   text: string
+  /** It is files without words: `text` names them. */
+  wordless?: boolean
+  /** It has files, which Share gives together with the words. */
+  files?: boolean
 }
 
 export interface MessageSelectionBarProps {
@@ -389,6 +396,8 @@ export interface MessageSelectionBarProps {
   onAskPrivately?: (message: SelectedMessage) => void
   /** Brings the messages picked to more people than read them now (a Group's private conversation). */
   onBring?: (ids: string[]) => void
+  /** Shares the messages picked with their files; `words`: what they say. For messages that have some. */
+  shareFiles?: (ids: string[], words: string) => Promise<void>
   /** Whether a message's words can be opened for picking now (its row is shown, not folded away). */
   canPickText?: (id: string) => boolean
   /** The read aloud key and words of one message that can be read aloud (a bot's reply); undefined: no Read aloud. */
@@ -398,11 +407,12 @@ export interface MessageSelectionBarProps {
 type MessageAction = { label: string; icon: IconComponent; run(): void; disabled?: boolean } | { speech: { speechKey: string; text: string } }
 
 /** What can be done with the selected messages, in order: Reply (one), Copy, Share, Read aloud and Select text (one). */
-function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud }: MessageSelectionBarProps): MessageAction[] {
+function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud, shareFiles }: MessageSelectionBarProps): MessageAction[] {
   const one = picked.length === 1 ? picked[0] : undefined
   const words = joinMessages(picked.map((message) => message.text))
   const speech = one && readAloud?.(one)
   const then = (act: () => void) => () => { act(); selection.clear() }
+  const notShared = () => showToast({ key: 'share', tone: 'error', message: 'Could not share' })
   return [
     ...(one && onReply ? [{ label: 'Reply', icon: Reply, run: then(() => onReply(one)) }] : []),
     ...(one && onAskPrivately ? [{ label: 'Ask privately', icon: Lock, run: then(() => onAskPrivately(one)) }] : []),
@@ -413,10 +423,12 @@ function messageActions({ selection, picked, onReply, onAskPrivately, onBring, c
     },
     {
       label: 'Share', icon: Share, disabled: !words,
-      run: then(() => void shareText(words).then((outcome) => {
-        if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
-        else if (outcome === 'failed') showToast({ key: 'share', tone: 'error', message: 'Could not share' })
-      })),
+      run: then(() => void (shareFiles && picked.some((message) => message.files)
+        ? shareFiles(picked.map(({ id }) => id), joinMessages(picked.map((message) => (message.wordless ? '' : message.text)))).catch(notShared)
+        : shareText(words).then((outcome) => {
+          if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
+          else if (outcome === 'failed') notShared()
+        }))),
     },
     ...(speech ? [{ speech }] : []),
     ...(one && one.text.trim() && (canPickText?.(one.id) ?? true) ? [{ label: 'Select text', icon: TextSelect, run: () => selection.pickText(one.id) }] : []),
@@ -464,23 +476,29 @@ export function MessageSelectionBar(props: MessageSelectionBarProps) {
 }
 
 /** What the pill over a held message has, the first three there are: what people do most. */
-const QUICK = ['Reply', 'Copy', 'Share', 'Select text']
+const QUICK = ['Reply', 'React', 'Copy', 'Share', 'Select text']
 /** The pill's size: four 48 buttons with 4 around them, and how far it keeps from the message and the edges. */
 const PILL = { width: 4 * 48 + 2 * 4, height: 48 + 2 * 4, gap: 8 }
+/** With the emoji: seven of them, a little closer to each other and to the edges on the narrowest screens. */
+const reactPillWidth = () => Math.min(7 * 48 + 2 * 4, window.innerWidth - 2)
 
 /** Where the pill goes: over the message, under it when there is no room, else at the top of what shows. */
-export function placePill(row: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'width'>, view: { top: number; bottom: number }): { left: number; top: number } {
-  const left = Math.max(PILL.gap, row.left + (row.width - PILL.width) / 2)
+export function placePill(row: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'width'>, view: { top: number; bottom: number }, width = PILL.width): { left: number; top: number } {
+  const left = Math.max(Math.min(PILL.gap, (window.innerWidth - width) / 2), row.left + (row.width - width) / 2)
   const over = row.top - PILL.gap - PILL.height
   const under = row.bottom + PILL.gap
   return { left, top: over >= view.top ? over : under + PILL.height <= view.bottom ? under : view.top + PILL.gap }
 }
 
-/** Icons over the held message, in the conversation `within`: the common actions, and More for all of them. */
-function HeldMessagePill({ selection, actions, within, onMore }: { selection: MessageSelection; actions: readonly MessageAction[]; within: RefObject<HTMLElement>; onMore(): void }) {
-  const [spot, setSpot] = useState<{ left: number; top: number }>()
+/**
+ * Icons over the held message, in the conversation `within`: the common actions, and More for all of them. With
+ * `reactions` they are the emoji to react with.
+ */
+function HeldMessagePill({ selection, actions, within, onMore, reactions }: { selection: MessageSelection; actions: readonly MessageAction[]; within: RefObject<HTMLElement>; onMore(): void; reactions?: ReactNode }) {
+  const [spot, setSpot] = useState<{ left: number; top: number; width?: number }>()
   const pill = useRef<HTMLDivElement>(null)
   const { clear } = selection
+  const reacting = !!reactions
   // A tap anywhere else, or a scroll, lets go of the message.
   useEffect(() => {
     // The press that held the message is still down as this opens: only one that begins here counts.
@@ -511,7 +529,9 @@ function HeldMessagePill({ selection, actions, within, onMore }: { selection: Me
       const row = within.current?.querySelector('.m-msg-selectable.is-selected')
       if (!row) return
       const box = within.current!.getBoundingClientRect(), screen = window.visualViewport
-      setSpot(placePill(row.getBoundingClientRect(), { top: box.top, bottom: Math.min(box.bottom, screen ? screen.offsetTop + screen.height : window.innerHeight) }))
+      const view = { top: box.top, bottom: Math.min(box.bottom, screen ? screen.offsetTop + screen.height : window.innerHeight) }
+      const width = reacting ? reactPillWidth() : PILL.width
+      setSpot({ ...placePill(row.getBoundingClientRect(), view, width), width })
     }
     place()
     window.addEventListener('scroll', place, true)
@@ -522,7 +542,7 @@ function HeldMessagePill({ selection, actions, within, onMore }: { selection: Me
       window.removeEventListener('resize', place)
       window.visualViewport?.removeEventListener('resize', place)
     }
-  }, [within, selection.ids])
+  }, [within, selection.ids, reacting])
   // A keyboard or screen reader goes on in the pill, and back to the message after it. Someone writing keeps the keyboard.
   useLayoutEffect(() => {
     const before = document.activeElement
@@ -530,34 +550,56 @@ function HeldMessagePill({ selection, actions, within, onMore }: { selection: Me
     pill.current?.querySelector('button')?.focus({ preventScroll: true })
     return () => { if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true }) }
   }, [])
+  // React, which had the focus, went as the emoji took its place. With a finger it would only make the first look chosen.
+  useLayoutEffect(() => { if (reacting && document.documentElement.dataset.input !== 'touch' && document.activeElement === document.body) pill.current?.querySelector('button')?.focus({ preventScroll: true }) }, [reacting])
   const button = (label: string, Icon: IconComponent, run: () => void, disabled?: boolean) => (
     <button key={label} type="button" className="m-selection-actions__button" aria-label={label} disabled={disabled} onClick={run}><Icon size={22} strokeWidth={1.75} aria-hidden /></button>
   )
   return createPortal(
-    <div ref={pill} className="m-selection-actions m-held-pill" role="toolbar" aria-label="Message actions" style={spot} onPointerDown={(event) => event.preventDefault()}>
-      {actions.map((action) => 'label' in action && button(action.label, action.icon, action.run, action.disabled))}
-      {button('More', MoreHorizontal, onMore)}
+    <div ref={pill} className="m-selection-actions m-held-pill" role="toolbar" aria-label={reacting ? 'React' : 'Message actions'} style={spot} onPointerDown={(event) => event.preventDefault()}>
+      {reactions ?? <>
+        {actions.map((action) => 'label' in action && button(action.label, action.icon, action.run, action.disabled))}
+        {button('More', MoreHorizontal, onMore)}
+      </>}
     </div>,
     document.body,
   )
 }
 
+/** Reacting to a message, one emoji for each person: `mine` is the one they have on it, and `react` changes it. */
+export interface HeldReactions {
+  mine(id: string): string | undefined
+  react(id: string, emoji: string | null): void
+}
+
 /**
  * What a held message offers: a pill of icons over it, whose More opens all of them by name in a sheet at the foot of the
- * screen, where the thumb is. Select more there goes on to the bar.
+ * screen, where the thumb is. React turns the pill into the most used emoji, which the sheet has on top too; their plus
+ * opens all emoji in the sheet. Select more there goes on to the bar.
  */
-export function HeldMessageActions({ within, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement> }) {
+export function HeldMessageActions({ within, reactions, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement>; reactions?: HeldReactions }) {
   const { selection, picked } = props
-  const [step, setStep] = useState<'pill' | 'sheet' | 'bar'>('pill')
+  const [step, setStep] = useState<'pill' | 'react' | 'sheet' | 'emoji' | 'bar'>('pill')
   useEffect(() => { if (!selection.selecting) setStep('pill') }, [selection.selecting])
   // Holding another message moves the pill there.
   const { ids, toggle } = selection
-  useLayoutEffect(() => { if (step === 'pill' && ids.size > 1) toggle([...ids][0]!) }, [step, ids, toggle])
+  useLayoutEffect(() => {
+    if ((step !== 'pill' && step !== 'react') || ids.size < 2) return
+    toggle([...ids][0]!)
+    setStep('pill')
+  }, [step, ids, toggle])
   const one = selection.ids.size === 1 && picked.length === 1
-  const open = one && step === 'sheet'
+  const open = one && (step === 'sheet' || step === 'emoji')
   // What it shows stays while it slides away.
-  const held = useRef(props)
-  if (open) held.current = props
+  const held = useRef({ ...props, reactions, step })
+  if (open) held.current = { ...props, reactions, step }
+  const about = held.current.picked[0]
+  const reactTo = (id: string) => (emoji: string) => {
+    reactions?.react(id, toggled(reactions.mine(id), emoji))
+    selection.clear()
+  }
+  const offered = [...messageActions(props), ...(reactions ? [{ label: 'React', icon: Smile, run: () => setStep('react') }] : [])]
+  const emoji = (id: string) => reactions && <QuickReactions mine={reactions.mine(id)} onPick={reactTo(id)} onAll={() => setStep('emoji')} />
   const option = (label: string, Icon: IconComponent, run: () => void, disabled?: boolean) => (
     <button key={label} type="button" className="m-option" disabled={disabled} onClick={run}>
       <span className="m-option__leading"><Icon size={20} aria-hidden /></span>
@@ -566,17 +608,21 @@ export function HeldMessageActions({ within, ...props }: MessageSelectionBarProp
   )
   return (
     <>
-      {one && step === 'pill' && (
+      {one && (step === 'pill' || step === 'react') && (
         <HeldMessagePill selection={selection} within={within} onMore={() => setStep('sheet')}
-          actions={messageActions(props).filter((action) => 'label' in action && QUICK.includes(action.label)).slice(0, 3)} />
+          reactions={step === 'react' ? emoji(picked[0]!.id) : undefined}
+          actions={QUICK.flatMap((label) => offered.filter((action) => 'label' in action && action.label === label)).slice(0, 3)} />
       )}
-      <Sheet open={open} title={<span className="m-held-message">{held.current.picked[0]?.text.trim().slice(0, 200)}</span>} onClose={selection.clear} swipeToClose>
-        <div className="m-options">
-          {messageActions(held.current).map((action) => 'speech' in action
-            ? <ReadAloudButton key="speech" {...action.speech} option onToggle={selection.clear} />
-            : option(action.label, action.icon, action.run, action.disabled))}
-          {option('Select more', SelectMessage, () => setStep('bar'))}
-        </div>
+      <Sheet open={open} title={<span className="m-held-message">{about?.text.trim().slice(0, 200)}</span>} onClose={selection.clear} swipeToClose>
+        {about && held.current.step === 'emoji' ? <EmojiChoices className="m-emoji-sheet" onPick={reactTo(about.id)} /> : <>
+          {about && held.current.reactions && <div className="m-held-emoji" role="toolbar" aria-label="React">{emoji(about.id)}</div>}
+          <div className="m-options">
+            {messageActions(held.current).map((action) => 'speech' in action
+              ? <ReadAloudButton key="speech" {...action.speech} option onToggle={selection.clear} />
+              : option(action.label, action.icon, action.run, action.disabled))}
+            {option('Select more', SelectMessage, () => setStep('bar'))}
+          </div>
+        </>}
       </Sheet>
       {(!one || step === 'bar') && <MessageSelectionBar {...props} />}
     </>

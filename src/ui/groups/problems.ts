@@ -15,6 +15,9 @@ export function isRefusal(code: string): boolean {
   return code === 'access_denied' || code === 'not_found'
 }
 
+/** The person may no longer read the channel, also as they are signed out. */
+export const noLongerRead = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
+
 const SERVER = 'The server does not answer right now. Try again in a few minutes.'
 const LATER = 'The server is not ready right now. Try again in a few minutes.'
 

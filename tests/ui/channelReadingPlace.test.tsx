@@ -7,6 +7,8 @@ import type { Message, Request } from '../../src/ui/groups/contract'
 import { GAP_MS, GAP_SHOW_MS } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
+vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
+
 /**
  * Where a person reads while a chat closes a gap. What decides it: where they are (at the end, scrolled up, back at the
  * end, scrolling meanwhile), what is selected, what comes (a new message, the moment's end, pages that connect or never
