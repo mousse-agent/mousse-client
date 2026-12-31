@@ -11,6 +11,7 @@ import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { resetToasts } from '../../src/ui/toast/toastStore'
 import { jpegWithGps } from '../fixtures/jpegWithGps'
 import { atlas, design } from './atlas'
+import { cutOff, wholePage } from './whole'
 
 vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
 
@@ -38,7 +39,7 @@ function keeps() {
   const upTo = (uploadId: string) => { const { had, size } = uploads.get(uploadId)!; return { uploadId, offset: String(had.length), complete: had.length === size } }
   const request = vi.fn(async (method: string, input: any): Promise<unknown> => {
     await next.get(method)?.shift()?.()
-    if (method === 'groups.open') return { ...place, head: String(messages.length), messages: messages.slice() }
+    if (method === 'groups.open') return wholePage({ ...place, head: String(messages.length), messages })
     if (method === 'groups.files.begin') {
       const [same] = [...uploads].find(([, one]) => one.sha256 === input.sha256 && one.name === input.name) ?? []
       const uploadId = same ?? `u${uploads.size + 1}`
@@ -80,11 +81,12 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); forgetUnconfirmedSends(); resetToasts(); vi.useRealTimers(); vi.restoreAllMocks() })
 
-let tell: (event?: Omit<Changed, 'groupId'>) => Promise<void>
+/** The channel is read again. */
+let tell: () => Promise<void>
 function open({ takesFiles = true, writable = true } = {}) {
   const group = atlas()
-  let heard!: (event?: Changed) => void
-  tell = event => act(async () => heard({ groupId: 'atlas', channelId: 'd', ...event }))
+  let heard!: (event: Changed) => void
+  tell = () => act(async () => heard(cutOff()))
   const shown = (can = writable) => <RouterProvider><ChannelChat group={group} channel={design(group)} request={server.request as unknown as Request} takesFiles={takesFiles} writable={can}
     hear={(_group, _channel, on) => { heard = on; return () => {} }} /><FileViewerHost /><ToastHost /></RouterProvider>
   const view = render(shown())
@@ -196,7 +198,7 @@ it('says that a file did not load, and reads it again with a tap', async () => {
 it('takes no file that is not the one the message names', async () => {
   const id = server.write('', { name: 'boats.png', type: 'image/png' })
   server.request.mockImplementation(async (method: string) => (method === 'groups.open'
-    ? { groupId: 'atlas', channelId: 'd', head: '2', messages: server.messages.slice() }
+    ? wholePage({ groupId: 'atlas', channelId: 'd', head: '2', messages: server.messages })
     : { offset: '0', size: '10', sha256: 'f'.repeat(64), data: bytesToBase64(bytesOf(10)), more: false }))
   open()
   expect(await within(await waitFor(() => { if (!row(id)) throw 0; return row(id) })).findByText('This file is damaged')).toBeInTheDocument()

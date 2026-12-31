@@ -14,6 +14,7 @@ use mousse_net_io::{rng::os_rng, store::hex};
 use mousse_plus_client::standin::PlusStandIn;
 use serde_json::json;
 use std::{
+    collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
@@ -317,7 +318,7 @@ fn a_hosted_session_asks_the_group_for_each_private_chat_read_while_its_watch_is
     let channels = vec!["06".repeat(16)];
     phone
         .engine
-        .hosted_watch(phone.session.clone(), phone.group.clone(), channels)
+        .hosted_watch(phone.session.clone(), phone.group.clone(), channels, HashMap::new())
         .unwrap();
     each(Some("no_watch"));
     // Once it is up, each is asked like any read.

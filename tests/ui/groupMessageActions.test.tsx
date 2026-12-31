@@ -4,8 +4,9 @@ import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/Channel
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetQuoteRegistry } from '../../src/ui/lib/composerQuotes'
 import { LONG_PRESS_MS, placePill } from '../../src/ui/components/MessageSelection'
-import type { Request } from '../../src/ui/groups/contract'
+import type { Changed, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
+import { cutOff, wholePage } from './whole'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends(); window.getSelection()?.removeAllRanges(); vi.restoreAllMocks() })
 
@@ -37,7 +38,7 @@ function select(container: HTMLElement, words: string) {
   throw new Error(`"${words}" is not on screen`)
 }
 
-const page = (head = '2') => ({ groupId: 'atlas', channelId: 'd', head, messages: [
+const page = (head = '2') => wholePage({ groupId: 'atlas', channelId: 'd', head, messages: [
   { messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Ship it\nafter lunch' },
   { messageId: 'm2', sequence: '2', memberId: 'mina', text: 'Mine' },
 ] })
@@ -70,11 +71,11 @@ function open(request: ReturnType<typeof vi.fn>, role: 'owner' | 'member' = 'own
   render(<ChannelChat group={group} channel={{ ...design(group), adminsOnly }} request={request as unknown as Request} writable />)
 }
 
-it('shows Reply, Copy, Share and More over a held message, and all by name after More', async () => {
+it('shows Reply, React, Copy and More over a held message, and all by name after More', async () => {
   open(vi.fn().mockResolvedValue(page()))
   longPress(await screen.findByText(/Ship it/))
   expect(row('m1')).toHaveClass('is-selected')
-  expect(within(held()).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Reply', 'Copy', 'Share', 'More'])
+  expect(within(held()).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Reply', 'React', 'Copy', 'More'])
   const all = drawer()
   expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
   for (const name of ['Reply', 'Copy', 'Share', 'Read aloud', 'Select text', 'Select more']) expect(within(all).getByRole('button', { name })).toHaveTextContent(name)
@@ -203,7 +204,7 @@ it('still mentions a picked bot when the message replies to one', async () => {
 })
 
 it('quotes only what a reply says itself, not what it replied to', async () => {
-  open(vi.fn().mockResolvedValue({ ...page('3'), messages: [...page().messages, { messageId: 'm3', sequence: '3', memberId: 'mina', text: '> Jo: Ship it\n> after lunch\n\nAgreed' }] }))
+  open(vi.fn().mockResolvedValue(wholePage({ ...page('3'), messages: [...page().messages, { messageId: 'm3', sequence: '3', memberId: 'mina', text: '> Jo: Ship it\n> after lunch\n\nAgreed' }] })))
   longPress(await screen.findByText('Agreed'))
   fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
   await waitFor(() => expect(replyingTo()).toEqual(['Mina: Agreed']))
@@ -224,7 +225,7 @@ it('keeps no words of a Group on the phone beside its messages once a reply went
 it('offers no Reply where the person may not post', async () => {
   open(vi.fn().mockResolvedValue(page()), 'member', true)
   longPress(await screen.findByText(/Ship it/))
-  expect(within(held()).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Copy', 'Share', 'Select text', 'More'])
+  expect(within(held()).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['React', 'Copy', 'Share', 'More'])
   expect(within(drawer()).queryByRole('button', { name: 'Reply' })).toBeNull()
 })
 
@@ -253,7 +254,7 @@ it('keeps a reply\'s quote with the draft when the person leaves the channel and
 
 it('counts a reply\'s quote toward the message\'s length, and says so before Send', async () => {
   const long = { messageId: 'm9', sequence: '9', memberId: 'jo', text: 'x'.repeat(16 * 1024 - 4) }
-  open(vi.fn().mockResolvedValue({ ...page(), messages: [long] }))
+  open(vi.fn().mockResolvedValue(wholePage({ ...page(), messages: [long] })))
   longPress(await screen.findByText(/^x+$/))
   fireEvent.click(within(held()).getByRole('button', { name: 'Reply' }))
   expect(await screen.findByText('Shorten your message to send it.')).toBeInTheDocument()
@@ -270,14 +271,14 @@ it('copies the selected message', async () => {
 
 it('stops reading aloud when the channel can no longer be read', async () => {
   const stop = vi.spyOn(readAloud, 'stop')
-  let heard!: () => void
+  let heard!: (event: Changed) => void
   const request = vi.fn().mockResolvedValueOnce(page()).mockRejectedValueOnce({ code: 'access_denied' })
   const group = atlas()
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
   await screen.findByText(/Ship it/)
   stop.mockClear()
-  await act(async () => heard())
+  await act(async () => heard(cutOff()))
   expect(await screen.findByText(/You can’t post here any more/)).toBeInTheDocument()
   expect(stop).toHaveBeenCalled()
 })

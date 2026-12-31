@@ -5,6 +5,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -24,9 +25,9 @@ class MousseGroupsLiveTest {
         val told = CopyOnWriteArrayList<String>()
         override fun request(operation: String, inputJson: String, waitedMs: Long) = "{}"
         override fun listen(events: MousseGroupsEvents) = Unit
-        override fun watch(groupId: String, channelIds: List<String>) {
+        override fun watch(groupId: String, channelIds: List<String>, places: Map<String, String>) {
             refuses?.let { throw it }
-            told.add("watch $groupId $channelIds")
+            told.add("watch $groupId $channelIds" + if (places.isEmpty()) "" else " $places")
         }
         override fun unwatch(groupId: String) {
             told.add("unwatch $groupId")
@@ -43,8 +44,10 @@ class MousseGroupsLiveTest {
     private val live = MousseGroupsLive()
     private val answers = LinkedBlockingQueue<String>()
 
-    private fun watch(page: Page, groupId: String? = "club", channels: List<String>? = listOf("design"), session: String? = "s1"): String {
-        live.watch(page, session, groupId, channels) { answers.add(it ?: "ok") }
+    private fun watch(
+        page: Page, groupId: String? = "club", channels: List<String>? = listOf("design"), session: String? = "s1", places: Map<String, String> = emptyMap(),
+    ): String {
+        live.watch(page, session, groupId, channels, places) { answers.add(it ?: "ok") }
         return answers.poll(5, SECONDS) ?: "no answer"
     }
 
@@ -95,12 +98,21 @@ class MousseGroupsLiveTest {
         assertNull(groupsChannels(null))
     }
 
+    @Test fun whatThePageKeepsIsWatchedFromItsPlace() {
+        assertEquals(mapOf("a" to "p1", "b" to "", "c" to ""), groupsPlaces(JSONObject("""{"a":"p1","b":"","c":null}""")))
+        assertEquals(emptyMap<String, String>(), groupsPlaces(null))
+        val page = Page()
+        val profile = open(page)
+        assertEquals("ok", watch(page, places = mapOf("design" to "p1")))
+        assertEquals(listOf("watch club [design] {design=p1}"), settled(profile))
+    }
+
     @Test fun aWatchAndItsUnwatchKeepTheirOrder() {
         val page = Page()
         val profile = open(page)
         val expected = mutableListOf<String>()
         repeat(50) {
-            live.watch(page, "s1", "g$it", listOf("c")) {}
+            live.watch(page, "s1", "g$it", listOf("c"), emptyMap()) {}
             live.unwatch(page, "s1", "g$it") {}
             expected += listOf("watch g$it [c]", "unwatch g$it")
         }

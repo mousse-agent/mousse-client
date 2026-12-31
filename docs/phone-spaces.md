@@ -37,24 +37,21 @@ the app opens. Groups from other devices are listed only when
 Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 
 While a Group is open and the app is in front, the engine keeps one live watch
-of all its channels (`spaces/live.rs`). Whatever ends it, it goes on from the
-last message, revision and read mark it had, so no message in between is
-missed. An older server does not say what was read in between: the counts are
-read when each watch on it begins.
+of all its channels (`spaces/live.rs`). Whatever ends it, it goes on in each
+channel from the last `place` it had, so nothing in between is missed. The open
+channel goes on from the place its chat holds, also after a start of the app.
 It renews its pass once for each start and in place while it is up. Only a lost
 connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
 until Plus tells of a change or the app comes back to the front. The app hears
 `ended` with the reason, and `resumed` when it must read everything again.
 When access was refused, the app takes away what it shows of the Group at
 once, before it asks anything.
-A server that is not updated yet watches only the first 8 channels. The one on
-screen is asked for first, and `coverage` names those that are not live
-(`notLive`). The app says so until the next connection covers them.
-It also tells of reactions (`reaction`): for one message with its `messageId`
-and `version`, or without them each time a watch begins, as nobody says what
-changed while none ran. The open chat then reads `groups.reactions` for that
-message, or for those it shows again. A channel that opens asks for them once,
-after its messages.
+When the Group's server is too old for this app (`server_update_required`), or
+this app for the server (`update_required`), the Group's row says "Needs an
+update" or "Update Mousse", and the channel why nothing new comes. What the
+phone kept of it stays, and what is written waits. The watch asks an old server
+again after growing waits, up to 5 minutes, and a message that waits does too,
+so both go on by themselves after the update.
 
 The watch answers as soon as its events come. What it then still owes, to tell
 the Group what this phone takes past the old caps and to read what all of the
@@ -68,6 +65,31 @@ same Group, so only the first has to sign in. Each profile does so only while
 the app is in front: its kept connections close as the app leaves, and one in
 use closes after its answer. They also close when the phone changes networks,
 as the first request on one from before would wait 3 seconds to find it lost.
+
+### The messages of a channel
+
+A message has one shape everywhere (`channelMessages.ts`): on a page, by its ID
+and live. It is always the whole message as it stands now, with its reactions,
+and one with a higher `clock` takes the place of the one before
+(`groupCopy.ts`, the same rule as the desktop's). `channelHistory.ts` keeps an
+open channel up to date with it:
+
+- What the phone saved shows at once. The newest page is asked for right away,
+  before the watch. Only when nothing was saved is it read once more behind the
+  watch, as nobody told what changed between the two.
+- `coverage` and `resumed` say from which place each channel goes on. The same
+  place the chat has: nothing is read. Another one, or `reset` as the server
+  went back to an earlier state: the newest page takes the place of all of it.
+- Live changes that come while a page is read are kept, and brought onto that
+  page. A page older than changes that are not at hand any more is asked again.
+- Somebody who reads further up keeps what is on screen: all from a little
+  above it is read first, page by page, and only then drawn.
+- A message that came live is marked as read (`groups.messages.read`) once the
+  app is in front, one call at a time, always with the newest number. The
+  counts of the Group are read when the watch says so (`read`).
+- A live message too large for one event comes as a part (`partial`), shows as
+  far as it goes, and is read whole with `groups.messages.get`.
+- Up to 100 messages of a channel are saved, in 400 KB, with the place.
 
 ## Prepare the sources
 
@@ -238,7 +260,9 @@ A chat asks about its send with no answer yet in `clientMessageIds` of `groups.o
 compares each message it reads with its own record of that send, on the phone. Only a message that comes back with that
 `clientMessageId` is the send: the chat then shows it once, as sent, however the send itself still ends. A send that is
 not on the page may still have arrived, so it keeps Retry, under the same ID. The same words from this person's other
-device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page.
+device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page. A live
+message has none: one of this person's that came while a send waits for its answer is held back for that answer, 1.5
+seconds at most, and then a page is asked which it is.
 
 ### Order of requests
 
@@ -253,8 +277,8 @@ must not wait for them:
   a refusal: the channel stays.
 - A read answers `timeout` after 30 seconds, with the wait for its turn. On a
   private server these are `groups.list`, `groups.info`, `groups.channels.info`,
-  `groups.open`, `groups.reactions`, `groups.files.read` and `groups.history`;
-  with Mousse Plus `groups.open`, `groups.reactions`, `groups.files.read` and
+  `groups.open`, `groups.messages.get`, `groups.files.read` and `groups.history`;
+  with Mousse Plus `groups.open`, `groups.messages.get`, `groups.files.read` and
   `groups.history`. A read the app gave up on while it waited is not made.
 - A send, or any other request that changes something, is never stopped.
 

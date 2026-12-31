@@ -5,6 +5,7 @@ import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { ChannelInfo, GroupAudience, GroupInfo, GroupReader, GroupSummary, Session } from '../../src/ui/groups/contract'
 import { everyoneWords, isAudience, readersWords } from '../../src/ui/groups/audience'
 import type { Directory } from '../../src/ui/groups/useGroups'
+import { wholePage } from './whole'
 
 afterEach(() => {
   cleanup()
@@ -31,7 +32,7 @@ function setup(methods: string[] | { code: string } = ['groups.audience'], watch
     if (method === 'groups.features') return Array.isArray(methods) ? Promise.resolve({ methods }) : Promise.reject(methods)
     if (method === 'groups.info') return Promise.resolve(info)
     if (method === 'groups.channels.info') return Promise.resolve(channel)
-    return Promise.resolve({ groupId: 'g1', channelId: 'd', head: '0', messages: [] })
+    return Promise.resolve(wholePage({ groupId: 'g1', channelId: 'd', messages: [] }))
   }) as unknown as Session['request']
   const directory = (more: object = {}): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request, ...(watched ? { watch: async () => undefined } : {}) }, sessionVersion: 1, signInCheck: 1, version: 1,

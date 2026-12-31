@@ -11,8 +11,6 @@ const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
 const LIMITS = 'groups.limits'
 /** This phone declared long names: its names have no length limit of their own. */
 const LONG_NAMES = 'groups.names'
-/** Named by a build whose client has reactions. */
-const REACTIONS: readonly Method[] = ['groups.reactions', 'groups.react']
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -179,8 +177,8 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
  */
 type Standing = { /** The Group's live watch is up. */ watched(groupId: string): boolean; /** Changes each time access there may have changed. */ at(groupId: string): number }
 function liveWatches() {
-  // The one that is up, by the ID the engine gives it, if it does.
-  const asked = new Set<string>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
+  // `asked`: what this page asked last, a watch or none. `up`: the one that is, by the ID the engine gives it, if it does.
+  const asked = new Map<string, boolean>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
   // What the watch of each Group, up now, said its server takes past the old caps.
   const lifted = new Map<string, Partial<Limits>>()
   // What the watch of each Group, up now, said the owner's devices all take past the old caps.
@@ -200,7 +198,7 @@ function liveWatches() {
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
-    of(sessionId: string, built: unknown, calls: { watch(groupId: string, channelIds: string[]): Promise<unknown>; unwatch(groupId: string): Promise<unknown> }) {
+    of(sessionId: string, built: unknown, calls: { watch(groupId: string, channelIds: string[], places: Record<string, string>): Promise<unknown>; unwatch(groupId: string): Promise<unknown> }) {
       if (current !== sessionId) clear()
       current = sessionId
       const names: unknown[] = Array.isArray(built) ? built : []
@@ -211,7 +209,6 @@ function liveWatches() {
         standing,
         session: {
           longNames: names.includes(LONG_NAMES),
-          reactions: REACTIONS.every(method => names.includes(method)),
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           limits: (groupId: string): Limits => {
             const said = watched(groupId) ? lifted.get(groupId) : undefined
@@ -222,23 +219,23 @@ function liveWatches() {
             const said = watched(groupId) ? owned.get(groupId) : undefined
             return { approvals: said?.approvals === true, botText: said?.botText === true }
           },
-          watch: (groupId: string, channelIds: string[], spare = false) => inOrder(async () => {
-            if (spare && asked.has(groupId)) return
+          watch: (groupId: string, channelIds: string[], places: Record<string, string> = {}, spare = false) => inOrder(async () => {
+            if (spare && asked.get(groupId)) return
             if (spare && current === sessionId) spares.add(groupId)
             else spares.delete(groupId)
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
             // one that goes on: it is begun anew, and says so.
-            if (current === sessionId && hasPrivate && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
-            if (current === sessionId) asked.add(groupId)
-            return calls.watch(groupId, channelIds).catch(reason => {
-              if (spares.delete(groupId)) asked.delete(groupId)
+            if (current === sessionId && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
+            if (current === sessionId) asked.set(groupId, true)
+            return calls.watch(groupId, channelIds, places).catch(reason => {
+              if (spares.delete(groupId)) asked.set(groupId, false)
               throw reason
             })
           }),
           unwatch: (groupId: string, spare = false) => inOrder(async () => {
             if (!spares.delete(groupId) && spare) return
             if (current === sessionId) {
-              asked.delete(groupId)
+              asked.set(groupId, false)
               lifted.delete(groupId)
               owned.delete(groupId)
               if (up.delete(groupId)) changed(groupId)
@@ -258,7 +255,7 @@ function liveWatches() {
           // The end of an older one says nothing of the one that took its place.
           const now = up.get(groupId)
           if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
-          const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
+          const began = (reason === 'coverage' || reason === 'resumed') && asked.get(groupId) === true && !up.has(groupId)
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
           // Each watch says it anew, and its server during it. A watch that ended said nothing of the next, and a word
           // with no values takes back what was lifted: a `true` from before never lets a send past an old cap.
@@ -330,7 +327,7 @@ const hosted: GroupsSource = {
       return answered(hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) }))
     }
     const { standing, session } = hostedWatches.of(sessionId, permissionMethods, {
-      watch: async (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }),
+      watch: async (groupId, channelIds, places) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds, places }),
       unwatch: async groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }),
     })
     return {
@@ -373,7 +370,7 @@ interface PhoneGroups {
   session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; manageV1?: boolean; audienceV1?: boolean; permissionMethods?: string[]; /** It can keep a live watch of a Group. */ watchV1?: boolean; /** With no session: `prepare` opens a profile. */ prepareV1?: boolean }>
   /** Opens this phone's own Groups profile without any server, kept for later starts of the app. Only on the person's ask. */
   prepare(): Promise<unknown>
-  watch(args: { sessionId: string; groupId: string; channelIds: string[] }): Promise<unknown>
+  watch(args: { sessionId: string; groupId: string; channelIds: string[]; places: Record<string, string> }): Promise<unknown>
   unwatch(args: { sessionId: string; groupId: string }): Promise<unknown>
   request<T>(args: { sessionId: string; method: string; input: object }): Promise<T>
   addListener(event: 'groups.changed', callback: (event: Changed) => void): Promise<PluginListenerHandle>
@@ -431,7 +428,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
         'groups.create': (input: GroupCreateRequest) => send<CreationResult>('groups.create', input),
       }
       const { standing, session } = privateWatches.of(sessionId, permissionMethods, {
-        watch: (groupId, channelIds) => plugin.watch({ sessionId, groupId, channelIds }),
+        watch: (groupId, channelIds, places) => plugin.watch({ sessionId, groupId, channelIds, places }),
         unwatch: groupId => plugin.unwatch({ sessionId, groupId }),
       })
       return {

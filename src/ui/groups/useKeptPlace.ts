@@ -1,13 +1,8 @@
-// What a channel's chat draws of its messages, and where. At its end a chat follows new messages. Someone who scrolled up,
-// or has messages selected, keeps what they look at where it is: rows that come or go above it do not move it, and a list
-// without it (the newest messages alone, while a gap to them is closed or for good) waits. It is drawn once it has that
-// message, once they reach the end, or once the computer no longer has the message. Two runs with a gap between them are
-// never drawn as one.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+// Where a channel's chat stands. At its end a chat follows new messages. Someone who scrolled up, or has messages selected,
+// keeps what they look at where it is: rows that come, go or change their height above it do not move it.
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { atEnd } from '../hooks/useFollowEnd'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
-import type { Message } from './contract'
-import { standing, type Given } from './history'
 
 /** What is on its way or not sent has a row too, but is no message of the channel. */
 const LOCAL = 'local:'
@@ -25,15 +20,7 @@ function rowsFrom(box: HTMLElement): { inView: Row[]; above: Row[] } {
   return first < 0 ? { inView: [], above: [] } : { inView: all.slice(first).map(at), above: all.slice(0, first).reverse().map(at) }
 }
 
-export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Message[] | undefined) {
-  const [drawn, setDrawn] = useState(initial)
-  // The chat's messages by all its reads, at once: a read that answers before the screen draws joins to them.
-  const list = useRef(drawn)
-  // Of what is drawn, the messages the computer still has.
-  const still = useRef(drawn)
-  // The list waits for the person to let go of what is drawn.
-  const waiting = useRef(false)
-  const [waits, setWaits] = useState(false)
+export function useKeptPlace(timeline: RefObject<HTMLElement>) {
   /** The messages selected now, set at each drawing. Someone who selects reads, also at the end. */
   const selected = useRef<readonly string[]>([])
   // At the end, or never left it.
@@ -56,72 +43,35 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     if (pinned.current) toEnd()
     return pinned.current
   }, [toEnd])
+  /** To the newest messages, as after a send of one's own. */
+  const goToEnd = useCallback(() => {
+    pinned.current = true
+    toEnd()
+  }, [toEnd])
   const look = useCallback((box: HTMLElement) => {
     // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
     if (atEnd(box)) pinned.current = true
     else if (box.scrollTop < scrolledTo.current) pinned.current = false
     scrolledTo.current = box.scrollTop
   }, [])
-
-  const draw = useCallback(() => {
-    const box = timeline.current, next = list.current
-    place.current = undefined
-    let kept: Message[] | undefined
-    if (box && next) {
-      look(box)
-      if (!pinned.current || selected.current.length) {
-        const { inView, above } = rowsFrom(box)
-        const stands = new Set(still.current?.map(m => m.messageId)), has = new Set(next.map(m => m.messageId))
-        const looked = [inView.find(row => stands.has(row.id))?.id, ...selected.current.filter(id => stands.has(id))]
-        if (looked.some(id => id && !has.has(id))) kept = still.current
-        if (inView.length) place.current = { rows: [...inView, ...above], from: markScroll(box) }
-      }
-    }
-    waiting.current = !!kept
-    setWaits(waiting.current)
-    still.current = kept ?? next
-    setDrawn(still.current)
+  useEffect(() => {
+    const box = timeline.current
+    if (!box) return
+    const moved = () => look(box)
+    box.addEventListener('scroll', moved, { passive: true })
+    return () => box.removeEventListener('scroll', moved)
   }, [timeline, look])
 
-  /** What is drawn is about to change its height, not its messages (reactions come or go under them): `keep` follows. */
+  /** What is drawn is about to change: `keep` follows. */
   const hold = useCallback(() => {
     const box = timeline.current
+    place.current = undefined
     if (!box) return
     look(box)
     if (pinned.current && !selected.current.length) return
     const { inView, above } = rowsFrom(box)
     if (inView.length) place.current = { rows: [...inView, ...above], from: markScroll(box) }
   }, [timeline, look])
-
-  /** The chat's messages from now on; undefined when nothing of them may show. */
-  const show = useCallback((next: Message[] | undefined) => {
-    list.current = next
-    draw()
-  }, [draw])
-  /** What the computer gave says some messages are gone: they are not kept for anyone. */
-  const accept = useCallback((given: Given) => {
-    still.current = still.current && standing(still.current, given)
-    if (waiting.current) draw()
-  }, [draw])
-  /** To the newest messages, as after a send of one's own. */
-  const goToEnd = useCallback(() => {
-    pinned.current = true
-    if (waiting.current) draw()
-    toEnd()
-  }, [draw, toEnd])
-  /** The person selected something or let go of it. */
-  const settle = useCallback(() => { if (waiting.current) draw() }, [draw])
-
-  useEffect(() => {
-    const box = timeline.current
-    if (!box) return
-    const moved = () => {
-      look(box)
-      if (waiting.current) draw()
-    }
-    box.addEventListener('scroll', moved, { passive: true })
-    return () => box.removeEventListener('scroll', moved)
-  }, [timeline, look, draw])
   /** Puts what is looked at back where it was. Before the screen is drawn, so nobody sees it move. */
   const keep = useCallback(() => {
     const box = timeline.current, was = place.current
@@ -139,21 +89,14 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     // Selected at the end, with new messages below it now: they no longer look at the end.
     if (!atEnd(box)) pinned.current = false
   }, [timeline, land, toEnd])
-  useLayoutEffect(keep, [drawn, keep])
-  /** Rows that wait, now shorter than the view or in a taller one, can be at their end with no scroll left to say so. */
-  const recheck = useCallback(() => {
+  /** The messages looked at by someone who does not follow the newest: the first one in view, and those selected. */
+  const reading = useCallback((): readonly string[] => {
     const box = timeline.current
-    if (box && waiting.current && !selected.current.length && atEnd(box)) draw()
-  }, [timeline, draw])
-  // After every drawing: a notice or an unsent message beside the rows counts too.
-  useLayoutEffect(recheck)
-  useEffect(() => {
-    const box = timeline.current
-    if (!waits || !box || typeof ResizeObserver === 'undefined') return
-    const resized = new ResizeObserver(recheck)
-    for (const element of [box, box.querySelector('.mg-messages')]) if (element) resized.observe(element)
-    return () => resized.disconnect()
-  }, [waits, drawn, timeline, recheck])
+    if (!box) return selected.current
+    look(box)
+    const first = pinned.current ? undefined : rowsFrom(box).inView[0]?.id
+    return [...(first === undefined ? [] : [first]), ...selected.current]
+  }, [timeline, look])
 
-  return { messages: drawn, list, selected, show, accept, land, goToEnd, settle, hold, keep }
+  return { selected, land, goToEnd, hold, keep, reading }
 }

@@ -53,9 +53,9 @@ internal class MousseGroupsUniffiBackend private constructor(private val profile
         },
     )
 
-    override fun watch(groupId: String, channelIds: List<String>) {
+    override fun watch(groupId: String, channelIds: List<String>, places: Map<String, String>) {
         try {
-            profile.watch(groupId, channelIds)
+            profile.watch(groupId, channelIds, places)
         } catch (failure: SpacesException.Failed) {
             throw MousseGroupsFailure(failure.code)
         }

@@ -154,13 +154,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // Only once the page is loaded, as in the chat: the phone asks one thing at a time, and a watch that is still
   // starting would hold up the page's own read.
   const { watch, unwatch } = directory.session
-  const general = summary.channels.find(c => c.isGeneral)?.channelId
   const watching = !!data && !summary.discovered && !!channelIds
   useEffect(() => {
-    // The general channel first: an older server watches only the first few.
-    const ids = channelIds.split(',').sort((a, b) => Number(b === general) - Number(a === general))
-    if (watching) void watch?.(summary.groupId, ids).catch(() => {})
-  }, [directory.sessionVersion, summary.groupId, watching, channelIds, general])
+    if (watching) void watch?.(summary.groupId, channelIds.split(',')).catch(() => {})
+  }, [directory.sessionVersion, summary.groupId, watching, channelIds])
   const stopWatch = useRef(unwatch)
   stopWatch.current = unwatch
   useEffect(() => () => { void stopWatch.current?.(summary.groupId).catch(() => {}) }, [summary.groupId])
@@ -222,11 +219,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     return () => { active = false }
     // New unread counts change nothing here.
   }, [directory.current, facts, target])
-
-  // Group info says which channels' new messages do not show by themselves, as the chat last learned from its watch.
-  const notLive = (directory.notLive?.get(groupId) ?? []).filter(id => summary.channels.some(c => c.channelId === id))
-  const late = !target.create && !summary.discovered && !channelId && !!data && notLive.length > 0
-    && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
 
   const shown = () => live.current && latest.current.current()
   const write: Write = action => {
@@ -354,7 +346,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
         {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
-        {late && <Notice tone="info">{late}</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>

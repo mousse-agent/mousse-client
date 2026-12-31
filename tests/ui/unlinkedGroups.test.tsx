@@ -12,6 +12,7 @@ import { nativeGroups } from '../../src/ui/groups/native'
 import { closeTopLayer } from '../../src/ui/state/backLayers'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
+import { wholePage } from './whole'
 
 vi.mock('../../src/ui/groups/native', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/ui/groups/native')>(),
@@ -133,7 +134,7 @@ it('opens a file of a message over its channel without signing in, and closes it
   const bytes = new TextEncoder().encode('Twenty posters'), place = { groupId: 'group-0', channelId: 'lobby-0' }
   const file = { index: 0, name: 'Notes.txt', type: 'text/plain', size: String(bytes.length), sha256: Array.from(sha256(bytes), byte => byte.toString(16).padStart(2, '0')).join('') }
   request.mockImplementation((async (method: string, input: never) => {
-    if (method === 'groups.open') return { ...place, head: '1', messages: [{ messageId: 'm1', sequence: '1', memberId: 'mina', text: 'The prices', files: [file] }] }
+    if (method === 'groups.open') return wholePage({ ...place, messages: [{ messageId: 'm1', sequence: '1', memberId: 'mina', text: 'The prices', files: [file] }] })
     if (method === 'groups.files.read') return { offset: '0', size: file.size, sha256: file.sha256, data: bytesToBase64(bytes), more: false }
     return answer(method as never, input)
   }) as typeof answer)

@@ -14,6 +14,7 @@ import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { Directory } from '../../src/ui/groups/useGroups'
 import { atlas, design } from './atlas'
 import { resetVoicePrefs, setSpeechComputer } from '../../src/ui/lib/voicePrefs'
+import { wholePage } from './whole'
 
 // Dictation in a Group channel goes to a computer (the one picked for voice, else the first), with the same guard as a
 // thread's: whose the phone is there is read as a recording begins, and words from a recording that ended in another
@@ -38,7 +39,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); forgetUnconfirmedSends(); resetVoicePrefs(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-const page = (channelId: string) => ({ groupId: 'atlas', channelId, head: '0', messages: [] })
+const page = (channelId: string) => wholePage({ groupId: 'atlas', channelId, messages: [] })
 const request = vi.fn(async (_method: string, input: { channelId: string }) => page(input.channelId)) as unknown as Request
 const group = atlas()
 const other: ChannelInfo = { ...design(group), channelId: 'e', name: 'Release' }

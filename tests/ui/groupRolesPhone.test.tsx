@@ -447,7 +447,7 @@ describe('roles while the Group’s live watch comes up', () => {
     await waitFor(() => expect(sent('groups.roles.list')).toHaveLength(1))
     const features = sent('groups.features').length
     // A build without private conversations: nothing it was offered hangs on the watch.
-    await tell({ reason: 'coverage', notLive: [] })
+    await tell({ reason: 'coverage' })
     await release()
     expect(await screen.findByRole('button', { name: /@Finance/ })).toBeVisible()
     expect(screen.queryByText('Could not load the roles.')).toBeNull()
@@ -458,7 +458,7 @@ describe('roles while the Group’s live watch comes up', () => {
   it('reads them once more, and in full, with the next list once the watch is up', async () => {
     await info()
     await waitFor(() => expect(finance()).not.toBeNull())
-    await tell({ reason: 'coverage', notLive: [] })
+    await tell({ reason: 'coverage' })
     const roles = sent('groups.roles.list').length
     club.next()
     await tell({ reason: 'revision', revision: club.group.revision })
@@ -471,7 +471,7 @@ describe('roles while the Group’s live watch comes up', () => {
   it('still shows that the Group refused them', async () => {
     await info()
     await waitFor(() => expect(finance()).not.toBeNull())
-    await tell({ reason: 'coverage', notLive: [] })
+    await tell({ reason: 'coverage' })
     const answer = engine.answer
     engine.answer = (m, i) => (m === 'groups.roles.list' ? (() => { throw { code: 'access_denied' } })() : answer(m, i))
     club.next()
@@ -483,7 +483,7 @@ describe('roles while the Group’s live watch comes up', () => {
   it('shows nothing of them once they are no longer offered', async () => {
     await info()
     await waitFor(() => expect(finance()).not.toBeNull())
-    await tell({ reason: 'coverage', notLive: [] })
+    await tell({ reason: 'coverage' })
     const roles = sent('groups.roles.list').length, features = sent('groups.features').length
     club.state.offered = club.state.offered.filter(method => !method.startsWith('groups.roles.'))
     await tell({ reason: 'permissions', what: 'rights' })

@@ -68,7 +68,7 @@ async function goPrivately(directory: Directory, slot: string) {
   // Nothing private goes without the Group's live watch. An open chat keeps one: with none, it is begun for this message.
   if (session.listsPrivate?.(groupId) === false) {
     if (!one.waits) return
-    session.watch?.(groupId, [channelId], true).catch(() => {})
+    session.watch?.(groupId, [channelId], {}, true).catch(() => {})
     return askAgain(directory)
   }
   if (before?.busy) return

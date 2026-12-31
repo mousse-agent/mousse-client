@@ -1,12 +1,13 @@
 //! The live watch of one open Group. It never ends without a word: it goes on
-//! from the last message, revision and read mark it had, or tells the app why
-//! it cannot. Only a lost connection is tried again after a wait. In a Group
-//! with private chat, every gap, also one it starts again from at once, is
-//! told: `ended`, then `resumed`.
+//! from the last place and revision it had, or tells the app why it cannot.
+//! Only a lost connection is tried again after a wait, and a server that needs
+//! an update: nothing else says when it has it. In a Group with private chat,
+//! every gap, also one it starts again from at once, is told: `ended`, then
+//! `resumed`.
 use super::SpacesError;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     pin::pin,
     sync::{
@@ -19,10 +20,12 @@ use tokio::{
     time::{sleep, sleep_until, Duration, Instant},
 };
 
-/// Changes that come this close together are told as one for each channel.
+/// Changes of the Group itself that come this close together are told as one.
 const TOGETHER: Duration = Duration::from_millis(100);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(30);
+/// An update of the Group's server takes its time.
+const LAST_WAIT_FOR_AN_UPDATE: Duration = Duration::from_secs(5 * 60);
 /// A connection that lasted this long was a good one: start anew at once.
 const GOOD: Duration = Duration::from_secs(10);
 
@@ -88,29 +91,35 @@ pub(crate) struct Signals {
     pub(crate) session: watch::Receiver<()>,
     /// Plus told of the account's Groups: a refusal may be over.
     pub(crate) word: watch::Receiver<()>,
-    /// The channels the app shows, the one on screen first.
-    pub(crate) channels: watch::Receiver<Vec<String>>,
+    pub(crate) shown: watch::Receiver<Shown>,
+}
+
+/// What the app watches in a Group.
+#[derive(Clone, Default)]
+pub(crate) struct Shown {
+    pub(crate) channels: Vec<String>,
+    /// The channels whose messages it keeps, each with the last place it has.
+    /// Empty for one that starts now.
+    pub(crate) places: HashMap<String, String>,
 }
 
 /// Up to where the app was told.
 #[derive(Default)]
 struct Place {
-    /// In the order they are asked for: an older server takes only the first.
     channels: Vec<String>,
-    /// Those of them that the server does not watch, as it said last.
-    not_live: BTreeSet<String>,
-    /// An older server does not say how far each channel was read.
-    reads_unknown: bool,
+    /// The channels whose messages the app keeps, and how far it was told of
+    /// each. The others start now each time: the app reads their counts then.
+    kept: BTreeMap<String, Option<String>>,
+    /// What the watch said of these as it began last.
+    begun: Vec<Value>,
     /// What the server takes past the old wire caps, as its watch said last (mousse-spaces#152).
     limits: Limits,
     /// What the owner's devices all take past the old caps, as its watch said last (mousse-spaces#155). None until one
     /// said it: that may come some time after the watch began (mousse-spaces#292), and is no "they do not".
     uncapped: Option<Uncapped>,
-    seen: BTreeMap<String, u64>,
-    read: BTreeMap<String, u64>,
     revision: Option<u64>,
-    /// The server did not know the place, and the app was not told yet.
-    reset: bool,
+    /// The server did not know the revision, and the app was not told yet.
+    anew: bool,
 }
 
 /// A watch's `limits`: `unbounded` (`unbounded-v1`: counts such as mentions) and `longBody` (`long-body-v1`:
@@ -160,96 +169,75 @@ fn number(value: &Value) -> Option<u64> {
 }
 
 impl Place {
-    fn show(&mut self, channels: &[String]) {
+    fn show(&mut self, shown: &Shown) {
         self.channels.clear();
-        for id in channels {
+        for id in &shown.channels {
             if !self.channels.contains(id) {
                 self.channels.push(id.clone());
             }
         }
-        self.seen.retain(|id, _| self.channels.contains(id));
-        self.read.retain(|id, _| self.channels.contains(id));
+        let mut before = std::mem::take(&mut self.kept);
+        for (id, place) in &shown.places {
+            if self.channels.contains(id) {
+                // What it was told since is further than what it gives.
+                let told = before.remove(id).flatten();
+                let given = Some(place.clone()).filter(|place| !place.is_empty());
+                self.kept.insert(id.clone(), told.or(given));
+            }
+        }
     }
 
-    /// Whether these are the same channels, in any order.
-    fn shows(&self, channels: &[String]) -> bool {
+    /// Whether these are the same channels, in any order, and the watch says how far each has come that the app keeps.
+    fn shows(&self, shown: &Shown) -> bool {
         let set = |ids: &[String]| ids.iter().cloned().collect::<BTreeSet<_>>();
-        set(channels) == set(&self.channels)
-    }
-
-    fn forget(&mut self) {
-        self.seen.clear();
-        self.read.clear();
-        self.revision = None;
-        self.reset = true;
+        set(&shown.channels) == set(&self.channels) && shown.places.keys().all(|id| self.kept.contains_key(id))
     }
 
     fn input(&self, group: &str) -> Value {
-        let text = |marks: &BTreeMap<String, u64>| -> Value {
-            let marks = marks.iter().map(|(id, at)| (id.clone(), json!(at.to_string())));
-            Value::Object(marks.collect())
-        };
+        let places: BTreeMap<_, _> = self.kept.iter().filter_map(|(id, place)| Some((id, place.as_ref()?))).collect();
         let mut input = json!({
-            // `limits`: the answer and the watch's events say what the server takes past the old caps. Only the
-            // client pinned with it takes the field: an older one refuses the whole watch.
-            "groupId": group, "channelIds": self.channels, "readSync": true, "resume": true, "limits": true,
-            "cursors": text(&self.seen), "readMarks": text(&self.read),
+            // `limits`: the answer and the watch's events say what the server takes past the old caps.
+            "groupId": group, "channelIds": self.channels, "places": places, "limits": true,
         });
         // `uncapped`, for what the owner's devices all take: only of a client that lists `groups.uncapped`.
         if super::opts_uncapped(&mousse_spaces_client::CAPABILITIES) {
             input["uncapped"] = json!(true);
         }
-        // `reactions`: without it the watch says nothing of them.
-        if super::opts_reactions(&mousse_spaces_client::CAPABILITIES) {
-            input["reactions"] = json!(true);
-        }
-        if let Some(revision) = self.revision {
-            input["revision"] = json!(revision.to_string());
+        // Null also where the app has read one, when the server did not know it.
+        if self.revision.is_some() || self.anew {
+            input["revision"] = json!(self.revision.map(|revision| revision.to_string()));
         }
         input
     }
 
-    /// The watch asked for with `input` is up. Messages after its cursors come as events. A revision or
-    /// a read mark that moved meanwhile is only in this answer: the changes to
-    /// tell the app of.
-    fn started(&mut self, input: &Value, ack: &Value) -> Vec<Value> {
-        let ids = ack["notLive"]["channelIds"].as_array().into_iter().flatten();
-        self.not_live = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
+    /// The watch asked for with `input` is up. What changed since its places comes as events. A revision that moved
+    /// meanwhile is only in this answer: the change to tell the app of.
+    fn started(&mut self, input: &Value, ack: &Value) -> Option<Value> {
         self.limits = Limits::of(&ack["limits"]);
         // Without the word it is read later: until then what was said before stands.
         if let Some(said) = ack.get("uncapped") {
             self.uncapped = Some(Uncapped::of(said));
         }
-        self.reads_unknown = false;
-        let mut moved = Vec::new();
+        self.begun.clear();
         for channel in ack["channels"].as_array().into_iter().flatten() {
-            let Some(id) = channel["channelId"].as_str() else {
-                continue;
-            };
-            if let Some(head) = number(&input["cursors"][id]).or(number(&channel["head"])) {
-                self.seen.entry(id.into()).or_insert(head);
-            }
-            if let Some(read) = number(&channel["maxRead"]) {
-                if self.read.insert(id.into(), read).is_some_and(|before| before != read) {
-                    moved.push(json!({"reason": "read", "channelId": id, "maxRead": read.to_string()}));
-                }
-            } else {
-                self.reads_unknown = true;
+            let id = channel["channelId"].as_str().unwrap_or_default();
+            if let Some(place) = self.kept.get_mut(id) {
+                *place = channel["place"].as_str().map(str::to_owned);
+                self.begun.push(channel.clone());
             }
         }
-        if let Some(revision) = number(&ack["revision"]) {
-            let before = number(&input["revision"]);
-            self.revision = Some(revision);
-            if before.is_some_and(|before| before != revision) {
-                moved.push(json!({"reason": "revision", "revision": revision.to_string()}));
-            }
-        }
-        moved
+        let revision = number(&ack["revision"])?;
+        let before = number(&input["revision"]);
+        self.revision = Some(revision);
+        before
+            .is_some_and(|before| before != revision)
+            .then(|| json!({"reason": "revision", "revision": revision.to_string()}))
     }
 
-    /// What the watch that began says of itself, for the app.
+    /// What the watch that began says of itself, for the app. In `channels`, those whose messages it keeps: each goes on
+    /// from `place`, and one with `reset` is read anew.
     fn tells(&self, reason: &str) -> Value {
-        let mut said = json!({"reason": reason, "limits": self.limits.told()});
+        let mut said = json!({"reason": reason, "channels": self.begun, "limits": self.limits.told()});
         if let Some(uncapped) = self.uncapped {
             said["uncapped"] = uncapped.told();
         }
@@ -265,54 +253,47 @@ impl Place {
             .then(|| json!({"ev": "groups.changed", "groupId": group, "reason": "uncapped", "uncapped": now.told()}))
     }
 
-    /// Note an event. True when channels came that the watch does not have.
-    fn heard(&mut self, event: &Value) -> bool {
-        let channel = event["channelId"].as_str().unwrap_or_default().to_owned();
-        match event["reason"].as_str() {
-            Some("message") => self.seen.extend(number(&event["head"]).map(|at| (channel, at))),
-            Some("reset") => self.seen.extend(number(&event["floor"]).map(|at| (channel, at))),
-            Some("read") => self.read.extend(number(&event["maxRead"]).map(|at| (channel, at))),
-            Some("revision") => {
-                self.revision = number(&event["revision"]).or(self.revision);
-                let ids = |key: &str| -> Vec<String> {
-                    let ids = event[key].as_array().into_iter().flatten();
-                    ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect()
-                };
-                for id in ids("channelsRemoved") {
-                    self.channels.retain(|channel| *channel != id);
-                    self.seen.remove(&id);
-                    self.read.remove(&id);
-                }
-                let before = self.channels.len();
-                for id in ids("channelsAdded") {
-                    if !self.channels.contains(&id) {
-                        self.channels.push(id);
-                    }
-                }
-                return self.channels.len() > before;
-            }
-            _ => {}
+    /// Note a change of the Group. True when channels came that the watch does not have.
+    fn changed(&mut self, event: &Value) -> bool {
+        if event["reason"] != "revision" {
+            return false;
         }
-        false
+        self.revision = number(&event["revision"]).or(self.revision);
+        let ids = |key: &str| -> Vec<String> {
+            let ids = event[key].as_array().into_iter().flatten();
+            ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect()
+        };
+        for id in ids("channelsRemoved") {
+            self.channels.retain(|channel| *channel != id);
+            self.kept.remove(&id);
+        }
+        let before = self.channels.len();
+        for id in ids("channelsAdded") {
+            if !self.channels.contains(&id) {
+                self.channels.push(id);
+            }
+        }
+        self.channels.len() > before
+    }
+
+    /// Messages, or how far they were read or are kept: told at once and in order, each with the `place` it brings the
+    /// channel to. False for a change of the Group.
+    fn moves(&mut self, event: &Value) -> bool {
+        let Some(at) = event["place"].as_str() else {
+            return false;
+        };
+        if let Some(place) = event["channelId"].as_str().and_then(|id| self.kept.get_mut(id)) {
+            *place = Some(at.to_owned());
+        }
+        true
     }
 }
 
-/// Begin where the app is: at the `revision` of the Group it has read, and in
-/// each channel that has no cursor yet after the newest message it has read.
-/// Call it while nothing of the Group can be read, right before the watch
-/// starts: what changes between the two is then told of.
-pub(crate) fn after_opened(input: &mut Value, revision: Option<u64>, opened: impl Fn(&str) -> Option<u64>) {
-    if input["cursors"].is_null() {
-        return;
-    }
-    if let (true, Some(at)) = (input["revision"].is_null(), revision) {
+/// Begin at the `revision` of the Group that the app has read, if the watch has none yet. Call it while nothing of the
+/// Group can be read, right before the watch starts: what changes between the two is then told of.
+pub(crate) fn after_read(input: &mut Value, revision: Option<u64>) {
+    if let (None, Some(at)) = (input.get("revision"), revision) {
         input["revision"] = json!(at.to_string());
-    }
-    let ids = input["channelIds"].as_array().cloned().unwrap_or_default();
-    for id in ids.iter().filter_map(Value::as_str) {
-        if let (true, Some(at)) = (input["cursors"][id].is_null(), opened(id)) {
-            input["cursors"][id] = json!(at.to_string());
-        }
     }
 }
 
@@ -336,40 +317,37 @@ fn is(error: &SpacesError, wanted: &str) -> bool {
     code == wanted
 }
 
-/// Start from `place`, with one renewed pass at the most. Gives what changed
-/// meanwhile. `resumed` when the server no longer knew the place, so that the
-/// app must read everything again.
+/// Start from `place`, with one renewed pass at the most. Gives the revision
+/// when that changed meanwhile. `anew` in `place` when the server no longer
+/// knew it, so that the app must read everything of the Group again.
 async fn begin<W, O, S, R>(
     group: &str,
     place: &mut Place,
     start: &mut impl FnMut(Value) -> S,
     renew: &mut impl FnMut() -> R,
-) -> Result<(W, O, Vec<Value>), SpacesError>
+) -> Result<(W, O, Option<Value>), SpacesError>
 where
     S: Future<Output = Result<(Value, Value, W, O), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
     let mut renewed = false;
     loop {
-        let mut input = place.input(group);
-        if place.reset {
-            // From the newest there is: what was read before may be ahead of it.
-            input["cursors"] = Value::Null;
-        }
-        match start(input).await {
+        match start(place.input(group)).await {
             Ok((input, ack, live, owed)) => {
-                let mut moved = place.started(&input, &ack);
-                if std::mem::take(&mut place.reset) {
-                    moved = vec![json!({"reason": "resumed"})];
-                }
+                let moved = place.started(&input, &ack);
                 return Ok((live, owed, moved));
             }
             Err(error) if is(&error, "pass_required") && !renewed => {
                 renewed = true;
                 renew().await?;
             }
-            Err(error) if is(&error, "reset_required") && !place.reset => {
-                place.forget();
+            Err(error) if is(&error, "reset_required") && !place.anew => {
+                place.revision = None;
+                place.anew = true;
+            }
+            // A place that an earlier build kept and this one can't read: the app reads the channel again.
+            Err(error) if is(&error, "invalid_request") && place.kept.values().any(Option::is_some) => {
+                place.kept.values_mut().for_each(|place| *place = None);
             }
             Err(error) => return Err(error),
         }
@@ -399,13 +377,7 @@ pub(crate) async fn keep<W, O, S, R>(
     let mut wait = Duration::ZERO;
     // Why the watch ended, as the app was told.
     let mut ended: Option<String> = None;
-    // The channels that are not live, as the app was told.
-    let mut not_live: Option<BTreeSet<String>> = None;
-    // What the server takes past the old caps, as the app was told.
-    let mut limits: Option<Limits> = None;
-    // What the owner's devices all take past the old caps, as the app was told.
-    let mut uncapped: Option<Uncapped> = None;
-    place.show(&signals.channels.borrow_and_update());
+    place.show(&signals.shown.borrow_and_update());
     'watch: loop {
         tokio::select! {
             open = signals.open.wait_for(|open| *open) => if open.is_err() { return },
@@ -413,8 +385,8 @@ pub(crate) async fn keep<W, O, S, R>(
         }
         signals.network.mark_unchanged();
         signals.word.mark_unchanged();
-        if signals.channels.has_changed().unwrap_or(false) {
-            place.show(&signals.channels.borrow_and_update());
+        if signals.shown.has_changed().unwrap_or(false) {
+            place.show(&signals.shown.borrow_and_update());
         }
         let begun = tokio::select! {
             begun = begin(&group, &mut place, &mut start, &mut renew) => begun,
@@ -424,40 +396,24 @@ pub(crate) async fn keep<W, O, S, R>(
         };
         // Whether to try again without a word from Plus or the person.
         let (error, again) = match begun {
-            Ok((mut live, owed, mut moved)) => {
+            Ok((mut live, owed, moved)) => {
                 let up = Instant::now();
                 let private = live.private();
                 // Before the app hears of it, so what it then asks is allowed.
                 down.0.set(true);
-                if ended.take().is_some() {
-                    // The app forgot what the watch said when it ended.
-                    moved = vec![place.tells("resumed")];
-                    limits = Some(place.limits);
-                    uncapped = place.uncapped;
-                }
-                // Also when a read elsewhere may have been missed: the app then reads the counts. And when the server
-                // was updated, or went back to an older one, while the watch started again without a word.
-                let other = limits != Some(place.limits) || uncapped != place.uncapped;
-                if place.reads_unknown || not_live.as_ref() != Some(&place.not_live) || other {
-                    let mut coverage = place.tells("coverage");
-                    coverage["notLive"] = json!(place.not_live);
-                    moved.push(coverage);
-                    not_live = Some(place.not_live.clone());
-                    limits = Some(place.limits);
-                    uncapped = place.uncapped;
-                }
-                // Nothing says which reactions changed while no watch ran: the app reads those it shows again.
-                if super::opts_reactions(&mousse_spaces_client::CAPABILITIES) {
-                    moved.push(json!({"reason": "reaction"}));
-                }
-                for mut change in moved {
+                // What the server, and what the owner's devices all take past the old caps, as the app was told.
+                let mut limits = place.limits;
+                let mut uncapped = place.uncapped;
+                // The app reads everything of the Group again then, also what it forgot when the watch ended.
+                let anew = ended.take().is_some() | std::mem::take(&mut place.anew);
+                let began = place.tells(if anew { "resumed" } else { "coverage" });
+                for mut change in moved.filter(|_| !anew).into_iter().chain([began]) {
                     change["ev"] = json!("groups.changed");
                     change["groupId"] = json!(group);
                     tell(change);
                 }
-                // The newest of each kind: by reason, channel and what changed:
-                // for one of the whole Group such as `permissions` its `what`,
-                // for a reaction its message, since each has its own.
+                // The newest of each kind of change of the Group: by reason,
+                // channel and, as for `permissions`, its `what`.
                 let mut held: BTreeMap<(String, String, String), Value> = BTreeMap::new();
                 let mut due = up;
                 let mut renewing = pin!(None);
@@ -480,11 +436,9 @@ pub(crate) async fn keep<W, O, S, R>(
                                 owed.set(None);
                                 said.and_then(|said| place.takes(&group, &said, &mut uncapped)).into_iter().for_each(&mut tell);
                             }
-                            changed = signals.channels.changed() => {
-                                let shown = signals.channels.borrow_and_update().clone();
-                                // One that is not live has to take the place of another.
-                                let first = shown.first().is_some_and(|id| place.not_live.contains(id));
-                                let anew = changed.is_err() || first || !place.shows(&shown);
+                            changed = signals.shown.changed() => {
+                                let shown = signals.shown.borrow_and_update().clone();
+                                let anew = changed.is_err() || !place.shows(&shown);
                                 place.show(&shown);
                                 if anew {
                                     break 'live None;
@@ -509,9 +463,9 @@ pub(crate) async fn keep<W, O, S, R>(
                     // One that says no values takes back what was lifted, rather than keep a `true` from before.
                     if event["reason"] == "capabilities" {
                         place.limits = Limits::of(&event["limits"]);
-                        if limits != Some(place.limits) {
+                        if limits != place.limits {
                             tell(json!({"ev": "groups.changed", "groupId": group, "reason": "capabilities", "limits": place.limits.told()}));
-                            limits = Some(place.limits);
+                            limits = place.limits;
                         }
                         continue;
                     }
@@ -524,13 +478,16 @@ pub(crate) async fn keep<W, O, S, R>(
                         tell(event);
                         continue;
                     }
-                    let more = place.heard(&event);
+                    if place.moves(&event) {
+                        tell(event);
+                        continue;
+                    }
+                    let more = place.changed(&event);
                     if held.is_empty() {
                         due = Instant::now() + TOGETHER;
                     }
                     let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
-                    let what = if event["reason"] == "reaction" { of("messageId") } else { of("what") };
-                    held.insert((of("reason"), of("channelId"), what), event);
+                    held.insert((of("reason"), of("channelId"), of("what")), event);
                     if more {
                         break None;
                     }
@@ -562,6 +519,7 @@ pub(crate) async fn keep<W, O, S, R>(
         // The first try after a loss is at once, and tells no more than that the
         // watch starts again. A refusal that follows a loss is news.
         let SpacesError::Failed { code } = error;
+        let update = code == "server_update_required";
         let news = if again {
             !wait.is_zero() && ended.as_deref().is_none_or(|ended| ended == RESTARTING)
         } else {
@@ -571,9 +529,10 @@ pub(crate) async fn keep<W, O, S, R>(
             tell(json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": code}));
             ended = Some(code);
         }
-        let delay = wait;
+        let last = if update { LAST_WAIT_FOR_AN_UPDATE } else { LAST_WAIT };
+        let delay = wait.min(last);
         let pause = async move {
-            if again {
+            if again || update {
                 sleep(delay).await;
             } else {
                 std::future::pending::<()>().await;
@@ -582,15 +541,15 @@ pub(crate) async fn keep<W, O, S, R>(
         let mut pause = pin!(pause);
         loop {
             tokio::select! {
-                () = &mut pause => wait = (wait * 2).clamp(FIRST_WAIT, LAST_WAIT),
+                () = &mut pause => wait = (wait * 2).clamp(FIRST_WAIT, last),
                 _ = signals.open.changed() => {}
                 _ = signals.network.changed(), if again => {}
                 _ = signals.word.changed() => {}
-                changed = signals.channels.changed() => {
+                changed = signals.shown.changed() => {
                     if changed.is_err() {
                         return;
                     }
-                    let shown = signals.channels.borrow_and_update().clone();
+                    let shown = signals.shown.borrow_and_update().clone();
                     // The same ones would be refused as before.
                     let same = place.shows(&shown);
                     place.show(&shown);
