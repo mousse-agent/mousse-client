@@ -52,7 +52,7 @@ const write = (text: string) => fireEvent.change(box(), { target: { value: text 
 const send = () => fireEvent.click(screen.getAllByRole('button', { name: 'Send' }).at(-1)!)
 async function lockForScout() {
   fireEvent.click(await screen.findByRole('button', { name: 'Write privately' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Choose' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose' }))
   fireEvent.click(screen.getByRole('switch', { name: /^Scout/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Done' }))
   await screen.findByText(/^Only you/)

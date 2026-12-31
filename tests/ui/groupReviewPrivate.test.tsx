@@ -254,7 +254,7 @@ describe('8: where private conversations can’t be opened', () => {
 
   it('a request answered privately has Open only with a way there', () => {
     const { group, session } = setup()
-    const features: Features = { known: true, has: () => true }
+    const features: Features = { known: true, has: () => true, had: () => true }
     const line = (open?: (id: string) => void) => <RequestLine request={asked({ notice: 'answered_privately', opens: 'p1' })} group={group}
       directory={{ session } as Directory} features={features} changed={() => {}} {...(open ? { open } : {})} />
     const view = render(line())
