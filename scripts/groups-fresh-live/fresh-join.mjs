@@ -898,8 +898,9 @@ async function toList() {
   await phone.look('the Groups list with the Group open', 60_000, async () => {
     if (!(await phone.pid())) { await phone.start(); return undefined }
     const screen = await phone.screen()
+    // The list has its own "Channel info for #general" row button; a chat or a sheet over it is a Dialog.
     if (screen.some((node) => node.enabled && node.name === INFO) && screen.some((node) => node.enabled && node.name === OPEN_GENERAL)
-      && !screen.some((node) => node.name === CHANNEL_INFO)) return true
+      && !screen.some((node) => node.kind === 'Dialog')) return true
     const next = [`Expand ${GROUP}`, 'Open Groups'].map((name) => screen.findLast((node) => node.enabled && node.name === name)).find(Boolean)
     if (next) await phone.shell(`input tap ${next.x} ${next.y}`)
     else await phone.shell('input keyevent 4')
