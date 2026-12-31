@@ -13,7 +13,7 @@ export interface LinkSource {
   lists?: ComputerLists
   /** The lists came from the computer just now, not from this phone's saved copy. */
   current?: boolean
-  /** The computer id it proved in its hello, once it has. */
+  /** The computer id it proved in its hello, or said when it proves none (`ComputerPins.knownAs`), once it has. */
   computer?: string
 }
 
@@ -73,8 +73,8 @@ function statusWords(status: ThreadStatus | undefined): { status?: string; tone:
 const nodeAliases = new Map<string, string>()
 
 /**
- * The same for a computer id (`cmp_…`) of a computer that never proves it to this phone: one reached through the
- * Mousse account says a plain hello, as only a pairing's hello carries the proof.
+ * The same for a computer id (`cmp_…`) of a computer whose id this phone doesn't know: one reached through the Mousse
+ * account proves none, and only says it from a Mousse version that does.
  */
 const computerAliases = new Map<string, string>()
 

@@ -14,7 +14,7 @@ export interface ThreadPlace {
 /**
  * The threads' references, one link per line, as the desktop's Copy reference writes them:
  * `mousse://thread/cmp_<computer>:<id>`, which means the same thread on every device. The id this phone pairs with a
- * computer by means nothing elsewhere, so a thread whose computer has not proved its computer id is named by its own
+ * computer by means nothing elsewhere, so a thread whose computer has not told its computer id is named by its own
  * id alone, which opens in the chats of the computer that runs it.
  */
 export function referenceText(threads: readonly ThreadPlace[], computerId: (nodeId: string) => string | undefined): string {
@@ -27,7 +27,7 @@ export function referenceText(threads: readonly ThreadPlace[], computerId: (node
 /** Copies the threads' references and says so. */
 export async function copyReferences(threads: readonly ThreadPlace[]): Promise<void> {
   const pins = appComputerPins()
-  showToast(await copyText(referenceText(threads, (nodeId) => pins.computerOf(nodeId)))
+  showToast(await copyText(referenceText(threads, (nodeId) => pins.knownAs(nodeId)))
     ? { key: 'copy', message: threads.length > 1 ? 'References copied' : 'Reference copied' }
     : { key: 'copy', tone: 'error', message: 'Could not copy' })
 }

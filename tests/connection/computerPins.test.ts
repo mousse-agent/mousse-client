@@ -32,6 +32,25 @@ describe('ComputerPins', () => {
     expect(pins.pairingOf(A)).toBeUndefined()
   })
 
+  it('knows a computer by the id it said, kept across loads, until it or another one proves', async () => {
+    let saved: string | null = null
+    const store = { read: async () => saved, write: async (text: string) => { saved = text } }
+    await new ComputerPins(store).say('desk', A)
+    const pins = new ComputerPins(store)
+    await pins.load()
+    expect(pins.knownAs('desk')).toBe(A)
+    // Said is not proven: nothing that asks for a proof sees it.
+    expect([pins.computerOf('desk'), pins.pairingOf(A), pins.wasProven('desk')]).toEqual([undefined, undefined, false])
+    // Another computer proves that id: what this one said names it no more.
+    await pins.pin('laptop', 'e1', A)
+    expect(pins.knownAs('desk')).toBeUndefined()
+    await pins.pin('desk', 'e2', B)
+    expect(pins.knownAs('desk')).toBe(B)
+    await pins.forget('laptop')
+    await pins.forget('desk')
+    expect(pins.knownAs('desk')).toBeUndefined()
+  })
+
   it('starts empty from an unreadable store, and never writes over it', async () => {
     const writes: string[] = []
     const pins = new ComputerPins({ read: async () => '{nope', write: async (text) => void writes.push(text) })
