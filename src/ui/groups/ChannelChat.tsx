@@ -61,7 +61,10 @@ function loose(cards: NonNullable<Privacy['loose']>, messages: readonly Message[
 export const outbox = createGroupOutbox({
   link: linkOf,
   allowed: slot => !lost.has(slot),
-  changed: (slot, delivered) => { for (const listener of [...sendListeners]) listener(slot, delivered) },
+  changed(slot, delivered) {
+    if (delivered && !hasChat(slot)) takenUnseen.set(slot, [...takenUnseen.get(slot) ?? [], delivered])
+    for (const listener of [...sendListeners]) listener(slot, delivered)
+  },
   failed(slot, maybe) {
     if (!hasChat(slot)) showToast({ key: 'group-not-sent', message: `A Group message ${maybe ? 'may not have been' : 'was not'} sent`, detail: 'Open its channel to try again.' })
   },
@@ -77,6 +80,8 @@ export const outbox = createGroupOutbox({
   signals: deviceNetworkSignals,
 })
 const openChats = new Set<{ slot: string }>()
+/** Taken with no chat of the channel open: its next one shows them until the channel's page has them. */
+const takenUnseen = new Map<string, Delivered[]>()
 // Open chats are told of every change, also how a send ended that began in a chat closed since. `delivered`: it arrived.
 const sendListeners = new Set<(slot: string, delivered?: Delivered) => void>()
 export function onSend(listener: (slot: string, delivered?: Delivered) => void) {
@@ -171,6 +176,7 @@ const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
 const lostListeners = new Set<(slot: string, lostNow: boolean) => void>()
 /** Nothing of these channels shows any more, nor goes up to them. */
 function letGoOf(gone?: (slot: string) => boolean) {
+  for (const slot of [...takenUnseen.keys()]) if (!gone || gone(slot)) takenUnseen.delete(slot)
   dropReactions(gone)
   dropFiles(gone)
   dropUploads(gone)
@@ -383,6 +389,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   useEffect(() => {
     const chat = { slot }
     openChats.add(chat)
+    takenUnseen.delete(slot)
     return () => { openChats.delete(chat) }
   }, [slot])
   const live = useRef(true)
@@ -391,9 +398,9 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   me.current = group.myMemberId
 
   // Sent here and taken, until the channel's page shows them.
-  const [sent, setSent] = useState<Delivered[]>([])
+  const [sent, setSent] = useState<Delivered[]>(() => takenUnseen.get(slot) ?? [])
   // Which rows are messages written here. Not one drawn already as the page's: it stays the row it is.
-  const [writtenAs] = useState(() => new Map<string, string>())
+  const [writtenAs] = useState(() => new Map(sent.map(({ messageId, input }) => [messageId, input.clientMessageId])))
   /** What the computer gave says some messages are gone: none of them stays, nor a send found on a page. */
   const accept = useCallback((given: Given) => {
     keepStanding(given)

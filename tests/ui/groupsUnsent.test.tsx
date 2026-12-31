@@ -202,6 +202,22 @@ describe('after the app was closed', () => {
       expect(server.sends).toHaveLength(2)
     })
 
+  it('shows one that went out before its channel was opened from the start, not only once the page has it', async () => {
+    await leave(['On my way', ''], { files: [pdf(20)] })
+    const app = await start()
+    expect(server.state.taken).toHaveLength(2)
+    let answer!: () => void
+    server.next['groups.open'] = [usual => new Promise<void>(resolve => { answer = resolve }).then(usual)]
+    await app.open()
+    const [row] = document.querySelectorAll('.mg-msg__text')
+    expect(row).toHaveTextContent('On my way')
+    expect(app.screen.getAllByText('Prices.pdf')).toHaveLength(2)
+    await app.act(async () => answer())
+    await app.settle()
+    expect(app.rows()).toEqual(['On my way'])
+    expect(document.querySelector('.mg-msg__text')).toBe(row)
+  })
+
   it('has Groups read on any tab for as long as something waits to go', async () => {
     await leave(['On my way'])
     server.state.offline = true
@@ -332,6 +348,17 @@ describe('whose it is', () => {
     expect(store.rows.size).toBe(0)
     await app.signIn('one')
     expect(server.sends).toEqual([])
+  })
+
+  it('is not shown to the next person when it went out with no chat open', async () => {
+    await leave(['On my way'])
+    const app = await start()
+    expect(server.state.taken).toHaveLength(1)
+    await app.signIn('two')
+    server.next['groups.open'] = [never]
+    await app.open()
+    expect(app.box()).toBeVisible()
+    expect(app.rows()).toEqual([])
   })
 
   it('is deleted as the person signs out, also with Groups closed', async () => {
