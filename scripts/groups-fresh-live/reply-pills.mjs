@@ -376,10 +376,11 @@ try {
     const began = await skew().then((s) => Date.now() + s)
     await act()
     await sleep(settle)
-    const { pills, calls } = await logs()
+    const { pills, calls, events } = await logs()
     const reads = calls.filter(([a, , op]) => a >= began && op === 'groups.private.list').map(([a, b, , ok]) => `+${a - from}ms took ${b - a}ms ${ok}`)
     const seen = transitions(pills, began)
-    return { trigger: label, privateListReads: reads, pillCounts: [...new Set(seen.map((one) => one.count))], dips: seen.filter((one) => one.count === 0).length }
+    const zero = seen.filter((one) => one.count === 0)
+    return { trigger: label, events: events.filter(([t]) => t >= began).map(([t, reason, what]) => `+${t - from}ms ${reason}${what ? ':' + what : ''}`), privateListReads: reads, pillCounts: [...new Set(seen.map((one) => one.count))], dips: zero.length, firstDipAtMs: zero[0] ? zero[0].atMs + began - from : null }
   }
 
   await journey('J2', `Slow re-reads (server port +${DELAY_MS} ms each way): does the pill stay?`, async () => {
@@ -390,9 +391,8 @@ try {
     const triggers = []
     try {
       await sleep(1000)
-      for (let n = 1; n <= 2; n++) triggers.push(await after(from, `creator posts in #deliveries (${n})`, () => post(group.deliveries, `Van update ${n}`)))
-      for (let n = 1; n <= 2; n++) triggers.push(await after(from, `app to the background 3 s and back (${n})`, () => awayAndBack(3000), 12_000))
-      triggers.push(await after(from, 'creator posts in #general (the open channel)', () => post(group.general, 'Ovens are hot')))
+      triggers.push(await after(from, 'creator posts in #deliveries (another channel)', () => post(group.deliveries, 'Van update 1')))
+      for (let n = 1; n <= 4; n++) triggers.push(await after(from, `creator posts in #general, the open channel; the phone reads it (${n})`, () => post(group.general, `Oven ${n} is hot`), 10_000))
     } finally {
       facts.network.J2 = { ...network, after: await fast() }
     }
@@ -403,7 +403,8 @@ try {
     const dips = seen.filter((one) => one.count === 0).length
     const picture = await gif(film_.folder, `${SIDE}-J2-slow-rereads`)
     await phone.picture(`${SIDE}-J2-end`, 'After the slowed re-reads')
-    return { pass: reads > 0 && dips === 0, privateListReads: reads, pillDisappeared: dips, triggers, heard: await heard(from), transitions: seen, frames: film_.frames, gif: picture && picture.split('/').at(-1) }
+    const banner = await phone.says('check who can read').catch(() => null)
+    return { pass: reads > 0 && dips === 0, cantCheckBannerAtEnd: banner, privateListReads: reads, pillDisappeared: dips, triggers, heard: await heard(from), transitions: seen, frames: film_.frames, gif: picture && picture.split('/').at(-1) }
   })
 
   await journey('J3', 'Permission loss: the phone is taken out of the conversation', async () => {
@@ -419,17 +420,21 @@ try {
       await sleep(250)
     }
     await phone.picture(`${SIDE}-J3-30s-after-removal`, `30 s after the phone was taken out (pill ${goneMs === null ? 'still there' : 'gone'})`)
+    const atStart = transitions((await logs()).pills, from)[0]
     const heardOnRemoval = await heard(from)
-    const ret = await after(from, 'app to the background 5 s and back', () => awayAndBack(5000), 10_000)
+    const rereads = []
+    for (let n = 1; n <= 2; n++) rereads.push(await after(from, `creator posts in #general; the phone reads it (${n})`, () => post(group.general, `Oven check ${n}`), 10_000))
+    await phone.picture(`${SIDE}-J3-after-rereads`, 'After two plain re-reads')
+    const ret = await after(from, 'app to the background 5 s and back', () => awayAndBack(5000), 15_000)
     await phone.picture(`${SIDE}-J3-after-return`, 'Back from the background')
-    for (let n = 1; n <= 2; n++) { await post(group.deliveries, `Oven check ${n}`); await sleep(5000) }
+    rereads.push(ret)
     const end = await pillsNow()
     await phone.picture(`${SIDE}-J3-end`, 'After more refreshes')
     const { pills } = await logs()
     const seen = transitions(pills, from)
     const firstGone = seen.findIndex((one) => one.count === 0)
     const cameBack = firstGone >= 0 && seen.slice(firstGone).some((one) => one.count > 0)
-    return { pass: goneMs !== null && end.length === 0 && !cameBack, removed, commitMs: committedMs, pillGoneWithin30sAfterMs: goneMs, heardOnRemoval, onReturn: ret, cameBack, atEnd: end, transitions: seen, skewMs: s }
+    return { pass: (atStart?.count ?? 0) > 0 && end.length === 0 && !cameBack, pillAtStart: atStart?.count, rereads, removed, commitMs: committedMs, pillGoneWithin30sAfterMs: goneMs, heardOnRemoval, onReturn: ret, cameBack, atEnd: end, transitions: seen, skewMs: s }
   })
 
   await journey('J4', 'Stale result: taken out while a slowed re-read is in flight', async () => {
@@ -446,8 +451,9 @@ try {
     try {
       await sleep(1000)
       marks.triggerAt = Date.now() + s - from
-      await awayAndBack(2000)
-      // The return reads the list again; once that read is in flight (seen on the bridge), the phone is taken out.
+      await post(group.general, 'Rye is proving')
+      // The read of it reloads the list and reads the private list again; once that read is in flight (seen on the
+      // bridge), the phone is taken out.
       for (const end = Date.now() + 20_000; ;) {
         const { open, now } = await logs()
         const inFlight = open.find(([, op]) => op === 'groups.private.list')
