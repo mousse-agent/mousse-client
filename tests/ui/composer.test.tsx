@@ -309,8 +309,8 @@ describe('composer controls', () => {
     const list = await screen.findByRole('listbox', { name: 'Commands' })
     const names = within(list).getAllByRole('option').map((option) => option.textContent ?? '')
     expect(names.some((name) => name.startsWith('/new'))).toBe(true)
-    // Usage opens a desktop panel; the phone leaves it out.
-    expect(names.some((name) => name.startsWith('/usage'))).toBe(false)
+    // Usage opens the phone's own screen: listed once, though the computer lists it too.
+    expect(names.filter((name) => name.startsWith('/usage'))).toHaveLength(1)
     type('/sk')
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Commands' })).getByRole('option', { name: /\/skills/ }))
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Code review/ }))
@@ -360,7 +360,7 @@ describe('composer controls', () => {
     fireEvent.change(editor, { target: { value: 'Move the pill first.' } })
     fireEvent.click(within(queue).getByRole('button', { name: 'Save' }))
     // (A controlled textarea's text is its value too: look for the bubble.)
-    expect(await within(queue).findByText('Move the pill first.', { selector: '.m-queued__bubble .m-md-p' })).toBeInTheDocument()
+    expect(await within(queue).findByText('Move the pill first.', { selector: '.m-queued__message .m-md-p' })).toBeInTheDocument()
     // Saved in place: same message, same place, nothing sent.
     const listed = await session().listQueue(SHOWCASE)
     expect(listed.map((item) => [item.id, item.content])).toEqual([['q-show-1', 'Move the pill first.'], ['q-show-2', expect.stringMatching(/^And add a test/)]])

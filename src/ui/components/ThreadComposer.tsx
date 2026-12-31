@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SentTile, SteerOptions, SteerQueued } from '../../connection/types'
 import type { VoiceAsk } from '../../connection/voiceAsk'
 import { LinkDownError } from '../../connection/types'
+import { SecretShareUncertainError, type SecretShareView } from '../../connection/botSecrets'
+import { THREAD_SHARE_UPDATE } from '../../connection/threadSecretShares'
 import { quoteSourcesNote } from '../../connection/quoteSources'
 import { waitsInLine, type ComputerStore, type ThreadSendWay } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
@@ -26,6 +28,10 @@ import { quoteSourcesOf, type ComposerQuote } from '../lib/composerQuotes'
 import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
+import { runThreadCommand, THREAD_COMMANDS, threadCommands, type ThreadCommandActions } from '../lib/threadCommands'
+import { SecformCard, type SecformSent, type SecformSubmission } from '../bots/SecformCard'
+import { SecretSharesContext } from '../bots/SecretShareChip'
+import type { SecformField } from '../bots/secform'
 import { Composer, type ComposerKeyHint, type ComposerControls, type ComposerProps, type SendExtras, type SendResult } from './Composer'
 import { PERMISSION_META } from './ComposerSheets'
 import { Notice } from './primitives'
@@ -65,18 +71,34 @@ function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkO
   )
 }
 
+/** `/rename` without a title, and `/archive`: what the thread's options in the list do, for the thread on screen. */
+export interface ThreadMenu {
+  rename(): void
+  /** Throws in plain words when the thread is archived already. */
+  archive(): void
+}
+
+/** Whether the computer may have done what failed: nothing came back from it. */
+const answerLost = (cause: unknown): boolean => isUncertainSend(sendFailure(cause)) && (cause as { code?: unknown } | undefined)?.code !== 'internal'
+
+/** A fork the computer refuses because the thread has no finished reply to fork from, in words. */
+function forkFailure(cause: unknown, replying: boolean): unknown {
+  if ((cause as { code?: unknown } | undefined)?.code !== 'no_forkable_run') return cause
+  return new Error(replying ? 'Nothing to fork yet: wait for the first reply to finish.' : 'Nothing to fork yet: send this thread a message first.')
+}
+
 /**
  * The thread's composer with the computer's controls: skills, slash commands, pictures, videos, files and the queue. The thread's model,
  * effort and mode are read once for the thread (useThreadSettings) and changed from the title bar (ThreadTitleBar). A
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: ComposerProps['prefill']; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
+export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false, menu, onOpenThread }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: ComposerProps['prefill']; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean; menu?: ThreadMenu; onOpenThread?(threadId: string): void }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
   const [prefill, setPrefill] = useState<ComposerProps['prefill']>()
-  // Where a message sent while a reply runs goes: one choice for the app, set in Settings › Messages.
+  // Where a message sent while a reply runs goes: one choice for the app, set in Settings (Steer replies).
   const sendMode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
   const scope = `${session.nodeId}.${threadId}`
   const signal = store?.threadSendSignal(threadId)
@@ -140,7 +162,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const steerNow = async (text: string, options: SteerOptions = {}): Promise<boolean> => {
     if (!replying) return (await send(text, options)) === true
     movedOn()
-    const key = newId('rpc')
+    const key = queueKey()
     const drawn = queue.beginSteer(text, key)
     try {
       await inLine(text, { ...options, clientRequestId: key }, { steer: connected ? undefined : thread.display.runId })
@@ -163,20 +185,125 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     shownItems.current = thread.items
     return () => { shownItems.current = undefined }
   }, [thread.items])
-  const compact = async (focus: string): Promise<boolean> => {
+  const compact = async (focus: string): Promise<void> => {
     const before = new Set(thread.items.map((item) => item.id))
     const last = thread.items.at(-1)?.id
-    setError(undefined)
     onSend?.()
     try {
-      if (!connected) throw new LinkDownError()
       await session.compact?.(threadId, focus)
-      return true
     } catch (cause) {
       // It ran: its row says how it ended. With the box gone nobody saw a row, so only a refusal is sure.
       // Older messages read meanwhile come before the last one there was: a compaction among them is not this one.
       const items = shownItems.current
-      if (items ? items.slice(items.findIndex((item) => item.id === last) + 1).some((item) => item.compactionManual && !before.has(item.id)) : isUncertainSend(sendFailure(cause))) return true
+      if (items ? items.slice(items.findIndex((item) => item.id === last) + 1).some((item) => item.compactionManual && !before.has(item.id)) : isUncertainSend(sendFailure(cause))) return
+      throw cause
+    }
+  }
+
+  // `/secform`: the form above the box. Each has its own id, so a late answer closes only the form that sent it. Its
+  // values never leave the card but for the computer's own call.
+  const shares = useContext(SecretSharesContext)
+  const forms = useRef(0)
+  const [secform, setSecform] = useState<{ fields: SecformField[]; opened: number }>()
+  const openSecform = async (fields: SecformField[]) => {
+    // Known before anything is typed in it: whether the computer takes a form from this phone.
+    const support = await session.secretRequests?.support(threadId)
+    if (!support) throw new LinkDownError()
+    if (!support.share) throw new Error(THREAD_SHARE_UPDATE)
+    setSecform({ fields, opened: ++forms.current })
+  }
+  const shared = (share: SecretShareView, opened: number) => {
+    shares?.put(share)
+    setSecform((open) => (open?.opened === opened ? undefined : open))
+    onSend?.()
+  }
+  const shareSecrets = async ({ requestId, share }: SecformSubmission, opened: number) => {
+    if (!session.secretShares) throw new Error(THREAD_SHARE_UPDATE)
+    shared(await session.secretShares.share(threadId, share, requestId), opened)
+  }
+  const checkShared = async ({ requestId, form }: SecformSent, opened: number): Promise<boolean> => {
+    if (!session.secretShares) throw new SecretShareUncertainError()
+    const share = await session.secretShares.result(threadId, form, requestId)
+    if (share) shared(share, opened)
+    return !!share
+  }
+
+  // One key for a fork, side chat or goal until it is made, so a second try after a lost answer is the same one. The
+  // computer keeps a refusal under its key too: after one, the next try is new.
+  const tryKeys = useRef(new Map<string, string>())
+  const once = async <T,>(what: string, make: (key: string) => Promise<T>): Promise<T> => {
+    const key = tryKeys.current.get(what) ?? crypto.randomUUID()
+    tryKeys.current.set(what, key)
+    try {
+      const made = await make(key)
+      tryKeys.current.delete(what)
+      return made
+    } catch (cause) {
+      if (!answerLost(cause)) tryKeys.current.delete(what)
+      throw forkFailure(cause, !!replying)
+    }
+  }
+  /** The goal whose answer was lost: only the same one again, with no other between, is the same try. */
+  const goalTry = useRef<string>()
+  // A fork or side chat opens only while its thread is still on screen; left meanwhile, it is in the list.
+  const onScreen = useRef(true)
+  useEffect(() => {
+    onScreen.current = true
+    return () => { onScreen.current = false }
+  }, [])
+  const { access } = settings
+  const actions: ThreadCommandActions = {
+    ...(session.secretShares ? { secform: openSecform } : {}),
+    ...(session.threadGoal ? {
+      goal: async (action, text) => {
+        if (action === 'show') return session.threadGoal!(threadId, action)
+        const what = `goal ${text ?? ''}`
+        if (goalTry.current !== undefined && goalTry.current !== what) tryKeys.current.delete(goalTry.current)
+        goalTry.current = what
+        const said = await once(what, (key) => session.threadGoal!(threadId, action, text, key))
+        // The goal goes to the thread as a message of its own.
+        if (action === 'set') onSend?.()
+        return said
+      },
+    } : {}),
+    ...(session.compact ? { compact } : {}),
+    ...(session.clearContext ? { clear: () => session.clearContext!(threadId).then(() => onSend?.()) } : {}),
+    ...(access && onOpenThread ? {
+      fork: async () => {
+        const openFork = await once(`fork ${access}`, (key) => onFork(access, key))
+        if (onScreen.current) openFork()
+      },
+    } : {}),
+    ...(session.startSideChat && onOpenThread ? {
+      sideChat: async (question) => {
+        const id = await once('side', (key) => session.startSideChat!(threadId, key))
+        if (question) sendFirst(id, question)
+        if (onScreen.current) onOpenThread(id)
+      },
+    } : {}),
+    ...(menu ? {
+      rename: async (title) => (title ? store?.threadChanges.change(threadId, 'title', title) : menu.rename()),
+      archive: menu.archive,
+    } : {}),
+    usage: () => router.push({ name: 'usage' }),
+  }
+  /** The question of a new side chat goes as its first message; one that didn't go stays there, with Retry or as its draft. */
+  const sendFirst = (id: string, text: string) => {
+    const clientRequestId = newId('rpc')
+    const sent = store ? store.sendToThread(id, text, { clientRequestId }, 'send') : session.send(id, text)
+    sent.catch((cause: unknown) => {
+      if (!store?.unsentStays(clientRequestId, cause)) returnToComposer(`${session.nodeId}.${id}`, text)
+    })
+  }
+  const offered = Object.keys(actions).join()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const commandList = useMemo(() => threadCommands(actions), [offered])
+  const runCommand = async (name: string, args: string): Promise<boolean | { note: string }> => {
+    setError(undefined)
+    try {
+      const note = await runThreadCommand(name, args, actions, { replying: !!replying, connected })
+      return note ? { note } : true
+    } catch (cause) {
       setError(plainErrorMessage(cause))
       return false
     }
@@ -252,7 +379,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     // attachments is queued with them, then moved into the reply that was running when Steer was pressed.
     const waits = !!store?.threadSendsWait(threadId)
     if (waits || ((active || queue.items.length > 0) && options)) {
-      const key = newId('rpc')
+      const key = queueKey()
       const queued = await queue.enqueue(text, async () => {
         await inLine(text, { ...sendOptions, clientRequestId: key }, steerRun ? { steer: steerRun } : 'queue')
         const current = queueView.current
@@ -391,6 +518,20 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         : <ApprovalDock key={approval.requestId} pending={approval} count={approvals.length} onAnswer={thread.answer} onDismiss={thread.dismiss}
             status={thread.answerStatus[approval.requestId]} computerName={computerName} draft={drafted} {...(voice.open ? {} : { onWrite: write })}
           />)}
+      {/* An approval in the box's place hides the form too, and what is typed in it stays. */}
+      {secform && (
+        <div className="m-thread__secform" hidden={away}>
+          <SecformCard
+            key={secform.opened}
+            fields={secform.fields}
+            usableBy="This thread"
+            {...(computerName ? { storedOn: computerName } : {})}
+            onSave={(submission) => shareSecrets(submission, secform.opened)}
+            onCheck={(sent) => checkShared(sent, secform.opened)}
+            onCancel={() => setSecform(undefined)}
+          />
+        </div>
+      )}
       {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
         active={replying}
         away={away}
@@ -410,7 +551,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         onSteer={(text, { quotes } = {}) => steerNow(text, noted(quotes))}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
-        onCompact={session.compact && compact}
+        ownCommands={{ list: THREAD_COMMANDS, offered: commandList, run: runCommand }}
         onDraftLength={draftLength}
         keyHint={keyHint}
         oneRow
@@ -418,6 +559,12 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     </div>
   )
 }
+
+/**
+ * The key of a message that goes through the thread's queue. A UUID: on one that starts with "/" the computer takes it
+ * for the id of a workflow run, and refuses any other.
+ */
+const queueKey = (): string => crypto.randomUUID()
 
 /** Tells the thread's agent where the message's quotes are from, when that is known. */
 function noted(quotes: readonly ComposerQuote[] = []): Pick<SendOptions, 'quoteNote'> {

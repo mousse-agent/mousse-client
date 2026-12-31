@@ -49,7 +49,7 @@ import type {
 import { isSteerNotReady, isUncertain, replyGone } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
-import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
+import { FakeSecretRequests, FakeThreadSecretShares, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
@@ -72,7 +72,7 @@ import { sentFilesDemoItems } from './sentFilesDemo'
 import { fakeSpeedEngine } from './fakeSpeed'
 import { PERMISSION_META } from '../components/ComposerSheets'
 import { fakeReaderSession } from './fakeReader'
-import type { Access, AccessLevel } from '../../net/accessByPerson'
+import { accessOf, type Access, type AccessLevel } from '../../net/accessByPerson'
 
 export interface FakeConnectionOptions {
   /** Start with the demo computers paired, so the app opens past its first screen. */
@@ -122,6 +122,8 @@ export interface FakeConnectionOptions {
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
   manyThreads?: boolean
+  /** The computers have listened and spoken before: models on them, online ones, and a voice picked (fakeSpeech.ts). */
+  speechSet?: boolean
   /** What Studio Mac gives whoever holds this phone (`fakeReader.ts`); everything without it. */
   access?: AccessLevel
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -169,7 +171,8 @@ function initialThreads(): ThreadSummary[] {
     { id: SHOWCASE_THREAD_ID, projectId: 'p-mousse', title: 'Timeline showcase', updatedAt: BASE_TIME - 80 * 3_600_000 },
     { id: SHOWCASE_LIVE_THREAD_ID, projectId: 'p-mousse', title: 'Live turn showcase', updatedAt: BASE_TIME - 81 * 3_600_000 },
     { id: LIMIT_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit pause', updatedAt: BASE_TIME - 82 * 3_600_000 },
-    { id: LIMIT_OLD_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit from an older computer', updatedAt: BASE_TIME - 83 * 3_600_000 }
+    { id: LIMIT_OLD_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit from an older computer', updatedAt: BASE_TIME - 83 * 3_600_000 },
+    { id: BLOCKED_THREAD_ID, projectId: 'p-site', title: 'Rebuild the recipe page', updatedAt: BASE_TIME - 84 * 3_600_000 }
   ]
 }
 
@@ -204,6 +207,31 @@ function initialChats(): ListChat[] {
 /** A thread whose run a usage limit paused, and one where an older computer logged each refused retry as an error. */
 const LIMIT_THREAD_ID = 't-limit'
 const LIMIT_OLD_THREAD_ID = 't-limit-old'
+/** A thread a restart cut off, whose folder has not answered since: nothing sent to it starts until its second Retry. */
+const BLOCKED_THREAD_ID = 't-blocked'
+const BLOCKED_REASON = "The folder /Volumes/work/site on Studio Mac isn't answering. macOS may be waiting for someone to answer a permission window on that computer's screen: answer it, then try again."
+
+function blockedItems(): ChatItem[] {
+  const at = BASE_TIME - 84 * 3_600_000
+  const run = { turnId: 'run-blocked' }
+  const said = (id: string, text: string, after: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text, createdAt: at + after * 1000, status: 'done', ...run })
+  const steer = (id: string, text: string, after: number): ChatItem => ({ id, role: 'user', kind: 'message', text, createdAt: at + after * 1000, status: 'done', steered: true, ...run })
+  const command = (id: string, line: string, after: number, failed = false): ChatItem => ({
+    id, role: 'tool', kind: 'tool', text: '', createdAt: at + after * 1000, status: failed ? 'error' : 'done', ...run,
+    tool: { name: 'Bash', title: 'Run', summary: '', details: [], input: { command: line }, output: { stdout: failed ? 'Timed out' : 'ok', exitCode: failed ? 1 : 0 } },
+  })
+  return [
+    { id: 'blocked-u1', role: 'user', kind: 'message', text: 'Rebuild the recipe page from scratch. Take the time you need.', createdAt: at, status: 'done', ...run },
+    said('blocked-a1', 'I will look at the current page first, then build the new one.', 20),
+    command('blocked-t1', 'npm run dev', 30),
+    steer('blocked-u2', 'Large photos, please.', 60),
+    steer('blocked-u3', 'And it must work on a small phone.', 75),
+    command('blocked-t2', 'npm run screenshots', 90, true),
+    said('blocked-a2', 'The screenshots timed out, so I will try them one by one.', 100),
+    command('blocked-t3', 'npm run screenshots -- --one', 110),
+    { id: 'blocked-end', role: 'system', kind: 'message', text: 'Turn interrupted by a Mousse restart.', createdAt: at + 130_000, status: 'done', turnEnd: { cause: 'daemon_restart' }, ...run },
+  ]
+}
 
 function limitItems(threadId: string): ChatItem[] {
   const at = BASE_TIME - 82 * 3_600_000
@@ -221,6 +249,7 @@ function limitItems(threadId: string): ChatItem[] {
 
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === LIMIT_THREAD_ID || threadId === LIMIT_OLD_THREAD_ID) return limitItems(threadId)
+  if (threadId === BLOCKED_THREAD_ID) return blockedItems()
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
   if (threadId === AGENT_THREAD_ID) return agentThreadItems(BASE_TIME)
@@ -331,6 +360,8 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   ]
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 function replyFor(text: string): string {
   if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   const { quotes, words } = demoQuotesOf(text)
@@ -342,7 +373,8 @@ function replyFor(text: string): string {
 }
 
 export class FakeSession implements ComputerSession {
-  readonly access: Access = { level: 'full', isMe: true }
+  /** As a computer says it: the level alone. */
+  readonly access: Access = accessOf({ level: 'full' })!
   private sessionState: SessionState = 'open'
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
@@ -391,6 +423,14 @@ export class FakeSession implements ComputerSession {
     // A message queued while the requests waited goes on now.
     if (!list.some((item) => item.tool?.rawName === 'secret_request' && item.status === 'streaming')) this.drain(threadId)
   }, () => this.nodeId === 'node-studio')
+  /** The secrets shared with a thread by `/secform`: each leaves the computer's line in it. */
+  readonly secretShares = new FakeThreadSecretShares((threadId, { shareId, names }) => {
+    const item = toChatItem({ id: `s${this.nextId++}`, role: 'system', content: `The user shared secrets with you. Names: ${names.join(', ')}.`, timestamp: new Date().toISOString(), secretShare: { shareId, names } })
+    if (item) this.itemsFor(threadId).push(item)
+    this.emit(threadId)
+  }, 300)
+  /** Each thread's goal (`/goal`). */
+  readonly goals = new Map<string, string>()
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What voice chat told was not heard of a thread's replies, for tests. */
@@ -416,7 +456,7 @@ export class FakeSession implements ComputerSession {
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
-    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
+    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar, opts.speechSet)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
@@ -451,6 +491,7 @@ export class FakeSession implements ComputerSession {
       if (this.isActive(thread.id)) status[thread.id] = { state: 'processing', since: thread.updatedAt }
       else if (this.waiting.has(thread.id)) status[thread.id] = { state: 'awaiting_input', since: thread.updatedAt }
       else if (this.done.has(thread.id)) status[thread.id] = { state: 'completed' }
+      else if (thread.id === BLOCKED_THREAD_ID && this.blocked) status[thread.id] = { state: 'failed', error: BLOCKED_REASON }
     }
     const chats = this.chats.map((chat) => chat.threadId && this.isActive(chat.threadId)
       ? { ...chat, run: { id: `run-${chat.id}`, state: 'running', startedAt: Date.now() } }
@@ -467,9 +508,11 @@ export class FakeSession implements ComputerSession {
         pinned: !!thread.pinned,
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
+        ...(this.sideChats.has(thread.id) ? { sideChat: true, sideOf: this.sideChats.get(thread.id)! } : {}),
         ...this.threadMenu.expiryOf(thread.id),
         ...this.threadMenu.muteHideOf(thread.id),
-        ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
+        ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {}),
+        ...(thread.id === BLOCKED_THREAD_ID && this.blocked ? { setupFailure: { reason: BLOCKED_REASON, at: this.blocked.at, retryable: true } } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
         ? [{ id: 't-redesign-side', title: 'Try a bottom tab bar', projectId: 'p-client', createdAt: BASE_TIME - 9 * 60_000, updatedAt: BASE_TIME - 9 * 60_000, order: this.threads.length, pinned: false, settled: false, started: true, sideChat: true, sideOf: 't-redesign' }]
@@ -602,6 +645,12 @@ export class FakeSession implements ComputerSession {
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
     const runId = `run-${this.nextId++}`
+    if (threadId === BLOCKED_THREAD_ID && this.blocked) {
+      this.blocked.kept.push(text)
+      options?.accepted?.({ runId })
+      this.tryBlocked(runId)
+      return
+    }
     // Like the computer, a new thread's first turn is set up first (its worktree made): the message is taken at once,
     // and shows, with the reply, only once that is done. Its step shows after a moment.
     if (this.unset.delete(threadId)) {
@@ -716,6 +765,40 @@ export class FakeSession implements ComputerSession {
     return id
   }
 
+  async clearContext(threadId: string): Promise<void> {
+    await sleep(this.opts.latencyMs)
+    if (this.isActive(threadId)) throw new NetError('thread_busy', 'Wait for the turn to finish first.')
+    const item = toChatItem({ id: `s${this.nextId++}`, role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() })
+    if (item) this.itemsFor(threadId).push(item)
+    this.emit(threadId)
+  }
+
+  async threadGoal(threadId: string, action: 'show' | 'set' | 'clear', text?: string, _clientRequestId?: string): Promise<string | undefined> {
+    await sleep(this.opts.latencyMs)
+    if (action === 'clear') this.goals.delete(threadId)
+    if (action === 'set') {
+      this.goals.set(threadId, text!)
+      if (this.isActive(threadId)) await this.enqueue(threadId, text!)
+      else await this.send(threadId, text!)
+    }
+    const goal = this.goals.get(threadId)
+    return goal && `Goal: ${goal}`
+  }
+
+  /** Side chats made here, by id, with the thread each is of. */
+  private readonly sideChats = new Map<string, string>()
+
+  async startSideChat(threadId: string): Promise<string> {
+    await sleep(this.opts.latencyMs)
+    const source = this.threads.find((entry) => entry.id === threadId)!
+    const id = `t-side-${this.nextId++}`
+    this.sideChats.set(id, threadId)
+    this.threads.push({ id, title: 'Side chat', projectId: source.projectId, updatedAt: Date.now() })
+    this.items.set(id, [])
+    this.emitLists()
+    return id
+  }
+
   /** As the computer does: only a model the account lists, with its level apart from the id and one the model takes. */
   async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
     await sleep(this.opts.latencyMs)
@@ -819,6 +902,8 @@ export class FakeSession implements ComputerSession {
   }
 
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<string> {
+    // As the computer does: the key of a message that starts with "/" may name a workflow run.
+    if (text.startsWith('/') && options?.clientRequestId && !UUID.test(options.clientRequestId)) throw new NetError('invalid_params', 'Invalid workflow request identity')
     await this.upload(options)
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })
@@ -983,7 +1068,38 @@ export class FakeSession implements ComputerSession {
     if (threadId === LIMIT_THREAD_ID && !this.limitResumed) {
       return { questions: [], phase: 'paused', pause: { runId: 'run-limit', until: Date.now() + 2 * 3_600_000, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } }
     }
+    if (threadId === BLOCKED_THREAD_ID && this.blocked && !runId) return { questions: [], phase: 'failed', turnError: BLOCKED_REASON, failedRunId: this.blocked.runId }
     return { questions: this.questions.get(threadId) ?? [], ...run }
+  }
+
+  /** What the demo thread whose folder does not answer keeps for Retry, and its last failed run; gone once it started. */
+  private blocked?: { at: string; runId: string; kept: string[]; retries: number } = { at: new Date(BASE_TIME - 83 * 3_600_000).toISOString(), runId: 'run-blocked-again', kept: ['Go on.'], retries: 0 }
+
+  /** Like the computer: the run is set up, and fails a moment later without a row in the thread. */
+  private tryBlocked(runId: string): void {
+    const { blocked } = this
+    if (!blocked) return
+    this.settingUp.set(BLOCKED_THREAD_ID, { runId, setup: 'folder' })
+    this.emit(BLOCKED_THREAD_ID)
+    this.emitLists()
+    setTimeout(() => {
+      this.settingUp.delete(BLOCKED_THREAD_ID)
+      this.blocked = { ...blocked, runId, at: new Date().toISOString() }
+      this.emit(BLOCKED_THREAD_ID)
+      this.emitLists()
+    }, this.opts.latencyMs * 4)
+  }
+
+  /** The demo folder answers from the second Retry on. */
+  async retrySetup(threadId: string): Promise<void> {
+    await sleep(this.opts.latencyMs)
+    const { blocked } = this
+    if (threadId !== BLOCKED_THREAD_ID || !blocked) throw new Error('This was already sent again.')
+    const runId = `run-${this.nextId++}`
+    blocked.retries += 1
+    if (blocked.retries < 2) return this.tryBlocked(runId)
+    this.blocked = undefined
+    this.beginTurn(threadId, blocked.kept.join('\n\n'), undefined, runId)
   }
 
   /** The demo usage-limit pause was ended by Try now or Cancel. */
@@ -1145,6 +1261,7 @@ export class FakeMousseConnection implements MousseConnection {
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
+      speechSet: options.speechSet ?? false,
       access: options.access ?? 'full',
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
@@ -1186,7 +1303,7 @@ export class FakeMousseConnection implements MousseConnection {
   }
 
   accessTo(nodeId: string): Access {
-    return { level: nodeId === 'node-studio' ? this.opts.access : 'full', isMe: this.opts.access === 'full' }
+    return accessOf({ level: nodeId === 'node-studio' ? this.opts.access : 'full' })!
   }
 
   async openComputer(nodeId: string): Promise<ComputerSession> {

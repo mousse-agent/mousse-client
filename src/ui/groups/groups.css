@@ -107,6 +107,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-card.mg-stack { padding: 12px; gap: 8px; }
 .mg-card.mg-stack > p { padding: 0; }
 .mg-card.mg-stack > .mg-row { padding-inline: 0; }
+.mg-unsent > p { color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
 /* A join request wraps its Approve and Decline onto their own line on a narrow phone; the code stays whole. */
 .mg-card.mg-stack > .mg-line { flex-wrap: wrap; }
@@ -175,7 +176,6 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-messages > .mg-day:first-child > .bot-day { margin-top: 4px; }
 /* The face, or the clock of a message on its way that has no name line. */
 .mg-msg__side { display: flex; align-items: flex-start; justify-content: flex-end; padding-top: 2px; }
-.mg-msg__side > .m-chat-avatar { width: 32px; height: 32px; font-size: 14px; }
 .mg-msg__side > .m-sending-clock { height: 20px; }
 .mg-msg__body { min-width: 0; font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere; color: var(--text-primary); }
 .mg-msg__by { display: flex; align-items: baseline; gap: 6px; font-size: 15px; line-height: 20px; }
@@ -254,13 +254,49 @@ button.mg-picture__ask { height: 100%; font-weight: 500; color: var(--accent-tex
 .mg-reacted > li { display: flex; align-items: center; gap: 12px; min-height: 52px; font-size: 16px; }
 .mg-reacted .m-chat-avatar { width: 36px; height: 36px; font-size: 15px; }
 .mg-reacted__emoji { flex: none; font-size: 22px; line-height: 1; }
-.mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
+/* Somebody a message names, in its words: a face or initial and the name, on a tint of their colour, as on the desktop.
+   Those the words don't name stand after them. */
+.mg-mentions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .mg-tag {
-  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;
-  font-weight: 500; color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary)); background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+  /* A long name leaves room for the comma after it, and chips on lines above each other don't touch. */
+  display: inline-block; box-sizing: border-box; max-width: calc(100% - 1em); margin: 0 1px; padding: 0 6px 0 2px; border-radius: 999px; clip-path: inset(1px 0 round 999px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; line-height: inherit; vertical-align: bottom;
+  color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary)); background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
 }
-.mg-tag__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-tag.is-gone { padding: 0; font-weight: inherit; color: var(--text-secondary); background: none; }
+td .mg-tag, th .mg-tag { max-width: 100%; }
+.mg-tag__face > * { display: inline-block; vertical-align: middle; margin: 0 3px 2px 0; }
+.mg-tag__face > .m-chat-avatar { display: inline-flex; width: 16px; height: 16px; font-size: 9px; line-height: 1; }
+/* The `@` it was written with: not drawn, but there for who listens to it or copies the sentence. */
+.mg-tag__at { font-size: 0; }
+
+/* A picture, a name or a chip that opens the card of who it is: it looks as it does where it can't be pressed. */
+.mg-who { cursor: pointer; }
+.mg-who:active { opacity: 0.6; }
+.mg-who:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mg-msg__who { min-width: 0; }
+.mg-msg__side > :not(.m-sending-clock), .mg-msg__who { position: relative; display: flex; }
+/* Room for a finger, in what is empty around them. What a message says lies over it. */
+.mg-msg__side > .mg-who::after { content: ''; position: absolute; inset: -6px -6px -8px; }
+.mg-msg__who.mg-who::after { content: ''; position: absolute; inset: -12px -6px -4px; }
+.mg-msg__side .m-chat-avatar { width: 32px; height: 32px; font-size: 14px; }
+.mg-msg__text { position: relative; }
+.mg-row__who { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 42px; }
+.mg-row > .mg-who.mg-row__who { margin: -6px -12px; padding: 6px 12px; }
+
+/* The card of a person or a bot. Its title is who it is. */
+.m-sheet__header:has(.mg-profile) { align-items: flex-start; }
+.mg-profile { display: flex; align-items: center; gap: 12px; font-size: 16px; line-height: 1.3; letter-spacing: 0; overflow-wrap: anywhere; }
+.mg-profile > :first-child { flex: none; }
+.mg-profile > :last-child { min-width: 0; }
+.mg-profile > .m-chat-avatar { width: 52px; height: 52px; font-size: 21px; }
+.mg-profile__name { display: block; }
+.mg-profile small { font-size: 14px; font-weight: 400; color: var(--text-secondary); }
+.mg-profile__body { display: flex; flex-direction: column; gap: 16px; padding-top: 8px; outline: none; font-size: 15px; overflow-wrap: anywhere; }
+.mg-profile__body:empty { display: none; }
+.mg-profile__body .is-checking { color: var(--text-secondary); }
+.mg-profile__bots { display: flex; flex-wrap: wrap; gap: 8px; }
+.mg-profile__bots .mg-tag { max-width: 100%; margin: 0; padding: 0 14px 0 8px; font-size: 15px; line-height: 44px; border-radius: 22px; clip-path: none; }
+.mg-profile__bots .mg-tag__face > * { margin: 0 6px 0 0; }
 .mg-messages__empty { color: var(--text-secondary); text-align: center; padding: 24px 0; }
 .mg-chat__composer {
   display: flex;
@@ -307,6 +343,8 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 }
 .mg-readers > svg { flex: none; }
 .mg-readers__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* In a channel's info, the same line as a row of its own card. */
+.mg-card > .mg-readers { margin: 0; padding: 12px; border-bottom: 0; font-size: 14px; line-height: 20px; }
 .mg-list { list-style: none; margin: 0; padding: 0; }
 .mg-name small.mg-plain { text-transform: none; }
 
@@ -327,8 +365,10 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-card > .mg-private-row { margin: 0; border-radius: 0; background: none; font-size: 14px; }
 .mg-card > .mg-private-row + .mg-private-row { border-top: 1px solid var(--ui-line); }
 .mg-private-row > svg { flex: none; }
-.mg-private-row__words { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-private-row small { flex: none; padding: 0 7px; border-radius: 999px; background: var(--accent-deep); color: white; font-weight: 600; }
+/* Every name to its end: who else reads it must not be cut off. */
+.mg-private-row__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mg-private-row__words > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.mg-private-row > small { flex: none; padding: 0 7px; border-radius: 999px; background: var(--accent-deep); color: white; font-weight: 600; }
 .mg-request { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 4px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
 .mg-request .m-button { min-height: 44px; padding-inline: 8px; font-size: 13px; }
 .mg-confirm { margin-top: 6px; }
@@ -376,6 +416,10 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
 /* Its number starts past the 6px and the ring of the face that lies over it. */
 .mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; border-radius: 10px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
+/* In the list of private conversations: three at most, so the names begin at one line. */
+.mg-private-row > .mg-branch__faces { min-width: 48px; }
+.mg-private-row .mg-branch__face { box-shadow: 0 0 0 1.5px var(--ui-float-fill); background-color: transparent; }
+.mg-private-row .mg-branch__face.is-initial { background: var(--chat-hue); }
 .mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
 .mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

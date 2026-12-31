@@ -23,7 +23,11 @@ export const SCREENS = [
   { name: 'home', query: '?signedIn' },
   { name: 'thread', query: '?signedIn&screen=thread:node-studio:t-redesign' },
   { name: 'new-thread', query: '?signedIn&screen=new:node-studio' },
-  { name: 'settings', query: '?signedIn&screen=settings' },
+  { name: 'settings', query: '?signedIn&speechSet&screen=settings' },
+  { name: 'settings-account', query: '?signedIn&plusLinked&screen=settings:account' },
+  { name: 'settings-devices', query: '?signedIn&screen=settings:devices' },
+  { name: 'settings-voice', query: '?signedIn&speechSet&screen=settings:voice:node-studio', ready: '.s-glass--voice' },
+  { name: 'settings-models', query: '?signedIn&speechSet&screen=settings:models:node-studio:dictation', ready: '.s-model' },
   { name: 'bot-chat', query: '?signedIn&screen=bot:node-studio:bot-inbox' },
   { name: 'groups', query: '?signedIn', tab: 'groups', ready: '.m-chat-row' },
   // Usage limits across several computers, with synthetic accounts (src/ui/dev/fakeUsageLimits.ts).

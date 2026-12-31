@@ -8,7 +8,7 @@ import { foldItems, imagesOf, pendingQuestionsOf, toChatItem } from './timelineI
 
 const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed', 'paused'])
 const ACTIVE_PHASES = new Set<TurnPhase>(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
-const SETUP_STEPS = new Set<TurnSetupStep>(['check', 'worktree', 'restore', 'snapshot'])
+const SETUP_STEPS = new Set<TurnSetupStep>(['folder', 'check', 'worktree', 'restore', 'snapshot'])
 
 /** The setup step a turn state shows: step `preparing`, only while the turn is `queued` (not started yet). */
 function setupStepOf(turn: Record<string, unknown>): TurnSetupStep | undefined {
@@ -165,6 +165,8 @@ export class ThreadProjection {
   phase?: TurnPhase
   turnStartedAt?: number
   turnError?: string
+  /** The run that failed, while `phase` is `failed`. */
+  failedRunId?: string
   /** The running turn's run (`turn.state`'s `turnId`), while one runs. */
   runId?: string
   /** The turn's setup step shown now (`turn.state`'s step `preparing`). */
@@ -321,6 +323,7 @@ export class ThreadProjection {
       ...(this.phase ? { phase: this.phase } : {}),
       ...(this.turnStartedAt !== undefined ? { turnStartedAt: this.turnStartedAt } : {}),
       ...(this.turnError ? { turnError: this.turnError } : {}),
+      ...(this.phase === 'failed' && this.failedRunId ? { failedRunId: this.failedRunId } : {}),
       ...(this.runId ? { runId: this.runId } : {}),
       ...(this.setup ? { setup: this.setup } : {}),
       ...(this.steerWait ? { steerWait: this.steerWait } : {}),
@@ -395,6 +398,7 @@ export class ThreadProjection {
         const started = typeof data.startedAt === 'string' ? Date.parse(data.startedAt) : NaN
         this.turnStartedAt = this.active && Number.isFinite(started) ? started : undefined
         this.turnError = phase === 'failed' && typeof data.error === 'string' ? data.error : undefined
+        this.failedRunId = phase === 'failed' && typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined
         this.pause = phase === 'paused' ? runPauseOf(data.pause) : undefined
         // The run a Steer may join: the computer names the running turn by its run.
         this.runId = this.active && typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined

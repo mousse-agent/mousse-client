@@ -103,8 +103,9 @@ struct Place {
     reads_unknown: bool,
     /// What the server takes past the old wire caps, as its watch said last (mousse-spaces#152).
     limits: Limits,
-    /// What the owner's devices all take past the old caps, as its watch said last (mousse-spaces#155).
-    uncapped: Uncapped,
+    /// What the owner's devices all take past the old caps, as its watch said last (mousse-spaces#155). None until one
+    /// said it: that may come some time after the watch began (mousse-spaces#292), and is no "they do not".
+    uncapped: Option<Uncapped>,
     seen: BTreeMap<String, u64>,
     read: BTreeMap<String, u64>,
     revision: Option<u64>,
@@ -215,7 +216,10 @@ impl Place {
         let ids = ack["notLive"]["channelIds"].as_array().into_iter().flatten();
         self.not_live = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
         self.limits = Limits::of(&ack["limits"]);
-        self.uncapped = Uncapped::of(&ack["uncapped"]);
+        // Without the word it is read later: until then what was said before stands.
+        if let Some(said) = ack.get("uncapped") {
+            self.uncapped = Some(Uncapped::of(said));
+        }
         self.reads_unknown = false;
         let mut moved = Vec::new();
         for channel in ack["channels"].as_array().into_iter().flatten() {
@@ -241,6 +245,24 @@ impl Place {
             }
         }
         moved
+    }
+
+    /// What the watch that began says of itself, for the app.
+    fn tells(&self, reason: &str) -> Value {
+        let mut said = json!({"reason": reason, "limits": self.limits.told()});
+        if let Some(uncapped) = self.uncapped {
+            said["uncapped"] = uncapped.told();
+        }
+        said
+    }
+
+    /// The owner's devices changed what they take, or it was read by now. One that says no values holds the old caps.
+    /// What to tell the app, which was `told` this before.
+    fn takes(&mut self, group: &str, event: &Value, told: &mut Option<Uncapped>) -> Option<Value> {
+        let now = Uncapped::of(&event["uncapped"]);
+        self.uncapped = Some(now);
+        (told.replace(now) != Some(now))
+            .then(|| json!({"ev": "groups.changed", "groupId": group, "reason": "uncapped", "uncapped": now.told()}))
     }
 
     /// Note an event. True when channels came that the watch does not have.
@@ -317,14 +339,14 @@ fn is(error: &SpacesError, wanted: &str) -> bool {
 /// Start from `place`, with one renewed pass at the most. Gives what changed
 /// meanwhile. `resumed` when the server no longer knew the place, so that the
 /// app must read everything again.
-async fn begin<W, S, R>(
+async fn begin<W, O, S, R>(
     group: &str,
     place: &mut Place,
     start: &mut impl FnMut(Value) -> S,
     renew: &mut impl FnMut() -> R,
-) -> Result<(W, Vec<Value>), SpacesError>
+) -> Result<(W, O, Vec<Value>), SpacesError>
 where
-    S: Future<Output = Result<(Value, Value, W), SpacesError>>,
+    S: Future<Output = Result<(Value, Value, W, O), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
     let mut renewed = false;
@@ -335,12 +357,12 @@ where
             input["cursors"] = Value::Null;
         }
         match start(input).await {
-            Ok((input, ack, live)) => {
+            Ok((input, ack, live, owed)) => {
                 let mut moved = place.started(&input, &ack);
                 if std::mem::take(&mut place.reset) {
                     moved = vec![json!({"reason": "resumed"})];
                 }
-                return Ok((live, moved));
+                return Ok((live, owed, moved));
             }
             Err(error) if is(&error, "pass_required") && !renewed => {
                 renewed = true;
@@ -355,10 +377,11 @@ where
 }
 
 /// Watch `group` for one session while the app is in front. `start` opens a
-/// watch and gives the input it used, the answer and the watch. `renew` asks
-/// Plus for a pass once, and `tell` hands an event to the app. `up` says
-/// whether the watch is up.
-pub(crate) async fn keep<W, S, R>(
+/// watch and gives the input it used, the answer, the watch, and what is still
+/// to do for it: that runs only while the watch is up, and gives what it then
+/// says of `uncapped`, if anything. `renew` asks Plus for a pass once, and
+/// `tell` hands an event to the app. `up` says whether the watch is up.
+pub(crate) async fn keep<W, O, S, R>(
     group: String,
     up: Up,
     mut signals: Signals,
@@ -367,7 +390,8 @@ pub(crate) async fn keep<W, S, R>(
     mut tell: impl FnMut(Value),
 ) where
     W: Live,
-    S: Future<Output = Result<(Value, Value, W), SpacesError>>,
+    O: Future<Output = Option<Value>>,
+    S: Future<Output = Result<(Value, Value, W, O), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
     let down = Down(up);
@@ -400,26 +424,27 @@ pub(crate) async fn keep<W, S, R>(
         };
         // Whether to try again without a word from Plus or the person.
         let (error, again) = match begun {
-            Ok((mut live, mut moved)) => {
+            Ok((mut live, owed, mut moved)) => {
                 let up = Instant::now();
                 let private = live.private();
                 // Before the app hears of it, so what it then asks is allowed.
                 down.0.set(true);
                 if ended.take().is_some() {
                     // The app forgot what the watch said when it ended.
-                    moved = vec![json!({"reason": "resumed", "limits": place.limits.told(), "uncapped": place.uncapped.told()})];
+                    moved = vec![place.tells("resumed")];
                     limits = Some(place.limits);
-                    uncapped = Some(place.uncapped);
+                    uncapped = place.uncapped;
                 }
                 // Also when a read elsewhere may have been missed: the app then reads the counts. And when the server
                 // was updated, or went back to an older one, while the watch started again without a word.
-                let other = limits != Some(place.limits) || uncapped != Some(place.uncapped);
+                let other = limits != Some(place.limits) || uncapped != place.uncapped;
                 if place.reads_unknown || not_live.as_ref() != Some(&place.not_live) || other {
-                    let (told, owner) = (place.limits.told(), place.uncapped.told());
-                    moved.push(json!({"reason": "coverage", "notLive": place.not_live, "limits": told, "uncapped": owner}));
+                    let mut coverage = place.tells("coverage");
+                    coverage["notLive"] = json!(place.not_live);
+                    moved.push(coverage);
                     not_live = Some(place.not_live.clone());
                     limits = Some(place.limits);
-                    uncapped = Some(place.uncapped);
+                    uncapped = place.uncapped;
                 }
                 // Nothing says which reactions changed while no watch ran: the app reads those it shows again.
                 if super::opts_reactions(&mousse_spaces_client::CAPABILITIES) {
@@ -436,6 +461,8 @@ pub(crate) async fn keep<W, S, R>(
                 let mut held: BTreeMap<(String, String, String), Value> = BTreeMap::new();
                 let mut due = up;
                 let mut renewing = pin!(None);
+                // Ends with the watch: the next one owes it again.
+                let mut owed = pin!(Some(owed));
                 let end = 'live: loop {
                     let mut next = pin!(live.next());
                     // One `next` runs to its end: it may be renewing the connection.
@@ -448,6 +475,10 @@ pub(crate) async fn keep<W, S, R>(
                             // Without a new pass the connection ends, and the next start asks again.
                             _ = async { renewing.as_mut().as_pin_mut().unwrap().await }, if renewing.is_some() => {
                                 renewing.set(None);
+                            }
+                            said = async { owed.as_mut().as_pin_mut().unwrap().await }, if owed.is_some() => {
+                                owed.set(None);
+                                said.and_then(|said| place.takes(&group, &said, &mut uncapped)).into_iter().for_each(&mut tell);
                             }
                             changed = signals.channels.changed() => {
                                 let shown = signals.channels.borrow_and_update().clone();
@@ -484,14 +515,8 @@ pub(crate) async fn keep<W, S, R>(
                         }
                         continue;
                     }
-                    // The owner's devices changed what they take since the last watch: the same, and one with no
-                    // values holds the old caps again.
                     if event["reason"] == "uncapped" {
-                        place.uncapped = Uncapped::of(&event["uncapped"]);
-                        if uncapped != Some(place.uncapped) {
-                            tell(json!({"ev": "groups.changed", "groupId": group, "reason": "uncapped", "uncapped": place.uncapped.told()}));
-                            uncapped = Some(place.uncapped);
-                        }
+                        place.takes(&group, &event, &mut uncapped).into_iter().for_each(&mut tell);
                         continue;
                     }
                     // What this member may do changed: the app hears of it at once.

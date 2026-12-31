@@ -2,7 +2,7 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
+import { memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
 import type { ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
@@ -11,6 +11,9 @@ import { KeepReading, OpeningContext, rowOf, useOpening } from '../lib/readingPl
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { ChevronUp, Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
+import { SecretShareChip, SecretSharesContext } from '../bots/SecretShareChip'
+import { plainErrorMessage } from '../lib/plainError'
+import { showToast } from '../toast/toastStore'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
 import {
@@ -78,7 +81,8 @@ import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
 import { ReplyChip, WithSentQuotes } from '../components/SentQuotes'
 import { ownWords } from '../lib/quoteMatch'
-import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { MessageDock } from '../components/MessageDock'
+import { MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem, useNow } from './ToolCards'
@@ -183,15 +187,19 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
       <References references={references} />
       {reply && <ReplyChip text={reply.quote} messageId={item.id} className="m-tl-user__reply" />}
       {(hasText || attached) && (
-        <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
-          {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
+        <div className="m-tl-user__message">
+          {/* What was sent with it, as one row of tiles that scrolls sideways, then the words in their bubble. */}
           {attached && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
-          {link.card}
-          {hasText && link.words && (
-            <div className="m-tl-user__text" data-words="0">
-              <FoldedText text={link.words} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
-                <WithSentQuotes text={link.words} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
-              </FoldedText>
+          {hasText && (
+            <div className="m-tl-user__bubble">
+              {link.card}
+              {link.words && (
+                <div className="m-tl-user__text" data-words="0">
+                  <FoldedText text={link.words} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
+                    <WithSentQuotes text={link.words} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
+                  </FoldedText>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -459,8 +467,26 @@ function HandoffRow({ item }: { item: ChatItem }) {
   )
 }
 
+/** The line of the secrets the person shared with the thread (`/secform`): names, state and Revoke. */
+function SecretShareRow({ share }: { share: NonNullable<ChatItem['secretShare']> }) {
+  const shares = useContext(SecretSharesContext)
+  const revoke = async (shareId: string) => {
+    try {
+      await shares?.revoke(shareId)
+    } catch (cause) {
+      showToast({ key: `secret-share:${shareId}`, tone: 'error', message: plainErrorMessage(cause) })
+    }
+  }
+  return (
+    <div data-testid="chat-item" data-role="system">
+      <SecretShareChip share={shares?.get(share.shareId)} names={share.names} onRevoke={revoke} />
+    </div>
+  )
+}
+
 function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
   const offline = useOfflineComputer()
+  if (item.secretShare) return <SecretShareRow share={item.secretShare} />
   switch (item.kind) {
     case 'compaction': {
       // One a person started runs with no turn. Out of reach, it may be over: nothing turns, as with a turn's work.
@@ -1277,6 +1303,12 @@ export interface TimelineProps {
   loadingEarlier?: boolean
   /** A new thread's first message waits for the computer to set the thread up: its turn's live line reads "Starting…". */
   starting?: boolean
+  /** The computer's lists say the thread's last run failed, and why ('' when they don't say): said at the end, also after a restart there. */
+  failure?: string
+  /** A notice below the thread says why the last run failed. */
+  failureShown?: boolean
+  /** Where the bar for a held message is drawn: the last thing among what is over the message box. */
+  dock?: RefObject<HTMLElement | null>
 }
 
 /** The turns a long transcript draws: its newest ones, and older ones as the reader scrolls up to them. */
@@ -1381,7 +1413,10 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, away = false, loadingEarlier = false }: TimelineProps) {
+/** Drawn alone, with no message box: the bar goes to the end of the page. */
+const NO_DOCK: RefObject<HTMLElement | null> = { current: null }
+
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, failure, failureShown = false, away = false, loadingEarlier = false, dock = NO_DOCK }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1419,6 +1454,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.role === 'user' ? copiedLinkText(item.text) : item.text })) : []),
     [items, selection, eligible],
   )
+  // The replies' own Read aloud, by the thumb too.
+  const readAloud = (message: SelectedMessage) => (items.some((item) => item.id === message.id && item.role === 'assistant') ? { speechKey: message.id, text: message.text } : undefined)
   // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
   // were drawn then, for a key that went away), plus any older turn holding a selected message. `jump`: drawn to send
   // the view to a message, not to add to what the reader sees.
@@ -1490,7 +1527,9 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   const oldestRow = oldest && [oldest.user, ...oldest.replies].find((item) => item && item.id !== EARLIER_NOTE_ID)
   const front = `${loadingEarlier} ${firstShown > 0} ${oldest?.key} ${oldestRow?.id}`
   const lastTurn = turns[turns.length - 1]
-  const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
+  // A message that already says the error, after the person's last one. A failed call says nothing of how the run ended.
+  const lastHasError = !!lastTurn?.replies.slice(lastTurn.replies.map((item) => item.role).lastIndexOf('user') + 1)
+    .some((item) => item.error || (item.status === 'error' && item.role !== 'tool' && item.kind !== 'tool'))
   const waiting = display.phase === 'awaiting_input' || display.questions.length > 0
   // A compaction a person started runs with no turn: the thread is at work, but the turn above it stays finished. Only
   // one that waits on the person or on a usage limit still goes on.
@@ -1499,7 +1538,9 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   // Under a message still on its way nothing says how the run before it ended.
   const ended = !turnRuns && !lastTurn?.user?.sending
   const stoppedAfterLast = display.phase === 'stopped' && ended
-  const failed = display.phase === 'failed' && ended && !lastHasError
+  const runFailed = display.phase === 'failed' || (failure !== undefined && display.phase !== 'stopped' && display.phase !== 'paused')
+  const failed = runFailed && ended && !lastHasError && !failureShown
+  const failedWhy = display.turnError || failure
 
   return (
     <TimelineActionsContext.Provider value={actions}>
@@ -1543,7 +1584,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
             <X size={12} /> Run interrupted
           </div>
         )}
-        {failed && (isUsageLimitError({ message: display.turnError }) ? <UsageLimitNote error={{}} /> : <ErrorBox title="The run failed" message={display.turnError || 'The computer reported an error.'} />)}
+        {failed && (isUsageLimitError({ message: failedWhy }) ? <UsageLimitNote error={{}} /> : <ErrorBox title="The run failed" message={failedWhy || 'The computer reported an error.'} />)}
         {display.connectionFailed && !active && ended && (
           <div className="m-tl-connection" role="alert" data-testid="connection-failed">
             <span className="m-tl-connection__title">Connection failed</span>
@@ -1561,7 +1602,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
         ))}
         {secretCards}
       </div>
-      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}
+      <MessageDock place={dock} selection={selection} picked={picked} readAloud={readAloud}
+        {...(selection.selecting && timelineRef.current && composerFor(timelineRef.current) ? { onReply: (message: SelectedMessage) => quoteWholeMessage(message.id, message.text, timelineRef.current) } : {})}
         canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
       />
       </OpeningContext.Provider>

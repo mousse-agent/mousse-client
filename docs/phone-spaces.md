@@ -56,6 +56,13 @@ changed while none ran. The open chat then reads `groups.reactions` for that
 message, or for those it shows again. A channel that opens asks for them once,
 after its messages.
 
+The watch answers as soon as its events come. What it then still owes, to tell
+the Group what this phone takes past the old caps and to read what all of the
+owner's devices take, is done once the app asked nothing for 300 ms, and gives
+way to any request (`Turns::quiet`). So the first `coverage` may come without
+`uncapped`: the old caps hold until it follows by itself.
+Approval cards are left to the owner's computer.
+
 The embedded client keeps the connection of a request for the next one to the
 same Group, so only the first has to sign in. Each profile does so only while
 the app is in front: its kept connections close as the app leaves, and one in
@@ -264,15 +271,54 @@ never come back at all. A late answer or refusal still counts in its order.
 - A message shows in the chat at once and the box is free. A channel's messages go one at a time, in the order they were
   written, each after its own files: nobody sees words from after a picture before the picture. Channels do not wait for
   one another.
+- To write and to send are two things. The box takes a message on what the phone read last: the same member, the channel
+  and who may post there. It goes only once the Group was asked again, after each start and each return to the app. A
+  private message is taken only then, too.
 - What may pass by itself is tried again quietly under the same `clientMessageId`, after 1, 2, 4 and then 8 seconds, and
-  at once when the network, the app or the channel comes back. After 30 seconds with nothing taken it says "Not sent", or
-  "May not have been sent", with Retry and Remove, and the next message goes. Time with the app off screen does not count.
+  at once when the network, the app or the channel comes back.
+- With no answer it waits, with no limit of time. After 5 seconds it says "Waiting for a connection", with Remove (after
+  20 seconds without a piece of its files). Only a refusal, or 30 seconds of answers that the server can't take it, end
+  in "Not sent" or "May not have been sent", with Retry and Remove, and the next message goes. Time with the app off
+  screen does not count.
 - One that failed stays above what arrived after it. Retry makes it the newest.
 - It goes on with the channel closed. If one fails there, a toast says so. While a message's files go up, Android keeps
   the app running, as for files to a computer (`uploadKeepAlive`).
-- It is in memory only. What had not arrived is gone once the app is closed, as are drafts of channels.
 - Once a channel is refused, nothing that waits goes there by itself. The words stay, to copy or remove. A sign-out
   removes all of it.
+- What had not arrived outlives the app (below). Drafts of channels are in memory only.
+
+### Messages kept for the next start
+
+`src/ui/groups/unsentStore.ts` keeps each message of the queue on the phone, from Send until it arrived or its writer
+removed it. Nothing is sent while the app is closed.
+
+- **What.** The whole request, which never changes: words, mentions, `clientMessageId` and `createdAt`, the time it was
+  written. With it who wrote it (their member ID), the names of the Group and channel, its place in the order, and whether
+  it was not sent. Its files are kept as they go up, with their hash, so nothing is taken out of a photo a second time.
+- **Where.** In an IndexedDB of its own, sealed with the key of the saved Groups, which is in secure storage. The keys of
+  its rows (profile and message IDs) are readable. A message the phone can't keep is sent all the same.
+- **After a start.** While something waits, Groups are read on every tab, not only on their own. `sendWaiting.ts` then
+  looks at the Group and the channel again, and the queue goes on, also with no chat open. A Group that gave no answer
+  is asked again when the network comes back, and every 10 seconds while a message waits for it, the app is open and the
+  phone is online. Meanwhile its channels stay in the list as they were last read, to read what is saved and to write.
+  The client answers a repeat with the first receipt, and with `createdAt` the server knows it even if the client lost
+  its record. So no message is posted twice. One that went out before its channel was opened shows there until the
+  channel's page has it.
+- **Not by itself** goes one that was not sent before, one written as another member (they left and came back), one that
+  names a bot no longer there, and any where only admins write now. It stands in its channel with Retry and Remove, or,
+  as a server refuses a bot that is gone, with that reason and Copy instead of Retry. So does one whose files were not
+  all kept when the app was closed: it can't go, but its words are there.
+- **With no channel left**, as the Group or channel is not listed any more, its files are deleted and its words are under
+  **Unsent messages** below the Groups, to copy or remove. A Group that only can't be reached is no such case.
+- **Whose.** Signing out of Mousse Plus deletes all of it, and so does another profile's sign-in. A check of the sign-in
+  that fails deletes nothing. What does not open with the key is deleted; while the key can't be read, everything stays.
+- **A private message** is kept in the same place, with the box it was written in and who would read it then. After a
+  start one whose sending was cut off goes by itself, with the same ID and the same `audienceVersion`: to the readers it
+  was written for, or to nobody. It needs the Group's live watch: with no chat open it begins a `spare` one, which ends
+  once nothing waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
+  was written, with Retry and Remove, as does one that had failed before. Once its Group or channel is not listed any
+  more, or others are listed and its conversation isn't, it is deleted with its words. No conversation listed at all is
+  no word: the client also answers so when it can't read who owns the Group. It is not shown under Unsent messages.
 
 ### Files of messages
 
@@ -310,6 +356,21 @@ the channel stops the send, and the box says so.
 Personal bots do not answer in Groups. A bot's question shows its words, choices
 and outcome with nothing to answer. Past messages keep their authors, mentions
 and answers.
+
+A message draws a chip, a face or initial and the name, for each bot and person
+in its `mentions`: where their `@name` stands in the words, or after them when
+it does not. The words alone make no chip, and one who left the Group has none.
+A bot has the look its Group shares (`look`), else a face worked out from its ID.
+Both rules are the desktop's (`groupNames.ts`, `groupLooks.ts`), so a bot looks
+the same on both.
+
+A tap on a picture, a name or a chip opens the card of that person or bot
+(`GroupCard.tsx`), a sheet from below that says what the desktop's card says. One
+who left has none. Holding a message works on these too, so they are no `button`
+(`GroupWho.tsx`): the row leaves a hold on a button alone. Message opens the
+private conversation with that person alone, else it locks the channel's box for
+them. It shows only where this person can start one, and in Group info never,
+which is no place to write in.
 
 A new channel is saved with no bots. Editing one keeps the bots it has as last
 read, less those the person switched off, so a bot removed elsewhere meanwhile
@@ -369,9 +430,13 @@ client does, and the Group's server. The screens show what they are told and sen
 - **Adding a bot of one's own** goes through its owner's computer (the desktop's `docs/plans/groups-phone-admission.md`).
   The bot and its key stay there. The phone leaves a request, the person reviews it in Mousse on that computer, presses
   Add there and confirms with the system. `src/ui/groups/ownerComputer.ts` holds the three calls
-  (`groups.phone.personal.list`, `.add`, `.status`) and checks their answers.
-  - It shows only where a paired computer of this same person, with Full access, offers all three. The Group's own client
-    is never asked for it.
+  (`groups.phone.personal.list`, `.add`, `.status`, version 2) and checks their answers.
+  - It shows only where a paired computer that gives this phone Full access offers all three. The level alone decides:
+    the computer refuses them to any other phone. The Group's own client is never asked for it.
+  - The Group is named by the person's `memberId` there, which is the same on all of their devices. A `groupId` holds on
+    one device only, so the phone's is never sent, and an answer has to name the same `memberId`.
+  - Each time Group info opens, each such computer is asked for its list. One that answers `not_in_group` offers nothing
+    here. Any other failure is told of in the sheet, with Try again.
   - The ID is kept in secure storage before anything is sent (`keptAdds.ts`): with the computer, Group, member, bot and
     person, and nothing else. If it cannot be kept, nothing is sent.
   - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as

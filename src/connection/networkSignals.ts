@@ -53,6 +53,19 @@ export const deviceNetworkSignals: NetworkSignals = {
   },
 }
 
+/**
+ * Calls `back` when the app (`returned`) or the network comes back. Android tells of every change in how strong the
+ * network is, too: every few seconds, with nothing back.
+ */
+export function onBack(signals: NetworkSignals, back: (returned: boolean) => void): () => void {
+  let online = navigator.onLine
+  return signals.onChange(returned => {
+    const before = online
+    online = navigator.onLine
+    if (returned || (!before && online)) back(returned)
+  })
+}
+
 /** Signals a test fires by hand. */
 export function manualNetworkSignals(): NetworkSignals & { fire(returned?: boolean): void } {
   const own = new Set<(returned: boolean) => void>()

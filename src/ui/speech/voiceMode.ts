@@ -127,6 +127,8 @@ export interface VoiceModeDeps {
   quietEndMs?: number
   /** A reply held by a sound plays on this long after the sound ended, though its words are not written down yet. */
   heldUndecidedMs?: number
+  /** A reply not heard yet waits at most this long for a sound that may only be speech (MAYBE_SPEECH_HOLD_MS). */
+  maybeSpeechHoldMs?: number
 }
 
 const NOTICE_VISIBLE_MS = 4000
@@ -169,6 +171,13 @@ export const QUIET_END_MS = 10 * 60_000
  * come later still stop the reply and are sent.
  */
 export const HELD_UNDECIDED_MS = 10_000
+
+/**
+ * A reply not heard yet waits at most this long for a sound that may only be speech (a television, a voice in the room)
+ * and that has not shown to be the person speaking. Once the sound ends it waits no more: what was said decides alone
+ * once its words are written down (`decideLate`), and real words still stop the reply and are sent.
+ */
+export const MAYBE_SPEECH_HOLD_MS = 2_000
 
 /** How often voice chat looks whether something it waits for took too long. */
 const TICK_MS = 100
@@ -400,6 +409,13 @@ interface ReplyTurn {
   played: boolean
   /** It waits, silent, until what the person says is decided. */
   held: boolean
+  /** When it was held (`this.now()`). */
+  heldAt?: number
+  /**
+   * It was not playing when held: nothing of it heard yet, or all of it so far heard and more to come. Taken when the
+   * hold starts, as a clip arriving meanwhile changes `played` (unholdNotHeardYet).
+   */
+  heldQuiet?: boolean
   controller: AbortController
 }
 
@@ -750,7 +766,26 @@ export class VoiceModeController {
     const { turn } = this
     if (!turn || turn.held) return
     turn.held = true
+    turn.heldAt = this.now()
+    turn.heldQuiet = !turn.sounding || turn.played
     turn.player?.pause()
+  }
+
+  /**
+   * A reply not heard yet that a sound holds plays as soon as that sound ends, or after MAYBE_SPEECH_HOLD_MS of a sound
+   * that may only be speech, without waiting for its words to be written down. Never while the person is speaking: it
+   * does not start over them. What was said then decides alone once its words come (`decideLate`).
+   */
+  private unholdNotHeardYet(now: number): void {
+    const { turn } = this
+    if (!turn?.held || !turn.heldQuiet) return
+    if (this.speaking) return
+    if (this.mic?.maybeSpeech && now - (turn.heldAt ?? now) < (this.deps.maybeSpeechHoldMs ?? MAYBE_SPEECH_HOLD_MS)) return
+    const late = this.unsent.splice(0)
+    for (const said of late) said.late = true
+    for (const said of late) if (said.text !== null) this.decideLate(said)
+    if (this.turn === turn && turn.held) this.unhold(turn)
+    else this.show()
   }
 
   /** The person said it: once the computer has written it down, the words decide. */
@@ -762,6 +797,7 @@ export class VoiceModeController {
     this.speaking = null
     this.unsent.push(said)
     this.show()
+    this.unholdNotHeardYet(this.saidAt)
     let text = ''
     try {
       text = (await utterance.text()).trim()
@@ -874,7 +910,9 @@ export class VoiceModeController {
   private tick(): void {
     const now = this.now()
     if (this.telling && now >= this.telling.until) this.stopWaiting(this.telling)
-    if (!this.endedByQuiet(now)) this.unholdWhenLate(now)
+    if (this.endedByQuiet(now)) return
+    this.unholdNotHeardYet(now)
+    this.unholdWhenLate(now)
   }
 
   private async send(text: string, mark: number | undefined): Promise<void> {
@@ -947,7 +985,7 @@ export class VoiceModeController {
     const turn: ReplyTurn = {
       ...replyTurn(older.said, older.sentAt),
       seen: older.seen, sent: older.sent, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
-      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, origin: older.origin ?? older,
+      sentences: older.sentences, resumed: true, queue, pieces: [...queue], held: this.saying, heldAt: this.now(), heldQuiet: true, origin: older.origin ?? older,
     }
     this.turn = turn
     this.show({ said: older.said })

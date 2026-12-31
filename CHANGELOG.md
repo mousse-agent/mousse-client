@@ -6,20 +6,48 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
+- Download, pick and delete a computer's voice models from your phone, and set its voice, speed and language.
+- Add your own bot to a Group from your phone again, in the Group's info. Update Mousse on your computer too.
+- Hold a message in a thread or a bot's chat and everything you can do with it comes up at the bottom, by your thumb.
+- While a bot's reply is read aloud, nothing covers its words. Tap the bar above the message box to go to that reply.
+- React to a bot's message with any emoji. If your thumb slips, tap Undo.
+- Tap a picture, video or file in the message box to open it before you send it.
+- Backspace in an empty message box no longer removes your pictures and files.
+- Type /secform in a thread to share passwords and keys safely, as in a bot's chat. Revoke them right in the chat.
+- More commands work in a thread: /goal, /clear, /fork, /sidechat, /rename, /archive and /usage.
+- A message that starts with a / no longer fails with "Invalid workflow request identity" while the agent replies.
+- Pictures you send in a thread are larger and stand above your message. Swipe sideways when there are several.
+- When the agent can't start, the thread now says why and has a Retry button that sends your message again.
+- A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
+- In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.
 - Voice chat starts speaking a reply as its sound arrives, without waiting for each whole clip.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
+- In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
+- In Groups, tap a picture, a name or a chip to see who it is. From there, write to a person or set up your bot.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
+- Send works at once in a Group, also right after you come back and without a connection. The message goes when it can.
+- A Group message that has not gone out yet, and its files, survive closing the app. It goes when you open it again.
+- A private message in a Group that has not gone out yet survives closing the app too.
+- Without a connection you can still open a Group's channels, read what is saved and write. One line says so.
+- A message you send in a Group stays in place as it arrives. It vanished for a moment and slid in again.
+- A Group channel stays open when you come back to the app without a connection, and keeps a photo you picked.
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
-- Who can read a Group channel, and the plus for files, show much sooner after you open it.
+- The plus for files in a Group channel shows much sooner after you open it.
+- Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
+- The list of private conversations in a Group channel shows who is in each one.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
+- Group info says Forever when a Group keeps its messages for good. It used to say 0 days.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
 - In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.
 - In voice chat, a noise written down as a sound, or an "mm-hmm", no longer stops a reply or goes as a message.
+- Group info opens faster. It no longer waits for live updates to connect first.
+- Who can read a Group channel now shows in the channel's info, not over its chat.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
 - Voice chat makes no waiting sound when it is turned off on your computer, once the computer is updated.
