@@ -41,8 +41,13 @@ export function regressRows(events) {
       if (event.ev === 'ended') clip.ended ??= event.t
       clips.set(event.clip, clip)
     }
-    const played = [...clips.values()].filter((clip) => clip.playing !== undefined && text && clip.playing >= text.t).sort((a, b) => a.playing - b.playing)
+    // 0.5.3's spoken cues ("Hmm.", "One moment."): the clip asked to play right after each `cue-play` mark.
+    const cueAt = slice.filter((event) => event.ev === 'cue-play').map((event) => event.t)
+    const isCue = (clip) => cueAt.some((t) => clip.call !== undefined && clip.call >= t && clip.call - t < 100)
+    const heard = [...clips.values()].filter((clip) => clip.playing !== undefined && text && clip.playing >= text.t).sort((a, b) => a.playing - b.playing)
+    const played = heard.filter((clip) => !isCue(clip))
     const sound = played[0]
+    const cueSound = heard.find(isCue)
     // Time a started clip spent paused before it played on (a hold over a reply that already spoke).
     let pausedMs = 0
     for (const clip of played) {
@@ -79,6 +84,8 @@ export function regressRows(events) {
       waitSoundOnMs: round(waitOn && sayEnd ? waitOn.t - sayEnd.t : null),
       waitSoundOffToSoundMs: round(waitOff && sound ? sound.playing - waitOff.t : null),
       cuePlayed: slice.some((event) => event.ev === 'cue-play'),
+      // A spoken cue's sound after the reply's text showed, before the reply's own (0.5.3).
+      textToCueSoundMs: round(cueSound && text && (!sound || cueSound.playing < sound.playing) ? cueSound.playing - text.t : null),
       longtasks: longtasks.length,
       longtaskMaxMs: Math.max(0, ...longtasks.map((event) => event.ms)),
       spokenEqualsReply: requests.map((event) => event.text.trim()).join(' ').replace(/\s+/g, ' ') === reply.replace(/\s+/g, ' ').trim(),
