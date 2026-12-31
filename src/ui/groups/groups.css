@@ -107,6 +107,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-card.mg-stack { padding: 12px; gap: 8px; }
 .mg-card.mg-stack > p { padding: 0; }
 .mg-card.mg-stack > .mg-row { padding-inline: 0; }
+.mg-unsent > p { color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
 /* A join request wraps its Approve and Decline onto their own line on a narrow phone; the code stays whole. */
 .mg-card.mg-stack > .mg-line { flex-wrap: wrap; }

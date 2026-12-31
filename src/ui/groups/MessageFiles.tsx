@@ -226,7 +226,7 @@ function SendingLine({ upload, onStop }: { upload: Upload; onStop?(): void }) {
   const step = useStep(upload)
   const going = onStop && step.at !== 'done'
   return (
-    <Line name={upload.name} size={upload.picked.size} {...(going ? { percent: percentOf(upload) } : {})}>
+    <Line name={upload.name} size={upload.size} {...(going ? { percent: percentOf(upload) } : {})}>
       {going && <Stop name={upload.name} onStop={onStop} />}
     </Line>
   )
@@ -252,7 +252,7 @@ export function BoxFiles({ slot, files }: { slot: string; files: readonly Upload
 function BoxFile({ slot, upload }: { slot: string; upload: Upload }) {
   const step = useStep(upload), url = useUrl(upload), { name } = upload, picture = isPicture(upload)
   return (
-    <AttachmentTile kind={picture ? 'picture' : /^video\//.test(upload.type) ? 'video' : 'file'} name={name} src={url} {...(picture ? {} : { size: upload.picked.size })} onRemove={() => removeFile(slot, upload)}
+    <AttachmentTile kind={picture ? 'picture' : /^video\//.test(upload.type) ? 'video' : 'file'} name={name} src={url} {...(picture ? {} : { size: upload.size })} onRemove={() => removeFile(slot, upload)}
       mark={step.at === 'waiting' ? <UploadMark phase={{ kind: 'waiting' }} name={name} />
         : step.at === 'sending' ? <UploadMark phase={{ kind: 'sending', percent: step.percent }} name={name} />
         : step.at === 'failed' && <UploadMark phase={{ kind: 'failed', ...(mayGoOn(upload) ? { onRetry: () => goOn([upload]) } : {}) }} name={name} />} />

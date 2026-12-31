@@ -2,12 +2,13 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import { mayTakeAccess, type Availability, type Changed, type GroupSummary, type GroupsSource, type Input, type Method, type Reply, type Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
-import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
+import { forgetUnconfirmedSends, loseChannel, writtenBy } from './ChannelChat'
 import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
 import { isPermissionMethod } from './permissionCalls'
 import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, UNSEEN } from './problems'
+import { restoreUnsent, sendWaiting } from './sendWaiting'
 
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
 export const UNNAMED = 'Unnamed Group'
@@ -583,7 +584,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           else revisions.set(group.groupId, revision)
         }
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
-          saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
+          // A Group that gives no answer for now stays saved as it was last read. Without a connection the app would come
+          // back to no Groups at all, and close the channel that is open.
+          const silentNow = ({ unreachable }: GroupSummary) => !!unreachable && !isRefusal(unreachable)
+          const save = () => {
+            const before = cachedGroups(saved.peek(GROUPS_LIST_KEY))
+            const list = groups.map(group => (silentNow(group) && before?.find(({ groupId }) => groupId === group.groupId)) || group)
+            saved.write(GROUPS_LIST_KEY, savedList(list, Date.now()), since, under)
+          }
+          // After a restart that copy may still be on disk.
+          if (saved.peek(GROUPS_LIST_KEY) || !groups.some(silentNow)) save()
+          else void saved.read(GROUPS_LIST_KEY).then(save)
           // A Group or channel gone from the whole list takes its saved messages along. Checked when the set differs
           // from the last whole list, Groups that could not be reached included.
           const set = channelSet(groups)
@@ -604,6 +615,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         listed = ready
         setDirectory(ready)
         leaveThrough(ready.session)
+        sendWaiting(ready)
         void nameDiscovered()
         return ready
       } catch (error) {
@@ -659,7 +671,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!live || version !== generation) return
         // Another person, a new sign-in of the same one, or no one: nothing typed or unconfirmed before stays.
         const signedIn = !!next && next.profileId === prior?.session.profileId && next.sessionId === prior.session.sessionId
-        if (!signedIn) forgetUnconfirmedSends()
+        if (next) writtenBy(JSON.stringify([next.profileId, next.sessionId]))
+        else forgetUnconfirmedSends()
         signInCheck = version
         // Still the same sign-in (a return to the app, a reconnect): what is open stays open, and reads everything anew
         // with the list below. Anything else opens nothing of the sign-in before.
@@ -681,6 +694,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           checking = undefined
           retained = undefined
           for (const forget of takeDeferred(cacheAccount)) forget(cache)
+          restoreUnsent(cacheAccount, session.profileId)
         }
         else if (!session) forget()
         if (optIn) offer()

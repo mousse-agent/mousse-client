@@ -1,6 +1,6 @@
 // Messages on their way into channels. One shows in the chat as soon as it is written, and the box is free for the next.
 // Those of a channel go one at a time, in the order they were written, so words after a picture wait for it: the same as
-// the desktop's outbox. Kept in memory, for as long as the app runs.
+// the desktop's outbox. What is here outlives the app (`unsentStore.ts`).
 import type { NetworkSignals } from '../../connection/networkSignals'
 import { holdUpload } from '../../connection/uploadKeepAlive'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
@@ -12,6 +12,7 @@ import { codeOf, noLongerRead } from './problems'
 /** A message written here that its channel does not show yet. Tried again or given up, it is an object of its own. */
 export type Unsent = {
   readonly input: Send
+  readonly from: Writer
   readonly files?: readonly Upload[]
   readonly state: 'sending' | 'failed'
   /** Its place among all that was written: tried again by hand, it is the newest. */
@@ -27,6 +28,8 @@ export type Unsent = {
   /** A page of its channel had it. */
   found?: true
 }
+/** Who wrote it, as a member of the Group, and what the Group and channel were called: once they are gone nothing else says so. */
+export type Writer = { memberId: string; group: string; channel: string }
 /** `copy`: the server's, when a page says it arrived instead of a receipt. */
 export type Delivered = Pick<Unsent, 'input' | 'files' | 'since'> & { messageId: string; sequence: string; copy?: Message }
 
@@ -51,6 +54,10 @@ export function createGroupOutbox(port: {
   allowed(slot: string): boolean
   /** Told of every change. `delivered`: that one arrived. */
   changed(slot: string, delivered?: Delivered): void
+  /** To be kept as it stands now, for after the app was closed. */
+  save(one: Unsent): void
+  /** Not here any more. */
+  drop(id: string): void
   /** One was given up. Its channel may not be on screen. */
   failed(slot: string, maybe: boolean): void
   /** The server refused this device. */
@@ -72,11 +79,16 @@ export function createGroupOutbox(port: {
   /** Whose messages these are. */
   let person = 0
 
+  /** After every other, also those written before the app was closed. */
+  const next = () => (orders = Math.max(orders + 1, Date.now()))
   const list = (slot: string) => lists.get(slot) ?? NONE
   const find = (slot: string, id: string) => list(slot).find(one => one.input.clientMessageId === id)
   function put(slot: string, next: readonly Unsent[], delivered?: Delivered) {
+    const before = list(slot)
     if (next.length) lists.set(slot, next)
     else lists.delete(slot)
+    for (const one of next) if (!before.includes(one)) port.save(one)
+    for (const { input: { clientMessageId: id } } of before) if (!find(slot, id)) port.drop(id)
     run(slot)
     port.changed(slot, delivered)
   }
@@ -133,6 +145,13 @@ export function createGroupOutbox(port: {
     const { input, files } = one, { clientMessageId: id, groupId, channelId } = input, whose = person
     // Let go of, or found on a page, meanwhile: how the attempt ends changes nothing here.
     const stands = () => list(slot).includes(one)
+    // Nobody can say yet whether it may go, as after the app was closed: it waits for that, however long it takes.
+    let began = one.since
+    while (!port.link(slot)?.ready && port.allowed(slot)) {
+      await pause()
+      if (!stands()) return
+      began = Date.now()
+    }
     const report = () => { if (files) reportUpload(id, bytesOf(files).sent, bytesOf(files).all) }
     const watch = files && subscribeUploads(report)
     // Files go on while another app is on screen, as those for a computer do.
@@ -176,7 +195,7 @@ export function createGroupOutbox(port: {
           if (noLongerRead(code)) port.refused(slot)
           if (!PASSING.has(code) || !port.allowed(slot)) return fail(slot, one)
         }
-        const late = Date.now() - Math.max(one.since, took.get(slot) ?? 0, back) >= giveUpMs
+        const late = Date.now() - Math.max(began, took.get(slot) ?? 0, back) >= giveUpMs
         if (late && !hidden()) return fail(slot, one)
         // Nobody looks: it waits for them, and keeps the phone awake no longer.
         if (late) hold?.()
@@ -196,14 +215,26 @@ export function createGroupOutbox(port: {
     list,
     slots: () => [...lists.keys()],
     /** Shows a message at once and sends it when its turn comes. */
-    add(slot: string, input: Send, files?: readonly Upload[]) {
+    add(slot: string, input: Send, from: Writer, files?: readonly Upload[]) {
       listen()
-      put(slot, [...list(slot), { input, files, state: 'sending', order: ++orders, since: Date.now() }])
+      const since = Date.now()
+      put(slot, [...list(slot), { input: { ...input, createdAt: since }, from, files, state: 'sending', order: next(), since }])
+    },
+    /** What the phone kept, from before the app was closed, goes on in its place. */
+    restore(kept: readonly Unsent[]) {
+      if (kept.length) listen()
+      for (const one of kept) {
+        const slot = `${one.input.groupId}/${one.input.channelId}`
+        orders = Math.max(orders, one.order)
+        lists.set(slot, [...list(slot), one].sort((a, b) => a.order - b.order))
+        run(slot)
+        port.changed(slot)
+      }
     },
     /** One that was not sent is tried again: it goes to the end, as the newest, and never arrives twice. */
     retry(slot: string, id: string) {
       const one = find(slot, id)
-      if (one?.state === 'failed') put(slot, [...list(slot).filter(other => other !== one), { ...one, state: 'sending', order: ++orders, since: Date.now(), before: undefined }])
+      if (one?.state === 'failed') put(slot, [...list(slot).filter(other => other !== one), { ...one, state: 'sending', order: next(), since: Date.now(), before: undefined }])
     },
     /** The person lets go of one that was not sent. */
     remove(slot: string, id: string) {
@@ -226,6 +257,19 @@ export function createGroupOutbox(port: {
       if (next.some((one, index) => one !== list(slot)[index])) put(slot, next)
       stopFiles(now?.files)
       wake()
+    },
+    /** These don't go by themselves any more: their writer decides. */
+    hold(slot: string, which: (one: Unsent) => boolean) {
+      for (const one of list(slot)) if (one.state === 'sending' && which(one)) fail(slot, one)
+    },
+    /** The channel is gone for good. Only the words stay, for their writer to copy or remove. */
+    keepWords(slot: string) {
+      const next = list(slot).flatMap((one): Unsent[] => {
+        if (one.state === 'failed' && !one.files) return [one]
+        letGoOfFiles(one.files)
+        return one.input.text ? [{ ...one, files: undefined, state: 'failed', ...(one.out ? { maybe: true } : {}) }] : []
+      })
+      if (next.length !== list(slot).length || next.some((one, index) => one !== list(slot)[index])) put(slot, next)
     },
     /** Lets go of everything written in these channels. */
     forget(gone: (slot: string) => boolean = () => true) {
