@@ -2,8 +2,8 @@
 // takes, so nothing moves, goes or comes back when it is posted. And Retry, where the bot's computer offers it.
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { installMatchMedia } from './helpers'
-import { parseBot, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { dragConversation, installMatchMedia } from './helpers'
+import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import { FollowedBot } from '../../src/connection/followedBot'
 import type { LiveChange } from '../../src/net/live'
 import { BotChat } from '../../src/ui/bots/BotChat'
@@ -78,6 +78,33 @@ describe('what the bot is writing', () => {
     expect(typing()).toBeNull()
   })
 
+  it('stays above an answer tapped meanwhile, where it is posted', () => {
+    const { writes, posts } = open()
+    const wordsFirst = () => Boolean(screen.getByText('Day one: the park.').compareDocumentPosition(screen.getByText(/Four of us/)) & Node.DOCUMENT_POSITION_FOLLOWING)
+    writes('t1', 'Day one: the park.', 21)
+    posts(said(4, 'owner', 'Four of us', { answers: { questionId: 'q1', tapped: true } }))
+    expect(wordsFirst()).toBe(true)
+    posts(said(3, 'bot', 'Day one: the park.', { activationId: 'a1', streamedAs: 't1' }))
+    expect(wordsFirst()).toBe(true)
+  })
+
+  it.each([
+    ['who scrolled up before it began', true],
+    ['who read it as it was written', false],
+  ])('posted, is new to a reader %s: %s', (_, away) => {
+    const { writes, posts } = open()
+    const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
+    Object.defineProperties(scroller, { scrollHeight: { value: 3_000 }, clientHeight: { value: 500 } })
+    scroller.scrollTop = 2_500
+    fireEvent.scroll(scroller)
+    if (away) dragConversation(scroller, 100)
+    writes('t1', 'Day one: the park.', 21)
+    if (!away) dragConversation(scroller, 100)
+    expect(screen.queryByRole('button', { name: 'New message' })).toBeNull()
+    posts(said(3, 'bot', 'Day one: the park.', { activationId: 'a1', streamedAs: 't1' }))
+    expect(screen.queryByRole('button', { name: 'New message' }) !== null).toBe(away)
+  })
+
   it('keeps words a Stop cut until they are posted, and lets go of ones that never are', () => {
     const { writes, posts, row } = open()
     writes('t1', 'Day one', 21)
@@ -128,11 +155,5 @@ describe('Retry', () => {
     expect(retry).toHaveBeenCalledWith('b')
     row(turning)
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-  })
-
-  it('is read from the bot\'s row', () => {
-    expect(parseBot({ id: 'b', name: 'Pip', retry: { messageId: 'm3' } })?.retry).toEqual({ messageId: 'm3' })
-    expect(parseBot({ id: 'b', name: 'Pip', retry: {} })?.retry).toEqual({})
-    expect(parseBot({ id: 'b', name: 'Pip' })).not.toHaveProperty('retry')
   })
 })

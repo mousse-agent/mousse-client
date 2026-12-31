@@ -39,14 +39,17 @@ export function useWriting(lines: readonly BotLine[] | undefined, messages: read
   return writing
 }
 
-/** `rows` with the words being written, each before what came after its first word, as its message will stand. */
+/**
+ * `rows` with the words being written, each where its message will stand (the computer's `placeAbove`): above the first
+ * message its owner sent after its words began (a tapped answer is a line of its own), else at the end.
+ */
 export function withWriting(rows: BotChatRow[], writing: readonly BotLine[], quoteOf: (message: BotChatMessage) => BotChatQuote): BotChatRow[] {
   const shown = [...rows]
   for (const { id, text, answers, turn, at } of writing) {
     const words = showChatOnly(text, { live: true })
     if (!words.trim()) continue
-    let index = shown.length
-    for (let row = shown[index - 1]; at && row?.kind === 'message' && row.message.at > at; row = shown[index - 1]) index -= 1
+    const next = at === undefined ? -1 : shown.findIndex((row) => (row.kind === 'system' ? row.of !== undefined && row.at > at : row.message.author === 'owner' && row.message.at > at))
+    const index = next < 0 ? shown.length : next
     const before = shown.slice(0, index).flatMap((row) => (row.kind === 'message' ? [row.message] : []))
     const answered = answers === undefined ? undefined : before.find((message) => message.id === answers)
     shown.splice(index, 0, { kind: 'message', message: {

@@ -1533,6 +1533,8 @@ export function BotChat({
   }, [openIds, setFollowing])
   const seenSeq = useRef<number>()
   const writingNow = writing.at(-1)?.id
+  /** The words last seen being written at the chat's end (`messageKey`): posted, they are not new. */
+  const readWriting = useRef<string>()
   /** The computer gave this chat since it opened: what came until then is not a reply to read from its top. */
   const answered = useRef(false)
   useLayoutEffect(() => {
@@ -1546,13 +1548,13 @@ export function BotChat({
       const reading = fresh && answered.current && !followedChat.missing
       // The first new reply drawn: a message kept off the chat (background work) has no row.
       const first = reading ? messages.find((message) => message.seq > seen && message.author === 'bot' && rowIn(element, message.id)) : undefined
-      // Read as it was written: posted, it is not new.
-      const read = first !== undefined && messageKey(first) === firstNew.current
+      const read = first !== undefined && messageKey(first) === readWriting.current
       firstNew.current = first && messageKey(first)
       if (fresh && !read && !following.current) setUnseen(true)
     }
     // The words being written now are the reply to read from its top.
     if (writingNow && answered.current && !followedChat.missing) firstNew.current = writingNow
+    if (writingNow && following.current) readWriting.current = writingNow
     if (followedChat.state === 'live') answered.current = true
     land()
   }, [followedChat, lastSeq, messages, writingNow, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
