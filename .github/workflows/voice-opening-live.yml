@@ -22,7 +22,7 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: d2e75fbf8c883cc8eee6ac25aabc8fc3349d8415
-  AFTER_SHA: 5ea0470664be44418c876e3c9eff8b78c6a77aee
+  AFTER_SHA: 6f140b5f9518bfb66ef0058e697a99497fbb1ed3
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -253,7 +253,8 @@ jobs:
             install before; REPS=3 node $d "$RUNNER_TEMP/out" "before-8" onset 8 || echo "before-8 failed"
             install after
             REPS=5 node $d "$RUNNER_TEMP/out" "after-8" onset 8 || echo "after-8 failed"
-            REPS=5 node $d "$RUNNER_TEMP/out" "after-2" onset 2 || echo "after-2 failed"
+            # The output clock's moves are recorded in this session only (?clockMoves), so the others stay as before.
+            CLOCK_MOVES=1 REPS=5 node $d "$RUNNER_TEMP/out" "after-2" onset 2 || echo "after-2 failed"
           else
             for build in before after; do
               install $build; node $d "$RUNNER_TEMP/out" "$build" interact || echo "$build interact failed"
