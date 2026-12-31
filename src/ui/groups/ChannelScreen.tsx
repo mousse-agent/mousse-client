@@ -47,6 +47,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // After a restart the details are first looked for on the phone, so a chat they open asks for its messages before the
   // details are asked again: the computer takes one call at a time. Never for longer than a moment.
   const [looked, setLooked] = useState(() => !!loaded)
+  // One moment for the whole time the chat is open: a new request function (each list read) does not start it again.
+  const lookedBy = useRef<number>()
   const [failed, setError] = useState('')
   // Try again reads the channel anew also when the list it reads again has not changed.
   const [attempt, setAttempt] = useState(0)
@@ -224,7 +226,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       if (saved && live.current && !settled.current) setData(held => held ?? saved)
       setLooked(true)
     }
-    const late = setTimeout(found, SAVED_DETAILS_WAIT_MS)
+    lookedBy.current ??= Date.now() + SAVED_DETAILS_WAIT_MS
+    const late = setTimeout(found, Math.max(0, lookedBy.current - Date.now()))
     void cache.read(key).then(found, () => found())
     return () => clearTimeout(late)
   }, [request, groupId, channelId])
