@@ -18,7 +18,10 @@ const emu = (...args) => promisify(execFile)('adb', ['emu', ...args], { timeout:
 
 await phone.shell(`pm grant ${APP} android.permission.RECORD_AUDIO`).catch(() => {})
 await phone.shell(`pm grant ${APP} android.permission.POST_NOTIFICATIONS`).catch(() => {})
-const uid = (await phone.shell(`dumpsys package ${APP} | grep -m1 userId=`)).match(/userId=(\d+)/)?.[1]
+// The app's uid, as dumpsys audio names its players ("package:… uid:10190"; older Androids: userId=).
+const uid = (await phone.shell(`cmd package list packages -U ${APP}`).catch(() => '')).match(/uid:(\d+)/)?.[1]
+  ?? (await phone.shell(`dumpsys package ${APP}`).catch(() => '')).match(/(?:userId|appId)=(\d+)/)?.[1]
+log('uid', uid)
 results.uid = uid
 await phone.close().catch(() => {})
 await phone.start()
@@ -44,7 +47,9 @@ async function outside() {
   const players = audio.split('\n').filter((line) => /AudioPlaybackConfiguration/.test(line) && line.includes(`u/pid:${uid}/`)).map((line) => line.trim().replace(/\s+/g, ' ').slice(0, 220))
   const focus = audio.match(/Audio Focus stack entries[^\n]*\n((?:.*\n){0,6})/)?.[1]?.trim().split('\n').map((line) => line.trim().slice(0, 200)) ?? []
   const call = (await phone.shell('dumpsys telephony.registry | grep -m1 mCallState').catch(() => '')).trim()
-  return { at: Date.now(), players, focus, call }
+  // None found for the app: what the players look like, in case the uid or the format differs.
+  const others = players.length ? undefined : audio.split('\n').filter((line) => /AudioPlaybackConfiguration/.test(line)).slice(0, 4).map((line) => line.trim().replace(/\s+/g, ' ').slice(0, 220))
+  return { at: Date.now(), players, focus, call, ...(others ? { others } : {}) }
 }
 async function page_(label) {
   try { return { at: Date.now(), ...(await js(`({ audio: window.__audio.state, element: window.__audio.elementState(), visible: document.visibilityState, now: performance.now() })`, 4000)) } } catch (error) { return { at: Date.now(), label, unanswered: error.message } }
