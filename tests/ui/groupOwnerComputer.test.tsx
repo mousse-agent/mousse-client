@@ -695,6 +695,19 @@ describe('a computer that is not in this Group', () => {
     expect(offered()).toBeVisible()
   })
 
+  it('is asked anew once this person is another member', async () => {
+    const { info, group, studio } = setup()
+    studio.by.set('list', says('not_in_group'))
+    const view = info()
+    await screen.findByRole('button', { name: /^Notes/ })
+    await wait()
+    studio.by.delete('list')
+    group.myMemberId = 'sam'
+    await view.again()
+    expect(studio.sent('list')).toEqual([{ memberId: 'jo' }, { memberId: 'sam' }])
+    expect(offered()).toBeVisible()
+  })
+
   it('is not what one that can’t tell now is: the sheet says that, and tries again', async () => {
     const { info, studio } = setup()
     studio.by.set('list', says('not_available'))
