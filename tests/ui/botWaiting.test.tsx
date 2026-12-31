@@ -1,6 +1,6 @@
 // A bot that asks like a coworker, on the phone (docs/plans/bot-asks-one-thing.md in the desktop repo): what it asks of
 // its own accord waits above the message box, comes into the chat one at a time, and is answered from either place; what
-// it says of its own accord is one quiet line, and a thread's messages to it fold as another bot's do.
+// it says of its own accord is a bubble like any other, and a thread's messages to it fold as another bot's do.
 //
 // Inputs: opening the chat and coming back to the app with one, several or nothing waiting; a question on screen, or
 // scrolled away; a picked row; a tapped answer; one the phone can't read the answers of; an older computer.
@@ -9,7 +9,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ComputerSession } from '../../src/connection/types'
 import { parseBotMessage, type BotChatMessage } from '../../src/connection/bots'
 import { FollowedBot } from '../../src/connection/followedBot'
-import { botExchanges, nextAloud, quietLine, waitingItems, type BotChatRow } from '../../src/ui/bots/botChatShape'
+import { botExchanges, nextAloud, waitingItems, type BotChatRow } from '../../src/ui/bots/botChatShape'
 import type { FakeBots } from '../../src/ui/dev/fakeBots'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -160,21 +160,22 @@ describe('the followed chat', () => {
 })
 
 describe('what the bot says of its own accord', () => {
-  const row = (message: BotChatMessage): BotChatRow => ({ kind: 'message', message })
-  it.each<[string, BotChatMessage, { line?: string } | undefined]>([
-    ['one short sentence is the whole line', said(1), {}],
-    ['more opens from its first line', said(1, { text: 'Prices: the **V15** is cheapest.\n\nIt is £399.' }), { line: 'Prices: the V15 is cheapest.' }],
-    ['an answer to the owner', said(1, { aside: undefined }), undefined],
-    ['one that asks', { ...waits(1, 'Right?', 'Yes'), waiting: undefined }, undefined],
-    ['one with a picture', said(1, { text: 'New tile: ![tile](/tmp/t.png)' }), undefined],
-    ['one with a file', said(1, { attachments: [{ name: 'plan.md' }] }), undefined],
-    ['what a schedule brought', said(1, { scheduled: true }), undefined],
-  ])('%s', (_name, message, shown) => { expect(quietLine(row(message))).toEqual(shown) })
+  it('is a bubble with all its words and its steps, in one run with the answer above it', async () => {
+    const text = 'The **V15** is cheapest.\n\nIt is £399.'
+    await openChat([said(50, { aside: undefined }), said(51, { text, chips: [{ icon: 'search', text: 'searched the web' }] }), said(52)])
+    const bubble = (id: string) => document.querySelector<HTMLElement>(`.bot-msg[data-message-id="${id}"]`)!
+    expect(bubble('w51')).toHaveTextContent('The V15 is cheapest.It is £399.')
+    expect(within(bubble('w51')).getByRole('button', { name: 'Steps' })).toBeInTheDocument()
+    expect(['w50', 'w51', 'w52'].map((id) => bubble(id).classList.contains('is-group-start'))).toEqual([true, false, false])
+    // The run says its time once, under its last bubble.
+    expect(bubble('w51').nextElementSibling).toBe(bubble('w52'))
+    expect(bubble('w52').nextElementSibling).toHaveClass('bot-group-time')
+  })
 
   it('a thread\'s messages to the bot fold behind its name, as another bot\'s do', () => {
     const message = parseBotMessage({ seq: 1, id: 'bm_wake_threadmsg_1', at, author: 'bot', kind: 'text', text: 'Phase 2 is up.', chips: [], aside: true, fromThread: { threadId: 't1', title: 'Tracker build' } })!
+    const row = (message: BotChatMessage): BotChatRow => ({ kind: 'message', message })
     const rows = [row(message), row({ ...message, id: 'bm_wake_threadmsg_2', seq: 2 }), row(said(3))]
     expect(botExchanges(rows, [])).toMatchObject([{ start: 0, end: 2, senders: [{ name: 'Tracker build', threadId: 't1' }] }])
-    expect(quietLine(rows[0]!)).toBeUndefined()
   })
 })

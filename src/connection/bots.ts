@@ -516,9 +516,7 @@ export interface BotChatMessage {
   systemTitle?: string
   /** The agent thread that sent the bot this message. */
   fromThread?: { threadId: string; title?: string }
-  /** What a schedule or a reminder the owner set brought: they asked for it, so it is never a quiet line (`aside`). */
-  scheduled?: true
-  /** The bot said it of its own accord, not to its owner's message: with words alone, the chat shows it as a quiet line. */
+  /** The bot said it of its own accord, not to its owner's message: what it asks waits beside the chat (`chatWaits`). */
   aside?: true
   /**
    * It asks something of the bot's own accord and is not in the chat yet: only the list above the message box has it
@@ -1699,7 +1697,6 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(value.systemLine === true ? { systemLine: true as const } : {}),
     ...(str(value.systemTitle) ? { systemTitle: value.systemTitle as string } : {}),
     ...(isObject(value.fromThread) && str(value.fromThread.threadId) ? { fromThread: { threadId: value.fromThread.threadId as string, ...(str(value.fromThread.title) ? { title: value.fromThread.title as string } : {}) } } : {}),
-    ...(value.scheduled === true ? { scheduled: true as const } : {}),
     ...(value.aside === true ? { aside: true as const } : {}),
     ...(value.waiting === true ? { waiting: true as const } : {}),
     ...(value.cut === true ? { cut: true as const } : {}),

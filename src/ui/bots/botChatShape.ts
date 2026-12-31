@@ -191,30 +191,14 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
-/** The most a quiet line says before it opens into its message. */
-const QUIET_LINE_CHARS = 240
-
-/**
- * The quiet line a message shows as, as on the computer (`quietLine` there): what the bot said of its own accord
- * (`aside`), in words alone. One short paragraph is the line; more than that shows its opening line (`line`), which opens
- * into the message. Undefined for every other message: an answer to the owner, one that asks or carries something (a
- * card, a file, a picture), what a schedule or a reminder they set brought, an error, another bot's or thread's message.
- */
-export function quietLine(row: BotChatRow): { line?: string } | undefined {
-  if (row.kind !== 'message' || !row.message.aside || row.message.author !== 'bot' || row.message.kind === 'error' || exchangeSender(row)) return undefined
-  const { message } = row
-  if (message.scheduled || message.systemLine || message.error || message.ask || message.action || message.question || message.reminder ||
-    message.cards?.length || message.applets?.length || message.attachments?.length) return undefined
-  const words = message.text.trim()
-  if (!words || /!\[[^\]]*\]\(/.test(words)) return undefined
-  return words.length <= QUIET_LINE_CHARS && !words.includes('\n') ? {} : { line: openingLine(message) }
-}
+/** The most an opening line says. */
+const OPENING_LINE_CHARS = 240
 
 /** A message's opening line, in plain words. */
 export function openingLine(message: Pick<BotChatMessage, 'text' | 'plainFrom'>): string {
   const words = (message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom)).replace(/```[\s\S]*?(```|$)/g, '\n')
   const line = [...(words.split('\n').map(plainResultText).find(Boolean) ?? 'An update')]
-  return line.length > QUIET_LINE_CHARS ? `${line.slice(0, QUIET_LINE_CHARS - 1).join('').trimEnd()}…` : line.join('')
+  return line.length > OPENING_LINE_CHARS ? `${line.slice(0, OPENING_LINE_CHARS - 1).join('').trimEnd()}…` : line.join('')
 }
 
 /** One question the owner has not answered, as the list above the message box shows it (BotWaiting.tsx). */

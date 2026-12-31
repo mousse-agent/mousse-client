@@ -260,15 +260,6 @@
   background: color-mix(in srgb, var(--danger, #e79090) 12%, transparent);
 }
 
-/* What the bot said of its own accord (`quietLine`): one quiet line of words; one that says more opens its message. */
-.bot-msg.is-quiet .bot-msg__text { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
-.bot-quiet-line { display: flex; margin: 0; }
-.bot-quiet-line > button { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; min-height: 36px; padding: 8px 0; border: 0; font: inherit; font-size: 14px; line-height: 20px; text-align: left; color: var(--text-secondary); background: none; cursor: pointer; }
-.bot-quiet-line > button[aria-expanded='true'] { color: var(--text-primary); }
-.bot-quiet-line > button[aria-expanded='true'] .bot-exchange-chevron { transform: rotate(90deg); }
-.bot-quiet-line > button > span { min-width: 0; overflow-wrap: anywhere; }
-.bot-quiet-line .bot-exchange-chevron { align-self: center; }
-
 /* A run of messages from the owner's other bots folds behind one quiet line (BotChat.tsx ExchangeLine), as on the
    computer. The whole row is the tap target (44px tall); the pill inside is what shows. */
 .bot-exchange-line { display: flex; justify-content: center; margin: 6px 0 0; }

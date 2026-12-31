@@ -115,7 +115,6 @@ import { BotWaiting } from './BotWaiting'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   aboveTurn,
-  quietLine,
   waitingItems,
   type WaitingItem,
   botExchanges,
@@ -422,8 +421,6 @@ interface MessageProps {
   marks?: OwnerMarks
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
-  /** The chat's quiet line (`quietLine`): its words, smaller, with no label or steps. */
-  quiet?: boolean
   /** The first of its group: the face and name, and the group's space above it. */
   starts: boolean
   pending?: boolean
@@ -480,7 +477,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
-  a.message === b.message && a.marks === b.marks && a.quote === b.quote && a.quiet === b.quiet &&
+  a.message === b.message && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
@@ -502,7 +499,6 @@ const Message = memo(function Message({
   message: row,
   marks,
   quote,
-  quiet,
   starts,
   pending,
   repeats,
@@ -633,7 +629,7 @@ const Message = memo(function Message({
     ? ({ '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(sender?.look).colour] } as CSSProperties)
     : undefined
 
-  const label = quiet ? undefined : botMessageLabel(message)
+  const label = botMessageLabel(message)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // A background command the reply started is one of its steps, not a card in the transcript (as on the computer).
   const commands = cards?.filter((card) => card.type === 'watcher') ?? []
@@ -650,7 +646,7 @@ const Message = memo(function Message({
 
   return (
     <article
-      className={`bot-msg bot-msg--bot${from ? ' is-from-bot' : ''}${quiet ? ' is-quiet' : ''}${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${message.kind === 'run_report' ? ' is-report' : ''}${message.cut ? ' is-cut' : ''}${found ? ' is-found' : ''}${selectable.className}`}
+      className={`bot-msg bot-msg--bot${from ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${message.kind === 'run_report' ? ' is-report' : ''}${message.cut ? ' is-cut' : ''}${found ? ' is-found' : ''}${selectable.className}`}
       ref={selectable.ref}
       data-message-id={message.id}
       style={selectable.style ? { ...fromStyle, ...selectable.style } : fromStyle}
@@ -740,7 +736,7 @@ const Message = memo(function Message({
         <SameFileLinks files={sameAbove} onShow={onShow} />
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
-        {(steps.length > 0 || message.cut) && !quiet && (
+        {(steps.length > 0 || message.cut) && (
           <div className="bot-bubble-foot">
             {steps.length > 0 && (
               <button
@@ -1465,7 +1461,7 @@ export function BotChat({
   // A file may have been written again at its place since this chat was last open: what each is is read again.
   useEffect(() => { refreshBotFileInfo(bot.id) }, [bot.id])
   const places = useMemo(
-    () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: quietLine(row) ? 'quiet' : senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
+    () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],
   )
   // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
@@ -1496,17 +1492,10 @@ export function BotChat({
     else for (const id of exchange.ids) ids.delete(id)
     return { botId: bot.id, ids }
   }), [bot.id])
-  const toggleQuiet = useCallback((id: string) => setOpened((current) => {
-    const ids = new Set(current.botId === bot.id ? current.ids : NO_OPEN_RUNS)
-    if (!ids.delete(id)) ids.add(id)
-    return { botId: bot.id, ids }
-  }), [bot.id])
   const toggleExchange = useCallback((exchange: BotExchange) => setRunOpen(exchange, !runOpen(exchange)), [setRunOpen, runOpen])
   unfoldRef.current = (id: string) => {
     const exchange = exchanges.find((run) => run.ids.includes(id))
     if (exchange && !runOpen(exchange)) setRunOpen(exchange, true)
-    const row = exchange || openIds.has(id) ? undefined : shown.find((one) => one.kind === 'message' && one.message.id === id)
-    if (row && quietLine(row)?.line) toggleQuiet(id)
   }
 
   const newestReply = useMemo(() => messages.reduce((id, message) => (message.author === 'bot' && message.text ? message.id : id), ''), [messages])
@@ -2155,12 +2144,6 @@ export function BotChat({
                   : day
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
-                // What the bot said of its own accord is one quiet line; one that says more opens its message under it.
-                const quiet = quietLine(row)
-                const line = quiet?.line
-                  ? <>{lead}<p className="bot-quiet-line"><button type="button" aria-expanded={openIds.has(message.id)} onClick={() => toggleQuiet(message.id)}><span>{quiet.line}</span><ChevronRight size={14} className="bot-exchange-chevron" aria-hidden /></button></p></>
-                  : lead
-                if (quiet?.line && !openIds.has(message.id)) return <Fragment key={message.id}>{line}{null}</Fragment>
                 const sending = onItsWay.has(message.id)
                 // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
                 // turn's message above it shows it already.
@@ -2171,7 +2154,7 @@ export function BotChat({
                 const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
-                    {line}
+                    {lead}
                     <Message
                       bot={bot}
                       repeats={sending ? undefined : repeatsOf.get(message.id)}
@@ -2188,7 +2171,6 @@ export function BotChat({
                       found={find.open && find.currentMessageId === message.id}
                       newest={message.id === newestReply}
                       quote={quote}
-                      quiet={quiet !== undefined && !quiet.line}
                       starts={place.starts}
                       onReply={sending ? undefined : reply}
                       onShow={show}
@@ -2211,7 +2193,7 @@ export function BotChat({
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
-                      : !quiet && (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
+                      : (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
                           onDelete={waitsForLink(message.id) ? () => deleteSend(message.id.slice('pending:'.length)) : undefined} />}
                   </Fragment>
                 )
