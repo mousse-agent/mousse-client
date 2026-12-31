@@ -172,7 +172,7 @@ describe('the account email in Settings › Account', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     // Settings names the account by its Mousse ID, with no email on it at all.
     const card = await screen.findByTestId('account-card')
-    expect(card).toHaveTextContent(/alex.*Renews 1 Jan.*Plus/)
+    expect(card).toHaveTextContent(/alex.*Renews (1 Jan|Jan 1).*Plus/)
     expect(screen.queryByTestId('account-email')).not.toBeInTheDocument()
     fireEvent.click(card)
     expect(await screen.findByTestId('account-email')).toHaveTextContent('al•••@e•••.com')

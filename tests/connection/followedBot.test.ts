@@ -94,6 +94,19 @@ describe('a bot chat that went on for long while the phone was away', () => {
     expect(now()).toEqual(ids(run(1, 200)))
   })
 
+  it('drops the failure of an older page asked for before the chat was cleared', async () => {
+    const { bot, has, full } = follow()
+    has(run(1, 60))
+    full()
+    let fail!: (reason: Error) => void
+    const asked = bot.loadOlder(() => new Promise((_resolve, reject) => { fail = reject }))
+    await settle()
+    has([])
+    full()
+    fail(new Error('offline'))
+    await expect(asked).resolves.toBe(false)
+  })
+
   it.each([
     ['the computer refuses the pages', async () => { throw new Error('No') }],
     ['there are too many', async (before: number) => ({ messages: [said(before - 1)] })],

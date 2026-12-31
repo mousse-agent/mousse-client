@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addWords, forgetOwnerAdds, signInOf, useOwnerAdds } from '../../src/ui/groups/ownerAdds'
 import { SessionGroupBots, type AddInput } from '../../src/ui/groups/ownerComputer'
-import { ADD_ERRORS, STATES, STATUS_EARLIER } from './fixtures/phoneGroupAnswers'
+import { ADD_ERRORS, CALLS, SAID_FULL, STATES, STATUS_EARLIER } from './fixtures/phoneGroupAnswers'
 
 /** The phone's secure storage, which keeps whatever it is given. */
 const safe = vi.hoisted(() => ({ values: new Map<string, string>() }))
@@ -23,7 +23,7 @@ function computer(answers: { add?: Reply; status?: Reply[] }) {
   const sent: { method: string; params: Record<string, unknown>; options: unknown; kept: string[] }[] = []
   const statuses = [...(answers.status ?? [])]
   const link = new SessionGroupBots({
-    state: 'open', access: { level: 'full', isMe: true }, routedVersion: async () => 1,
+    state: 'open', access: SAID_FULL, routedVersion: async () => CALLS,
     rpc: async (method: string, params: unknown, options?: unknown) => {
       sent.push({ method, params: params as Record<string, unknown>, options, kept: [...safe.values.keys()] })
       if (method.endsWith('.add')) return answers.add ?? STATES.confirm
@@ -64,7 +64,8 @@ describe('the computer’s answers, as its code makes them', () => {
     const { link, adds } = computer({})
     await link.add(place.memberId, { ...input, opId: 'op1' })
     expect(adds()).toHaveLength(1)
-    expect(adds()[0]!.params).toMatchObject({ memberId: 'm-me', opId: 'op1', groupId: 'g1' })
+    expect(adds()[0]!.params).toMatchObject({ memberId: 'm-me', opId: 'op1' })
+    expect(adds()[0]!.params).not.toHaveProperty('groupId')
     expect(adds()[0]!.options).toMatchObject({ replay: false })
     expect(adds()[0]!.options).not.toHaveProperty('idem')
   })

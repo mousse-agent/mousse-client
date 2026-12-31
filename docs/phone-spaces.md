@@ -430,9 +430,13 @@ client does, and the Group's server. The screens show what they are told and sen
 - **Adding a bot of one's own** goes through its owner's computer (the desktop's `docs/plans/groups-phone-admission.md`).
   The bot and its key stay there. The phone leaves a request, the person reviews it in Mousse on that computer, presses
   Add there and confirms with the system. `src/ui/groups/ownerComputer.ts` holds the three calls
-  (`groups.phone.personal.list`, `.add`, `.status`) and checks their answers.
-  - It shows only where a paired computer of this same person, with Full access, offers all three. The Group's own client
-    is never asked for it.
+  (`groups.phone.personal.list`, `.add`, `.status`, version 2) and checks their answers.
+  - It shows only where a paired computer that gives this phone Full access offers all three. The level alone decides:
+    the computer refuses them to any other phone. The Group's own client is never asked for it.
+  - The Group is named by the person's `memberId` there, which is the same on all of their devices. A `groupId` holds on
+    one device only, so the phone's is never sent, and an answer has to name the same `memberId`.
+  - Each time Group info opens, each such computer is asked for its list. One that answers `not_in_group` offers nothing
+    here. Any other failure is told of in the sheet, with Try again.
   - The ID is kept in secure storage before anything is sent (`keptAdds.ts`): with the computer, Group, member, bot and
     person, and nothing else. If it cannot be kept, nothing is sent.
   - `add` goes once. After that only `status` is asked, also after a restart and when the computer lists nothing as
