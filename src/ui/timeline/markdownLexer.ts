@@ -1,6 +1,6 @@
 // Markdown lexing without React or the highlighter, so the Markdown worker (markdownWorker.ts) and
 // the main thread share one set of rules.
-import { Marked, type Token } from 'marked'
+import { Marked, type MarkedExtension, type Token } from 'marked'
 import { bareLinkLength, bareLinkStart, WORD_CHAR } from '../lib/mousseLinks'
 
 /** Characters that mean nothing to Markdown, so a backslash before one is part of the text. */
@@ -77,9 +77,7 @@ function prepare(source: string): string {
  * Bare `mousse://thread/…` and `mousse://bot/…` addresses, read while tokenizing so Markdown inside them
  * (`_draft_`) stays part of the address. Code spans, autolinks and `[words](…)` links are read before it.
  */
-const md = new Marked({
-  gfm: true,
-  breaks: false,
+const bareLinks: MarkedExtension = {
   extensions: [{
     name: 'mousseBareLink',
     level: 'inline',
@@ -94,11 +92,19 @@ const md = new Marked({
       return length ? { type: 'mousseBareLink', raw: src.slice(0, length), text: src.slice(0, length) } : undefined
     },
   }],
-})
+}
+const md = new Marked({ gfm: true, breaks: false }, bareLinks)
+/** Without link definitions: a line such as `[ETA]: tomorrow` is one, and marked leaves it out of what it read. */
+const allWords = new Marked({ gfm: true, breaks: false }, bareLinks, { tokenizer: { def: () => undefined } })
 
 /** Tokens for a Markdown text, after the desktop's clean-ups. Plain data, so it crosses to and from a worker. */
 export function lexMarkdown(text: string): Token[] {
   return md.lexer(prepare(text))
+}
+
+/** The same for a text whose every word shows (a Group's message): one that names a link's address is words too. */
+export function lexAllWords(text: string): Token[] {
+  return allWords.lexer(prepare(text))
 }
 
 /** Lexes only, for measuring blocks (shortenedText). */
