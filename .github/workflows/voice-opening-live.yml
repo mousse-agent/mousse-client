@@ -22,7 +22,7 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: 7bfbe743d13353b978b3b84452c4a1b8b3adcc34
-  AFTER_SHA: 7ab689bf1b74d9d09c1599ee9a90333a057ffad1
+  AFTER_SHA: 7d5a546679693ae863c8c1d50edae9450c7f9108
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
