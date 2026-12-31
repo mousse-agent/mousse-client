@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Tap a picture, video or file in the message box to open it before you send it.
+- Backspace in an empty message box no longer removes your pictures and files.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
