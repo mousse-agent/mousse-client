@@ -1,8 +1,10 @@
 // TEST ONLY (ci/voice-opening-live). A quick check of the probe in desktop Chromium before the emulator runs:
-// `node browser-check.mjs <app url>` against `VITE_FAKE_CONNECTION=1 npx vite`. Prints the analysed turns.
+// `node browser-check.mjs <app url> [events.json]` against `VITE_FAKE_CONNECTION=1 npx vite`. Prints the analysed turns,
+// then runs the `ends` scenarios (scenarios.mjs) and prints them.
 import { writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
-import { turnsOf, summary, turnDone } from './analyze.mjs'
+import { turnsOf, summary, turnDone, endsOf } from './analyze.mjs'
+import { runEnds } from './scenarios.mjs'
 
 const url = process.argv[2]
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -27,9 +29,26 @@ async function turn(name, { delay, tapAfterMs } = {}) {
 
 for (const name of ['comma', 'runon', 'greeting']) await turn(name)
 await turn('runon', { delay: 1200, tapAfterMs: 300 })
+const turnsEnd = await page.evaluate(() => window.__probe.events.length)
+await runEnds({
+  probe: (expression) => page.evaluate(expression),
+  tap: (label) => page.getByRole('button', { name: label, exact: true }).click({ timeout: 5000 }),
+  sleep,
+  waitFor: async (what, ms, check, every = 300) => {
+    const end = Date.now() + ms
+    for (;;) {
+      const found = await check()
+      if (found) return found
+      if (Date.now() > end) throw new Error(`timed out: ${what}`)
+      await sleep(every)
+    }
+  },
+  log: (...args) => console.log('[ends]', ...args),
+})
 const events = await page.evaluate(() => window.__probe.events)
 if (process.argv[3]) writeFileSync(process.argv[3], JSON.stringify(events, null, 1))
-const rows = turnsOf(events)
+const rows = turnsOf(events.slice(0, turnsEnd))
 console.log(JSON.stringify(rows, null, 1))
 console.log(JSON.stringify(summary(rows), null, 1))
+console.log(JSON.stringify(endsOf(events), null, 1))
 await browser.close()

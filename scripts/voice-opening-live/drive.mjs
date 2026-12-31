@@ -1,15 +1,17 @@
 // TEST ONLY (ci/voice-opening-live). Drives voice chat in the installed demo APK on the emulator and keeps the probe's
-// events: `node drive.mjs <out dir> <name> <measure|film|provider>`.
+// events: `node drive.mjs <out dir> <name> <measure|film|provider|ends>`.
 // - measure: the three replies, REPS times each, then two turns with a real tap on the voice during its first clip;
 // - film: the screen is recorded over one comma reply and one tapped reply (kept apart from the timed turns);
-// - provider: the read aloud voice is a provider's, where the change is off.
+// - provider: the read aloud voice is a provider's, where the change is off;
+// - ends (ci/output-awake-live): one turn for each way a turn ends, and a false hold (scenarios.mjs); FILM=1 records it.
 // Taps are `adb shell input tap`. The page is only read and told which reply to give, and when to play the recorded
 // question into its stand-in microphone (the probe), over the WebView's debug socket.
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Phone, APP, sleep } from './phone.mjs'
-import { turnsOf, turnDone, summary } from './analyze.mjs'
+import { turnsOf, turnDone, summary, endsOf } from './analyze.mjs'
+import { runEnds } from './scenarios.mjs'
 
 const [out, name, mode] = process.argv.slice(2)
 const REPS = Number(process.env.REPS || 3)
@@ -71,9 +73,16 @@ async function turn(reply, { delay = 300, tap = false } = {}) {
   await probe(`document.body.innerText.includes('Listening')`).then((listening) => { if (!listening) log('not listening after the turn') })
 }
 
+async function tapLabel(label) {
+  const rect = await probe(`(() => { const b = document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
+  if (!rect) throw new Error(`no "${label}" button`)
+  const at = toScreen(rect.x, rect.y)
+  await phone.shell(`input tap ${at.x} ${at.y}`)
+}
+
 let film
-if (mode === 'film') {
-  film = spawn('adb', ['shell', 'screenrecord', '--bit-rate', '6000000', '--time-limit', '120', '/sdcard/voice-film.mp4'])
+if (mode === 'film' || (mode === 'ends' && process.env.FILM === '1')) {
+  film = spawn('adb', ['shell', 'screenrecord', '--bit-rate', '6000000', '--time-limit', '180', '/sdcard/voice-film.mp4'])
   await sleep(1500)
 }
 try {
@@ -81,6 +90,8 @@ try {
     for (let rep = 0; rep < REPS; rep++) for (const reply of ['comma', 'runon', 'greeting']) await turn(reply)
     await turn('comma', { delay: 1200, tap: true })
     await turn('runon', { delay: 1200, tap: true })
+  } else if (mode === 'ends') {
+    await runEnds({ probe, tap: tapLabel, sleep, waitFor: (what, ms, check, every) => phone.look(what, ms, check, every), log })
   } else if (mode === 'film') {
     await turn('comma')
     await turn('runon', { delay: 1200, tap: true })
@@ -92,12 +103,17 @@ try {
     await phone.shell('pkill -INT screenrecord').catch(() => {})
     await new Promise((resolve) => { film.on('exit', resolve); setTimeout(resolve, 10_000) })
     await sleep(1500)
-    await phone.run(['pull', '/sdcard/voice-film.mp4', join(out, `${name}-film.mp4`)], { timeout: 60_000 }).catch((error) => log('no film:', error.message))
+    await phone.run(['pull', '/sdcard/voice-film.mp4', join(out, `${name}-${mode === 'ends' ? 'ends-' : ''}film.mp4`)], { timeout: 60_000 }).catch((error) => log('no film:', error.message))
   }
   const events = await probe('window.__probe.events').catch(() => [])
   writeFileSync(join(out, `${name}-${mode}-events.json`), JSON.stringify(events, null, 1))
   await phone.picture(`${name}-${mode}-9-end`, 'after the last turn').catch(() => {})
-  const rows = turnsOf(events)
+  if (mode === 'ends') {
+    const ends = endsOf(events)
+    writeFileSync(join(out, `${name}-ends.json`), JSON.stringify(ends, null, 1))
+    for (const row of ends) log(JSON.stringify({ ...row, pieces: row.pieces.length }))
+  }
+  const rows = turnsOf(mode === 'ends' ? events.slice(0, Math.max(0, events.findIndex((event) => event.ev === 'scenario'))) : events)
   writeFileSync(join(out, `${name}-${mode}-turns.json`), JSON.stringify({ rows, summary: summary(rows) }, null, 1))
   for (const row of rows) log(JSON.stringify(row))
   log(JSON.stringify(summary(rows)))

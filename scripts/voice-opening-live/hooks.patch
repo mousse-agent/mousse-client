@@ -1,5 +1,5 @@
 diff --git a/src/ui/dev/fakeConnection.ts b/src/ui/dev/fakeConnection.ts
-index 975e2047..6402807c 100644
+index 962807aa..0226527a 100644
 --- a/src/ui/dev/fakeConnection.ts
 +++ b/src/ui/dev/fakeConnection.ts
 @@ -54,6 +54,7 @@ import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
@@ -44,28 +44,42 @@ index 975e2047..6402807c 100644
        Object.assign(item, replyWords(words.slice(0, index).join(''), true))
        this.emit(threadId)
 diff --git a/src/ui/dev/fakeSpeech.ts b/src/ui/dev/fakeSpeech.ts
-index 8daefb24..c0fa142e 100644
+index 8daefb24..eef86b19 100644
 --- a/src/ui/dev/fakeSpeech.ts
 +++ b/src/ui/dev/fakeSpeech.ts
 @@ -15,6 +15,7 @@ import {
    type RecordingOptions,
    type SpeechSelection,
  } from '../../connection/speech'
-+import { mark, probeSpeakDelay } from './voiceProbe'
++import { mark, probeReadFails, probeSpeakDelay, probeTranscript } from './voiceProbe'
  
  const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
    dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
-@@ -152,7 +153,14 @@ export class FakeComputerSpeech implements ComputerSpeech {
+@@ -137,7 +138,7 @@ export class FakeComputerSpeech implements ComputerSpeech {
+         onWords({ settled: 'Dictated', open: '' })
+         await wait(this.delayMs, signal)
+         this.recordings.push(bytes)
+-        return FAKE_TRANSCRIPT
++        return probeTranscript() ?? FAKE_TRANSCRIPT
+       },
+       cancel: () => stop.abort(),
+     }
+@@ -152,7 +153,19 @@ export class FakeComputerSpeech implements ComputerSpeech {
    }
  
    async speak(markdown: string, options: SpeakOptions): Promise<void> {
 -    await wait(this.delayMs, options.signal)
 +    mark('speak-request', { text: markdown })
++    const fails = probeReadFails()
 +    try {
 +      await wait(probeSpeakDelay() ?? this.delayMs, options.signal)
 +    } catch (error) {
 +      mark('speak-aborted', { text: markdown })
 +      throw error
++    }
++    if (fails) {
++      mark('speak-failed', { text: markdown })
++      throw new SpeechError('failed', 'The probe failed this read.')
 +    }
 +    mark('speak-clips', { text: markdown })
      if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
@@ -73,10 +87,10 @@ index 8daefb24..c0fa142e 100644
      this.speeds.push(options.speed)
 diff --git a/src/ui/dev/voiceProbe.ts b/src/ui/dev/voiceProbe.ts
 new file mode 100644
-index 00000000..654904cd
+index 00000000..cd53d16f
 --- /dev/null
 +++ b/src/ui/dev/voiceProbe.ts
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,188 @@
 +// TEST ONLY (branch ci/voice-opening-live, never merged): times voice chat in the demo build on an emulator.
 +// On with `?voiceProbe` (`?voiceProbe=provider`: the read aloud voice is a provider's). It
 +// - picks downloaded local models, so voice chat starts with no chooser;
@@ -85,6 +99,10 @@ index 00000000..654904cd
 +// - stands in for the microphone: `__probe.say()` plays a recorded question into what getUserMedia gives;
 +// - logs, on one clock (performance.now), when the reply's text shows on screen and when each clip of audio plays.
 +// It changes no app code: the media element and getUserMedia are watched from outside.
++// For ci/output-awake-live it also tells the looped quiet sound that keeps the output awake (`awake-on`, `awake-off`) from
++// the reply's clips, logs a clip played again after a hold as a resume of the same clip, and lets the driver make a
++// false hold (`say(ms)` with `transcript('')`: a short sound the computer finds no words in) and fail a read
++// (`failRead(n)`: the n-th read from now fails).
 +import type { FakeComputerSpeech } from './fakeSpeech'
 +import sayUrl from './voiceProbeSay.wav?url'
 +
@@ -94,13 +112,22 @@ index 00000000..654904cd
 +  comma: 'Before you head out tonight, I checked the forecast for tomorrow morning and it looks wet until about ten. Take an umbrella and leave a little early.',
 +  runon: 'I looked through the three reports you shared this morning and the March numbers look higher than expected because the travel costs were counted twice. I will fix that next.',
 +  greeting: 'Hi there! What would you like to do first today?',
++  // Written for about three seconds, so Stop reply is still there once its voice has begun.
++  long: 'First of all, thanks for waiting. I read the whole thread again from the top, compared the two drafts line by line, and checked every number against the sheet you sent on Monday. Most of it holds up well, but three figures in the second table are off by a little, and the summary at the end still uses the old totals. I will list the fixes next.',
 +} as const
 +type Case = keyof typeof REPLIES
 +
 +const query = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search)
 +export const probeOn = query.has('voiceProbe')
 +const events: ProbeEvent[] = []
-+const state = { next: 'comma' as Case, speakDelayMs: Number(query.get('speakDelayMs')) || 300 }
++const state = {
++  next: 'comma' as Case,
++  speakDelayMs: Number(query.get('speakDelayMs')) || 300,
++  /** What the next recording is heard as, once; null: the demo's own words. */
++  transcriptOnce: null as string | null,
++  /** Reads until one fails: 1 fails the next read; 0 fails none. */
++  failIn: 0,
++}
 +
 +export function mark(ev: string, data: Record<string, unknown> = {}): void {
 +  if (!probeOn) return
@@ -111,6 +138,22 @@ index 00000000..654904cd
 +
 +/** The synthesis time of one `speech.speak`, in ms. */
 +export const probeSpeakDelay = (): number | null => (probeOn ? state.speakDelayMs : null)
++
++/** What the recording just finished is heard as, when the driver said so for it. */
++export function probeTranscript(): string | null {
++  if (!probeOn || state.transcriptOnce === null) return null
++  const text = state.transcriptOnce
++  state.transcriptOnce = null
++  mark('transcript', { text })
++  return text
++}
++
++/** Whether this read is the one the driver asked to fail. */
++export function probeReadFails(): boolean {
++  if (!probeOn || state.failIn <= 0) return false
++  state.failIn--
++  return state.failIn === 0
++}
 +
 +/** Downloaded local models, chosen; the read aloud voice a provider's with `?voiceProbe=provider`. */
 +export function presetProbeSpeech(speech: FakeComputerSpeech): void {
@@ -141,16 +184,41 @@ index 00000000..654904cd
 +}
 +
 +if (probeOn) {
-+  // Each clip the app plays: when it is asked to play, when sound starts, pauses and ends.
++  // Each clip the app plays: when it is asked to play, when sound starts, pauses and ends. A clip played again (after a
++  // hold) is the same clip resumed. A looped element is the quiet sound that keeps the output awake, not a clip.
 +  const play = HTMLMediaElement.prototype.play
++  const pause = HTMLMediaElement.prototype.pause
++  const known = new WeakMap<HTMLMediaElement, { clip?: number; awake?: number; on?: boolean }>()
 +  let clips = 0
++  let awakes = 0
 +  HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
++    const seen = known.get(this)
++    if (this.loop) {
++      const entry = seen ?? { awake: ++awakes }
++      known.set(this, entry)
++      entry.on = true
++      mark('awake-on', { awake: entry.awake })
++      return play.call(this)
++    }
++    if (seen?.clip !== undefined) {
++      mark('resume-call', { clip: seen.clip, at: Math.round(this.currentTime * 1000) })
++      return play.call(this)
++    }
 +    const clip = ++clips
++    known.set(this, { clip })
 +    mark('play-call', { clip })
-+    this.addEventListener('playing', () => mark('playing', { clip, duration: Math.round(this.duration * 1000) }))
++    this.addEventListener('playing', () => mark('playing', { clip, duration: Math.round(this.duration * 1000), at: Math.round(this.currentTime * 1000) }))
 +    this.addEventListener('pause', () => mark('pause', { clip, at: Math.round(this.currentTime * 1000) }))
 +    this.addEventListener('ended', () => mark('ended', { clip }))
 +    return play.call(this)
++  }
++  HTMLMediaElement.prototype.pause = function (this: HTMLMediaElement) {
++    const seen = known.get(this)
++    if (seen?.awake !== undefined && seen.on) {
++      seen.on = false
++      mark('awake-off', { awake: seen.awake })
++    }
++    return pause.call(this)
 +  }
 +
 +  // The microphone: silence, and the recorded question when the driver says so.
@@ -182,7 +250,8 @@ index 00000000..654904cd
 +        state.next = next
 +        if (speakDelayMs !== undefined) state.speakDelayMs = speakDelayMs
 +      },
-+      async say() {
++      /** The recorded question into the microphone; with `ms`, only its first `ms`. */
++      async say(ms?: number) {
 +        if (!context || !out) throw new Error('the microphone is not open')
 +        const bytes = await (await fetch(sayUrl)).arrayBuffer()
 +        const buffer = await context.decodeAudioData(bytes)
@@ -190,8 +259,21 @@ index 00000000..654904cd
 +        source.buffer = buffer
 +        source.connect(out)
 +        source.onended = () => mark('say-end')
-+        mark('say-start', { ms: Math.round(buffer.duration * 1000) })
-+        source.start()
++        const seconds = ms === undefined ? buffer.duration : Math.min(buffer.duration, ms / 1000)
++        mark('say-start', { ms: Math.round(seconds * 1000), short: ms !== undefined })
++        source.start(0, 0, seconds)
++      },
++      /** The next recording is heard as `text`, once. */
++      transcript(text: string) {
++        state.transcriptOnce = text
++      },
++      /** A mark of the driver's own (a scenario begins, a tap was made), on the probe's clock. */
++      note(ev: string, data: Record<string, unknown> = {}) {
++        mark(ev, data)
++      },
++      /** The `n`-th read from now fails (1: the next). */
++      failRead(n: number) {
++        state.failIn = n
 +      },
 +    },
 +  })
