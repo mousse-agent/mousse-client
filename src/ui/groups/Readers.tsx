@@ -26,7 +26,9 @@ export function useReaders(directory: Directory, features: Features, place: { gr
   // Which reader is this person: the phone's own client names everybody alike.
   const answer = read.value?.answer
   const audience = answer && { ...answer, readers: answer.readers.map(reader => (reader.memberId === me ? { ...reader, why: 'you' as const } : reader)) }
-  return { audience, loading: read.loading, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
+  // Until it was asked, and could not be answered, it is still being checked: it has to wait for the list and for what
+  // works here, and for its turn.
+  return { audience, loading: !read.failed, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
 }
 
 /** The line over a conversation that names who can read it, and opens the whole list. */
