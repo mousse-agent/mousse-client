@@ -63,6 +63,16 @@ it('lists only who reads the channel, and tells two of one name apart', async ()
   expect(named(chat)).toEqual([{ text: '@Sam hello', mentions: [] }])
 })
 
+it('ends no line of the marks between a face and its name, where the text box has none', async () => {
+  const chat = worldChat()
+  await chat.open()
+  type('@le')
+  choose('Lee')
+  const [mark] = document.querySelectorAll('.m-composer__marks > mark.is-name'), [head, before, face, after] = mark!.firstChild!.childNodes
+  expect([head!.textContent, before!.textContent, after!.textContent]).toEqual(['@', '\u2060', '\u2060'])
+  expect(face).toBeInstanceOf(HTMLElement)
+})
+
 it('sends whom one picked by ID, marks them in the box, and names nobody by a changed name', async () => {
   const chat = worldChat()
   await chat.open()

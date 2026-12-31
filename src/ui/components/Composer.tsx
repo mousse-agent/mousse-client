@@ -296,7 +296,6 @@ export interface ComposerKeyHint {
   save?(value: string, name: string): Promise<KeySaveResult>
 }
 
-/** One row of the list above the composer. */
 /** Whom a message box can name. The same object for as long as it is about the same names. */
 export interface ComposerNames {
   /** In the order the list has them. Asked as it opens, so a message that comes meanwhile moves no row. */
@@ -305,6 +304,10 @@ export interface ComposerNames {
   look(id: string): { face?: ReactNode; style?: CSSProperties } | undefined
 }
 
+/** Around a face over the text: without it, Chrome 124 may end a line there, where the text box itself does not. */
+const NO_BREAK = '\u2060'
+
+/** One row of the list above the composer. */
 type Suggestion =
   | { kind: 'command'; key: string; section?: string; command: ComposerCommand }
   | { kind: 'skill'; key: string; section?: string; skill: ComposerSkill }
@@ -1814,7 +1817,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         <div ref={marks} className="m-composer__input m-composer__marks" aria-hidden="true">
           {marked.map(({ start, end, thread, look }, index) => {
             const head = thread ? THREAD_CHIP_HEAD : '@'
-            return <Fragment key={start}>{text.slice(marked[index - 1]?.end ?? 0, start)}<mark className={thread ? undefined : 'is-name'} style={look.style}><span>{head}{thread ? <MessageSquare size={14} /> : look.face && <span>{look.face}</span>}</span>{text.slice(start + head.length, end)}</mark></Fragment>
+            return <Fragment key={start}>{text.slice(marked[index - 1]?.end ?? 0, start)}<mark className={thread ? undefined : 'is-name'} style={look.style}><span>{head}{thread ? <MessageSquare size={14} /> : look.face && <>{NO_BREAK}<span>{look.face}</span>{NO_BREAK}</>}</span>{text.slice(start + head.length, end)}</mark></Fragment>
           })}
           {text.slice(marked.at(-1)!.end)}
         </div>
