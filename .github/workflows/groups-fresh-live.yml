@@ -136,6 +136,7 @@ jobs:
       # Seconds, before anything else: the run is of the head named, its Android job passed, and the pull request's merge
       # commit has exactly the head's tree (so the APK built from it is that head's code). As ci/groups-report does.
       - name: The APK is the head's
+        timeout-minutes: 28
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -144,6 +145,12 @@ jobs:
           read -r run_head event status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .status, (.conclusion // "none")] | @tsv')
           echo "run $RUN_ID: head $run_head, $event, $status, $conclusion"
           test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
+          # #568: this run is pushed while the pull request's CI may still be queued; its Android job is waited for.
+          for _ in $(seq 1 50); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .status] | join(",")')
+            [ "$state" = completed ] && break
+            echo "Android job: $state"; sleep 30
+          done
           android=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .conclusion] | join(",")')
           echo "Android job: $android"
           [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass (yet)"; exit 1; }
