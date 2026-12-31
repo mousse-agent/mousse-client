@@ -13,6 +13,8 @@ import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
 const NO_ACCESS = 'You no longer have access to this channel.'
+/** How long the details read waits for saved details on the phone, should reading them hang. */
+const SAVED_DETAILS_WAIT_MS = 300
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -42,6 +44,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     () => fromCache(groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))))
   // Set once the computer answered or refused: saved details read back later no longer show.
   const settled = useRef(false)
+  // After a restart the details are first looked for on the phone, so a chat they open asks for its messages before the
+  // details are asked again: the computer takes one call at a time. Never for longer than a moment.
+  const [looked, setLooked] = useState(() => !!loaded)
   const [failed, setError] = useState('')
   // Try again reads the channel anew also when the list it reads again has not changed.
   const [attempt, setAttempt] = useState(0)
@@ -98,6 +103,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, channelIds])
+  const waiting = !looked && !summary.discovered && !!groupsScopeOf(request)
   useEffect(() => {
     let active = true
     setError('')
@@ -107,6 +113,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       return
     }
     const cache = summary.discovered ? undefined : groupsScopeOf(request), key = detailsKey(groupId, channelId)
+    if (waiting) return
     const since = cache?.mark(key), under = cache?.begin()
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
@@ -156,7 +163,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     })
     return () => { active = false }
     // New unread counts change nothing here.
-  }, [directory.current, facts, groupId, channelId, attempt])
+  }, [directory.current, facts, groupId, channelId, attempt, waiting])
   // Out of reach for now, but the Group answered: read the channel again, as the list last placed this sign-in in it. Its
   // answer is checked the same way, so posting comes back only for what the computer still allows.
   useEffect(() => {
@@ -207,13 +214,19 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     setBack(false)
   }), [request, groupId, channelId])
   // After a restart the saved details are on disk, not yet in memory: they show unless the computer answered first.
+  // Shown in the same render that lets the details be asked: the chat mounts in it, and asks first.
   useEffect(() => {
     const cache = groupsScopeOf(request), key = detailsKey(groupId, channelId)
-    if (!cache || cache.peek(key)) return
-    void cache.read(key).then(entry => {
+    if (!cache || cache.peek(key)) return setLooked(true)
+    const found = (entry?: Parameters<typeof cachedDetails>[0]) => {
+      clearTimeout(late)
       const saved = fromCache(entry)
       if (saved && live.current && !settled.current) setData(held => held ?? saved)
-    }, () => {})
+      setLooked(true)
+    }
+    const late = setTimeout(found, SAVED_DETAILS_WAIT_MS)
+    void cache.read(key).then(found, () => found())
+    return () => clearTimeout(late)
   }, [request, groupId, channelId])
 
   // One live watch of all its channels for as long as the chat is open, the one on screen first: an older server
