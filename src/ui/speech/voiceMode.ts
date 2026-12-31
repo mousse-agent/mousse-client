@@ -504,10 +504,17 @@ export class VoiceModeController {
     this.computerCues = undefined
     // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
     this.prepareRefused = false
+    // With another computer speaking, the switch is the thread's computer's: asked apart, and never waited for.
+    const threadCues = this.deps.speech.threadProcessingCues?.()
+    void threadCues?.then((cues) => {
+      if (id !== this.session) return
+      this.computerCues = cues
+      this.fillWait()
+    })
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
-      this.computerCues = readAloud.processingCues
+      if (!threadCues) this.computerCues = readAloud.processingCues
       // As on the desktop, a provider's voice waits for whole sentences, so it keeps its tone across them.
       this.openingEarly = readAloud.selection?.source !== 'provider'
       // The computer loads its models while the phone gets ready, so the first turn does not wait for them. After the
@@ -623,7 +630,8 @@ export class VoiceModeController {
     }
     if (end) this.requestEnd()
     const { speed, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
-    await conversation.voiceAnswer(askId, { speed: speed ?? (await this.deps.speech.options('readAloud')).speed ?? 1, processingCues: this.processingCues, endOfTurnMs })
+    const { processingCues } = this
+    await conversation.voiceAnswer(askId, { speed: speed ?? (await this.deps.speech.options('readAloud')).speed ?? 1, processingCues, endOfTurnMs })
   }
 
   /** Voice chat ends once the reply is spoken. What the person is saying now still goes, and is answered first. */

@@ -145,6 +145,11 @@ export interface ComputerSpeech {
   download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState>
   /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
   startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
+  /**
+   * Speech another computer serves for the thread's: the thread's computer's waiting sound switch (`processingCues`),
+   * asked of it apart. Absent, or undefined, when this is the thread's computer's own speech or there is none.
+   */
+  threadProcessingCues?(): Promise<boolean | undefined> | undefined
   /** What the computer lets whoever holds this phone do now (the last known while offline); absent when it is not known. */
   whose?(): Access | undefined
   /**

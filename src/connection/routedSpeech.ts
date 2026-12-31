@@ -158,14 +158,12 @@ export class RoutedSpeech implements ComputerSpeech {
   }
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
-    // Voice chat's waiting sound is the thread's computer's, whichever computer speaks: asked of it meanwhile.
-    const thread = this.opts.fallback
-    const cues = kind === 'readAloud' && thread ? thread.options('readAloud').then(({ processingCues }) => processingCues, () => undefined) : undefined
-    const { value, speech } = await this.optionsFrom(kind)
-    if (!cues || speech === thread) return value
-    const { processingCues: _theirs, ...rest } = value
-    const ours = await cues
-    return ours === undefined ? rest : { ...rest, processingCues: ours }
+    return (await this.optionsFrom(kind)).value
+  }
+
+  /** Voice chat's waiting sound is the thread's computer's, whichever computer speaks; unsaid when it does not say or cannot be asked. */
+  threadProcessingCues(): Promise<boolean | undefined> | undefined {
+    return this.opts.fallback?.options('readAloud').then(({ processingCues }) => processingCues, () => undefined)
   }
 
   private async optionsFrom(kind: SpeechKind): Promise<{ value: SpeechOptions; speech: ComputerSpeech }> {

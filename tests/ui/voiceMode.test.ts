@@ -1525,6 +1525,57 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
+    it('takes the thread\'s computer\'s switch over the speaking computer\'s, without waiting for it to start', async () => {
+      const ctx = setup()
+      // The speaking computer says on; the thread's computer, asked apart, says off once it answers.
+      ctx.speech.processingCues = true
+      let answer!: (cues: boolean | undefined) => void
+      const thread = vi.fn(() => new Promise<boolean | undefined>((resolve) => { answer = resolve }))
+      Object.assign(ctx.speech, { threadProcessingCues: thread })
+      await ctx.voice.start()
+      expect(ctx.voice.get().phase).toBe('listening')
+      await speakTurn(ctx)
+      // Unsaid so far: the sound plays as on any computer that does not say.
+      expect(ctx.mic.waiting).toBe(true)
+      answer(false)
+      await waitFor(() => expect(ctx.mic.waiting).toBe(false))
+      ctx.voice.exit()
+      // A late answer for a voice chat that ended changes nothing in the next one.
+      let late!: (cues: boolean | undefined) => void
+      thread.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+      await ctx.voice.start()
+      ctx.voice.exit()
+      thread.mockImplementationOnce(async () => true)
+      await ctx.voice.start()
+      late(false)
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+    })
+
+    it('answers the agent with the switch as it was asked, not as a later voice chat has it', async () => {
+      const ctx = setup()
+      ctx.speech.processingCues = false
+      const answers: unknown[] = []
+      ctx.change({ voiceAnswer: async (askId, values) => { answers.push([askId, values]) } })
+      await ctx.voice.start()
+      // The computer's speed is read for the answer, and comes only after another voice chat began.
+      const options = ctx.speech.options.bind(ctx.speech)
+      let release!: () => void
+      ctx.speech.options = (kind) => new Promise((resolve) => { release = () => resolve(options(kind)) })
+      const asked = ctx.voice.takeAsk({ askId: 'a1' })
+      await waitFor(() => expect(release).toBeTypeOf('function'))
+      const held = release
+      ctx.voice.exit()
+      ctx.speech.options = options
+      ctx.speech.processingCues = true
+      await ctx.voice.start()
+      held()
+      await asked
+      expect(answers).toEqual([['a1', { speed: 1, processingCues: false, endOfTurnMs: 800 }]])
+      ctx.voice.exit()
+    })
+
     it('closes once the reply is spoken, and hears nothing more until then', async () => {
       const ctx = await asked({ lasting: true })
       await speakTurn(ctx)

@@ -80,33 +80,30 @@ describe('speech on the computer picked in Settings', () => {
       return speech
     }
 
-    it('is the thread\'s computer\'s switch while another computer speaks', async () => {
+    it('is asked of the thread\'s computer apart, and the options stay the speaking computer\'s own', async () => {
       const thread = withCues(fakeSpeech('A'), false)
       const picked = withCues(fakeSpeech('B'), true)
       const speech = new RoutedSpeech({ preferred: async () => picked, fallback: thread })
-      const options = await speech.options('readAloud')
-      expect(options).toMatchObject({ voice: 'B', processingCues: false })
-      // Dictation's options are the picked computer's alone.
-      expect('processingCues' in (await speech.options('dictation'))).toBe(false)
+      expect(await speech.options('readAloud')).toMatchObject({ voice: 'B', processingCues: true })
+      expect(thread.options).not.toHaveBeenCalled()
+      expect(await speech.threadProcessingCues()).toBe(false)
       expect(thread.options).toHaveBeenCalledTimes(1)
     })
 
-    it('is unsaid when the thread\'s computer does not say or cannot be asked, never the picked computer\'s', async () => {
+    it('is unsaid when the thread\'s computer does not say or cannot be asked, and there is none to ask without it', async () => {
       for (const said of [undefined, new NetError('peer_offline')]) {
         const thread = withCues(fakeSpeech('A'), said)
-        const picked = withCues(fakeSpeech('B'), false)
-        const options = await new RoutedSpeech({ preferred: async () => picked, fallback: thread }).options('readAloud')
-        expect(options.voice).toBe('B')
-        expect('processingCues' in options).toBe(false)
+        expect(await new RoutedSpeech({ preferred: async () => fakeSpeech('B'), fallback: thread }).threadProcessingCues()).toBeUndefined()
       }
+      expect(new RoutedSpeech({ preferred: async () => fakeSpeech('B') }).threadProcessingCues()).toBeUndefined()
     })
 
-    it('is the thread\'s computer\'s own when it speaks itself, and the picked computer\'s with no thread\'s computer', async () => {
-      const thread = withCues(fakeSpeech('A'), true)
-      const offline = new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: thread })
-      expect(await offline.options('readAloud')).toMatchObject({ voice: 'A', processingCues: true })
-      const alone = new RoutedSpeech({ preferred: async () => withCues(fakeSpeech('B'), false) })
-      expect(await alone.options('readAloud')).toMatchObject({ voice: 'B', processingCues: false })
+    it('holds up no options while the thread\'s computer is slow to say', async () => {
+      const thread = fakeSpeech('A')
+      thread.options.mockImplementation(() => new Promise(() => undefined))
+      const speech = new RoutedSpeech({ preferred: async () => withCues(fakeSpeech('B'), true), fallback: thread })
+      void speech.threadProcessingCues()
+      expect(await speech.options('readAloud')).toMatchObject({ voice: 'B' })
     })
   })
 
