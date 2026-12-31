@@ -258,7 +258,8 @@ function liveWatches() {
               const said = event.limits && typeof event.limits === 'object' ? event.limits : {}
               lifted.set(groupId, { unbounded: said.unbounded === true, longBody: said.longBody === true })
             }
-            if (['coverage', 'resumed', 'uncapped'].includes(reason ?? '')) {
+            // Read a moment after the watch began, and then said by itself: until then nobody said that they do not.
+            if (reason === 'uncapped' || ((reason === 'coverage' || reason === 'resumed') && event.uncapped)) {
               const said = event.uncapped && typeof event.uncapped === 'object' ? event.uncapped : {}
               owned.set(groupId, { approvals: said.approvals === true, botText: said.botText === true })
             }

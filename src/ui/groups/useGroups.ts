@@ -436,8 +436,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return owed ? silentRefresh() : undefined
       }
       // What the Group's server, or the owner's devices, take changed: each is asked at each send or save, and nothing
-      // shown goes.
-      if (event?.reason === 'capabilities' || event?.reason === 'uncapped') return
+      // shown goes. What the devices take is known only a moment after a watch began: an open form is held to it then.
+      if (event?.reason === 'capabilities') return
+      if (event?.reason === 'uncapped') return setDirectory(shown => shown && { ...shown })
       if (event?.reason === 'watched') {
         ++watchesBegun
         return setDirectory(shown => shown && { ...shown, watchesBegun })

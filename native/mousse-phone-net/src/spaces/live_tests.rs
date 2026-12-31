@@ -46,6 +46,10 @@ struct Node {
     limits: Option<Value>,
     /// What the server's watch says in `uncapped`, if anything.
     uncapped: Option<Value>,
+    /// It is not in the answer, but read so long after it.
+    owes: Option<Duration>,
+    /// How often it was read after the answer.
+    settled: usize,
 }
 
 impl Node {
@@ -110,7 +114,7 @@ impl Node {
         if let Some(limits) = &self.limits {
             ack["limits"] = limits.clone();
         }
-        if let Some(uncapped) = &self.uncapped {
+        if let (Some(uncapped), None) = (&self.uncapped, self.owes) {
             ack["uncapped"] = uncapped.clone();
         }
         Ok(ack)
@@ -172,7 +176,7 @@ impl Phone {
         let start = {
             let node = node.clone();
             move |mut input: Value| {
-                let node = node.clone();
+                let (node, later) = (node.clone(), node.clone());
                 async move {
                     sleep(Duration::from_millis(5)).await;
                     let (events, stream) = mpsc::unbounded_channel();
@@ -180,7 +184,14 @@ impl Phone {
                     let (opened, known) = (node.opened, node.known);
                     live::after_opened(&mut input, known, |id| (id == "c1").then_some(opened));
                     let ack = node.watch(&input, events)?;
-                    Ok((input, ack, Stream(stream, node.private)))
+                    let owes = node.owes;
+                    let owed = async move {
+                        sleep(owes?).await;
+                        let mut node = later.lock().unwrap();
+                        node.settled += 1;
+                        Some(json!({"ev": "groups.changed", "groupId": GROUP, "reason": "uncapped", "uncapped": node.uncapped}))
+                    };
+                    Ok((input, ack, Stream(stream, node.private), owed))
                 }
             }
         };
@@ -940,12 +951,12 @@ async fn the_app_hears_what_the_owners_devices_all_take_and_never_keeps_a_stale_
     assert_eq!(phone.uncapped(), said(&[("uncapped", false, false)]));
     assert_eq!(phone.connections(), 1);
 
-    // A new answer without the word, as from an older server: the lift is not kept.
+    // A new answer that says no values: the lift is not kept.
     phone.node().uncapped = Some(json!({"approvals": true, "botText": true}));
     phone.network.send_modify(|_| {});
     settle().await;
     assert_eq!(phone.uncapped(), said(&[("coverage", true, true)]));
-    phone.node().uncapped = None;
+    phone.node().uncapped = Some(json!({}));
     phone.network.send_modify(|_| {});
     settle().await;
     assert_eq!(phone.uncapped(), said(&[("coverage", false, false)]));
@@ -963,4 +974,55 @@ async fn the_app_hears_what_the_owners_devices_all_take_and_never_keeps_a_stale_
     assert_eq!(told.first(), Some(&("resumed".to_owned(), true, true)));
     assert!(told.iter().all(|(_, approvals, bot)| *approvals && *bot));
     assert_eq!(phone.connections(), 1);
+}
+
+/// The watch may begin before it is read what the owner's devices all take (mousse-spaces#292): the app hears nothing of
+/// it until then, never a `false` that nobody said, and what it heard before stands while a watch begins again.
+#[tokio::test(start_paused = true)]
+async fn what_the_owners_devices_all_take_may_come_after_the_watch_began() {
+    let row = |reason: &str, on: bool| (reason.to_owned(), on, on);
+    let both = |on: bool| Some(json!({"approvals": on, "botText": on}));
+    let phone = Phone::start(5, |node| {
+        (node.uncapped, node.owes) = (both(true), Some(Duration::from_millis(500)));
+    })
+    .await;
+    // Up, and what comes meanwhile is told.
+    assert_eq!((phone.coverage().len(), phone.up.is_up(), phone.uncapped()), (1, true, vec![]));
+    phone.sends("c1");
+    settle().await;
+    assert_eq!((phone.uncapped(), phone.told()), (vec![row("uncapped", true)], vec!["message c16".to_owned()]));
+    // Once for each watch.
+    sleep(LONG).await;
+    assert_eq!((phone.uncapped(), phone.node().settled), (vec![], 1));
+
+    // The next watch reads it anew, and tells it only when it differs.
+    phone.network.send_modify(|_| {});
+    sleep(LONG).await;
+    assert_eq!((phone.uncapped(), phone.node().settled), (vec![], 2));
+    phone.node().uncapped = both(false);
+    phone.network.send_modify(|_| {});
+    sleep(LONG).await;
+    assert_eq!((phone.uncapped(), phone.node().settled), (vec![row("uncapped", false)], 3));
+
+    // With private chat the app hears of the gap: it is told with it what stood before, and then the news.
+    phone.node().private = true;
+    phone.network.send_modify(|_| {});
+    sleep(LONG).await;
+    phone.node().uncapped = both(true);
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.uncapped(), [row("resumed", false)]);
+    settle().await;
+    assert_eq!(phone.uncapped(), [row("uncapped", true)]);
+
+    // A watch that ends before it was read owes nothing more: the one after it does.
+    let settled = phone.node().settled;
+    phone.network.send_modify(|_| {});
+    settle().await;
+    phone.open.send_replace(false);
+    sleep(LONG).await;
+    assert_eq!(phone.node().settled, settled);
+    phone.open.send_replace(true);
+    sleep(LONG).await;
+    assert_eq!((phone.node().settled, phone.connections()), (settled + 1, 1));
 }
