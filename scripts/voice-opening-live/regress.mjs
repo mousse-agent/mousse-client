@@ -59,7 +59,16 @@ const micOpens = () => probe(`window.__probe.events.filter((e) => e.ev === 'mic-
 /** Taps Voice chat and waits until it listens (the first use's question answered as a person would). */
 async function startVoiceChat() {
   const opened = await micOpens()
-  const button = await phone.look('the Voice chat button', 60_000, () => phone.find('Voice chat'))
+  // A system "isn't responding" dialog (the emulator's launcher froze in run 52948154641) covers the app: answered Wait.
+  const button = await phone.look('the Voice chat button', 60_000, async () => {
+    const wait = (await phone.find(/isn't responding/)) && (await phone.find('Wait'))
+    if (wait) {
+      log('a system "isn\'t responding" dialog: answered Wait')
+      await phone.shell(`input tap ${wait.x} ${wait.y}`)
+      return undefined
+    }
+    return phone.find('Voice chat')
+  })
   await phone.shell(`input tap ${button.x} ${button.y}`)
   await phone.look('voice chat listens', 90_000, async () => {
     if ((await micOpens()) > opened && await probe(`document.body.innerText.includes('Listening')`)) return true
