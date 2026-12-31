@@ -110,7 +110,19 @@ jobs:
           if [ "$event" = pull_request ]; then
             n="${TARGET#PR}"
             git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$n/merge:refs/remotes/origin/pr-merge"
-            test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "origin/pr-merge^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
+            if [ "$(git rev-parse "$HEAD_SHA^{tree}")" != "$(git rev-parse "origin/pr-merge^{tree}")" ]; then
+              # The head lacks a newer main: the APK is of GitHub's merge commit. Taken only when that merge is of this
+              # head (its second parent) and is the very commit the run's Android job checked out; what it adds to the
+              # head is printed and kept for the report.
+              merge=$(git rev-parse origin/pr-merge)
+              test "$(git rev-parse origin/pr-merge^2)" = "$HEAD_SHA" || { echo "the merge commit is not of $HEAD_SHA"; exit 1; }
+              job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .id][0]')
+              built=$(gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | grep -o 'HEAD is now at [0-9a-f]*' | head -1 | awk '{print $5}')
+              case "$merge" in "$built"*) ;; *) echo "the run built $built, not the merge $merge"; exit 1;; esac
+              git -c credential.helper= fetch -q --depth=1 origin "$(git rev-parse origin/pr-merge^1)"
+              echo "BUILT_FROM=merge $merge of $HEAD_SHA into main $(git rev-parse origin/pr-merge^1)" | tee -a "$GITHUB_ENV"
+              git diff --stat "$HEAD_SHA" "$merge" | tee "$RUNNER_TEMP/merge-adds.txt"
+            fi
           fi
 
       - name: Download the debug APK of that run
@@ -216,7 +228,7 @@ jobs:
           EXPECT: ${{ matrix.expect }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          echo "$TAG: head $HEAD_SHA, CI run $RUN_ID, CI APK sha256 $CI_APK_SHA256, APK installed $(sha256sum "$APK" | cut -d' ' -f1)" | tee "$RUNNER_TEMP/out/build.txt"
+          echo "$TAG: head $HEAD_SHA${BUILT_FROM:+ (APK built from $BUILT_FROM)}, CI run $RUN_ID, CI APK sha256 $CI_APK_SHA256, APK installed $(sha256sum "$APK" | cut -d' ' -f1)" | tee "$RUNNER_TEMP/out/build.txt"
           if [ "${{ matrix.kind }}" = groups ]; then
             node scripts/chat-scroll-check/groups.mjs "$RUNNER_TEMP/spaces-bin/mousse-spaces" "$RUNNER_TEMP/spaces-bin/mousse-spaces-client" "$RUNNER_TEMP/out" "$APK" "$PIN" "$TAG" "$EXPECT"
           else
