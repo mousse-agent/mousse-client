@@ -44,14 +44,19 @@ it('shows a bot\'s message with its name and that it is a bot, apart from its ow
   render(<GroupMessages people={people()} messages={[
     message(1, 'jo', 'Hi @Build', { mentions: ['build'] }),
     message(2, 'jo', 'Built.', { botId: 'build' }),
+    message(3, 'jo', 'And this?', { mentions: ['build'] }),
   ]} />)
-  const [asked, reply] = rows()
+  const [asked, reply, unnamed] = rows()
   expect(within(asked!).getByText('Jo')).toBeInTheDocument()
-  expect(asked!.querySelector('.mg-mentions')).toHaveTextContent('Build')
-  // Select text starts in the words, not the sender's name, a screen reader's prefix or a chip (preselect.ts).
+  // In the words themselves, which read and copy as they were written.
+  expect(asked!.querySelector('.mg-msg__text .mg-tag .bot-face')).toHaveAttribute('data-colour', 'teal')
+  expect(asked!.querySelector('.mg-msg__text')).toHaveTextContent(/^Hi @Build$/)
+  expect(asked!.querySelector('.mg-mentions')).toBeNull()
+  // Select text starts in the words, not the sender's name, a screen reader's prefix or a chip after them (preselect.ts).
   expect(within(asked!).getByText('Jo').parentElement).toHaveAttribute('data-not-words')
   expect(within(asked!).queryByText('Bot')).toBeNull()
-  expect(asked!.querySelector('.mg-mentions')).toHaveAttribute('data-not-words')
+  expect(unnamed!.querySelector('.mg-mentions')).toHaveTextContent('@Build')
+  expect(unnamed!.querySelector('.mg-mentions')).toHaveAttribute('data-not-words')
   expect(reply).toHaveClass('is-group-start')
   expect(within(reply!).getByText('Build')).toHaveClass('mg-msg__name')
   expect(within(reply!).getByText('Bot').parentElement).toHaveAttribute('data-not-words')
@@ -66,7 +71,9 @@ it('reads a removed bot or member, and a saved message from before metadata, wit
   const [bye, old, saved] = rows()
   expect(within(bye!).getByText('Former member')).toBeInTheDocument()
   expect(within(old!).getByText('Former bot')).toBeInTheDocument()
-  expect(old!.querySelector('.mg-mentions')).toHaveTextContent('@Someone')
+  // Still a face, and no chip for one who is gone.
+  expect(old!.querySelector('.mg-msg__side .bot-face')).toBeInTheDocument()
+  expect(old!.querySelector('.mg-tag')).toBeNull()
   expect(within(saved!).getByText('Jo')).toBeInTheDocument()
 })
 

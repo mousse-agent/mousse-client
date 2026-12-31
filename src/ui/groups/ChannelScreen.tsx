@@ -262,7 +262,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
   const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId })
   return (
-    <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
+    <ChannelPage title={`#${name}`} subtitle={summary.name} people={data?.group} onBack={() => show()}
       actions={<>{hidden.action}<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton></>}>
       <div className="mg-sheet mg-chat">
         {data?.channel && readers && <ReadersLine shown={readers} place={summary.name} />}

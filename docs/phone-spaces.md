@@ -350,6 +350,13 @@ Personal bots do not answer in Groups. A bot's question shows its words, choices
 and outcome with nothing to answer. Past messages keep their authors, mentions
 and answers.
 
+A message draws a chip, a face or initial and the name, for each bot and person
+in its `mentions`: where their `@name` stands in the words, or after them when
+it does not. The words alone make no chip, and one who left the Group has none.
+A bot has the look its Group shares (`look`), else a face worked out from its ID.
+Both rules are the desktop's (`groupNames.ts`, `groupLooks.ts`), so a bot looks
+the same on both.
+
 A new channel is saved with no bots. Editing one keeps the bots it has as last
 read, less those the person switched off, so a bot removed elsewhere meanwhile
 is not added back.

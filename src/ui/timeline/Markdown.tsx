@@ -130,6 +130,14 @@ export const MarkdownLinkOpener = createContext<((href: string) => (() => void) 
  */
 export const MarkdownWebLinkOpener = createContext<((href: string) => boolean) | undefined>(undefined)
 
+/** How a view draws words that may name somebody (`names`, set by the view that read them: a Group's `@name`). */
+export const MarkdownNames = createContext<((words: string) => ReactNode) | undefined>(undefined)
+
+function NamesToken({ words }: { words: string }) {
+  const draw = useContext(MarkdownNames)
+  return <>{draw ? draw(words) : words}</>
+}
+
 function ImageToken({ href, alt, title }: { href: string; alt: string; title?: string }) {
   const render = useContext(MarkdownImageRenderer)
   // A renderer that answers nothing leaves the image to the transcript's own drawing.
@@ -213,8 +221,10 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       const text = token as Tokens.Text
       return text.tokens?.length ? <span key={key}>{inline(text.tokens, key, inLink)}</span> : decode(text.text)
     }
-    case 'escape':
-      return (token as Tokens.Escape).text
+    case 'escape': {
+      const { text, names } = token as Tokens.Escape & { names?: boolean }
+      return names ? <NamesToken key={key} words={text} /> : text
+    }
     case 'strong':
       return <strong key={key} className="m-md-strong">{inline((token as Tokens.Strong).tokens, key, inLink)}</strong>
     case 'em':
