@@ -95,11 +95,13 @@ describe('a message whose run fails before the agent writes anything', () => {
     const { result } = renderHook(() => useThread(session, 't1'))
     await act(async () => { await result.current.send('Resume') })
     expect(result.current.replying).toBe(true)
+    expect(result.current.sendsOnTheWay.map((row) => row.text)).toEqual(['Resume'])
     // How an earlier run ended says nothing of this one.
     state({ questions: [], phase: 'failed', turnError: REASON, failedRunId: 'r0' })
     expect(result.current.replying).toBe(true)
     state({ questions: [], phase: 'failed', turnError: REASON, failedRunId: 'r1' })
     expect(result.current.replying).toBe(false)
+    expect(result.current.sendsOnTheWay).toEqual([])
     await act(async () => { await result.current.send('Resume') })
     expect(result.current.replying).toBe(true)
     state({ questions: [], phase: 'failed', turnError: REASON, failedRunId: 'r2' })

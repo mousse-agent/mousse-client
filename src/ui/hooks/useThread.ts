@@ -219,13 +219,15 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     if (landed.size || sendsOnTheWay.length !== onTheWay.length)
       setOnTheWay((current) => current.filter((entry) => entry.threadId === threadId && !landed.has(entry.key)))
   }, [items, onTheWay, sendsOnTheWay, threadId])
-  // Its run failed before the agent wrote anything: no reply comes, so nothing waits for one.
-  const failedToStart = pending?.runId !== undefined && pending.runId === display.failedRunId
+  // Its run failed before the agent wrote anything: no reply comes, so nothing waits for one. The computer keeps the
+  // message for Retry and shows no copy of it, so its row goes too.
+  const failedToStart = pending?.runId !== undefined && pending.runId === display.failedRunId ? pending.key : undefined
   useEffect(() => {
     if (!failedToStart) return
     setPending(undefined)
     baseline.current = null
-  }, [failedToStart])
+    dropOnTheWay(failedToStart)
+  }, [failedToStart, dropOnTheWay])
   const streaming = items.some((item) => item.status === 'streaming')
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
   const replying = !!pending?.taken || streaming || remoteActive || working
