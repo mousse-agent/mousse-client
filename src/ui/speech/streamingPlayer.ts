@@ -9,6 +9,8 @@ import type { ClipPlayed } from './heardReply'
 
 export interface StreamingPlayerEvents {
   playing(): void
+  /** Every clip pushed so far has played, and more may come (as ClipPlayer tells it). */
+  idle?(): void
   done(): void
   /** A clip could not be played: ends the playback. */
   failed?(error: Error): void
@@ -26,6 +28,8 @@ export interface PlayerAudio {
    * takes it, and when it comes back. Without it the player never yields.
    */
   focus?(held: (held: boolean) => void): { release(): void }
+  /** Web Audio could not be made, or never ran: the next player should not count on it. */
+  broken?(): void
 }
 
 /** Audio is scheduled this far ahead of now, so the first samples are not cut. */
@@ -109,6 +113,12 @@ interface Clip {
   decoding?: boolean
 }
 
+/** play() interrupted by pause() rejects with AbortError: that is the pause, not a failure. */
+const isAbort = (error: unknown): boolean => !!error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
+
+/** A context that is not running this long after sound was scheduled on it never will: the reply fails. */
+const NOT_RUNNING_MS = 1500
+
 /**
  * Plays voice chat's clips as they arrive. `pushPart` gives a clip's pieces in order; `push` gives a whole clip at once.
  * Clips play in the order they came; a clip waits `gapMs` after the one before ended. `pause` holds everything,
@@ -137,6 +147,13 @@ export class StreamingClipPlayer {
   private focus: { release(): void } | null = null
   /** The clip playing in an audio element, if one does. */
   private elementClip: Clip | null = null
+  /** The pause before a clip that plays in an audio element. */
+  private elementTimer: ReturnType<typeof setTimeout> | null = null
+  /** Web Audio could not be made: every clip plays whole in an audio element. */
+  private noWebAudio = false
+  private sounded = false
+  private idleSent = false
+  private watchdog: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly events: StreamingPlayerEvents, private readonly audio: PlayerAudio = webAudio()) {}
 
@@ -201,6 +218,9 @@ export class StreamingClipPlayer {
     this.paused = true
     if (this.playingTimer) clearTimeout(this.playingTimer)
     this.playingTimer = null
+    // A clip waiting for its pause before an audio element starts it once the sound plays on again.
+    if (this.elementTimer) clearTimeout(this.elementTimer)
+    this.elementTimer = null
     this.elementClip?.element?.audio.pause()
     const ctx = this.ctx
     if (!ctx) return
@@ -232,7 +252,7 @@ export class StreamingClipPlayer {
     if (!this.paused || this.pausedByCaller || this.heldByPhone) return
     this.paused = false
     const audio = this.elementClip?.element?.audio
-    if (audio) void audio.play().catch((error: unknown) => this.fail(error))
+    if (audio) void audio.play().catch((error: unknown) => this.refused(error))
     const held = this.held
     this.held = []
     if (held.length) {
@@ -255,6 +275,8 @@ export class StreamingClipPlayer {
     this.measure()
     this.stopped = true
     if (this.playingTimer) clearTimeout(this.playingTimer)
+    if (this.elementTimer) clearTimeout(this.elementTimer)
+    if (this.watchdog) clearTimeout(this.watchdog)
     for (const { source } of this.live) {
       source.onended = null
       try { source.stop() } catch { /* not started yet */ }
@@ -309,25 +331,38 @@ export class StreamingClipPlayer {
     return this.ctx
   }
 
+  /** The context, or null when the phone cannot make one: the player then plays every clip in audio elements. */
+  private webAudio(): AudioContext | null {
+    if (this.noWebAudio) return null
+    try {
+      return this.context()
+    } catch (error) {
+      console.warn('[voice] No Web Audio; the reply plays in audio elements:', error)
+      this.noWebAudio = true
+      this.audio.broken?.()
+      return null
+    }
+  }
+
   /** Schedules what can be scheduled, in order, up to a clip that must play whole and has not ended. */
   private advance(): void {
     if (this.stopped) return
     while (this.head < this.clips.length) {
       const clip = this.clips[this.head]!
       if (clip.element || clip.decoding) return
-      if (clip.whole || clip.format === null) {
+      if (clip.whole || clip.format === null || this.noWebAudio) {
         if (!clip.complete) return
-        if (clip.rate !== 1) {
-          // Its own rate, with the pitch kept: an audio element, once the sound before it has ended.
-          this.playElement(clip)
+        if (clip.rate !== 1 || this.noWebAudio) {
+          // Its own rate, with the pitch kept (or no Web Audio): an audio element, once the sound before it has ended.
+          this.startElementWhenClear(clip)
           return
         }
         this.decodeWhole(clip)
         return
       }
       this.scheduleWav(clip)
-      // Found not to be plain WAV: it is decoded whole instead.
-      if (clip.format === null) continue
+      // Found not to be plain WAV, or no Web Audio: it plays whole instead.
+      if (clip.format === null || this.noWebAudio) continue
       if (!clip.complete || clip.pendingBytes > 0) return
       this.head++
     }
@@ -337,6 +372,9 @@ export class StreamingClipPlayer {
   /** Schedules the samples of a WAV clip received so far. */
   private scheduleWav(clip: Clip): void {
     if (clip.pendingBytes === 0) return
+    // Without Web Audio nothing of it is read: it plays whole in an audio element, header and all.
+    const ctx = this.webAudio()
+    if (!ctx) return
     let bytes = joinParts(clip.carry ? [clip.carry, ...clip.pending] : clip.pending)
     clip.carry = null
     clip.pending = []
@@ -363,7 +401,6 @@ export class StreamingClipPlayer {
     if (usable < bytes.length) clip.carry = bytes.slice(usable)
     if (usable === 0) return
     const frames = usable / frameBytes
-    const ctx = this.context()
     const buffer = ctx.createBuffer(channels, frames, sampleRate)
     const view = new DataView(bytes.buffer, bytes.byteOffset, usable)
     for (let channel = 0; channel < channels; channel++) {
@@ -383,8 +420,13 @@ export class StreamingClipPlayer {
     clip.pending = []
     clip.pendingBytes = 0
     // Until it is decoded, nothing after it is scheduled.
+    const ctx = this.webAudio()
+    if (!ctx) {
+      clip.pending = [bytes]
+      clip.pendingBytes = bytes.length
+      return this.advance()
+    }
     clip.decoding = true
-    const ctx = this.context()
     const copy = bytes.slice().buffer
     ctx.decodeAudioData(copy).then((buffer) => {
       clip.decoding = false
@@ -421,52 +463,91 @@ export class StreamingClipPlayer {
     const live: Live = { clip, buffer, offset, span, source }
     source.onended = () => {
       this.live.delete(live)
+      // A clip waiting for the sound before it to end may start now.
+      this.advance()
       this.checkDone()
     }
     this.live.add(live)
     source.start(start, offset)
     clip.spans.push(span)
     this.cursor = span.end
+    this.sounded = true
+    this.idleSent = false
     if (!this.playingSent) {
       this.playingSent = true
-      // Told when the sound begins, as an audio element tells it.
-      this.playingTimer = setTimeout(() => {
+      // Told when the sound begins, as an audio element tells it; only once the context really runs.
+      const tell = () => {
         this.playingTimer = null
-        if (!this.stopped && !this.paused) this.events.playing()
-      }, Math.max(0, (start - now + outputLatency(ctx)) * 1000))
+        if (this.stopped || this.paused) return
+        if (ctx.state !== 'running') {
+          this.playingTimer = setTimeout(tell, 100)
+          return
+        }
+        this.events.playing()
+      }
+      this.playingTimer = setTimeout(tell, Math.max(0, (start - now + outputLatency(ctx)) * 1000))
     }
+    this.watchRunning(ctx)
   }
 
-  /** A clip at another rate plays in an audio element once the scheduled sound before it has ended. */
+  /** A context the phone never lets run would hold the reply silent for good: it fails instead, and is not used again. */
+  private watchRunning(ctx: AudioContext): void {
+    if (this.watchdog || ctx.state === 'running') return
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
+    this.watchdog = setTimeout(() => {
+      this.watchdog = null
+      if (this.stopped || this.paused || ctx.state === 'running') return
+      this.audio.broken?.()
+      this.fail(new Error('The phone did not let voice chat play its sound.'))
+    }, NOT_RUNNING_MS)
+  }
+
+  /**
+   * A clip at another rate (or with no Web Audio) plays in an audio element once all scheduled sound has ended and
+   * nothing is held, after its pause. The element is made only then, so a stop meanwhile leaves nothing behind.
+   */
+  private startElementWhenClear(clip: Clip): void {
+    if (this.elementTimer || this.elementClip || this.paused || this.live.size > 0 || this.held.length > 0) return
+    this.elementTimer = setTimeout(() => {
+      this.elementTimer = null
+      if (this.stopped || this.paused || this.live.size > 0 || this.held.length > 0) return
+      this.playElement(clip)
+    }, clip.gapMs)
+  }
+
   private playElement(clip: Clip): void {
-    const bytes = joinParts(clip.pending)
+    const bytes = joinParts(clip.carry ? [clip.carry, ...clip.pending] : clip.pending)
+    clip.carry = null
     clip.pending = []
     clip.pendingBytes = 0
+    // The element holds the phone's audio focus itself: the quiet focus loop stops, so two elements never play at once.
+    this.focus?.release()
+    this.focus = null
     const element = this.audio.element({ index: 0, bytes, mimeType: clip.mimeType, rate: clip.rate })
     clip.element = element
-    const ctx = this.ctx
-    const waitMs = ctx ? Math.max(0, (this.cursor - ctx.currentTime) * 1000) + clip.gapMs : clip.gapMs
-    const begin = () => {
-      if (this.stopped || clip.element !== element) return
-      this.elementClip = clip
-      element.audio.onended = () => {
-        clip.sound.share = 1
-        this.releaseElement()
-        if (this.ctx) this.cursor = this.ctx.currentTime
-        this.head++
-        this.advance()
-      }
-      element.audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
-      if (this.paused) return
-      element.audio.play().then(() => {
-        if (!this.playingSent && !this.stopped) {
-          this.playingSent = true
-          this.events.playing()
-        }
-      }, (error: unknown) => this.fail(error))
+    this.elementClip = clip
+    element.audio.onended = () => {
+      clip.sound.share = 1
+      this.releaseElement()
+      if (this.ctx) this.cursor = this.ctx.currentTime
+      this.head++
+      this.advance()
+      this.checkDone()
     }
-    if (waitMs > 0) setTimeout(begin, waitMs)
-    else begin()
+    element.audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
+    this.sounded = true
+    this.idleSent = false
+    element.audio.play().then(() => {
+      if (this.stopped || this.paused || this.elementClip !== clip || this.playingSent) return
+      this.playingSent = true
+      this.events.playing()
+    }, (error: unknown) => this.refused(error))
+  }
+
+  /** play() refused: a pause meanwhile is not a failure. */
+  private refused(error: unknown): void {
+    if (this.paused && isAbort(error)) return
+    this.fail(error)
   }
 
   private releaseElement(): void {
@@ -485,13 +566,27 @@ export class StreamingClipPlayer {
     delete clip.element
   }
 
+  /** Tells `idle` once all pushed so far has played, and `done` once that is all, after the speaker has played it out. */
   private checkDone(): void {
-    if (this.stopped || this.paused || !this.finished || this.open) return
-    if (this.head < this.clips.length || this.live.size > 0 || this.held.length > 0 || this.elementClip) return
+    if (this.stopped || this.paused || this.open || this.elementTimer || this.elementClip) return
+    if (this.head < this.clips.length || this.live.size > 0 || this.held.length > 0) return
+    if (!this.finished) {
+      if (!this.sounded || this.idleSent) return
+      this.idleSent = true
+      this.playingSent = false
+      this.events.idle?.()
+      return
+    }
     for (const clip of this.clips) if (clip.spans.length) clip.sound.share = 1
     this.stopped = true
-    this.letGo()
-    this.events.done()
+    if (this.watchdog) clearTimeout(this.watchdog)
+    const tail = this.ctx ? outputLatency(this.ctx) * 1000 : 0
+    const finish = () => {
+      this.letGo()
+      this.events.done()
+    }
+    if (tail > 0) setTimeout(finish, tail)
+    else finish()
   }
 
   private fail(error: unknown): void {
@@ -544,9 +639,10 @@ export function webAudio(): PlayerAudio {
  * reply do not wait for the phone to open its sound output, nor lose their start to an output still waking up. `close`
  * lets it go when voice chat ends.
  */
-export function voiceOutput(): PlayerAudio & { warm(): void; close(): void } {
+export function voiceOutput(): PlayerAudio & { warm(): void; close(): void; usable(): boolean } {
   let ctx: AudioContext | null = null
   let awake: AudioBufferSourceNode | null = null
+  let broken = false
   const open = () => {
     if (!ctx || ctx.state === 'closed') {
       ctx = newContext()
@@ -555,19 +651,34 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void } {
     if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
     return ctx
   }
+  const close = () => {
+    const closing = ctx
+    ctx = null
+    try { awake?.stop() } catch { /* never started */ }
+    awake = null
+    void closing?.close().catch(() => undefined)
+  }
   return {
     keep: true,
     context: open,
     element: audioElement,
     focus: audioFocus,
-    warm: () => { open() },
-    close: () => {
-      const closing = ctx
-      ctx = null
-      try { awake?.stop() } catch { /* never started */ }
-      awake = null
-      void closing?.close().catch(() => undefined)
+    warm: () => {
+      if (broken) return
+      try {
+        open()
+      } catch (error) {
+        console.warn('[voice] No Web Audio; voice chat plays its replies in audio elements:', error)
+        broken = true
+      }
     },
+    close,
+    // Web Audio failed once: the next turns play as ClipPlayer does.
+    broken: () => {
+      broken = true
+      close()
+    },
+    usable: () => !broken,
   }
 }
 

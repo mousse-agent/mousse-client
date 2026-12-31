@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { StreamingClipPlayer, keepAwake, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
+import { StreamingClipPlayer, keepAwake, voiceOutput, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
 import type { SpeechClipPart } from '../../src/connection/speech'
 
 const RATE = 24_000
@@ -31,6 +31,10 @@ function fakeAudio() {
   const scheduled: Scheduled[] = []
   const elements: Array<{ audio: { play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>; onended: (() => void) | null; onerror: (() => void) | null; currentTime: number; duration: number }; released: boolean; rate: number }> = []
   let decode: (bytes: ArrayBuffer) => Promise<AudioBuffer> = async (bytes) => buffer(1, bytes.byteLength / 2, RATE)
+  /** How each element's play() answers; resolves by default. */
+  let play: () => Promise<void> = () => Promise.resolve()
+  let makeContext: (() => unknown) | null = null
+  const broken = vi.fn()
   const ctx = {
     currentTime: 0,
     baseLatency: 0,
@@ -69,9 +73,10 @@ function fakeAudio() {
       focus.taken++
       return { release: () => { focus.released++ } }
     },
-    context: () => ctx as unknown as AudioContext,
+    context: () => (makeContext ? makeContext() : ctx) as unknown as AudioContext,
+    broken,
     element: (clip) => {
-      const element = { audio: { play: vi.fn(() => Promise.resolve()), pause: vi.fn(), onended: null as (() => void) | null, onerror: null as (() => void) | null, currentTime: 0, duration: 2 }, released: false, rate: clip.rate }
+      const element = { audio: { play: vi.fn(() => play()), pause: vi.fn(), onended: null as (() => void) | null, onerror: null as (() => void) | null, currentTime: 0, duration: 2 }, released: false, rate: clip.rate }
       elements.push(element)
       return { audio: element.audio as unknown as HTMLAudioElement, release: () => { element.released = true } }
     },
@@ -84,7 +89,12 @@ function fakeAudio() {
       entry.end()
     }
   }
-  return { ctx, audio, scheduled, elements, advance, focus, setDecode: (fn: typeof decode) => { decode = fn } }
+  return {
+    ctx, audio, scheduled, elements, advance, focus, broken,
+    setDecode: (fn: typeof decode) => { decode = fn },
+    setPlay: (fn: typeof play) => { play = fn },
+    setContext: (fn: typeof makeContext) => { makeContext = fn },
+  }
 }
 
 function player(fake = fakeAudio(), keep = false) {
@@ -239,8 +249,11 @@ describe('the streaming player', () => {
     ctx.player.pushPart(parts(0, wav(RATE / 10), 1e9)[0]!)
     ctx.player.pushPart(parts(1, new Uint8Array([1, 2, 3]), 1e9, 'audio/mpeg', 1.5)[0]!)
     ctx.player.pushPart(parts(2, wav(RATE / 10), 1e9)[0]!)
-    // The element waits for the scheduled sound before it.
+    // The element waits for the scheduled sound before it to end.
     expect(ctx.scheduled).toHaveLength(1)
+    await flush()
+    expect(ctx.elements).toHaveLength(0)
+    ctx.advance(ctx.scheduled[0]!.start + ctx.scheduled[0]!.duration)
     await vi.waitFor(() => expect(ctx.elements[0]?.audio.play).toHaveBeenCalled())
     expect(ctx.elements[0]!.rate).toBe(1.5)
     expect(ctx.scheduled).toHaveLength(1)
@@ -361,5 +374,143 @@ describe('the streaming player', () => {
     // A call after the end changes nothing.
     ended.focus.held!(true)
     expect(ended.scheduled).toHaveLength(1)
+  })
+
+  describe('from the review of the draft', () => {
+    const element = (index: number) => ({ index, bytes: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg', rate: 1.5 })
+
+    it('never starts a clip at another rate over sound a pause put back: it waits for that sound to end', async () => {
+      const ctx = player()
+      ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      ctx.player.push(element(1))
+      ctx.ctx.currentTime = ctx.scheduled[0]!.start + 0.2
+      ctx.player.pause()
+      ctx.ctx.currentTime = 30
+      ctx.player.resume()
+      const resumed = ctx.scheduled[1]!
+      await flush()
+      expect(ctx.elements).toHaveLength(0)
+      ctx.advance(resumed.start + resumed.duration)
+      await vi.waitFor(() => expect(ctx.elements).toHaveLength(1))
+    })
+
+    it('tells idle once all it was given has played, and playing again when more sounds', async () => {
+      const events = { playing: vi.fn(), idle: vi.fn(), done: vi.fn(), failed: vi.fn() }
+      const fake = fakeAudio()
+      const streaming = new StreamingClipPlayer(events, fake.audio)
+      streaming.push({ index: 0, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 })
+      await vi.waitFor(() => expect(events.playing).toHaveBeenCalledTimes(1))
+      fake.advance(1)
+      expect(events.idle).toHaveBeenCalledTimes(1)
+      expect(events.done).not.toHaveBeenCalled()
+      streaming.push({ index: 1, bytes: wav(RATE / 2), mimeType: 'audio/wav', rate: 1 }, 450)
+      await vi.waitFor(() => expect(events.playing).toHaveBeenCalledTimes(2))
+      streaming.end()
+      fake.advance(5)
+      expect(events.idle).toHaveBeenCalledTimes(1)
+      expect(events.done).toHaveBeenCalledTimes(1)
+    })
+
+    it('plays every clip in audio elements when the phone cannot make Web Audio, and says so for the next turn', async () => {
+      const ctx = player()
+      ctx.setContext(() => { throw new Error('No AudioContext') })
+      for (const part of parts(0, wav(RATE), 30 * 1024)) ctx.player.pushPart(part)
+      await vi.waitFor(() => expect(ctx.elements).toHaveLength(1))
+      expect(ctx.broken).toHaveBeenCalled()
+      expect(ctx.scheduled).toHaveLength(0)
+      // The whole file, header and all.
+      expect(ctx.elements[0]!.rate).toBe(1)
+      await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
+    })
+
+    it('fails the reply, and says so for the next turn, when its context never runs', async () => {
+      const ctx = player()
+      ctx.ctx.state = 'suspended'
+      ctx.ctx.resume.mockImplementation(() => new Promise(() => undefined))
+      vi.useFakeTimers()
+      try {
+        ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+        vi.advanceTimersByTime(1000)
+        expect(ctx.events.playing).not.toHaveBeenCalled()
+        expect(ctx.events.failed).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(1000)
+        expect(ctx.events.failed).toHaveBeenCalledTimes(1)
+        expect(ctx.broken).toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('tells playing for a first clip at another rate that came while held, once it plays', async () => {
+      const ctx = player()
+      ctx.player.pause()
+      ctx.player.push(element(0))
+      await flush()
+      expect(ctx.elements).toHaveLength(0)
+      ctx.player.resume()
+      await vi.waitFor(() => expect(ctx.events.playing).toHaveBeenCalledTimes(1))
+      expect(ctx.elements).toHaveLength(1)
+    })
+
+    it('does not fail when a pause cuts off an audio element starting to play', async () => {
+      const ctx = player()
+      let reject!: (error: Error) => void
+      ctx.setPlay(() => new Promise((_, no) => { reject = no }))
+      ctx.player.push(element(0))
+      await vi.waitFor(() => expect(ctx.elements).toHaveLength(1))
+      ctx.player.pause()
+      reject(Object.assign(new Error('The play() request was interrupted by a call to pause().'), { name: 'AbortError' }))
+      await flush()
+      expect(ctx.events.failed).not.toHaveBeenCalled()
+    })
+
+    it('makes no audio element for a clip still waiting for its pause when it stops', async () => {
+      const ctx = player()
+      ctx.player.push(element(0), 450)
+      ctx.player.stop()
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(ctx.elements).toHaveLength(0)
+    })
+
+    it('tells done only once the speaker has played the end out', async () => {
+      const ctx = player()
+      ctx.ctx.outputLatency = 0.2
+      vi.useFakeTimers()
+      try {
+        ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+        ctx.player.end()
+        ctx.advance(2)
+        expect(ctx.events.done).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(250)
+        expect(ctx.events.done).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('lets the quiet focus sound go while an audio element plays, so two never play at once', async () => {
+      const ctx = player()
+      ctx.player.push({ index: 0, bytes: wav(RATE / 10), mimeType: 'audio/wav', rate: 1 })
+      expect(ctx.focus.taken).toBe(1)
+      ctx.player.push(element(1))
+      ctx.advance(1)
+      await vi.waitFor(() => expect(ctx.elements).toHaveLength(1))
+      expect(ctx.focus.released).toBe(1)
+    })
+  })
+
+  it('leaves voice chat\'s output unusable, without throwing, when the phone cannot make Web Audio or it failed once', () => {
+    vi.stubGlobal('window', { AudioContext: class { constructor() { throw new Error('No AudioContext') } } })
+    try {
+      const output = voiceOutput()
+      expect(() => output.warm()).not.toThrow()
+      expect(output.usable()).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const output = voiceOutput()
+    expect(output.usable()).toBe(true)
+    output.broken!()
+    expect(output.usable()).toBe(false)
   })
 })
