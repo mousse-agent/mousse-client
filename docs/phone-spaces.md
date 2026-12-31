@@ -316,8 +316,9 @@ removed it. Nothing is sent while the app is closed.
   start one whose sending was cut off goes by itself, with the same ID and the same `audienceVersion`: to the readers it
   was written for, or to nobody. It needs the Group's live watch: with no chat open it begins a `spare` one, which ends
   once nothing waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
-  was written, with Retry and Remove, as does one that had failed before. Once its Group, channel or conversation is not
-  listed any more, it is deleted with its words. It is not shown under Unsent messages.
+  was written, with Retry and Remove, as does one that had failed before. Once its Group or channel is not listed any
+  more, or others are listed and its conversation isn't, it is deleted with its words. No conversation listed at all is
+  no word: the client also answers so when it can't read who owns the Group. It is not shown under Unsent messages.
 
 ### Files of messages
 

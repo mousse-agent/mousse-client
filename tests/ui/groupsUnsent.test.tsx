@@ -54,6 +54,8 @@ function world() {
     talks: [] as { groupId: string; channelId: string; conversationId: string; startedBy: string; said: { clientMessageId: string; text: string }[] }[], readers: 1,
     /** A live watch of the Group comes up when it is asked for. */
     watched: true,
+    /** The client could not read who owns the Group: it lists no private conversation, and says nothing of why. */
+    ownerUnread: false,
     /** What is written behind a lock, as the other devices of the person see it. */
     drafts: [] as { id: string; draft: unknown }[] }
   /** Nothing private goes without the Group's live watch, nor before it was asked what the Group offers since it came up. */
@@ -73,7 +75,7 @@ function world() {
   /** Private conversations as the phone's client answers: the same message arrives once, and only for the readers it was written for. */
   function privately(method: string, input: { channelId: string; conversationId?: string; clientMessageId: string; text: string; mentions: string[]; audienceVersion: number }) {
     const talk = state.talks.find(({ conversationId }) => conversationId === input.conversationId)
-    if (method === 'groups.private.list') return { conversations: state.talks.filter(({ channelId }) => channelId === input.channelId).map(({ said, ...one }) => ({ ...one, audience: audience(), head: String(said.length), count: said.length, unread: 0 })) }
+    if (method === 'groups.private.list') return { conversations: state.talks.filter(({ channelId }) => !state.ownerUnread && channelId === input.channelId).map(({ said, ...one }) => ({ ...one, audience: audience(), head: String(said.length), count: said.length, unread: 0 })) }
     if (method === 'groups.private.preview' || (method === 'groups.audience' && !input.conversationId)) return audience()
     if (method === 'groups.private.drafts.save') {
       const { opId, replaces, draft } = input as unknown as { opId: string; replaces: string | null; draft: unknown }
@@ -769,7 +771,7 @@ describe('a private message', () => {
 
   it.each(['conversation', 'channel', 'Group'])('is deleted, words and all, once its %s is not this person’s any more', async gone => {
     await left('For Jo')
-    if (gone === 'conversation') server.state.talks = []
+    if (gone === 'conversation') server.state.talks = [{ ...server.state.talks[0]!, conversationId: 'another' }]
     else if (gone === 'channel') server.state.groups[0]!.channels.pop()
     else server.state.groups = []
     const app = await start()
@@ -777,6 +779,59 @@ describe('a private message', () => {
     expect(server.sends).toEqual([])
     expect(document.body).not.toHaveTextContent('For Jo')
     expect(app.screen.queryByRole('button', { name: /^Unsent messages/ })).toBeNull()
+  })
+
+  it('waits on while no conversation at all is listed, which proves nothing, and goes once it is listed again', async () => {
+    await left('For Jo')
+    server.state.ownerUnread = true
+    const app = await start()
+    expect([kept().length, server.sends]).toEqual([1, []])
+    server.state.ownerUnread = false
+    await app.listAgain()
+    expect(said()).toEqual([['Hello Jo', 'For Jo']])
+    expect(kept()).toEqual([])
+  })
+
+  it('is its writer’s again after 30 seconds of that', async () => {
+    await left('For Jo')
+    server.state.ownerUnread = true
+    const app = await start(), now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 31_000)
+    await app.listAgain()
+    server.state.ownerUnread = false
+    await talk(app)
+    expect(card()).toBe('This may not have been sent.For JoRetryRemove')
+    expect(server.sends).toEqual([])
+  })
+
+  it('that was not sent stays while no conversation at all is listed', async () => {
+    await left('For Jo', 'internal')
+    const app = await start()
+    // An open chat keeps the watch, so the list is asked for.
+    await app.open('plans')
+    server.state.ownerUnread = true
+    await app.listAgain()
+    expect(kept()).toHaveLength(1)
+    server.state.ownerUnread = false
+    await app.listAgain()
+    await talk(app)
+    expect(card()).toBe('This may not have been sent.For JoRetryRemove')
+  })
+
+  it('that an open chat is sending stays kept while no conversation at all is listed', async () => {
+    const app = await start()
+    await begin(app, 'Hello Jo')
+    let go!: () => void
+    server.next['groups.private.send'] = [async usual => { await new Promise<void>(resolve => { go = resolve }); return usual() }]
+    await answer(app, 'For Jo')
+    server.state.ownerUnread = true
+    await app.listAgain()
+    expect(kept()).toHaveLength(1)
+    server.state.ownerUnread = false
+    await app.act(async () => go())
+    await app.settle()
+    expect(said()).toEqual([['Hello Jo', 'For Jo']])
+    expect(kept()).toEqual([])
   })
 
   it('stays while its Group can’t be reached, or can’t say who reads it', async () => {

@@ -77,7 +77,11 @@ async function goPrivately(directory: Directory, slot: string) {
   try {
     // What the Group offers is asked anew with each watch, and before that nothing private goes.
     await request('groups.features', { groupId })
-    if (conversationId && !(await request('groups.private.list', { groupId, channelId })).conversations.some(it => it.conversationId === conversationId)) {
+    const listed = conversationId && (await request('groups.private.list', { groupId, channelId })).conversations
+    if (listed && !listed.some(it => it.conversationId === conversationId)) {
+      // An empty list proves nothing: the client also gives one when it could not read who owns the Group, as on a
+      // connection that broke between two reads. Only a list with others in it says that this one is gone.
+      if (!listed.length) throw { code: 'cannot_check' }
       if (directory.current()) setSending(slot)
       return
     }
