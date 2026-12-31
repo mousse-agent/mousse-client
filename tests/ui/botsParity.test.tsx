@@ -39,7 +39,6 @@ import { Mascot, mascotEyeOffset } from '../../src/ui/bots/Mascot'
 import { botChatActivity, botHeaderLink, botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
 import { parseBotCommand, statusText } from '../../src/ui/bots/botCommands'
 import { botMessageFrom } from '../../src/ui/bots/botMessages'
-import { botRetryOf } from '../../src/ui/bots/botRetry'
 import { shuffleLook } from '../../src/ui/bots/face/BotLookPicker'
 import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../../src/ui/bots/look'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
@@ -82,6 +81,7 @@ function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
     chat: vi.fn(async () => ({ messages: [] })),
     send: vi.fn(async (_botId, text) => stubMessage({ seq: 99, id: 'sent-1', author: 'owner', text })),
     stop: vi.fn(async () => undefined),
+    retry: vi.fn(async () => undefined),
     stopWork: vi.fn(async () => undefined),
     markRead: vi.fn(async () => undefined),
     answer: vi.fn(async () => stubMessage()),
@@ -635,27 +635,13 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
   })
 })
 
-describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry (#1630), slash commands (#1266), find', () => {
-  it('parses inter-bot headers, retry payload, and slash commands', () => {
+describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), slash commands (#1266), find', () => {
+  it('parses inter-bot headers and slash commands', () => {
     const interBot = stubMessage({
       id: 'bm_botmsg_bot_juno_12345678-1234-1234-1234-1234567890ab',
       text: '**Message from your bot Juno**\n\n> The release is ready.',
     })
     expect(botMessageFrom(interBot)).toEqual({ name: 'Juno', botId: 'bot_juno', message: 'The release is ready.' })
-
-    const ownerMsg = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: 'Check PR 42', activationId: 'act-retry' })
-    const failMsg = stubMessage({ seq: 2, id: 'e1', author: 'bot', kind: 'error', text: '', activationId: 'act-retry', error: { text: 'Timed out' } })
-    expect(botRetryOf([ownerMsg, failMsg], failMsg)).toEqual({ text: 'Check PR 42' })
-    // Two messages of one turn go again as one: the second's quotes are counted on from the first's.
-    const place = { part: 0, start: 4, end: 19 }
-    const first = stubMessage({ seq: 1, id: 'o1', author: 'owner', text: '> retry the build\n\nthis?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm7', ...place }] })
-    const second = stubMessage({ seq: 2, id: 'o2', author: 'owner', text: '> retry the build\n\nor this?', activationId: 'act-retry', quotes: [{ quote: 0, messageId: 'm9', ...place }] })
-    expect(botRetryOf([first, second, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }, { quote: 1, messageId: 'm9', ...place }])
-    // The length limit falls inside the second message's quote: its words are no longer the ones at its place.
-    const long = { ...second, text: `${'x'.repeat(32 * 1024 - first.text.length - '\n\n\n\n> retry'.length)}\n\n> retry the build` }
-    expect(botRetryOf([first, long, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })?.quotes).toEqual([{ quote: 0, messageId: 'm7', ...place }])
-    // The computer sent the message without its end, where its quote was.
-    expect(botRetryOf([{ ...second, text: 'or this?\n\n… (the rest is on the computer)' }, { ...failMsg, seq: 3 }], { ...failMsg, seq: 3 })).not.toHaveProperty('quotes')
 
     expect(parseBotCommand('/status')).toEqual({ kind: 'status' })
     expect(parseBotCommand('/clear')).toEqual({ kind: 'desktop_only', name: 'clear' })
@@ -663,7 +649,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     expect(statusText(stubBot({ state: 'idle' }), { summary: stubBot({ state: 'idle' }), permissions: [], runs: [], reminders: [] })).toContain('Work: none')
   })
 
-  it('renders inter-bot bubble, typing dots, retry button, slash commands and Find in chat', async () => {
+  it('renders inter-bot bubble, typing dots, slash commands and Find in chat', async () => {
     const juno = stubBot({ id: 'bot_juno', name: 'Juno', look: { kind: 'cat', colour: 'sage', eyes: 'round', accessory: 'none' } })
     const pip = stubBot({
       id: 'bot_pip',
@@ -673,7 +659,6 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
       activity: { icon: 'read', text: 'Reading your inbox' },
       status: 'Sorting the newsletters',
     })
-    const send = vi.fn(async (_botId: string, text: string) => stubMessage({ seq: 20, id: 'o20', author: 'owner', text }))
     const pause = vi.fn(async () => ({ ...pip, state: 'paused' as const, stateText: 'Paused' }))
     const onOpenMemory = vi.fn()
     const messages: BotChatMessage[] = [
@@ -688,7 +673,6 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     ]
     const bots = stubBots({
       chat: vi.fn(async () => ({ messages })),
-      send,
       pause,
     })
 
@@ -715,10 +699,6 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
 
     // Working dots show what the bot says it is doing, not Mousse's chip, as on the desktop (#1275).
     expect(container.querySelector('.bot-typing-status')).toHaveTextContent('Sorting the newsletters')
-
-    // Failed turn shows Retry button and resends the owner's prompt (#1630).
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('bot_pip', 'Summarize bills', undefined, expect.any(String), [], expect.anything()))
 
     // Slash commands execute locally or show computer-only note (#1266).
     const input = screen.getByPlaceholderText('Message Pip')

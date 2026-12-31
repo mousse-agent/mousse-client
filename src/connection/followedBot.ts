@@ -8,12 +8,21 @@ import { joinPage, savedChat, upsertMessages, type BotChatCacheScope } from './b
 import { asksOwner, BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotChatPage, type BotTalkUsage, type ListBot } from './bots'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
-/** A text the bot's chat turn writes: voice chat says it before it is posted (`BotChatMessage.streamedAs`), and as the same one after. */
+/**
+ * A text the bot's chat turn writes: the chat shows it, and voice chat says it, before it is posted
+ * (`BotChatMessage.streamedAs`), and as the same one after.
+ */
 export interface BotLine {
   id: string
   text: string
   /** The owner's message it answers. */
   answers?: string
+  /** Its turn. */
+  turn?: string
+  /** When its words began, on the computer's clock. */
+  at?: string
+  /** The turn went on after it, to a step: its words are whole. */
+  whole?: true
 }
 
 /** A bot's chat as it shows. */
@@ -369,11 +378,20 @@ export class FollowedBot implements LiveModel {
   }
 
   /** Words of the bot's chat turn as it writes them (`bots.reply`); a turn that answers another bot is not for the owner. */
-  private write({ messageId: id, text, role, kind = 'message', botMessageActivationId, answers }: Record<string, unknown>): void {
+  private write({ messageId: id, text, role, kind = 'message', botMessageActivationId, answers, timestamp }: Record<string, unknown>): void {
     const { chat } = this.row
-    if (typeof id !== 'string' || typeof text !== 'string' || !text.trim() || !isObject(chat) || chat.fromBot) return
-    if (role !== 'assistant' || kind !== 'message' || botMessageActivationId) return
-    const line = { id, text, ...(typeof answers === 'string' ? { answers } : {}) }
+    if (typeof id !== 'string' || !isObject(chat) || chat.fromBot || botMessageActivationId) return
+    if (role !== 'assistant' || kind !== 'message') {
+      if (this.lines.some(({ whole }) => !whole)) this.lines = this.lines.map((line) => ({ ...line, whole: true as const }))
+      return
+    }
+    if (typeof text !== 'string' || !text.trim()) return
+    const line: BotLine = {
+      id, text,
+      ...(typeof answers === 'string' ? { answers } : {}),
+      ...(typeof chat.activationId === 'string' ? { turn: chat.activationId } : {}),
+      ...(typeof timestamp === 'string' ? { at: timestamp } : {}),
+    }
     const held = this.lines.some((other) => other.id === id)
     this.lines = held ? this.lines.map((other) => (other.id === id ? line : other)) : [...this.lines, line]
   }

@@ -143,7 +143,7 @@ import { SecformCard, type SecformSent, type SecformSubmission } from './Secform
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
 import type { SecformField } from './secform'
 import { botMessageFrom, type BotMessageFrom } from './botMessages'
-import { botRetryOf } from './botRetry'
+import { messageKey, useWriting, withWriting } from './botWriting'
 import { loadBotDetail } from './botDetailStore'
 import { isRowCard, rowKeyOf } from './reminderRows'
 import { BotFace, type BotFaceState } from './face/BotFace'
@@ -437,6 +437,8 @@ interface MessageProps {
   /** Its key: how far its files have gone up, and what Retry sends again. */
   uploadKey?: string
   onRetrySend?(key: string): void
+  /** The bot is still writing it. */
+  writing?: boolean
   settled?: boolean
   found?: boolean
   /** The bot's newest reply: shown in full, however long. */
@@ -483,7 +485,7 @@ const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
-  a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
+  a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend && a.writing === b.writing &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
   a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
@@ -510,6 +512,7 @@ const Message = memo(function Message({
   upload,
   uploadKey,
   onRetrySend,
+  writing,
   settled,
   found,
   newest,
@@ -651,7 +654,8 @@ const Message = memo(function Message({
       ref={selectable.ref}
       data-message-id={message.id}
       style={selectable.style ? { ...fromStyle, ...selectable.style } : fromStyle}
-      title={botFullTime(message.at)}
+      title={writing ? undefined : botFullTime(message.at)}
+      aria-busy={writing || undefined}
     >
       <SwipeReplyMark />
       {/* The chat's own bot is named in the header: its replies take the full width, with no face or name. Another
@@ -668,7 +672,7 @@ const Message = memo(function Message({
         )}
         {/* Shown only on focus (keyboard, screen reader) or a mouse's hover, over the message's top right corner; a
             long press selects the message instead, and offers the reactions. */}
-        {(onReply || react || speechText) && (
+        {!writing && (onReply || react || speechText) && (
           <span className="bot-msg__tools">
             {speechText && <ReadAloudButton speechKey={botSpeechKey(message.id)} text={speechText} className="bot-reply-button" />}
             {copySource && <CopyTextButton text={copySource} />}
@@ -700,7 +704,7 @@ const Message = memo(function Message({
                 ? <Markdown text={words} className="bot-msg__text" />
                 : (
                   <FoldedText text={words} shape={REPLY_FOLD} newest={newest} reveal={found || selectable.picking} renderTail={botTail}>
-                    <Markdown text={words} className="bot-msg__text" />
+                    <Markdown text={words} className="bot-msg__text" streaming={writing} />
                   </FoldedText>
                 )}
             </BotImageMessage.Provider>
@@ -750,7 +754,7 @@ const Message = memo(function Message({
                 <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
               </button>
             )}
-            {message.cut && <span className="bot-cut-mark">Stopped</span>}
+            {message.cut && <span className="bot-cut-mark">Stopped{onRetry && <>{' · '}<button type="button" onClick={onRetry}>Retry</button></>}</span>}
           </div>
         )}
         {reaction && (
@@ -817,6 +821,11 @@ const Message = memo(function Message({
     </article>
   )
 }, sameMessage)
+
+/** Under the owner's message, of a turn stopped before it said a word. */
+function StoppedLine({ onRetry }: { onRetry(): void }) {
+  return <p className="bot-group-time bot-failed-send" data-author="owner" role="status">Stopped · <button type="button" onClick={onRetry}>Retry</button></p>
+}
 
 /**
  * The time under a group. A message on its way shows its time with a small clock beside it, gone once it is sent; one
@@ -910,6 +919,7 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
 const NO_MESSAGES: BotChatMessage[] = []
+const NO_ROWS: BotChatRow[] = []
 const LOADING: BotChatShown = { hasMore: false, state: 'loading' }
 /** How long a chat that is live has to bring a reaction whose answer was lost, before it says how that ended. */
 const LOST_REACTION_MS = 2_000
@@ -1211,11 +1221,15 @@ export function BotChat({
   useTopRoom(top, scroller)
   const chatRef = useRef(chat)
   chatRef.current = chat
-  /** The first of the replies that came last, together: one taller than the view is read from its top. */
+  /** The first of the replies that came last, together (`messageKey`): one taller than the view is read from its top. */
   const firstNew = useRef<string>()
+  const shownRef = useRef<readonly BotChatRow[]>(NO_ROWS)
   const newest = useCallback(() => {
-    const id = firstNew.current ?? chatRef.current?.messages.at(-1)?.id
-    return id ? { id, reply: firstNew.current && scroller.current ? rowIn(scroller.current, id) : null } : undefined
+    const last = chatRef.current?.messages.at(-1)
+    const key = firstNew.current ?? (last && messageKey(last))
+    if (!key) return undefined
+    const first = firstNew.current ? shownRef.current.find((row) => row.kind === 'message' && messageKey(row.message) === key) : undefined
+    return { id: key, reply: first?.kind === 'message' && scroller.current ? rowIn(scroller.current, first.message.id) : null }
   }, [])
   const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript, newest)
   /** What the reader looked at just before older messages come in front, until they are drawn. */
@@ -1434,10 +1448,13 @@ export function BotChat({
     return { rows: withNotes(shaped.rows, notes), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes])
 
+  const writing = useWriting(followedChat.lines, messages)
+  const written = useMemo(() => new Set(writing.map(({ id }) => id)), [writing])
   const shown = useMemo<BotChatRow[]>(
-    () => withPending(rows, allPending, failedSends),
-    [rows, allPending, failedSends],
+    () => withPending(writing.length ? withWriting(rows, writing, quoteOf) : rows, allPending, failedSends),
+    [rows, writing, allPending, failedSends],
   )
+  shownRef.current = shown
   const onItsWay = useMemo(() => new Set(allPending.map((message) => message.id)), [allPending])
 
   // `/secform`'s chips: what was shared with the bot, read again when a chip's line arrives (shared here or elsewhere).
@@ -1495,14 +1512,8 @@ export function BotChat({
 
   const newestReply = useMemo(() => messages.reduce((id, message) => (message.author === 'bot' && message.text ? message.id : id), ''), [messages])
 
-  const retryOn = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]!
-      if (message.author === 'owner') return ''
-      if (message.kind === 'error' && botRetryOf(messages, message)) return message.id
-    }
-    return ''
-  }, [messages])
+  // Not while the owner's next message is on its way: the bot answers that one.
+  const retryOn = allPending.length ? undefined : row?.retry
 
   // The checklist pill floats above the composer; the transcript leaves room for it at the end.
   const checklistHidden = useBotChecklistHidden(bot.id)
@@ -1520,6 +1531,7 @@ export function BotChat({
     setFollowing(isAtEnd(element))
   }, [openIds, setFollowing])
   const seenSeq = useRef<number>()
+  const writingNow = writing.at(-1)?.id
   /** The computer gave this chat since it opened: what came until then is not a reply to read from its top. */
   const answered = useRef(false)
   useLayoutEffect(() => {
@@ -1532,12 +1544,17 @@ export function BotChat({
       // A chat that opens, or was away for so long that messages are still missing, shows its end.
       const reading = fresh && answered.current && !followedChat.missing
       // The first new reply drawn: a message kept off the chat (background work) has no row.
-      firstNew.current = reading ? messages.find((message) => message.seq > seen && message.author === 'bot' && rowIn(element, message.id))?.id : undefined
-      if (fresh && !following.current) setUnseen(true)
+      const first = reading ? messages.find((message) => message.seq > seen && message.author === 'bot' && rowIn(element, message.id)) : undefined
+      // Read as it was written: posted, it is not new.
+      const read = first !== undefined && messageKey(first) === firstNew.current
+      firstNew.current = first && messageKey(first)
+      if (fresh && !read && !following.current) setUnseen(true)
     }
+    // The words being written now are the reply to read from its top.
+    if (writingNow && answered.current && !followedChat.missing) firstNew.current = writingNow
     if (followedChat.state === 'live') answered.current = true
     land()
-  }, [followedChat, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
+  }, [followedChat, lastSeq, messages, writingNow, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
   // Older messages came in front: what the reader looked at just before stays where it was (keepInPlace). The browser
   // may have done that already, so the view moves only by what is still off.
   useLayoutEffect(() => {
@@ -1862,15 +1879,9 @@ export function BotChat({
     return true
   }, [answerOf, shared])
 
-  const retryFailed = useCallback(() => {
-    if (!retryOn) return
-    const failed = messages.find((message) => message.id === retryOn)
-    if (!failed) return
-    const payload = botRetryOf(messages, failed)
-    if (!payload) return
-    const quoted = payload.replyTo ? messages.find((message) => message.id === payload.replyTo) : undefined
-    void sendDirect(payload.text, quoted ? quoteOf(quoted) : undefined, [], payload.quotes && { quotes: payload.quotes })
-  }, [retryOn, messages, sendDirect])
+  const retry = useCallback(() => {
+    void bots.retry(bot.id).catch((failure) => botFailure(errorText(failure)))
+  }, [bot.id, bots])
 
   const answer = useCallback(async (askId: string, value: BotAskAnswer): Promise<string | undefined> => {
     try {
@@ -2014,6 +2025,8 @@ export function BotChat({
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)
+  // Its next words are on screen as it writes them: no dots until it goes on to something else.
+  const typed = writing.some(({ whole }) => !whole)
   const typingStarts = !(lastRow?.kind === 'message' && lastRow.message.author === 'bot')
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
   const renderImage = useBotImageRenderer(bots, bot.id)
@@ -2143,6 +2156,7 @@ export function BotChat({
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
                 const sending = onItsWay.has(message.id)
+                const isWriting = written.has(message.id)
                 // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
                 // turn's message above it shows it already.
                 const { at, quoted } = aboveTurn(shown, index, exchangeAt)
@@ -2151,7 +2165,7 @@ export function BotChat({
                 const aboveFolded = Boolean(aboveRun && aboveRun !== exchange && !runOpen(aboveRun))
                 const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
-                  <Fragment key={message.id}>
+                  <Fragment key={messageKey(message)}>
                     {lead}
                     <Message
                       bot={bot}
@@ -2167,10 +2181,11 @@ export function BotChat({
                       onRetrySend={sending && outbox ? retrySend : undefined}
                       settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn}
                       found={find.open && find.currentMessageId === message.id}
-                      newest={message.id === newestReply}
+                      newest={isWriting || message.id === newestReply}
                       quote={quote}
                       starts={place.starts}
-                      onReply={sending ? undefined : reply}
+                      writing={isWriting}
+                      onReply={sending || isWriting ? undefined : reply}
                       onShow={show}
                       onShowQuote={showQuote}
                       onAnswer={answer}
@@ -2181,22 +2196,23 @@ export function BotChat({
                       onAnswerQuestion={answerQuestion}
                       onSnoozeReminder={snoozeReminder}
                       onResume={resume}
-                      onRetry={message.id === retryOn ? retryFailed : undefined}
+                      onRetry={retryOn && message.id === retryOn.messageId ? retry : undefined}
                       onOpenMemory={onOpenMemory}
                       onOpenThread={onOpenThread}
                       {...(openPage ? { onOpenPage: openPage } : {})}
                       reaction={message.author === 'bot' ? reactionJournal.shown(bot.id, message) : undefined}
                       reactionPhase={message.author === 'bot' ? reactionJournal.get(bot.id, message.id)?.phase : undefined}
-                      onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
+                      onReact={canReact && message.author === 'bot' && !sending && !isWriting ? react : undefined}
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
-                      : (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
+                      : !isWriting && (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
                           onDelete={waitsForLink(message.id) ? () => deleteSend(message.id.slice('pending:'.length)) : undefined} />}
                   </Fragment>
                 )
               })}</OpeningRows>}
-              {working && <TypingBubble bot={bot} offline={offline} status={asking ? asking[0]!.toUpperCase() + asking.slice(1) : turnStatus} starts={typingStarts} />}
+              {retryOn && !retryOn.messageId && <StoppedLine onRetry={retry} />}
+              {working && !typed && <TypingBubble bot={bot} offline={offline} status={asking ? asking[0]!.toUpperCase() + asking.slice(1) : turnStatus} starts={typingStarts} />}
               {bot.state === 'paused' && (
                 <p className="bot-paused-line" role="status">
                   {(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}. <button type="button" onClick={resume}>Resume</button>
