@@ -260,7 +260,7 @@ describe('the approval card', () => {
   it('offers no yes without confirmed readers, nor once it ended', async () => {
     const sample = setup()
     const directory = { session: sample.session } as Directory
-    const element = (over: Partial<Card>) => <ApprovalCard card={{ ...sample.card, ...over }} group={sample.group} directory={directory} features={{ known: true, has: () => true }} changed={() => {}} />
+    const element = (over: Partial<Card>) => <ApprovalCard card={{ ...sample.card, ...over }} group={sample.group} directory={directory} features={{ known: true, has: () => true, had: () => true }} changed={() => {}} />
     const view = render(element({ audience: { ...sample.card.audience, unconfirmed: true } }))
     expect(button('Allow Once')).toBeDisabled()
     expect(button('Allow for Today')).toBeDisabled()
@@ -272,7 +272,7 @@ describe('the approval card', () => {
 
   it('shows hidden and direction-changing characters as what they are', () => {
     const sample = setup()
-    render(<ApprovalCard card={{ ...sample.card, text: 'pay \u202E001\u200B now' }} group={sample.group} directory={{ session: sample.session } as Directory} features={{ known: true, has: () => true }} changed={() => {}} />)
+    render(<ApprovalCard card={{ ...sample.card, text: 'pay \u202E001\u200B now' }} group={sample.group} directory={{ session: sample.session } as Directory} features={{ known: true, has: () => true, had: () => true }} changed={() => {}} />)
     expect(screen.getByText('pay \uFFFD001\uFFFD now')).toBeVisible()
   })
 

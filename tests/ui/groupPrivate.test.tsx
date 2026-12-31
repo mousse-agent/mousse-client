@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { GroupPermissionMethod, GroupSummary } from '../../src/ui/groups/contract'
@@ -247,6 +247,33 @@ describe('when what the Group can do changes', () => {
     send()
     await page()
     expect(sample.sent('groups.private.start')).toEqual([expect.objectContaining({ text: 'Still a secret' })])
+  })
+
+  it('says that it can’t check who may read only once that failed or the phone is offline, and sends nothing while it is checked', async () => {
+    const checking = 'Checking who can read this…', cannot = 'Can’t check who may read this right now. What you wrote is saved.'
+    const sample = setup()
+    const says = () => document.querySelector('.mg-lock-bar [role=status]')!.textContent
+    await lockFor(/^Scout/)
+    write('Still a secret')
+    // The Group changed, and the list is not read again yet: nothing was asked, so nothing failed.
+    await sample.update({ permissionsPending: new Set(['atlas']) })
+    expect(says()).toBe(checking)
+    send()
+    await waitFor(() => expect(document.querySelector('.mg-chat__dock')!.textContent!.split(checking)).toHaveLength(3))
+    expect(box()).toHaveValue('Still a secret')
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    fireEvent(window, new Event('offline'))
+    expect(says()).toBe(cannot)
+    online.mockRestore()
+    fireEvent(window, new Event('online'))
+    expect(says()).toBe(checking)
+    // Asked, and it failed.
+    const { request } = sample.session
+    sample.session.request = ((method, input) => (method === 'groups.private.preview' ? Promise.reject({ code: 'timeout' }) : request(method, input))) as typeof request
+    await sample.update({ version: 2 })
+    await waitFor(() => expect(says()).toBe(cannot))
+    expect(sample.sent('groups.private.start')).toEqual([])
+    expect(sample.sent('groups.send')).toEqual([])
   })
 
   it('closes an open private conversation once they are off, with its words', async () => {

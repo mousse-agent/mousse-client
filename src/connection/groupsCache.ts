@@ -183,8 +183,21 @@ function toBase64(bytes: Uint8Array) {
 }
 const fromBase64 = (text: string) => Uint8Array.from(atob(text), char => char.charCodeAt(0))
 
+/** Bytes encrypted with AES-GCM: a fresh IV each time, which stands before them. */
+export async function sealed(key: CryptoKey, bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const secret = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes))
+  const out = new Uint8Array(iv.length + secret.length)
+  out.set(iv)
+  out.set(secret, iv.length)
+  return out
+}
+export async function unsealed(key: CryptoKey, bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12)))
+}
+
 /**
- * Keeps what is saved encrypted (AES-GCM, a fresh IV per save) with a key from `key()`. The index rows (account,
+ * Keeps what is saved encrypted (`sealed`) with a key from `key()`. The index rows (account,
  * Group and channel IDs, sizes, times) stay readable so bounds and clears work without the key. A save without the
  * key fails, and the cache keeps it in memory only; a read that cannot be decrypted is a missing entry.
  */
@@ -194,20 +207,13 @@ export function encryptedBackend(inner: ThreadCacheBackend, key: () => Promise<C
     touch: row => inner.touch(row),
     delete: keys => inner.delete(keys),
     async put(row, data) {
-      const iv = crypto.getRandomValues(new Uint8Array(12))
-      const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await key(), new TextEncoder().encode(data)))
-      const out = new Uint8Array(iv.length + sealed.length)
-      out.set(iv)
-      out.set(sealed, iv.length)
-      await inner.put(row, toBase64(out))
+      await inner.put(row, toBase64(await sealed(await key(), new TextEncoder().encode(data))))
     },
     async get(rowKey) {
       const saved = await inner.get(rowKey)
       if (saved === undefined) return undefined
       try {
-        const bytes = fromBase64(saved)
-        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, await key(), bytes.slice(12))
-        return new TextDecoder().decode(plain)
+        return new TextDecoder().decode(await unsealed(await key(), fromBase64(saved)))
       } catch {
         return undefined
       }
@@ -232,11 +238,14 @@ export function secureCacheKey(storage: { get(): Promise<string | null>; set(val
   }
 }
 
+/** The one key of all that this phone keeps of Groups. */
+export const groupsKey = secureCacheKey()
+
 let shared: ThreadCache<CachedGroups> | undefined
 /** The phone's saved Groups: encrypted on disk in the app, in memory only where secure storage is not native. */
 function sharedGroupsCache(): ThreadCache<CachedGroups> {
   const disk = Capacitor.isNativePlatform() && globalThis.crypto?.subtle ? indexedDbThreadCacheBackend(undefined, GROUPS_CACHE_DB) : undefined
-  return shared ??= new ThreadCache<CachedGroups>(disk && encryptedBackend(disk, secureCacheKey()), {
+  return shared ??= new ThreadCache<CachedGroups>(disk && encryptedBackend(disk, groupsKey), {
     kind: GROUPS_KIND,
     maxThreads: GROUPS_CACHE_MAX_ENTRIES,
     maxBytes: GROUPS_CACHE_MAX_BYTES,

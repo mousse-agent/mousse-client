@@ -1,7 +1,7 @@
 import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { SendingClock } from '../components/SendingClock'
-import { ReplyChip, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
+import { QuoteWordsContext, ReplyChip, ShowQuotedContext } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { DayLine } from '../bots/DayLine'
 import { BOT_COLOUR_HEX } from '../bots/look'
@@ -17,6 +17,8 @@ import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQue
 import { readGroupQuestion } from './groupQuestions'
 import { filesAlone, filesOf } from './groupFiles'
 import type { Upload } from './groupUploads'
+import { GroupMessageText } from './GroupMessageText'
+import { groupLine } from './groupWords'
 import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
 import { Portrait } from './Roster'
@@ -67,7 +69,9 @@ export function messageWords(message: Message): string {
 function quotedMessage(quote: string, earlier: readonly Message[], people: People): Message | undefined {
   const words = quote.trim().replace(/…$/, '')
   const newestFirst = [...earlier].reverse()
-  const says = (message: Message, part: string) => !!looseWords(part) && looseWords(messageWords(message)).includes(looseWords(part))
+  // The words may have been quoted as they were written, or as the message shows them.
+  const says = (message: Message, part: string) => !!looseWords(part)
+    && [messageWords(message), groupLine(messageWords(message))].some(said => looseWords(said).includes(looseWords(part)))
   return newestFirst.find(message => {
     const by = senderName(message, people) + ': '
     return words.startsWith(by) && says(message, words.slice(by.length))
@@ -194,7 +198,7 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
-        {words && <div className="mg-msg__text" dir="auto">{botId ? words : <WithSentQuotes text={words} messageId={message.messageId} render={part => part} />}</div>}
+        {words && <div className="mg-msg__text" dir="auto"><GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} /></div>}
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
         {files}
         <MentionChips ids={mentionsOf(message)} people={people} />
@@ -281,6 +285,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   }
   return (
     <ShowQuotedContext.Provider value={showQuoted}>
+    <QuoteWordsContext.Provider value={groupLine}>
     <ol ref={list} className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
       {shown.map(({ message, outgoing: own }, index) => {
@@ -307,6 +312,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
       })}
     </ol>
     {reactions && <ReactedSheet held={held} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
+    </QuoteWordsContext.Provider>
     </ShowQuotedContext.Provider>
   )
 }

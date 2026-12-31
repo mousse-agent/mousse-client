@@ -138,7 +138,8 @@ export function readAgain(request: Request, at: FileAt) {
 export function keepSent({ groupId, channelId, messageId }: Omit<FileAt, 'file'>, files: readonly { type: string; picked: Blob }[]) {
   files.forEach(({ type, picked }, index) => {
     const key = fileKey({ groupId, channelId, messageId, file: { index } as MessageFile })
-    if (isPicture({ type })) set(key, withBlob(pictures.get(key) ?? { slot: slotOf({ groupId, channelId }), users: 0 }, picked))
+    // Not one still on its way from the phone's store.
+    if (isPicture({ type }) && picked.size) set(key, withBlob(pictures.get(key) ?? { slot: slotOf({ groupId, channelId }), users: 0 }, picked))
   })
   letGo()
 }

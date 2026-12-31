@@ -19,7 +19,7 @@ import { BoundedCache } from '../lib/boundedCache'
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
 
 /** marked keeps entities as written; show them as the characters they name. */
-function decode(text: string): string {
+export function decode(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (match, name: string) => {
     if (name[0] === '#') {
       const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
@@ -74,9 +74,12 @@ export function MarkdownTable({ children }: { children: ReactNode }) {
   )
 }
 
+/** Whether a view's code blocks start with their long lines wrapped, as a reply's do, or scrolling sideways. */
+export const CodeWrapsContext = createContext(true)
+
 export function CodeBlock({ code, language, streaming = false }: { code: string; language?: string; streaming?: boolean }) {
   const [copied, setCopied] = useState(false)
-  const [wrap, setWrap] = useState(true)
+  const [wrap, setWrap] = useState(useContext(CodeWrapsContext))
   const html = useHighlight(code, language, streaming)
   return (
     <div className="m-code" data-wrap={wrap ? undefined : 'off'}>
@@ -160,9 +163,9 @@ function LocalLink({ href, title, children }: { href: string; title?: string; ch
 
 /**
  * A web link: opened by the view's `MarkdownWebLinkOpener` where it takes it, else in the phone's browser. A long press
- * opens its menu (Copy link, Open, Share: links/LinkMenu.tsx).
+ * opens its menu (Copy link, Open, Share: links/LinkMenu.tsx). `site`: where it goes, shown after its words.
  */
-export function WebLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+export function WebLink({ href, title, site, children }: { href: string; title?: string; site?: string; children: ReactNode }) {
   const opener = useContext(MarkdownWebLinkOpener)
   const open = () => {
     if (!opener?.(href)) void openLink(href)
@@ -173,6 +176,7 @@ export function WebLink({ href, title, children }: { href: string; title?: strin
       className="m-md-link"
       href={href}
       title={title}
+      data-site={site}
       {...hold}
       onClick={(event) => {
         event.preventDefault()
@@ -218,7 +222,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
     case 'del':
       return <del key={key}>{inline((token as Tokens.Del).tokens, key, inLink)}</del>
     case 'codespan':
-      return <code key={key} className="m-md-code">{decode((token as Tokens.Codespan).text)}</code>
+      return <code key={key} className="m-md-code">{(token as Tokens.Codespan).text}</code>
     case 'br':
       return <br key={key} />
     case 'mousseBareLink': {
@@ -227,7 +231,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       return link ? <MousseLinkChip key={key} link={link} fallback={text} /> : text
     }
     case 'link': {
-      const link = token as Tokens.Link
+      const link = token as Tokens.Link & { site?: string }
       if (inLink) return <span key={key}>{inline(link.tokens, key, true)}</span>
       if (link.href.toLowerCase().startsWith('mousse-file://')) {
         let path = link.text
@@ -244,7 +248,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       }
       const href = safeHref(link.href)
       if (!href) return <LocalLink key={key} href={link.href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</LocalLink>
-      return <WebLink key={key} href={href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</WebLink>
+      return <WebLink key={key} href={href} title={link.title ?? undefined} site={link.site}>{inline(link.tokens, key, true)}</WebLink>
     }
     case 'image': {
       const image = token as Tokens.Image
@@ -473,6 +477,11 @@ export function withLiteralHtml(tokens: Token[]): Token[] {
     return copy
   }
   return convert(tokens)!
+}
+
+/** Markdown a view has read itself (a Group's messages, groups/groupWords.ts). */
+export function MarkdownBlocks({ tokens, className }: { tokens: Token[]; className: string }) {
+  return <div className={`m-md ${className}`}>{blocks(tokens)}</div>
 }
 
 export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten, literalHtml }: MarkdownProps) {

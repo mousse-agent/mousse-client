@@ -49,7 +49,8 @@ it('offers private conversations only once the watch of the Group is up, and say
   expect(session.listsPrivate!('club')).toBe(false)
   await expect(session.request('groups.private.list', dev)).rejects.toEqual(refused)
   tell({ reason: 'coverage', notLive: [] })
-  expect(heard.at(-1)).toMatchObject({ groupId: 'club', reason: 'permissions', what: 'private' })
+  // Not as a word that access may be gone: that would have all of it read a second time.
+  expect(heard.map(event => event.reason)).toEqual(['coverage', 'watched'])
   expect(session.listsPrivate!('club')).toBe(true)
   expect(await offers()).toContain('groups.private.list')
   expect((await session.request('groups.private.list', dev)).conversations).toMatchObject([{ conversationId: 'c1', count: 1 }])
@@ -187,7 +188,7 @@ it('watches a Group on a private server, and offers them there only while that i
   expect(plugin.watches).toEqual([about, { ...about, channelIds: ['dev'] }, { ...about, channelIds: ['dev', 'ops'] }])
   expect((await session.request('groups.features', club)).methods).toEqual(['groups.audience'])
   plugin.listeners['groups.changed']!({ ...club, reason: 'coverage', notLive: [] })
-  expect(heard.at(-1)).toMatchObject({ reason: 'permissions', what: 'private' })
+  expect(heard.at(-1)).toEqual({ ...club, reason: 'watched' })
   expect((await session.request('groups.features', club)).methods).toContain('groups.private.open')
   // Another person signs in: what was up for the one before says nothing.
   plugin.listeners.sessionChanged!({})

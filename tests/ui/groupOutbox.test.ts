@@ -4,7 +4,7 @@ import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import { resetUploadHolds, uploadSummary } from '../../src/connection/uploadKeepAlive'
 import { resetUploads } from '../../src/connection/uploadProgress'
 import type { Message, Request } from '../../src/ui/groups/contract'
-import { createGroupOutbox, GIVE_UP_MS, type Delivered } from '../../src/ui/groups/groupOutbox'
+import { createGroupOutbox, GIVE_UP_MS, type Delivered, type Unsent } from '../../src/ui/groups/groupOutbox'
 import { addFiles, dropUploads, linkOf, linkUploads, takeFiles } from '../../src/ui/groups/groupUploads'
 
 /**
@@ -16,7 +16,7 @@ import { addFiles, dropUploads, linkOf, linkUploads, takeFiles } from '../../src
 const SLOT = 'atlas/d', PLACE = { groupId: 'atlas', channelId: 'd' }
 type Call = { method: string; input: Record<string, unknown>; resolve(value: unknown): void; reject(reason: unknown): void }
 function computer() {
-  const calls: Call[] = [], arrived: Delivered[] = [], said: string[] = []
+  const calls: Call[] = [], arrived: Delivered[] = [], said: string[] = [], kept = new Map<string, Unsent>()
   // What a call gets: an answer, a failure's code, or nothing until the test gives it.
   let answer: (method: string, input: Record<string, unknown>) => unknown = () => undefined
   let refused = false
@@ -34,11 +34,12 @@ function computer() {
     failed: (_slot, maybe) => { said.push(maybe ? 'maybe' : 'not sent') },
     refused: () => { refused = true; said.push('refused') },
     doubted: () => { said.push('doubted') },
+    save: one => { kept.set(one.input.clientMessageId, one) }, drop: id => { kept.delete(id) },
   })
   let sequence = 0, ids = 0
   const receipt = (input: Record<string, unknown>) => ({ ...PLACE, clientMessageId: input.clientMessageId, messageId: `m${++sequence}`, sequence: String(sequence) })
   return {
-    outbox, calls, arrived, said, signals, request,
+    outbox, calls, arrived, said, kept, signals, request,
     answers(next: typeof answer) { answer = next },
     /** Takes files and messages as a server does. */
     takes() { answer = (method, input) => (method === 'groups.send' ? receipt(input) : method === 'groups.files.begin' ? { uploadId: 'u' + input.name, offset: '0' } : { uploadId: input.uploadId, offset: '3', complete: true }) },
@@ -46,7 +47,7 @@ function computer() {
     write(text: string, ...names: string[]) {
       const clientMessageId = String(++ids).padStart(32, '0')
       if (names.length) addFiles(PLACE, names.map(name => new File(['abc'], name, { type: 'application/pdf' })))
-      outbox.add(SLOT, { ...PLACE, clientMessageId, text, mentions: [] }, names.length ? takeFiles(SLOT) : undefined)
+      outbox.add(SLOT, { ...PLACE, clientMessageId, text, mentions: [] }, { memberId: 'mina', group: 'Atlas', channel: 'design' }, names.length ? takeFiles(SLOT) : undefined)
       return clientMessageId
     },
     sends: () => calls.filter(call => call.method === 'groups.send').map(call => call.input.text),
@@ -197,6 +198,58 @@ it('gives nothing up while the app is not on screen, however long that is, and g
   await pass()
   expect(c.seen()).toEqual(['One', 'Two'])
   expect(c.said).toEqual([])
+})
+
+it('has what waits and what was not sent kept as it stands, and nothing that arrived or was removed', async () => {
+  const c = computer(), stands = () => [...c.kept.values()].map(one => `${one.input.text} ${one.state}`)
+  const one = c.write('One'), two = c.write('Two')
+  expect(stands()).toEqual(['One sending', 'Two sending'])
+  c.calls[0]!.reject({ code: 'limit' })
+  await pass()
+  expect(stands()).toEqual(['One failed', 'Two sending'])
+  c.calls[1]!.resolve(c.receipt(c.calls[1]!.input))
+  await pass()
+  expect(stands()).toEqual(['One failed'])
+  c.outbox.retry(SLOT, one)
+  expect(stands()).toEqual(['One sending'])
+  c.calls[2]!.reject({ code: 'limit' })
+  await pass()
+  c.outbox.remove(SLOT, one)
+  expect(stands()).toEqual([])
+  expect(two).not.toBe(one)
+  // One who signs out takes nothing of it back: that is for the phone's store to say.
+  c.write('Three')
+  c.outbox.signOut()
+  expect(c.shown()).toEqual([])
+})
+
+it('puts what was kept before what is written now, and sends none of it before the channel can be written to, however long that takes', async () => {
+  const before = computer()
+  before.answers(() => 'limit')
+  before.write('Given up')
+  await pass()
+  before.answers(() => undefined)
+  before.write('Waits')
+  const kept = [...before.kept.values()]
+  await pass(1000)
+  const later = computer()
+  dropUploads()
+  later.outbox.add(SLOT, { ...PLACE, clientMessageId: 'f'.repeat(32), text: 'New', mentions: [] }, { memberId: 'mina', group: 'Atlas', channel: 'design' })
+  later.outbox.restore(kept)
+  expect(later.shown()).toEqual(['Given up failed', 'Waits sending', 'New sending'])
+  await pass(3_600_000)
+  expect(later.shown()).toEqual(['Given up failed', 'Waits sending', 'New sending'])
+  expect(later.sends()).toEqual([])
+  // Then it has all its time: a server that is away for a while ends nothing.
+  later.answers(() => 'unavailable')
+  linkUploads(SLOT, later.request, true)
+  later.outbox.wake()
+  await pass(20_000)
+  later.takes()
+  await pass(10_000)
+  expect(later.seen().sort()).toEqual(['New', 'Waits'])
+  // The one that was not sent stays above them, also after the next start.
+  expect([...later.kept.values()].map(one => [one.input.text, one.before])).toEqual([['Given up', '1']])
 })
 
 it('waits while the channel can’t be written to, and goes on once it can', async () => {

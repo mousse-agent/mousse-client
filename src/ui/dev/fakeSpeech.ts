@@ -73,6 +73,8 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly recordings: number[] = []
   /** How many times voice chat asked to warm the models, for tests. */
   warmed = 0
+  /** The computer's waiting sound switch for voice chat; unsaid, as from an older computer, when undefined. */
+  processingCues: boolean | undefined
 
   /** `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment). */
   constructor(private readonly delayMs = 5, private readonly msPerChar = 0) {}
@@ -84,6 +86,7 @@ export class FakeComputerSpeech implements ComputerSpeech {
       selection: this.selections[kind],
       ...(kind === 'readAloud' && this.selections.readAloud ? { voice: 'af_heart' } : {}),
       ...(kind === 'readAloud' ? { speed: 1 } : {}),
+      ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
       providers: this.providers[kind],
       local: LOCAL[kind].map((model) => ({
         ...model,
