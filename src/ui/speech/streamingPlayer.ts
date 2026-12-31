@@ -274,9 +274,9 @@ export class StreamingClipPlayer {
       const ctx = this.context()
       let cursor = this.startFrom(ctx)
       for (const { clip, buffer, offset, wait } of held) {
-        const start = cursor + wait
-        this.play(clip, buffer, offset, start, wait)
-        cursor = start + buffer.duration - offset
+        this.play(clip, buffer, offset, cursor + wait, wait)
+        // From where it really starts (`play` counts it so), not where it was asked to.
+        cursor = this.cursor
       }
       this.cursor = cursor
     }
@@ -713,26 +713,45 @@ const WATCH_MS = 10
 
 /**
  * Watches when a context's clock moves, to tell where it renders between its steps: `currentTime` stays put for a whole
- * step (91 ms on the emulator), so the time since it last moved is added. Seen at most WATCH_MS late, so that much is
- * added too: a piece then follows another with at most that much silence, never overlapping it. Never more than
+ * step (91 ms on the emulator), so the time since it last moved is added, plus WATCH_MS, as a move is seen at most that
+ * late. A piece then follows another with at most that much silence, never overlapping it.
+ *
+ * That holds only while the clock is watched without a break: a move seen after looks were missed (a busy or throttled
+ * page), or after the context did not run, may be long past. Until the next move is seen in time, one step of the clock
+ * as last measured is added instead, so a piece can be followed by a short silence, not an overlap. Never more than
  * AHEAD_MAX_S ahead of the reading, nor any while the context does not run.
  */
 export function watchClock(ctx: AudioContext): { now(): number; stop(): void } {
   let value = ctx.currentTime
   let seenAt = performance.now()
+  let lookedAt = seenAt
+  /** The last move was seen in time, so `seenAt` is when it happened, give or take WATCH_MS. */
+  let inTime = false
+  /** The clock's step, as measured between two moves seen in time. */
+  let step = 0
   const look = () => {
-    const read = ctx.currentTime
-    if (read !== value) {
-      value = read
-      seenAt = performance.now()
+    const at = performance.now()
+    const running = ctx.state === 'running'
+    const unbroken = at - lookedAt <= 3 * WATCH_MS
+    lookedAt = at
+    if (!running) {
+      inTime = false
+      return
     }
+    const read = ctx.currentTime
+    if (read === value) return
+    if (inTime && unbroken) step = Math.min(AHEAD_MAX_S, Math.max(step, read - value))
+    value = read
+    seenAt = at
+    inTime = unbroken
   }
   const timer = setInterval(look, WATCH_MS)
   return {
     now: () => {
       look()
       if (ctx.state !== 'running') return value
-      return Math.min(value + (performance.now() - seenAt + WATCH_MS) / 1000, value + AHEAD_MAX_S)
+      const ahead = inTime ? (performance.now() - seenAt + WATCH_MS) / 1000 : step
+      return value + Math.min(ahead, AHEAD_MAX_S)
     },
     stop: () => clearInterval(timer),
   }

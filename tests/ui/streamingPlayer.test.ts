@@ -788,6 +788,43 @@ describe('the streaming player', () => {
       expect(actual[1]! - (actual[0]! + first!.duration)).toBeLessThanOrEqual(0.01 + 1e-9)
     })
 
+    it('lets no piece overlap the one before when held pieces play on from a clock read a step late', () => {
+      const fake = fakeAudio()
+      const { clock, actual } = coarse(fake)
+      fake.audio.observedNow = () => clock.trueNow + 0.01
+      const ctx = player(fake)
+      ctx.player.pause()
+      const clip = parts(0, wav(RATE), 12_000)
+      ctx.player.pushPart(clip[0]!)
+      ctx.player.pushPart(clip[1]!)
+      clock.trueNow = Math.floor(12 / STEP) * STEP + 0.061
+      ctx.player.resume()
+      const [first] = ctx.scheduled
+      expect(actual).toHaveLength(2)
+      expect(actual[1]!).toBeGreaterThanOrEqual(actual[0]! + first!.duration - 1e-9)
+    })
+
+    it('stays ahead of the clock, not behind it, when looks were missed and a move is seen late', () => {
+      const fake = fakeAudio()
+      const { clock } = coarse(fake)
+      vi.useFakeTimers()
+      let perf = 80_000
+      const now = vi.spyOn(performance, 'now').mockImplementation(() => perf)
+      try {
+        clock.trueNow = 30
+        const watch = watchClock(fake.ctx as unknown as AudioContext)
+        for (let i = 0; i < 60; i++) { perf += 5; clock.trueNow += 0.005; vi.advanceTimersByTime(5) }
+        // The page is busy: 150 ms with no looks, then one late look.
+        perf += 150
+        clock.trueNow += 0.15
+        expect(watch.now()).toBeGreaterThanOrEqual(clock.trueNow - 1e-9)
+        watch.stop()
+      } finally {
+        now.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
     it('watches the clock between its steps: where it renders now, at most 10 ms ahead, and not while it does not run', () => {
       const fake = fakeAudio()
       const { clock } = coarse(fake)
@@ -806,6 +843,11 @@ describe('the streaming player', () => {
         expect(clock.trueNow - fake.ctx.currentTime).toBeGreaterThan(0)
         fake.ctx.state = 'suspended'
         expect(watch.now()).toBe(fake.ctx.currentTime)
+        // Three seconds suspended, then running again before the clock moves: no jump ahead from the time it did not run.
+        perf += 3000
+        vi.advanceTimersByTime(3000)
+        fake.ctx.state = 'running'
+        expect(watch.now() - fake.ctx.currentTime).toBeLessThanOrEqual(STEP + 1e-9)
         watch.stop()
       } finally {
         now.mockRestore()
