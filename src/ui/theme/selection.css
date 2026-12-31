@@ -92,6 +92,48 @@
 .m-held-pill { transform-origin: 50% 100%; animation: m-held-pill 0.16s ease-out; }
 @keyframes m-held-pill { from { opacity: 0; transform: translateY(8px) scale(0.86); } }
 @media (prefers-reduced-motion: reduce) { .m-held-pill { animation: none; } }
+/* React turns the pill into the most used emoji (QuickReactions.tsx), which come up one after another. */
+.m-held-pill { justify-content: center; box-sizing: border-box; transition: left 0.14s ease-out, width 0.14s ease-out; }
+.m-quick-emoji {
+  flex: 1 1 0;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  max-width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 26px;
+  line-height: 1;
+  -webkit-tap-highlight-color: transparent;
+}
+.m-quick-emoji[aria-pressed='true'] { background: var(--accent-tint-strong); }
+.m-quick-emoji:active { background: var(--ui-pressed); }
+.m-quick-emoji:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.m-held-pill .m-quick-emoji > * { animation: m-quick-emoji 0.16s ease-out backwards; }
+.m-held-pill .m-quick-emoji:nth-child(2) > * { animation-delay: 0.015s; }
+.m-held-pill .m-quick-emoji:nth-child(3) > * { animation-delay: 0.03s; }
+.m-held-pill .m-quick-emoji:nth-child(4) > * { animation-delay: 0.045s; }
+.m-held-pill .m-quick-emoji:nth-child(5) > * { animation-delay: 0.06s; }
+.m-held-pill .m-quick-emoji:nth-child(6) > * { animation-delay: 0.075s; }
+.m-held-pill .m-quick-emoji:nth-child(7) > * { animation-delay: 0.09s; }
+@keyframes m-quick-emoji { from { opacity: 0; transform: translateY(8px) scale(0.5); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-held-pill { transition: none; }
+  .m-held-pill .m-quick-emoji > * { animation: none; }
+}
+/* The same emoji on top of the sheet, across it, over its options. */
+.m-held-emoji { display: flex; justify-content: space-between; padding-bottom: 4px; }
+.m-held-emoji .m-quick-emoji { background-color: var(--ui-hover); }
+.m-held-emoji .m-quick-emoji[aria-pressed='true'] { background-color: var(--accent-tint-strong); }
+/* All emoji in the sheet: the search and the groups stay as the emoji scroll. */
+.m-emoji-sheet { display: flex; flex-direction: column; height: min(440px, 60dvh); }
+.m-emoji-sheet .m-emoji-panel__search { padding-top: 0; }
+.m-emoji-sheet .m-emoji__groups { flex: none; margin-inline: 0; padding-inline: 0; }
+.m-emoji-sheet .m-emoji__item { min-width: 0; }
 /* The held message over its actions: one line. */
 .m-held-message { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--text-secondary); }
 /* The bar takes the header's place: a floating header (the bot chat's) must not show through below it. */

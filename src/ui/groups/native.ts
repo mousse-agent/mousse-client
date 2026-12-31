@@ -1,6 +1,6 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
+import { FILE_METHODS, GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
@@ -11,6 +11,8 @@ const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
 const LIMITS = 'groups.limits'
 /** This phone declared long names: its names have no length limit of their own. */
 const LONG_NAMES = 'groups.names'
+/** Named by a build whose client has reactions. */
+const REACTIONS: readonly Method[] = ['groups.reactions', 'groups.react']
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -69,6 +71,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const names = Array.isArray(built) ? built as unknown[] : []
   const trusts = !plus && SERVER_TRUST.every(method => names.includes(method))
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
+  const files = new Set<string>(FILE_METHODS.every(method => names.includes(method)) ? FILE_METHODS : [])
   const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
   const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
   /** The latest time each Group was asked. A failed answer that a later ask overtook takes nothing back. */
@@ -96,7 +99,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     // What it offered before is no word of what it offers now.
     if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
     const works = privatelyOffered(asked, names, standing.watched(groupId))
-    let methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
+    let methods = asked.filter(method => (has.has(method) || files.has(method)) && method !== 'groups.features' && works(method))
     if (turn > (answered.get(groupId) ?? 0)) {
       answered.set(groupId, turn)
       said.set(groupId, { at, methods: new Set(methods) })
@@ -206,6 +209,7 @@ function liveWatches() {
         standing,
         session: {
           longNames: names.includes(LONG_NAMES),
+          reactions: REACTIONS.every(method => names.includes(method)),
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           limits: (groupId: string): Limits => {
             const said = watched(groupId) ? lifted.get(groupId) : undefined

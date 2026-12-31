@@ -8,6 +8,8 @@ import { groupQuestionText } from '../../src/ui/groups/groupQuestions'
 import { GAP_MS, GAP_SHOW_MS, joinHistory, READ_MS } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
+vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
+
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
 
 const message = (n: number, text = `m${n}`): Message => ({ messageId: `id${n}`, sequence: String(n), memberId: 'jo', text })

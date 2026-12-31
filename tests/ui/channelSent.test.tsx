@@ -6,6 +6,8 @@ import { ChannelChat, forgetUnconfirmedSends, loseChannel } from '../../src/ui/g
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
 
+vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
+
 /**
  * A send whose answer was lost, once the channel is read. The Group's client says which message of a page it is, by its
  * own record: the chat asks it, takes its word, and never goes by who wrote what.

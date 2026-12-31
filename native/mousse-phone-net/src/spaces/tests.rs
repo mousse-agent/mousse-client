@@ -1616,6 +1616,35 @@ fn a_profile_offers_its_member_devices_and_waits_for_their_changes() {
     assert!(!bounded(Operation::Devices));
 }
 
+/// People react to messages from the phone. To read them is a read; a reaction is a write, so the app waits for its
+/// outcome.
+#[test]
+fn a_profile_offers_reactions_and_waits_for_a_change_of_one() {
+    assert!(offered(Operation::Reactions) && offered(Operation::React));
+    assert!(bounded(Operation::Reactions) && is_hosted_read("groups.reactions"));
+    assert!(!bounded(Operation::React) && !is_hosted_read("groups.react"));
+}
+
+/// People send and open files from the phone. A piece read is a read; an upload is a write, a piece at a time.
+#[test]
+fn a_profile_offers_files_and_waits_for_each_piece_sent() {
+    assert!(offered(Operation::FilesRead) && bounded(Operation::FilesRead) && is_hosted_read("groups.files.read"));
+    for (op, name) in [(Operation::FilesBegin, "groups.files.begin"), (Operation::FilesPart, "groups.files.part")] {
+        assert!(offered(op) && hosted_offered(name));
+        assert!(!bounded(op) && !is_hosted_read(name));
+    }
+}
+
+/// The app offers reactions only with a client that has them, and only such a client is asked to watch them.
+#[test]
+fn the_app_is_told_of_reactions_only_when_the_embedded_client_has_them() {
+    assert_eq!(built_names(&["groups.features"], &["groups.list", LIMITS], false), ["groups.features", LIMITS]);
+    assert!(!opts_reactions(&["groups.list", LIMITS]));
+    assert!(opts_reactions(&mousse_spaces_client::CAPABILITIES));
+    let built = permission_methods();
+    assert!(MESSAGE_METHODS.iter().all(|name| built.iter().any(|built| built == name)));
+}
+
 /// A clean phone adds the private servers it uses, each confirmed by the person.
 #[test]
 fn a_profile_offers_adding_a_confirmed_server() {
