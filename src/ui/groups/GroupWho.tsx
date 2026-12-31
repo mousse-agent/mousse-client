@@ -1,4 +1,12 @@
-import { createContext, useContext, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, type CSSProperties, type ReactNode } from 'react'
+import { checkPictures, type PeopleOfGroup } from './groupPictures'
+
+/** Who is in the Group on screen: their pictures, and the looks of its bots. */
+export const GroupPeople = createContext<PeopleOfGroup | undefined>(undefined)
+export function PeopleOf({ group, children }: { group?: PeopleOfGroup; children: ReactNode }) {
+  useEffect(() => { if (group) checkPictures(group) }, [group])
+  return <GroupPeople.Provider value={group}>{children}</GroupPeople.Provider>
+}
 
 /** What opens the card of somebody in the Group on screen, by their ID. Nobody has one where a screen gives none. */
 export const CardOf = createContext<((id: string) => (() => void) | undefined) | undefined>(undefined)

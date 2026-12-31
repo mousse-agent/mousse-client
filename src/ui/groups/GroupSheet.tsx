@@ -10,7 +10,7 @@ import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
 import { useGroupCard } from './GroupCard'
 import { GroupSettings, type Write } from './GroupSettings'
-import { CardOf } from './GroupWho'
+import { CardOf, PeopleOf } from './GroupWho'
 import { canWritePrivately } from './PrivateBox'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
@@ -356,7 +356,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
           <fieldset className="mg-stack" key={String(editing)}>
-            <CardOf.Provider value={cardOf}>{contents(data)}</CardOf.Provider>
+            <PeopleOf group={data.group}><CardOf.Provider value={cardOf}>{contents(data)}</CardOf.Provider></PeopleOf>
             {(editing || target.create) && lock(<Button variant="ghost" onClick={back}>Cancel</Button>)}
           </fieldset>
         )}

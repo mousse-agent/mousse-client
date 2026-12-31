@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { NAME_REFUSED, operationId, type FILE_METHODS, type Input, type Request } from './contract'
+import { NAME_REFUSED, operationId, type FILE_METHODS, type Input, type PICTURE_METHODS, type Request } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
 import { forgetAdds } from './ownerAdds'
 import { codeOf, UNSEEN } from './problems'
@@ -80,7 +80,7 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
   return { ...result, again, mark, accept }
 }
 
-type Offers = (method: GroupPermissionMethod | typeof FILE_METHODS[number]) => boolean
+type Offers = (method: GroupPermissionMethod | typeof FILE_METHODS[number] | typeof PICTURE_METHODS[number]) => boolean
 export type Features = {
   /** Not known: neither offered nor said to be missing. */
   known: boolean

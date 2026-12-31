@@ -7,7 +7,7 @@ import { useLongPress } from '../hooks/useLongPress'
 import { showToast } from '../toast/toastStore'
 import type { ChannelMessage, GroupInfo, Message, Reaction, Request } from './contract'
 import { codeOf } from './problems'
-import { Portrait } from './Roster'
+import { PersonFace } from './PersonFace'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members'>
 
@@ -137,7 +137,7 @@ export function ReactedSheet({ held, people, reactions, onClose }: { held?: { me
       <ul className="mg-reacted">
         {last.current.flatMap(({ emoji, memberIds }) => meFirst(memberIds, people.myMemberId).map(id => (
           <li key={id + emoji}>
-            <Portrait name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
+            <PersonFace id={id} name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
             <span className="mg-name">{nameOf(id, people)}</span>
             <span className="mg-reacted__emoji">{emoji}</span>
           </li>

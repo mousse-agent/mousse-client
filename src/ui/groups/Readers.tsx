@@ -4,8 +4,9 @@ import { Sheet } from '../components/Sheet'
 import type { GroupAudience } from './groupPermissions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { everyoneWords, isAudience, readersWords, reasonWords } from './audience'
-import { Who } from './GroupWho'
-import { GroupBotFace, GroupPeople, Portrait } from './Roster'
+import { GroupPeople, Who } from './GroupWho'
+import { PersonFace } from './PersonFace'
+import { GroupBotFace } from './Roster'
 import type { Directory } from './useGroups'
 
 /** `checked`: when this was read, for a Group that does not tell this phone of changes at once. */
@@ -94,7 +95,7 @@ export function ReaderList({ audience, onOpen }: { audience: GroupAudience; onOp
           <ul className="mg-card mg-list">
             {audience.readers.map(reader => (
               <li key={reader.memberId} className="mg-row"><Who id={reader.memberId} className="mg-row__who" onOpen={onOpen}>
-                <Portrait name={reader.name} />
+                <PersonFace id={reader.memberId} name={reader.name} />
                 <span className="mg-name">{reader.name}{reader.why === 'you' && ' (you)'}{reasonWords(reader, audience.bots) && <small className="mg-plain">{reasonWords(reader, audience.bots)}</small>}</span>
               </Who></li>
             ))}

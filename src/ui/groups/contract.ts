@@ -1,5 +1,6 @@
 import type { ChannelMessage, ChannelMessageCalls, Reaction, Watched } from './channelMessages'
 import type { CreationSession } from './creation'
+import type { MousseIdPicture } from './mousseIdPicture'
 import type { GroupMessageMark, GroupPermissionCalls, GroupPermissionEvent } from './groupPermissions'
 export * from './channelMessages'
 export * from './groupPermissions'
@@ -24,7 +25,11 @@ export type GroupSummary = {
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
-  members: { memberId: string; name: string; role: GroupSummary['role'] }[]
+  /**
+   * `picture`: the SHA-256 of the picture they have there (`groups.picture.read`). `follows`: in one's own row, the mark
+   * of the Mousse ID it follows. Without, it was chosen for this Group.
+   */
+  members: { memberId: string; name: string; role: GroupSummary['role']; picture?: string; follows?: string }[]
   bots: { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: boolean; active?: boolean; look?: string }[]
 }
 export type DeviceEntry = { deviceId: string; current: boolean; revoked: boolean; addedAt?: number }
@@ -101,6 +106,10 @@ type Methods = GroupPermissionCalls & ChannelMessageCalls & {
   'groups.files.part': [{ uploadId: string; offset: string; data: string }, Uploaded]
   // The bytes of a message's file from `offset` on, as many as the server gives at once.
   'groups.files.read': [Channel & { messageId: string; index: number; offset: string }, { offset: string; size: string; sha256: string; data: string; more: boolean }]
+  // Somebody's picture, a WebP in base64. `gone`: they have another one by now, or left.
+  'groups.picture.read': [Group & { memberId: string; picture: string }, { data: string }]
+  // This person's own, a still square WebP, or none.
+  'groups.picture.set': [Edit & { picture: { data: string; follows?: string } | null }, Revision & { picture: string | null }]
 }
 
 export type JoinState = { operationId: string } & (
@@ -135,6 +144,8 @@ type Uploaded = { uploadId: string; offset: string; complete: boolean }
 export const FILE_PIECE = 128 * 1024
 /** Named by a build whose client has files, and by a Group (`groups.features`) whose server has them too. */
 export const FILE_METHODS = ['groups.files.begin', 'groups.files.part', 'groups.files.read'] as const
+/** Named by a build whose client has pictures of people. */
+export const PICTURE_METHODS = ['groups.picture.read', 'groups.picture.set'] as const
 
 /** A message with every field the chat reads without a guard (`botId` and `mentions` are read with one). */
 export function isMessage(value: unknown): value is Message {
@@ -168,6 +179,8 @@ export type Availability = { sessionId: string; writable: boolean }
 export type Session = Availability & {
   profileId: string
   request: Request
+  /** The picture of the Mousse ID that is signed in. Without one, a person has only pictures they chose for a Group. */
+  mousseId?: MousseIdPicture
   creation?: CreationSession
   chat?: boolean
   manage?: boolean

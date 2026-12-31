@@ -5,7 +5,8 @@ import type { GroupInfo } from './contract'
 import { groupBotLook } from './groupLooks'
 import { groupNames, splitNames, type GroupNames } from './groupNames'
 import { Who } from './GroupWho'
-import { GroupBotFace, Portrait } from './Roster'
+import { PersonFace } from './PersonFace'
+import { GroupBotFace } from './Roster'
 
 type People = Pick<GroupInfo, 'members' | 'bots'>
 
@@ -16,7 +17,7 @@ export function GroupChip({ id, people, size = 16 }: { id: string; people: Peopl
   const colour = bot ? BOT_COLOUR_HEX[groupBotLook(bot).colour] : `var(--hue-${chatColor(name) + 1})`
   return (
     <Who id={id} className="mg-tag" style={{ '--tag-colour': colour } as CSSProperties}>
-      <span className="mg-tag__face" aria-hidden="true">{bot ? <GroupBotFace bot={bot} size={size} /> : <Portrait name={name} />}</span>
+      <span className="mg-tag__face" aria-hidden="true">{bot ? <GroupBotFace bot={bot} size={size} /> : <PersonFace id={id} name={name} />}</span>
       <span className="mg-tag__at">@</span>
       <span className="mg-tag__name">{name}</span>
     </Who>

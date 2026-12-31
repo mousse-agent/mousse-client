@@ -7,6 +7,7 @@ import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
 import { deviceNetworkSignals, onBack } from '../../connection/networkSignals'
 import { isPermissionMethod } from './permissionCalls'
+import { picturesFor, picturesIn } from './ownPicture'
 import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, needsUpdate, UNSEEN } from './problems'
 import { restoreUnsent, sendWaiting } from './sendWaiting'
@@ -200,6 +201,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       cache = undefined
       checking = undefined
       if (cacheAccount) void forgetGroups(cacheAccount)
+      picturesFor()
     }
     let opened = !optIn
     function offer() {
@@ -620,6 +622,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         setDirectory(ready)
         leaveThrough(ready.session)
         sendWaiting(ready)
+        picturesIn(groups)
         void nameDiscovered()
         return ready
       } catch (error) {
@@ -702,6 +705,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           restoreUnsent(cacheAccount, session.profileId)
         }
         else if (!session) forget()
+        if (session) picturesFor(session, cacheAccount, cache)
         if (optIn) offer()
         if (!session) setDirectory(undefined)
         else refresh()
