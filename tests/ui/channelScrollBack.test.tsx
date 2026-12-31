@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { bindGroupsScope, cachedMessages, chatKey, GROUPS_CACHE_MESSAGES, groupsCache } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
+import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { ChannelChat, forgetUnconfirmedSends, loseChannel } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
@@ -369,4 +370,34 @@ it('shows Go to latest once the person scrolls up, and hides it at the newest me
   expect(jump()).toBeNull()
   // Neither shows it nor reads older pages: the newest are a scroll away from the top.
   expect(c.pages()).toBe(0)
+})
+
+it('hides Go to latest once a taller view brings the newest message into sight with no scroll to say so', async () => {
+  const resized: (() => void)[] = []
+  vi.stubGlobal('ResizeObserver', class { constructor(done: () => void) { resized.push(done) } observe() {} disconnect() {} })
+  try {
+    await opened()
+    await scrollTo(most() - 200)
+    expect(screen.getByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
+    // The keyboard closes: the browser shows the end and tells of no scroll.
+    at = most()
+    await act(async () => { for (const done of resized) done() })
+    expect(screen.queryByRole('button', { name: 'Go to latest' })).toBeNull()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('hides Go to latest while a message is held, as a tap outside it only lets go of it', async () => {
+  await opened()
+  await scrollTo(most() - 200)
+  expect(screen.getByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
+  const words = screen.getByText('m293')
+  vi.useFakeTimers()
+  fireEvent.touchStart(words, { touches: [{ identifier: 0, clientX: 80, clientY: 80 }] })
+  act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+  fireEvent.touchEnd(words, { touches: [], changedTouches: [{ identifier: 0 }] })
+  vi.useRealTimers()
+  expect(screen.getByRole('toolbar', { name: 'Message actions' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Go to latest' })).toBeNull()
 })
