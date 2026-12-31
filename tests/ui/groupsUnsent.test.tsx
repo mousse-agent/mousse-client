@@ -1,6 +1,6 @@
 // What was written in a Group and is not in its channel yet, across the end of the app, a sign-out and lost access. A
 // made-up server and the phone's storage stay, and each `start` loads the app anew: nothing of its memory is left.
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { base64ToBytes } from '../../src/connection/speech'
 import type { ThreadCacheBackend, ThreadCacheRow } from '../../src/connection/threadCache'
 import { FILE_METHODS, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
@@ -37,8 +37,8 @@ vi.mock('@capacitor/core', async original => ({
 }))
 vi.mock('../../src/ui/groups/native', async original => ({ ...await original<typeof import('../../src/ui/groups/native')>(), nativeGroups: () => phone.source }))
 
-// The first load of the screens takes long on a busy machine: not on the clock of the first test.
-beforeAll(() => import('../../src/ui/groups/GroupsTree'), 60_000)
+// Each start loads the whole app anew, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 20_000 })
 
 let store: ReturnType<typeof fakeIndexedDb>
 /** The messages the phone keeps, not the bytes of their files. */
