@@ -72,6 +72,7 @@ import SquareLock01Icon from '@hugeicons/core-free-icons/SquareLock01Icon'
 import UserAdd01Icon from '@hugeicons/core-free-icons/UserAdd01Icon'
 import SquareUnlock01Icon from '@hugeicons/core-free-icons/SquareUnlock01Icon'
 import StopIcon from '@hugeicons/core-free-icons/StopIcon'
+import Undo02Icon from '@hugeicons/core-free-icons/Undo02Icon'
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
 import UserIcon from '@hugeicons/core-free-icons/UserIcon'
@@ -192,6 +193,7 @@ export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', A
 export const Automations = /* @__PURE__ */ createIcon('Automations', WorkflowCircle03Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
 export const ArrowUp = /* @__PURE__ */ createIcon('ArrowUp', ArrowUp02Icon)
+export const Undo2 = /* @__PURE__ */ createIcon('Undo2', Undo02Icon)
 export const Check = /* @__PURE__ */ createIcon('Check', Tick02Icon)
 export const ChevronDown = /* @__PURE__ */ createIcon('ChevronDown', ArrowDown01Icon)
 export const ChevronLeft = /* @__PURE__ */ createIcon('ChevronLeft', ArrowLeft01Icon)

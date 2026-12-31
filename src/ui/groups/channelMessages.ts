@@ -24,6 +24,8 @@ export type Answer = {
   by?: string
   at?: number
   message?: ChannelMessage
+  /** Only on this phone: the choice is not at the server yet (`withChanges`). */
+  waits?: true
 }
 
 export type ChannelMessage = Message & {
@@ -85,6 +87,19 @@ type List = Channel & { parentId?: string }
 /** A page before or after a number, around a message, or the newest one. */
 export type HistoryInput = List & AskSent & { before?: string; after?: string; around?: string }
 
+/**
+ * What a person does with a message that stands in the channel. The same `opId` again is answered with the first receipt,
+ * and never done over something newer.
+ */
+type Change = Channel & { messageId: string; opId: string; createdAt: number }
+/** `seen`: the `version` of the words that were in front of the person. The names in the new words go beside them. */
+export type EditMessage = Change & { seen: string; text: string; mentions: string[]; people?: string[]; everyone?: 'channel' | 'here' }
+export type RemoveMessage = Change
+/** `messageId`: the question. `seen`: the `version` of its answer, `0` when there was none. `answer`: none takes the choice back. */
+export type ChooseAnswer = Change & { seen: string; answer: { messageId: string; version: string } | null }
+/** `changed`: somebody was faster, and nothing was written. `gone`: of this message nothing is left to change. */
+export type ChangeResult = { state: 'saved' | 'changed'; message: ChannelMessage } | { state: 'gone'; messageId: string; reason: 'removed' | 'expired' }
+
 export type ChannelMessageCalls = {
   /** The newest page. That list counts as read. */
   'groups.open': [List & AskSent, Page]
@@ -92,6 +107,9 @@ export type ChannelMessageCalls = {
   'groups.history': [HistoryInput, Page]
   'groups.messages.get': [Channel & { messageIds: string[] }, Channel & { clock: string; messages: ChannelMessage[]; gone: string[] }]
   'groups.messages.read': [List & { sequence: string }, List & { maxRead: string; unread: number }]
+  'groups.messages.edit': [EditMessage, ChangeResult]
+  'groups.messages.remove': [RemoveMessage, ChangeResult]
+  'groups.messages.answer': [ChooseAnswer, ChangeResult]
   /** One emoji of this person, on or off. */
   'groups.react': [Channel & { messageId: string; emoji: string; on: boolean }, Channel & { message: ChannelMessage }]
 }

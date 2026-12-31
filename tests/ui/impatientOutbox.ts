@@ -8,6 +8,7 @@ import type { Request, Send } from '../../src/ui/groups/contract'
  * For a test of what follows: `vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))`.
  */
 const real = await vi.importActual<typeof import('../../src/ui/groups/groupOutbox')>('../../src/ui/groups/groupOutbox')
+export const { PASSING, pauses } = real
 export const createGroupOutbox: typeof real.createGroupOutbox = port => {
   const unheard = new Set<string>()
   const outbox = real.createGroupOutbox({

@@ -201,6 +201,8 @@ export interface ComposerProps {
   /** False while nothing can go (a Group channel read-only for now): the box still takes words, and Send waits. */
   sendable?: boolean
   placeholder?: string
+  /** It holds the words of a message that stands already: its button saves them. */
+  saves?: boolean
   /** Keeps the unsent text across visits (per thread). */
   draftKey?: string
   /** The computer a bot's draft is written for, saved beside it with what it keeps (`ensureDraftOrigin`): its key names none. */
@@ -347,7 +349,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, saves = false, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -1675,7 +1677,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setDismissedFor(undefined)
   }
 
-  const actionLabel = hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
+  const actionLabel = saves ? 'Save' : hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
   // The microphone sits left of send whatever the box holds, as on the desktop (ComposerFooter.tsx): keyboard up or
   // down, with words, a reply quote or files waiting, and while a reply runs too (the words then go as typed text does,
@@ -1782,7 +1784,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         rows={1}
         value={text}
         placeholder={dictating ? undefined : shownPlaceholder}
-        aria-label="Message"
+        aria-label={saves ? 'Edit message' : 'Message'}
         enterKeyHint={finePointer ? 'send' : 'enter'}
         disabled={disabled}
         // The words go where the text shows them: it takes no typing until they are in.
@@ -1875,7 +1877,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
               {recorder}
               {voiceError}
             </div>
-            <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
+            <ActionButton label={actionLabel} saves={saves} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
           </>
         ) : (
           <>
@@ -1889,7 +1891,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
                 </button>
               )}
               {dictateShown && <DictateButton voice={voice} />}
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
+              <ActionButton label={actionLabel} saves={saves} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
             {voiceError}
@@ -2122,7 +2124,7 @@ function DictateButton({ voice }: { voice: VoiceAction }) {
   )
 }
 
-function ActionButton({ label, hasContent, active, canSend, onStop, voice, onVoiceChat }: { label: string; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; onVoiceChat?(): void }) {
+function ActionButton({ label, saves, hasContent, active, canSend, onStop, voice, onVoiceChat }: { label: string; saves: boolean; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; onVoiceChat?(): void }) {
   // As the desktop's recorder: dictating turns the send slot into Done, which puts the words in the text.
   if (voice?.dictating) {
     return (
@@ -2155,7 +2157,7 @@ function ActionButton({ label, hasContent, active, canSend, onStop, voice, onVoi
   return (
     // Pressing it keeps focus in the box, so the keyboard stays up for the next message (as in WhatsApp).
     <button type="submit" className="m-composer__action" aria-label={label} disabled={!canSend} data-ready={canSend || undefined} onPointerDown={(event) => event.preventDefault()}>
-      <ArrowUp size={19} />
+      {saves ? <Check size={19} /> : <ArrowUp size={19} />}
     </button>
   )
 }
