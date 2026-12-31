@@ -3,7 +3,7 @@
 import { cachedCopy, chatKey, groupsScopeOf, savedChat } from '../../connection/groupsCache'
 import { MESSAGE_IDS, SENT_IDS, isPage, type ChannelMessage, type HistoryInput, type MessagesEvent, type Page, type Request, type Watched } from './contract'
 import { emptyCopy, isBehind, listOf, MAIN_LIST, raised, withEvent, withMessages, withPage, withRead, type GroupCopy } from './groupCopy'
-import { codeOf, noLongerRead, UNSEEN } from './problems'
+import { codeOf, needsUpdate, noLongerRead, UNSEEN } from './problems'
 
 export type ChannelState = {
   /** What shows. None before the first page, and once the channel may no longer be read. */
@@ -184,7 +184,7 @@ export function createChannelHistory(port: Port) {
       }
       if (method === 'groups.open') copy = withRead(copy, { maxRead: page.messages.at(-1)?.sequence ?? '0' })
       stale = missed
-      show(copy, by, { answers: state.answers + 1 })
+      show(copy, by, { answers: state.answers + 1, ...(newest ? { failed: undefined } : {}) })
       if (newest) settle()
       if (missed) again = true
       return page
@@ -211,7 +211,8 @@ export function createChannelHistory(port: Port) {
     const scope = cache(), mine = turn, read = port.begins()
     let late = false
     const by = { wanted: () => !closed && mine === turn && !late, read, since: scope?.mark(key), under: scope?.begin() }
-    if (state.failed) set({ failed: undefined })
+    // That an update is missing stays said until there is an answer: the line over the chat does not come and go.
+    if (state.failed && !needsUpdate(state.failed)) set({ failed: undefined })
     try {
       await within(add('groups.open', {}, by), READ_MS)
       held = false
@@ -264,7 +265,7 @@ export function createChannelHistory(port: Port) {
     if (!closed && state.copy) show(withMessages(state.copy, messages))
   }
 
-  return {
+  const history = {
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -314,7 +315,9 @@ export function createChannelHistory(port: Port) {
     /** The list of Groups was read anew: what failed is asked again, and what nobody keeps up to date. */
     refresh() {
       if (live() && !state.failed) void seen()
-      else if (!running || asker !== port.request()) void open()
+      else if (!running) void open()
+      // The one on its way was asked for an earlier list. It may be all that is needed.
+      else if (asker !== port.request()) void running.then(() => { if (!closed && asker !== port.request()) history.refresh() })
     },
     seen,
     put,
@@ -350,5 +353,6 @@ export function createChannelHistory(port: Port) {
       if (state.earlier === 'loading') set({ earlier: 'idle' })
     },
   }
+  return history
 }
 export type ChannelHistory = ReturnType<typeof createChannelHistory>
