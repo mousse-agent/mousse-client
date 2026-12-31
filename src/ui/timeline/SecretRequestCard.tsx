@@ -14,6 +14,7 @@ import {
   type SecretChoice,
   type SecretRequestView,
 } from '../../connection/secretRequests'
+import { BOX_RANK, BoxAction, BoxRow, type BoxBarItem } from '../components/BoxBar'
 import { Check, ExternalLink, Lock, X } from '../components/icons'
 import { Button } from '../components/primitives'
 import { SecretBox } from '../components/SecretBox'
@@ -31,6 +32,10 @@ export interface SecretRequestCardProps {
   onAnswer(choice: SecretChoice): void
   /** A fresh read of the computer's list no longer has it (answered elsewhere, or ended): nothing more can be typed. */
   gone?: boolean
+  /** A row of the bar above the message box (components/BoxBar.tsx), in place of a card of its own. */
+  inBar?: boolean
+  /** Puts away what the row says of an answer that did not arrive. */
+  onDismiss?(): void
 }
 
 function delayText(delay: NonNullable<SecretAnswerStatus['delay']>, computer: string): string {
@@ -78,7 +83,7 @@ function collapsedLine(request: SecretRequestView, status: SecretAnswerStatus | 
   return undefined
 }
 
-export function SecretRequestCard({ request, status, useSaved, computerName, onAnswer, gone = false }: SecretRequestCardProps) {
+export function SecretRequestCard({ request, status, useSaved, computerName, onAnswer, gone = false, inBar = false, onDismiss }: SecretRequestCardProps) {
   const [open, setOpen] = useState(false)
   const [value, setValue] = useState('')
   const [shown, setShown] = useState(false)
@@ -127,6 +132,14 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
   const note = !collapsed && said ? said : undefined
 
   if (collapsed) {
+    if (inBar) {
+      const Mark = collapsed.mark === 'check' ? Check : collapsed.mark === 'x' ? X : Lock
+      return (
+        <BoxRow testId="secret-request-done" label="Secret" tone={onDismiss ? 'warning' : collapsed.mark === 'check' ? 'success' : 'quiet'} icon={<Mark size={16} />} title={collapsed.text} news="status" full>
+          {onDismiss && <BoxAction label="Dismiss" onClick={onDismiss}><X size={18} aria-hidden /></BoxAction>}
+        </BoxRow>
+      )
+    }
     return (
       <p className="m-secret-row m-secret-row--done" data-testid="secret-request-done" role="status">
         {collapsed.mark === 'check' && <Check size={13} className="m-secret-row__check" aria-hidden />}
@@ -136,16 +149,18 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     )
   }
 
+  const sub = note ? note.text : request.detached ? 'You can still enter it' : inBar ? 'Waiting for you to enter it' : 'The agent is waiting for it'
   return (
     <>
-      <button type="button" className="m-secret-row" data-testid="secret-request-card" onClick={() => setOpen(true)} aria-haspopup="dialog">
+      {inBar ? <BoxRow testId="secret-request-card" label="Secret" tone={note?.tone === 'alert' ? 'danger' : 'warning'} icon={<Lock size={16} />} title={request.label} detail={sub} full={!!note} go="Enter" onOpen={() => setOpen(true)} />
+        : <button type="button" className="m-secret-row" data-testid="secret-request-card" onClick={() => setOpen(true)} aria-haspopup="dialog">
         <Lock size={16} className="m-secret-row__lock" aria-hidden />
         <span className="m-secret-row__text">
           <span className="m-secret-row__label">{request.label}</span>
-          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{note ? note.text : request.detached ? 'You can still enter it' : 'The agent is waiting for it'}</span>
+          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{sub}</span>
         </span>
         <span className="m-secret-row__enter">Enter</span>
-      </button>
+      </button>}
       <Sheet
         open={open}
         onClose={close}
@@ -208,13 +223,27 @@ export interface ThreadSecretRequestsProps {
   onAnswer(request: SecretRequestView, choice: SecretChoice): void
 }
 
-/** The thread's secret cards: one per open request, kept after it settles so its last line stays readable. */
-export function ThreadSecretRequests({ requests, status, support, elsewhere, computerName, scope, threadId, idle, onAnswer }: ThreadSecretRequestsProps) {
+/** Every request seen in this thread: open ones, and ended ones (here, on another device, or expired). */
+function useSeenRequests({ requests, status, support, scope, threadId, idle }: Pick<ThreadSecretRequestsProps, 'requests' | 'status' | 'support' | 'scope' | 'threadId' | 'idle'>): { request: SecretRequestView; gone: boolean }[] {
   // The cards seen in this thread of this computer, kept after they settle: started over when the thread changes.
   const seen = useRef<{ scope: string; cards: Map<string, SecretRequestView> }>({ scope, cards: new Map() })
   if (seen.current.scope !== scope) seen.current = { scope, cards: new Map() }
   const own = requests.filter((request) => request.threadId === threadId)
   for (const request of own) seen.current.cards.set(request.requestId, request)
+  if (support && !support.offered) return []
+  const open = new Set(own.map((request) => request.requestId))
+  if (idle) {
+    for (const id of [...seen.current.cards.keys()]) {
+      if (!open.has(id) && !status[id]?.sending && status[id]?.outcome?.ok !== false) seen.current.cards.delete(id)
+    }
+  }
+  return [...seen.current.cards.values()].filter((request) => request.threadId === threadId).map((request) => ({ request, gone: !open.has(request.requestId) }))
+}
+
+/** The thread's secret cards: one per open request, kept after it settles so its last line stays readable. */
+export function ThreadSecretRequests(props: ThreadSecretRequestsProps) {
+  const { status, support, elsewhere, computerName, onAnswer } = props
+  const seen = useSeenRequests(props)
   if (support && !support.offered) {
     return (
       <>
@@ -227,22 +256,43 @@ export function ThreadSecretRequests({ requests, status, support, elsewhere, com
       </>
     )
   }
-  const open = new Set(own.map((request) => request.requestId))
-  if (idle) {
-    for (const id of [...seen.current.cards.keys()]) {
-      if (!open.has(id) && !status[id]?.sending && status[id]?.outcome?.ok !== false) seen.current.cards.delete(id)
-    }
-  }
-  // Every request seen in this thread stays: open ones as a row, ended ones (here, on another device, or expired) as one
-  // quiet line.
-  const shown = [...seen.current.cards.values()].filter((request) => request.threadId === threadId)
   return (
     <>
-      {shown.map((request) => (
-        <SecretRequestCard key={request.requestId} request={request} status={status[request.requestId]} useSaved={support?.useSaved} computerName={computerName} gone={!open.has(request.requestId)}
+      {seen.map(({ request, gone }) => (
+        <SecretRequestCard key={request.requestId} request={request} status={status[request.requestId]} useSaved={support?.useSaved} computerName={computerName} gone={gone}
           onAnswer={(choice) => onAnswer(request, choice)}
         />
       ))}
     </>
   )
+}
+
+/**
+ * The same requests as rows of the bar above a bot's message box. One that is settled goes last: it waits on nobody.
+ * An answer from here that did not arrive stays where the request was, so nobody takes it for saved.
+ */
+export function useSecretRows(props: ThreadSecretRequestsProps): BoxBarItem[] {
+  const { status, support, elsewhere, computerName, onAnswer } = props
+  const seen = useSeenRequests(props)
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set())
+  if (support && !support.offered) {
+    return elsewhere.map((call) => ({
+      key: `secret:${call.id}`, rank: BOX_RANK.asks,
+      row: <BoxRow testId="secret-request-elsewhere" label="Secret" tone="warning" icon={<Lock size={16} />} title={call.label} detail={answerSecretOn(computerName)} news="status" />,
+    }))
+  }
+  return seen.flatMap(({ request, gone }): BoxBarItem[] => {
+    const id = request.requestId
+    const ended = collapsedLine(request, status[id], gone) !== undefined, failed = ended && status[id]?.outcome?.ok === false
+    if (failed && closed.has(id)) return []
+    return [{
+      key: `secret:${id}`,
+      rank: ended && !failed ? BOX_RANK.done : BOX_RANK.asks,
+      row: (
+        <SecretRequestCard inBar request={request} status={status[id]} useSaved={support?.useSaved} computerName={computerName} gone={gone}
+          onAnswer={(choice) => onAnswer(request, choice)} {...(failed ? { onDismiss: () => setClosed((current) => new Set([...current, id])) } : {})}
+        />
+      ),
+    }]
+  })
 }

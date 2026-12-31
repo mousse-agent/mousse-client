@@ -201,6 +201,8 @@ export interface ComposerProps {
   /** False while nothing can go (a Group channel read-only for now): the box still takes words, and Send waits. */
   sendable?: boolean
   placeholder?: string
+  /** The message being replied to, at the top of the box (a bot's chat, which replies to a message by its id). */
+  replying?: ReactNode
   /** Keeps the unsent text across visits (per thread). */
   draftKey?: string
   /** The computer a bot's draft is written for, saved beside it with what it keeps (`ensureDraftOrigin`): its key names none. */
@@ -347,7 +349,7 @@ const appended = new WeakSet<object>()
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, replying, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, ownCommands, sendMode, slashCommands, files: fileOptions, attach, threadFiles, taggableBots: botsToTag, botPicks, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, accessory, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -1750,6 +1752,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       {attach?.tiles}
       {limits}
       {draftLink.strip}
+      {replying}
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )

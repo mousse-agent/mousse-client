@@ -23,12 +23,15 @@
 }
 /* On a floor, ToastHost sets its bottom, left and width. */
 .m-toaster[data-floored] { right: auto; max-width: none; margin: 0; }
-
 html[data-theme='light'] .m-toaster {
   --toast-surface: color-mix(in srgb, var(--ui-raised, #ffffff) 90%, transparent);
   --toast-drop: 0 16px 40px -14px rgba(20, 16, 30, 0.22), 0 2px 8px rgba(20, 16, 30, 0.08);
   --toast-edge-amount: 22%;
 }
+/* Over a message box they have the shape of the bar above it (components/BoxBar.tsx), and cover that bar while they show. */
+html .m-toaster[data-box] { --toast-surface: var(--ui-raised); --ui-card-radius: 24px; }
+.m-toaster[data-box] .m-toast { min-height: max(50px, var(--toast-over, 0px)); }
+.m-toaster[data-box] :is(.m-toast__action, .m-toast__close) { border-radius: 18px; }
 
 .m-toaster__scroll { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; }
 /* Their sizes change at once, never eased: the open list is scrolled to its newest toast as it opens, which needs its

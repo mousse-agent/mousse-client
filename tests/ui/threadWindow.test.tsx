@@ -198,7 +198,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     const { scroller, turns, scrollTo } = await open()
     await scrollTo(600)
     expect(turns()).toBe(TURN_WINDOW + TURN_STEP)
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect(turns()).toBe(TURN_WINDOW)
     expect(scroller().scrollTop).toBe(TURN_WINDOW * 200 - VIEW)
   })
@@ -210,7 +210,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
       fireEvent.wheel(scroller(), { deltaY: -120 })
       scroller().scrollTop = 600
       fireEvent.scroll(scroller())
-      fireEvent.click(host!.querySelector('.m-tl-jump')!)
+      fireEvent.click(host!.querySelector('.m-to-latest')!)
     })
     expect(turns()).toBe(TURN_WINDOW)
     // Scrolling up later, and Show earlier messages, draw them.
@@ -250,7 +250,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect(rowTop('q48')).toBe(reading)
     expect(turns()).toBe(TURN_WINDOW + 12)
     // Back at the latest, the newest turns are drawn.
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect(turns()).toBe(TURN_WINDOW)
   })
 
@@ -266,7 +266,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     await show([...held, ...done])
     expect(host!.querySelector('[data-item-id="w5"]')).toBe(row)
     expect(rowTop('w5')).toBe(reading)
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect(shows('w5')).toBe(false)
     expect(shows('a60')).toBe(true)
   })
@@ -300,7 +300,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
       expect(rowTop('b6')).toBe(reading)
       expect([shows('a5'), shows('b0'), shows(`${name}0`), shows(`${name}11`)]).toEqual([false, true, false, true])
     }
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect([shows('b0'), shows('b11'), shows('h11')]).toEqual([false, false, true])
   })
 
@@ -320,7 +320,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     await show([...first, woken, long('c-says', 'c', 901)])
     expect(rowTop('b-says')).toBe(reading)
     expect([shows('b-says'), shows('c-says'), titles()]).toEqual([true, true, 1])
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect([shows('b-says'), shows('c-says'), titles()]).toEqual([false, true, 2])
     // One who follows the end has the newest answer in full, and the one before it as a row, at once.
     const again = run('d', 1000)[0]!
@@ -344,7 +344,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     await show([...held, ...answers('abcde')])
     expect(older()).toEqual(['This is answer a', 'This is answer b', 'This is answer c'])
     expect(shows('d-says')).toBe(true)
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect(older()).toEqual(['This is answer b', 'This is answer c', 'This is answer d'])
     expect(shows('d-says')).toBe(false)
   })
@@ -361,7 +361,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect([shows('b-says'), older()]).toEqual([true, ['This is answer a']])
     await show([...held, ...answers('abc')])
     expect([shows('b-says'), older()]).toEqual([true, ['This is answer a']])
-    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    await act(async () => fireEvent.click(host!.querySelector('.m-to-latest')!))
     expect([shows('b-says'), older()]).toEqual([false, ['This is answer a', 'This is answer b']])
   })
 
@@ -402,7 +402,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect(host!.querySelector('[data-saved-copy]')).toBeNull()
     expect(rowTop(top)).toBe(reading)
     expect(scroller().scrollTop).toBeLessThan(scroller().scrollHeight - VIEW)
-    expect(host!.querySelector('.m-tl-jump')!.hasAttribute('data-hidden')).toBe(false)
+    expect(host!.querySelector('.m-to-latest')!.hasAttribute('data-hidden')).toBe(false)
   })
 
   it('goes on where the reader was when the live thread opens anew', async () => {

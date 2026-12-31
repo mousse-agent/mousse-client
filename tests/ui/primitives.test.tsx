@@ -6,7 +6,6 @@ import { normalizeProviderId, ProviderIcon } from '../../src/ui/components/provi
 import { inferModelBrand } from '../../src/ui/lib/modelVariants'
 import { Collapse, COLLAPSE_MS } from '../../src/ui/components/Collapse'
 import { installMatchMedia } from './helpers'
-import { DismissibleNotice } from '../../src/ui/components/DismissibleNotice'
 import { Sheet } from '../../src/ui/components/Sheet'
 
 describe('errorBoundary', () => {
@@ -99,40 +98,6 @@ describe('collapse', () => {
       const { rerender } = render(<Collapse open>body</Collapse>)
       rerender(<Collapse open={false}>body</Collapse>)
       expect(screen.queryByText('body')).toBeNull()
-    })
-  })
-})
-
-describe('dismissibleNotice', () => {
-  afterEach(() => {
-    cleanup()
-    vi.useRealTimers()
-  })
-
-  function Host({ text = 'Your message did not send.' }: { text?: string }) {
-    const [shown, setShown] = useState(true)
-    return shown ? <DismissibleNotice onDismiss={() => setShown(false)}>{text}</DismissibleNotice> : null
-  }
-
-  // Passing errors are toasts now (tests/ui/toast.test.tsx); this one is for an error that needs the person to act.
-  describe('errors above the composer', () => {
-    it('goes on a tap, or with its close button', () => {
-      const { unmount } = render(<Host />)
-      fireEvent.click(screen.getByRole('alert'))
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-      unmount()
-      render(<Host />)
-      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    })
-
-    it('stays until the person closes it', () => {
-      vi.useFakeTimers()
-      render(<Host />)
-      act(() => { vi.advanceTimersByTime(60_000) })
-      expect(screen.getByRole('alert')).toHaveTextContent('Your message did not send.')
-      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
 })

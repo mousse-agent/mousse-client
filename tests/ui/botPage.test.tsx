@@ -76,12 +76,15 @@ describe('a bot’s page', () => {
     expect(document.querySelector('.bot-page-layer')).toBeNull()
   })
 
-  it('opens on Now from a chip of the work rail above the composer, and the work stops there, not from the chip', async () => {
+  it('opens on Now from the running work above the message box, and the work stops there, not in the bar', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     await screen.findByPlaceholderText('Message Juno')
-    const rail = await screen.findByRole('region', { name: 'Background work' })
-    expect(within(rail).queryByRole('button', { name: /^Stop/ })).toBeNull()
-    fireEvent.click(within(rail).getByRole('button', { name: /^Work: Check tonight’s nightly, running/ }))
+    const bar = await screen.findByRole('region', { name: 'Above the message box' })
+    // Something waits on the owner: the work is behind it.
+    fireEvent.click(await within(bar).findByRole('button', { name: /^Show \d+ more$/ }))
+    const work = within(bar).getByRole('group', { name: 'Background work' })
+    expect(within(work).queryByRole('button', { name: /^Stop/ })).toBeNull()
+    fireEvent.click(within(work).getByRole('button', { name: /Work: Check tonight’s nightly, running/ }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Now' })).toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('region', { name: 'Work' })).getByRole('button', { name: 'Stop Check tonight’s nightly' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop Check tonight’s nightly' })).toBeNull())

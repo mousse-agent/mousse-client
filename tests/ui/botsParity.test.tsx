@@ -44,7 +44,7 @@ import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 import { botWorkJobs } from '../../src/ui/bots/botWorkJobs'
-import { jobLabel } from '../../src/ui/components/BackgroundRail'
+import { jobLabel } from '../../src/ui/components/BackgroundWork'
 
 const EMPTY_LISTS: ComputerLists = { status: {}, receivedAt: 0, projects: [], threads: [], chats: [], bots: [] }
 
@@ -850,7 +850,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect([...container.querySelectorAll('.bot-worked')].map((line) => line.textContent)).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
   })
 
-  it('leaves background commands out of the transcript: running ones are chips of the background rail above the composer', async () => {
+  it('leaves background commands out of the transcript: running ones are a row above the message box', async () => {
     const stopWork = vi.fn(async () => undefined)
     const onOpenWork = vi.fn()
     const watcherCard = { type: 'watcher' as const, watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }
@@ -873,24 +873,24 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     fireEvent.click(within(transcript as HTMLElement).getByRole('button', { name: 'Steps' }))
     expect(within(transcript as HTMLElement).getByText('Ran in the background · Wait for deploy')).toBeInTheDocument()
 
-    // The thread's rail, in the composer's area: one chip per piece of work, and none of them stops anything.
-    const rail = screen.getByRole('region', { name: 'Background work' })
-    expect(container.querySelector('.bot-chat__composer')?.contains(rail)).toBe(true)
-    const chips = within(rail).getAllByRole('button')
-    expect(chips.map((chip) => chip.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Mascot mockups', 'Wait for deploy'])
-    expect(chips[0]).toHaveAccessibleName(/^Work: Mascot mockups, running/)
-    expect(chips[1]).toHaveAccessibleName(/^Command: Wait for deploy, running/)
-    expect(within(rail).queryByRole('button', { name: /^Stop/ })).toBeNull()
+    // The bar above the message box has them all in one row, which stops nothing.
+    const work = screen.getByRole('group', { name: 'Background work' })
+    expect(container.querySelector('.bot-chat__composer')?.contains(work)).toBe(true)
+    expect(work).toHaveTextContent('2 running')
+    expect(work).toHaveTextContent('Mascot mockups, Wait for deploy')
+    const [open, ...others] = within(work).getAllByRole('button')
+    expect(others).toEqual([])
+    expect(open).toHaveAccessibleName(/^Work: Mascot mockups, running, .*\. Command: Wait for deploy, running/)
     expect(container.querySelector('.bot-work')).toBeNull()
 
     // A tap opens the bot's page, where Stop is; it stops nothing and opens no sheet of its own.
-    fireEvent.click(chips[0]!)
+    fireEvent.click(open!)
     expect(onOpenWork).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('dialog', { name: 'Background work' })).toBeNull()
     expect(stopWork).not.toHaveBeenCalled()
   })
 
-  it('says held or queued, never running, on the chip of work that does not run', () => {
+  it('says held or queued, never running, of work that does not run', () => {
     const jobs = botWorkJobs([
       { id: 'q', title: 'Digest', status: 'queued', startedAt: '2026-11-12T10:00:00.000Z' },
       { id: 'p', title: 'Tidy', status: 'paused', startedAt: '2026-11-12T10:00:00.000Z' },
@@ -903,19 +903,24 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(jobLabel(jobs[2]!, now)).toBe('Work: Digest, queued')
   })
 
-  it('colours the chip of work that waits on an answer for attention, keeping its time', async () => {
-    const bot = stubBot({ work: [{ id: 'a', title: 'Inbox sort', status: 'paused', waitsFor: 'answer', startedAt: new Date(Date.now() - 60_000).toISOString() }] })
+  it('says which work waits on an answer, in the colour of what waits, and puts it before work that runs', async () => {
+    const bot = stubBot({ work: [
+      { id: 'b', title: 'Audit', status: 'running', startedAt: new Date(Date.now() - 300_000).toISOString() },
+      { id: 'a', title: 'Inbox sort', status: 'paused', waitsFor: 'answer', startedAt: new Date(Date.now() - 60_000).toISOString() },
+    ] })
     render(<BotChat bot={bot} bots={stubBots()} onOpenWork={vi.fn()} />)
-    const chip = within(await screen.findByRole('region', { name: 'Background work' })).getByRole('button')
-    expect(chip).toHaveAccessibleName(/^Work: Inbox sort, waiting on you, 1m 0\ds$/)
-    expect(chip.querySelector('.m-bg-pill__face')).toHaveAttribute('data-tone', 'attention')
-    expect(chip.querySelector('.m-bg-pill__meta')?.textContent).toMatch(/^1m 0\ds$/)
+    const row = await screen.findByRole('group', { name: 'Background work' })
+    expect(within(row).getByRole('button')).toHaveAccessibleName(/^Work: Inbox sort, waiting on you, 1m 0\ds\. Work: Audit, running/)
+    expect(row).toHaveAttribute('data-tone', 'warning')
+    expect(row.querySelector('.m-box-row__title')).toHaveTextContent('Inbox sort')
+    expect(row.querySelector('.m-box-row__detail')).toHaveTextContent('Needs your answer')
+    expect(row.querySelector('.m-bg-ring')).toHaveAttribute('data-tone', 'attention')
   })
 
-  it('shows no rail while the bot runs nothing', async () => {
+  it('shows no bar while the bot runs nothing and waits for nothing', async () => {
     render(<BotChat bot={stubBot()} bots={stubBots()} onOpenWork={vi.fn()} />)
     await screen.findByPlaceholderText('Message Pip')
-    expect(screen.queryByRole('region', { name: 'Background work' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Above the message box' })).toBeNull()
   })
 
   it('lists background commands with Stop on the bot’s page', () => {

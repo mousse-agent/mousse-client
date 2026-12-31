@@ -1,7 +1,7 @@
 // Which provider's logo a subagent shows, as the desktop's (renderer/components/SubagentAvatar.tsx and subagentStatus.ts
 // `subagentIconId`, `threadProviderId`): the provider it was asked to run on, else (it inherited it) its parent
 // thread's, else the generic mark. The thread view provides the thread's provider, the computer's providers and the
-// thread's subagents once, for the rail above the composer, the subagent rows in the transcript and its notices about a
+// thread's subagents once, for the bar above the message box, the subagent rows in the transcript and its notices about a
 // subagent; each turn of the transcript uses the provider the computer recorded for it instead, and the generic mark
 // where it recorded none.
 import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react'

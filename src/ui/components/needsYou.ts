@@ -1,7 +1,7 @@
-// A page that waits on the person, as a chip leading the rail above the composer (BackgroundRail.tsx): a sign-in, a code
-// to type, a check only a person can pass, in the bot's browser. Questions, approvals, asks, secrets and what a thread's
-// agent needs in its browser are not chips: they show as cards in the chat. One chip per page, keyed by its bot
-// and its tab, so a reminder or a question asked again never adds a second one; it goes once the page is handed back.
+// A page that waits on the person, as a row of the bar above the message box (BoxBar.tsx): a sign-in, a code to type, a
+// check only a person can pass, in the bot's browser. Questions, approvals, asks, secrets and what a thread's agent
+// needs in its browser are not among them: they show as cards in the chat. One row per page, keyed by its bot and its
+// tab, so a reminder or a question asked again never adds a second one; it goes once the page is handed back.
 import { asksOwner, type BotChatMessage, type ListBot } from '../../connection/bots'
 
 export type NeedsYouKind = 'page'
@@ -16,16 +16,16 @@ export interface NeedsYou {
   open(): void
 }
 
-/** The chip's action word, in accent beside its title. */
+/** What a tap on the row does, at the end of its words. */
 export const NEEDS_YOU_ACTION: Record<NeedsYouKind, string> = { page: 'Open page' }
 
-/** One line of a longer text, for a chip. */
+/** One line of a longer text, for a row. */
 export function firstLine(text: string): string {
   return (text.split('\n').find((line) => line.trim()) ?? '').trim()
 }
 
 /**
- * A bot's page chip: its browser asks the owner to step in (`BotSummary.browser.asks`, from computers that send it).
+ * A bot's page row: its browser asks the owner to step in (`BotSummary.browser.asks`, from computers that send it).
  * A computer that doesn't send `asks` yet: the bot waits on its owner with a page open in its browser, and no open
  * card in the chat (an ask, a question, an action) says why.
  */

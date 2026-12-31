@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll } from 'vitest'
 import type { ChatItem, SteerWait, SteerWaitRef, ThreadDisplayState } from '../../src/connection/types'
-import { JumpToLatest, Timeline, type TurnWindow } from '../../src/ui/timeline/Timeline'
+import { JumpToLatest } from '../../src/ui/components/JumpToLatest'
+import { Timeline, type TurnWindow } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
 import { SubagentProvidersContext } from '../../src/ui/lib/subagentProvider'
@@ -190,7 +191,7 @@ describe('timeline', () => {
   it('fades Go to latest out and makes it inert while the view follows the end', () => {
     const onClick = vi.fn()
     const { container, rerender } = render(<JumpToLatest live={false} shown={false} onClick={onClick} />)
-    const pill = container.querySelector('.m-tl-jump')!
+    const pill = container.querySelector('.m-to-latest')!
     expect(pill).toHaveAttribute('data-hidden')
     expect(pill).toHaveAttribute('inert')
     expect(screen.queryByRole('button', { name: 'Go to latest' })).not.toBeInTheDocument()
@@ -198,7 +199,7 @@ describe('timeline', () => {
     const button = screen.getByRole('button', { name: 'Go to latest' })
     expect(button).not.toHaveAttribute('data-hidden')
     expect(button).not.toHaveAttribute('inert')
-    expect(button.querySelector('.m-tl-jump__live')).toBeInTheDocument()
+    expect(button.querySelector('.m-to-latest__dot')).toBeInTheDocument()
     fireEvent.click(button)
     expect(onClick).toHaveBeenCalled()
   })
@@ -647,7 +648,7 @@ describe('timeline', () => {
     render(<Timeline items={thread} display={idle} active={false} />)
     // One turn: the notices are no prompts of their own, so there is one Worked line.
     expect(screen.getAllByTestId('work-status')).toHaveLength(1)
-    // The holds' and commands' ends fold with the work, as the rail above the composer already showed them; a
+    // The holds' and commands' ends fold with the work, as the bar above the message box already showed them; a
     // subagent's result stays in view, and is no steer.
     expect(screen.queryByText('Wait for checks to finish')).not.toBeInTheDocument()
     expect(screen.queryByText('npm test')).not.toBeInTheDocument()
