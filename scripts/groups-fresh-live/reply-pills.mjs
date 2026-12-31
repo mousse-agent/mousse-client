@@ -110,6 +110,59 @@ async function pageNow() {
   page = await phone.page()
   return page
 }
+/**
+ * Passive: the Capacitor bridge's MousseGroups calls (operation, start, end, outcome) and the Groups events its listeners
+ * get (reason only), from the app's first script on. Each call's own resolve/reject/callback is wrapped; nothing it
+ * passes or gets is changed. Capacitor 7 answers through a closure (native-bridge.js returnResult), so the stored
+ * callbacks are the only place to see answers. Installed before the app's scripts (Page.addScriptToEvaluateOnNewDocument).
+ */
+const BRIDGE = `(() => {
+  const w = window
+  if (w.__calls) return
+  const calls = w.__calls = { log: [], open: {}, events: [], n: 0 }
+  const wrap = (to) => function (plugin, method, options, stored) {
+    if (plugin === 'MousseGroups' && stored) {
+      const op = (options && options.method) || method
+      if (typeof stored.resolve === 'function') {
+        const key = ++calls.n, t = Date.now()
+        calls.open[key] = [t, op]
+        const done = (how) => { delete calls.open[key]; calls.log.push([t, Date.now(), op, how]) }
+        const { resolve, reject } = stored
+        stored = Object.assign({}, stored, { resolve: (v) => { done('ok'); return resolve(v) }, reject: (e) => { done(String((e && (e.code || e.message)) || 'error').slice(0, 60)); return reject(e) } })
+      } else if (typeof stored.callback === 'function') {
+        const callback = stored.callback
+        stored = Object.assign({}, stored, { callback: (data, error) => {
+          try { if (data && typeof data.reason === 'string') calls.events.push([Date.now(), data.reason, data.what || '', data.channelId ? 'channel' : '', data.revision || '']) } catch (e) {}
+          return callback(data, error)
+        } })
+      }
+    }
+    return to.call(this, plugin, method, options, stored)
+  }
+  const hook = (cap) => {
+    if (!cap || cap.__hooked) return
+    cap.__hooked = true
+    let current = typeof cap.toNative === 'function' ? wrap(cap.toNative) : undefined
+    Object.defineProperty(cap, 'toNative', { configurable: true, enumerable: true, get: () => current, set: (v) => { current = typeof v === 'function' ? wrap(v) : v } })
+  }
+  if (w.Capacitor) hook(w.Capacitor)
+  else {
+    let value
+    Object.defineProperty(w, 'Capacitor', { configurable: true, enumerable: true, get: () => value, set: (v) => { value = v; hook(v) } })
+  }
+})()`
+/** The app's page loaded again with BRIDGE in place before its own scripts: right after a fresh install, nothing lost. */
+async function hookBridge() {
+  const p = await phone.page()
+  try {
+    await p.send('Page.enable')
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: BRIDGE })
+    await p.send('Page.reload', { ignoreCache: false })
+    await sleep(4000)
+    return await p.evaluate('({ hooked: !!window.__calls, capacitor: !!window.Capacitor, toNative: typeof window.Capacitor?.toNative })')
+  } finally { p.close() }
+}
+
 const SAMPLER = `(() => {
   const w = window
   if (!w.__pills) {
@@ -119,23 +172,6 @@ const SAMPLER = `(() => {
       const now = read(), key = now.join(' / ')
       if (key !== w.__pills.lastKey) { w.__pills.lastKey = key; w.__pills.log.push([Date.now(), now.length, key]) }
     }, 25)
-  }
-  const cap = w.Capacitor
-  if (cap && !w.__calls && typeof cap.toNative === 'function') {
-    w.__calls = { log: [], open: {}, events: [] }
-    const to = cap.toNative.bind(cap)
-    cap.toNative = (plugin, method, options, stored) => {
-      const id = to(plugin, method, options, stored)
-      if (plugin === 'MousseGroups') { const op = options && options.method || method; w.__calls.open[id] = [Date.now(), op]; }
-      return id
-    }
-    const from = cap.fromNative && cap.fromNative.bind(cap)
-    if (from) cap.fromNative = (result) => {
-      const o = result && w.__calls.open[result.callbackId]
-      if (o) { delete w.__calls.open[result.callbackId]; w.__calls.log.push([o[0], Date.now(), o[1], result.success ? 'ok' : String(result.error && (result.error.code || result.error.message) || 'error').slice(0, 60)]) }
-      else if (result && result.data && typeof result.data.reason === 'string') { const d = result.data; w.__calls.events.push([Date.now(), d.reason, d.what || '', d.channelId ? 'channel' : '', d.revision || '']) }
-      return from(result)
-    }
   }
   return { sampler: true, bridge: !!w.__calls }
 })()`
@@ -230,6 +266,11 @@ async function joinGroup() {
     await phone.run(['logcat', '-c'])
     await phone.start()
     await phone.look('the first screen is up', 60_000, () => phone.find('Join a Group with a link'))
+  })
+  await step('the page is loaded again with the bridge watched from its first script (passive)', async () => {
+    const hooked = await hookBridge()
+    await phone.look('the first screen is up again', 60_000, () => phone.find('Join a Group with a link'))
+    return hooked
   })
   await step('the link is pasted, the server checked and trusted with the PIN', async () => {
     await phone.tap('Join a Group with a link')
