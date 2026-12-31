@@ -63,7 +63,7 @@ it('adds one’s own with a tap and takes it away with another, shown before the
 })
 
 it('names who reacted when one is held, and changes nothing by it', async () => {
-  const chat = chatWith(['👍', 'Sam', 'Jo'], ['🎉', 'Jo'])
+  const chat = chatWith(['👍', 'Lee', 'Sam', 'Jo'], ['👀', 'Sam', 'Jo'], ['🎉', 'Sam', 'Jo'])
   await chat.open()
   vi.useFakeTimers()
   const held = chip('id1', '🎉')
@@ -73,8 +73,8 @@ it('names who reacted when one is held, and changes nothing by it', async () => 
   fireEvent.pointerUp(held)
   fireEvent.click(held, { detail: 1 })
   vi.useRealTimers()
-  // Those with the emoji held come first, and this person first among them. The message itself is not held.
-  expect(within(screen.getByRole('dialog', { name: 'Reactions' })).getAllByRole('listitem').map(item => item.textContent)).toEqual(['JYou🎉', 'JYou👍', 'SSam👍'])
+  // Each person once: this one, then those with the emoji held, which is their first. The message itself is not held.
+  expect(within(screen.getByRole('dialog', { name: 'Reactions' })).getAllByRole('listitem').map(item => item.textContent)).toEqual(['JYou🎉 👍 👀', 'SSam🎉 👍 👀', 'LLee👍'])
   expect(row('id1')).not.toHaveClass('is-selected')
   expect(picks(chat)).toEqual([])
 })

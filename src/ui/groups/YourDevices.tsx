@@ -3,10 +3,6 @@ import { Button, Notice } from '../components/primitives'
 import { useCommand } from './command'
 import type { DeviceEntry, GroupInfo, Request } from './contract'
 
-function shortId(deviceId: string) {
-  return deviceId.length > 8 ? deviceId.slice(0, 8) : deviceId
-}
-
 function formatAdded(addedAt?: number) {
   if (typeof addedAt !== 'number' || !Number.isFinite(addedAt) || addedAt <= 0) return null
   const ms = addedAt > 1e12 ? addedAt : addedAt * 1000
@@ -15,8 +11,10 @@ function formatAdded(addedAt?: number) {
   return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-/** The label of a revoke of this device. */
+/** Also the label of a revoke of this device. */
 const CURRENT = 'this device'
+/** What a device is called, as on the computer. */
+const nameOf = ({ current, deviceId }: DeviceEntry) => (current ? CURRENT : `device ${deviceId.slice(0, 8)}`)
 /** A refusal of `list`: this client keeps no devices for the person here, so nothing is shown. Anything else is tried again. */
 const REFUSED = new Set(['unsupported', 'unknown_method', 'not_supported', 'method_not_found', 'access_denied', 'not_found'])
 
@@ -40,7 +38,7 @@ export function YourDevices({ profileId, group, request, gone }: {
     setFailed(false)
     try {
       const page = await request('groups.devices', { action: 'list', groupId })
-      if (live.current && page.groupId === groupId) setDevices((page.devices ?? []).filter(d => !d.revoked))
+      if (live.current && page.groupId === groupId) setDevices((page.devices ?? []).filter(d => !d.revoked).sort((a, b) => Number(b.current) - Number(a.current)))
     } catch (reason) {
       if (!live.current) return
       if (REFUSED.has((reason as { code?: string } | null)?.code ?? '')) setRefused(true)
@@ -72,11 +70,11 @@ export function YourDevices({ profileId, group, request, gone }: {
       {!devices && !failed && <p role="status">Loading…</p>}
       {devices?.length === 0 && <p>No active devices found.</p>}
       {devices?.filter(d => d.deviceId !== revoking).map(d => {
-        const added = formatAdded(d.addedAt)
+        const added = formatAdded(d.addedAt), name = nameOf(d)
         return (
           <div key={d.deviceId} className="mg-row">
             <span className="mg-name">
-              <code className="mg-code">{shortId(d.deviceId)}</code>{d.current ? ' (this device)' : ''}
+              {name[0]!.toUpperCase() + name.slice(1)}
               {added && <small>Added {added}</small>}
             </span>
             {confirming === d.deviceId ? (
@@ -84,7 +82,7 @@ export function YourDevices({ profileId, group, request, gone }: {
                 {d.current && <p>This takes this phone out of the Group. What it shows of the Group goes from it, and it has to
                   be added again to come back.</p>}
                 <Button variant="danger" disabled={command.busy || !!command.pending}
-                  aria-label={`Confirm revoke ${shortId(d.deviceId)}`}
+                  aria-label={`Confirm: revoke ${name}`}
                   onClick={() => command.start('groups.devices', {
                     action: 'revoke', groupId, expectedRevision: revision, deviceId: d.deviceId,
                   }, d.current ? CURRENT : undefined)}>Revoke</Button>
@@ -92,7 +90,7 @@ export function YourDevices({ profileId, group, request, gone }: {
               </>
             ) : (
               <Button variant="ghost" disabled={!!command.pending}
-                aria-label={`Revoke ${shortId(d.deviceId)}`}
+                aria-label={`Revoke ${name}`}
                 onClick={() => setConfirming(d.deviceId)}>Revoke</Button>
             )}
           </div>

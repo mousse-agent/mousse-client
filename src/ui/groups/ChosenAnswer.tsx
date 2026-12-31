@@ -19,7 +19,7 @@ type State = Answer['state'] | Missed['why']
 export type RowAnswers = {
   /** The answers stand in this list themselves, so their question only names them. */
   brief?: true
-  /** The answer to this message, when it is a question that has one. */
+  /** The answer to this message, when it is a question that has one, or had one that was removed. */
   of(message: Message): Answer | undefined
   /** What became of this message as an answer to another one. */
   at(message: Message): { by?: string; state: State } | undefined
@@ -52,7 +52,10 @@ export function useAnswers({ messages, missed, me, choose, show }: {
     }
     const mine = (question?: ChannelMessage) => (may && question && isOwn(question, me) && !question.removed ? question : undefined)
     return {
-      of: message => whole(message)?.answer,
+      of(message) {
+        const answer = whole(message)?.answer
+        return answer?.state === 'none' ? undefined : answer
+      },
       at(message) {
         const { answer } = answerTo(message), why = missed.get(message.messageId)?.why
         return answer?.state === 'chosen' ? { by: answer.by, state: 'chosen' } : why ? { state: why } : answer?.state === 'changed' ? { by: answer.by, state: 'changed' } : undefined
@@ -77,10 +80,10 @@ const MOST_FILES = 6
 /** Under a question: the reply that was chosen, or in the list where that stands itself one line of it. */
 export function ChosenAnswer({ message, people, files, answers: { of, brief, show } }: { message: Message; people: People; files?: RowFiles; answers: RowAnswers }) {
   const answer = of(message), reply = answer?.message
-  const which = answer && answer.state !== 'none' ? answer.state + (reply?.messageId ?? '') : undefined
+  const which = answer && answer.state + (reply?.messageId ?? '')
   // One that is chosen while the question is on screen comes in. What it opened with is simply there.
   const [first] = useState(which)
-  if (!answer || which === undefined) return null
+  if (!answer) return null
   const by = nameOf(answer.by, people), writer = reply && (reply.botId ? senderName(reply, people) : nameOf(reply.memberId, people))
   const go = reply && (() => show(reply)), frame = { 'data-state': answer.state, 'data-comes': which === first ? undefined : '', 'data-not-words': true }
   if (answer.state === 'removed') return <div key={which} className="mg-answer" {...frame} role="group" aria-label="Answer"><Trash2 size={14} aria-hidden /><p>The answer was removed</p></div>

@@ -72,6 +72,23 @@ it('takes the answer back, from the question and from the reply', async () => {
   }
 })
 
+it('says again who wrote the message after a question with its answer', async () => {
+  const chat = worldChat({ count: 1 })
+  says(chat, 'Jo', 'Which?')
+  says(chat, 'Jo', 'By Friday')
+  says(chat, 'Scout', 'Green', { question: { messageId: 'Which?', version: '0' } })
+  await chat.open()
+  await chat.live()
+  const name = () => row('By Friday').querySelector('.mg-msg__name')?.textContent
+  expect(name()).toBeUndefined()
+  pick(row('Green'), 'Use this answer')
+  await chat.settle()
+  expect([under('Which?')!.textContent, name()]).toEqual(['GreenScout, chosen by you', 'You'])
+  pick(row('Green'), 'Take the answer back')
+  await chat.settle()
+  expect([under('Which?'), name()]).toEqual([null, undefined])
+})
+
 it('lets only who asked choose', async () => {
   const chat = worldChat({ count: 1 })
   says(chat, 'Sam', 'Which?')

@@ -35,7 +35,6 @@ export function RepliesLine({ replies, sending, failed, group, open }: {
   open(): void
 }) {
   const count = (replies?.count ?? 0) + sending, before = replies?.writers ?? [], me = group.myMemberId
-  if (!count && !failed) return null
   const writers = sending ? [{ memberId: me }, ...before.filter(one => one.botId || one.memberId !== me)] : before
   return (
     <button type="button" className="mg-replies" aria-haspopup="dialog" onClick={open}>
