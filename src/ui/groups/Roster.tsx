@@ -1,8 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import { createContext, useState, type ReactNode } from 'react'
+import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { Users } from '../components/icons'
 import { SearchField } from '../components/primitives'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo } from './contract'
+import { groupBotLook } from './groupLooks'
+import { Who } from './GroupWho'
+
+/** Who is in the Group on screen, for lists that name them without their looks. */
+export const GroupPeople = createContext<Pick<GroupInfo, 'members' | 'bots'> | undefined>(undefined)
 
 export function Portrait({ name, group = false, children }: { name: string; group?: boolean; children?: ReactNode }) {
   return (
@@ -10,6 +16,11 @@ export function Portrait({ name, group = false, children }: { name: string; grou
       {children ?? [...name][0]?.toUpperCase()}
     </span>
   )
+}
+
+/** A bot, wherever a Group draws one: always a face, never a letter. */
+export function GroupBotFace({ bot, size = 32, className }: { bot: { botId: string; look?: string }; size?: number; className?: string }) {
+  return <LazyBotFace look={groupBotLook(bot)} state="idle" size={size} view="head" still className={className} />
 }
 
 export function Switch({ label, checked, disabled, toggle, children }: {
@@ -38,13 +49,13 @@ export function roster(group: GroupInfo) {
       // false says nothing: a bot that answers its mentions is not Offline.
       const status = b.inactive || b.active === false ? 'Inactive' : b.online ? 'Online' : undefined
       return {
-        id: b.botId, name: b.name, detail: [status, owners.get(b.ownerMemberId)].filter(Boolean).join(' · '), self: false,
+        id: b.botId, name: b.name, look: b.look, detail: [status, owners.get(b.ownerMemberId)].filter(Boolean).join(' · '), self: false,
       }
     }),
   }
 }
 
-type Entry = { id: string; name: string; detail: string; self: boolean; /** `detail` is names, shown as they are. */ plain?: boolean }
+type Entry = { id: string; name: string; detail: string; self: boolean; /** Of a bot. */ look?: string; /** `detail` is names, shown as they are. */ plain?: boolean }
 type Selection = { ids: string[]; set(ids: string[]): void }
 
 export function Roster({ title, hint, entries, selection, actions }: {
@@ -65,14 +76,14 @@ export function Roster({ title, hint, entries, selection, actions }: {
       )}
       <div className="mg-card">
         {matches.length === 0 && <p>{entries.length ? 'No matches' : `No ${title.toLowerCase()}`}</p>}
-        {matches.map(({ id, name, detail, self, plain }) => {
+        {matches.map(({ id, name, detail, self, look, plain }) => {
           const content = (
             <>
-              {title === 'Roles' ? <Portrait name={name} group><Users size={18} /></Portrait> : <Portrait name={name} />}
+              {title === 'Bots' ? <GroupBotFace bot={{ botId: id, look }} /> : title === 'Roles' ? <Portrait name={name} group><Users size={18} /></Portrait> : <Portrait name={name} />}
               <span className="mg-name"><span className="mg-name__text">{name}{self && ' (you)'}</span><small className={plain ? 'mg-plain' : undefined}>{detail}</small></span>
             </>
           )
-          if (!selection) return <div key={id} className="mg-row">{content}{actions?.(id)}</div>
+          if (!selection) return <div key={id} className="mg-row"><Who id={id} className="mg-row__who">{content}</Who>{actions?.(id)}</div>
           const checked = selection.ids.includes(id)
           return (
             <Switch key={id} label={`${name}${self ? ' (you)' : ''} · ${detail}`} checked={checked} disabled={self}

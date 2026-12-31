@@ -126,7 +126,7 @@ describe('Open page on a bot’s question', () => {
     const question: BotChatMessage = {
       seq: 1, id: 'otp', at: new Date().toISOString(), author: 'bot', kind: 'text', chips: [],
       text: 'Kaveri sent an OTP to your phone. Type it into the page, then tell me.',
-      question: { questionId: 'q-otp', choices: [{ label: 'Done, I typed it' }], other: false, status: 'open' },
+      questions: [{ questionId: 'q-otp', choices: [{ label: 'Done, I typed it' }], other: false, status: 'open' }],
     }
     vi.spyOn(FakeBots.prototype, 'chat').mockResolvedValue({ messages: [question] })
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })

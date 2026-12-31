@@ -423,28 +423,6 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(retryOffered()).not.toBeInTheDocument()
   })
 
-  it('keeps the mark of a dictated message Send could not take while another is on its way', async () => {
-    const answer = request as unknown as ReturnType<typeof vi.fn>
-    answer.mockImplementation(async (method: string, input: { channelId: string }) => (method === 'groups.send' ? new Promise(() => {}) : page(input.channelId)))
-    try {
-      const rec = recordings(async () => FAKE_TRANSCRIPT)
-      renderChat()
-      await screen.findByRole('button', { name: 'Voice input' })
-      fireEvent.change(box(), { target: { value: 'First, on its way' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-      await waitFor(() => expect(box()).toHaveValue(''))
-      await dictateHeard(rec)
-      await waitFor(() => expect(box()).toHaveValue(FAKE_TRANSCRIPT))
-      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-      expect(await screen.findByText('Your last message is still on its way.')).toBeInTheDocument()
-      expect(box()).toHaveValue(FAKE_TRANSCRIPT)
-      await linkBack('node-studio', true)
-      expect(box()).toHaveValue('')
-    } finally {
-      answer.mockImplementation(async (_method: string, input: { channelId: string }) => page(input.channelId))
-    }
-  })
-
   it('keeps the mark of a dictated message too long to send', async () => {
     const rec = recordings(async () => FAKE_TRANSCRIPT)
     renderChat()

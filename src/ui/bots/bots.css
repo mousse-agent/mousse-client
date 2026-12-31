@@ -2,7 +2,7 @@
  * buttons are at least 36px, a long press selects a message, and side panels / dialogs open as bottom sheets. */
 
 /* Bot buttons draw their own look: no browser border or fill. */
-:where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner, .bot-sandbox-sheet, .bot-sysinstr-sheet) button:where(:not(.m-button):not(.m-icon-button)) {
+:where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner, .bot-sandbox-sheet, .bot-sysinstr-sheet, .bot-secform, .bot-secret-share) button:where(:not(.m-button):not(.m-icon-button)) {
   border: 0;
   background: none;
   -webkit-tap-highlight-color: transparent;
@@ -260,15 +260,6 @@
   background: color-mix(in srgb, var(--danger, #e79090) 12%, transparent);
 }
 
-/* What the bot said of its own accord (`quietLine`): one quiet line of words; one that says more opens its message. */
-.bot-msg.is-quiet .bot-msg__text { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
-.bot-quiet-line { display: flex; margin: 0; }
-.bot-quiet-line > button { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; min-height: 36px; padding: 8px 0; border: 0; font: inherit; font-size: 14px; line-height: 20px; text-align: left; color: var(--text-secondary); background: none; cursor: pointer; }
-.bot-quiet-line > button[aria-expanded='true'] { color: var(--text-primary); }
-.bot-quiet-line > button[aria-expanded='true'] .bot-exchange-chevron { transform: rotate(90deg); }
-.bot-quiet-line > button > span { min-width: 0; overflow-wrap: anywhere; }
-.bot-quiet-line .bot-exchange-chevron { align-self: center; }
-
 /* A run of messages from the owner's other bots folds behind one quiet line (BotChat.tsx ExchangeLine), as on the
    computer. The whole row is the tap target (44px tall); the pill inside is what shows. */
 .bot-exchange-line { display: flex; justify-content: center; margin: 6px 0 0; }
@@ -488,7 +479,9 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   .bot-typing-row:not(.is-still) .bot-typing-status { color: inherit; background: none; animation: none; }
 }
 
-/* Worked for / Steps & memory tag. */
+/* Worked for / Steps & memory tag. A reply cut off in the middle is muted, and says "Stopped". */
+.bot-msg.is-cut .bot-msg__text { opacity: .7; }
+.bot-cut-mark { font-size: var(--bot-meta); color: var(--text-secondary); }
 .bot-bubble-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .bot-worked {
   display: inline-flex;
@@ -572,8 +565,19 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 .bot-ask-buttons > button:disabled { opacity: 0.5; }
 .bot-ask-buttons > button:active:not(:disabled) { filter: brightness(1.08); }
-.bot-question-replies[data-status='moved_on'] .bot-ask-buttons > button,
 .bot-question-replies[data-status='defaulted'] .bot-ask-buttons > button { opacity: 0.8; }
+/* One of several questions: its number, as the message's words number it, then its answers. */
+.bot-question-row { display: flex; gap: 8px; }
+.bot-question-row > .bot-ask-buttons { flex: 1; min-width: 0; }
+.bot-question-number { flex: none; min-width: 10px; font-size: 13.5px; line-height: 38px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+/* The owner's own words: a button's size while empty, the whole row with words in it. 16px, so iOS doesn't zoom in. */
+.bot-answer { display: flex; align-items: flex-end; border-radius: 12px; background: var(--ui-fill); }
+.bot-answer[data-words] { width: 100%; }
+.bot-answer:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.bot-answer textarea { flex: 1; min-width: 0; field-sizing: content; max-height: 140px; margin: 0; padding: 8px 14px; border: 0; resize: none; font: inherit; font-size: 16px; line-height: 22px; color: var(--text-primary); background: none; outline: none; }
+.bot-answer textarea::placeholder { font-size: 13.5px; font-weight: 550; color: var(--text-secondary); }
+.bot-answer__send { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin: 4px; padding: 0; border-radius: 999px; color: var(--accent-ink); background: var(--accent); }
+.bot-answer__send:disabled { opacity: 0.5; }
 .bot-question-detail { font-size: 12px; font-weight: 400; color: var(--text-secondary); }
 .bot-question-settled { margin: 6px 0 0; font-size: var(--bot-meta); color: var(--text-secondary); }
 .bot-ask-refusal { margin: 0; font-size: var(--bot-meta); color: var(--text-secondary); }
@@ -862,7 +866,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   margin: 12px auto 4px;
   padding: 5px 6px 5px 12px;
   border-radius: 12px;
-  font-size: var(--bot-meta);
+  font-size: var(--bot-meta, 13px);
   line-height: 1.6;
   text-align: center;
   color: var(--text-secondary);

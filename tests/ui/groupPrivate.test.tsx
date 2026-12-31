@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { GroupPermissionMethod, GroupSummary } from '../../src/ui/groups/contract'
 import type { Directory } from '../../src/ui/groups/useGroups'
-import { atlasChat } from './atlasChat'
+import { atlasChat, type SampleFile } from './atlasChat'
 import { asked, atlasPrivate } from './atlasPrivate'
 
 afterEach(() => {
@@ -12,8 +12,8 @@ afterEach(() => {
   forgetUnconfirmedSends()
 })
 
-function setup({ methods, bots = 0 }: { methods?: GroupPermissionMethod[]; bots?: number } = {}) {
-  const sample = atlasPrivate(atlasChat({ readers: 'told' }))
+function setup({ methods, bots = 0, files }: { methods?: GroupPermissionMethod[]; bots?: number; files?: SampleFile[] } = {}) {
+  const sample = atlasPrivate(atlasChat({ readers: 'told', files }))
   // More bots in #design, Sam's, named Bot1 and on.
   const extra = Array.from({ length: bots }, (_, n) => ({ botId: `b${n + 1}`, name: `Bot${n + 1}`, ownerMemberId: 'sam', online: true }))
   if (methods) {
@@ -70,6 +70,23 @@ describe('the lock', () => {
     // The next message starts open again.
     fireEvent.click(within(await page()).getByRole('button', { name: 'Back' }))
     expect(lock().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('sends files to the channel only: locked, it says so and keeps them, and nothing goes', async () => {
+    const { sent, calls } = setup({ files: [] })
+    await screen.findByText('They look lovely.')
+    await screen.findByRole('button', { name: 'Attach' })
+    await act(async () => { fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['Twenty'], 'Prices.txt', { type: 'text/plain' })] } }) })
+    await lockFor(/^Scout/)
+    expect(screen.queryByRole('button', { name: 'Attach' })).toBeNull()
+    write('For you only')
+    send()
+    expect(await screen.findByText('Files can’t be sent privately yet.')).toBeVisible()
+    expect(box()).toHaveValue('For you only')
+    expect(screen.getByRole('button', { name: 'Remove Prices.txt' })).toBeVisible()
+    expect([...sent('groups.private.start'), ...sent('groups.send')]).toEqual([])
+    // What the channel's details already asked is what says that it takes files.
+    expect(calls.filter(call => call.method === 'groups.features')).toHaveLength(1)
   })
 
   it('asks before words written privately can go to everyone', async () => {
@@ -232,6 +249,46 @@ describe('when what the Group can do changes', () => {
     expect(sample.sent('groups.private.start')).toEqual([expect.objectContaining({ text: 'Still a secret' })])
   })
 
+  it('says that it can’t check who may read only once that failed or the phone is offline, and sends nothing while it is checked', async () => {
+    const checking = 'Checking who can read this…', cannot = 'Can’t check who may read this right now. What you wrote is saved.'
+    const sample = setup()
+    const says = () => document.querySelector('.mg-lock-bar [role=status]')!.textContent
+    await lockFor(/^Scout/)
+    write('Still a secret')
+    // The Group changed, and the list is not read again yet: nothing was asked, so nothing failed.
+    await sample.update({ permissionsPending: new Set(['atlas']) })
+    expect(says()).toBe(checking)
+    send()
+    await waitFor(() => expect(document.querySelector('.mg-chat__dock')!.textContent!.split(checking)).toHaveLength(3))
+    expect(box()).toHaveValue('Still a secret')
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    fireEvent(window, new Event('offline'))
+    expect(says()).toBe(cannot)
+    online.mockRestore()
+    fireEvent(window, new Event('online'))
+    expect(says()).toBe(checking)
+    // Asked, and it failed.
+    const { request } = sample.session
+    sample.session.request = ((method, input) => (method === 'groups.private.preview' ? Promise.reject({ code: 'timeout' }) : request(method, input))) as typeof request
+    await sample.update({ version: 2 })
+    await waitFor(() => expect(says()).toBe(cannot))
+    expect(sample.sent('groups.private.start')).toEqual([])
+    expect(sample.sent('groups.send')).toEqual([])
+  })
+
+  it('is not taken before its Group was asked again: only a message to the channel waits for that', async () => {
+    const sample = setup()
+    await lockFor(/^Scout/)
+    write('Still a secret')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    // As on every return to the app.
+    await sample.update({ status: 'loading' })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(box()).toHaveValue('Still a secret')
+    expect(sample.sent('groups.private.start')).toEqual([])
+    expect(sample.sent('groups.send')).toEqual([])
+  })
+
   it('closes an open private conversation once they are off, with its words', async () => {
     const sample = setup()
     fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
@@ -248,7 +305,7 @@ describe('when what the Group can do changes', () => {
     await act(async () => { render(sample.element()) })
     await screen.findByText('They look lovely.')
     expect(screen.queryByRole('button', { name: 'Write privately' })).toBeNull()
-    expect(screen.getByText('Can’t check who can read this right now.')).toBeVisible()
+    expect(screen.getByText('Checking who can read this…')).toBeVisible()
   })
 })
 
@@ -283,14 +340,43 @@ describe('what others see', () => {
   })
 })
 
-it('counts bots among those who can read a private conversation without words to show', async () => {
-  const { conversations } = setup()
-  conversations.get('p1')!.messages.length = 0
-  // In the channel's list of them. Under its message there is nothing to open: it has no replies.
-  fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
-  expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
-  // Jo, Sam, Lee and Scout.
-  expect(await screen.findByRole('button', { name: /Private 4 can read/ })).toBeVisible()
+describe('the list of a channel’s private conversations', () => {
+  const rows = async () => [...(await screen.findByRole('dialog', { name: 'Private conversations' })).querySelectorAll('.mg-private-row')]
+  const words = (row: Element) => row.querySelector('.mg-private-row__words > span')!.textContent
+  const faces = (row: Element) => [...row.querySelectorAll('.mg-branch__face')].map(face => face.textContent)
+
+  it('names who else is in each, whoever reads along last and with why', async () => {
+    const { add } = setup()
+    add('p2', undefined, [], ['kim', 'sam'], [])
+    add('p3', undefined, [], [], [{ memberId: 'lee', text: '' }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+    expect((await rows()).map(words)).toEqual(['Scout, Sam (Scout’s owner) and Lee (Group owner)', 'Kim, Sam and Lee (Group owner)', 'Lee (Group owner)'])
+    // A bot has its picture, a person their letter.
+    expect((await rows()).map(faces)).toEqual([['', 'S', 'L'], ['K', 'S', 'L'], ['L']])
+    // The last words where they are told, as by a computer. The phone's own client tells none.
+    expect((await rows()).map(row => row.querySelector('.mg-private-row__words > small')?.textContent)).toEqual([expect.stringMatching(/^Scout: .*48 euros/), undefined, undefined])
+  })
+
+  it('counts some of those who were chosen when there are many, never who reads along', async () => {
+    const { add } = setup()
+    add('p2', undefined, ['scout'], ['kim', 'ana', 'ben', 'cem'], [])
+    add('p3', undefined, ['scout'], ['kim'], [])
+    fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+    const many = (await rows())[1]!
+    expect(words(many)).toBe('Scout, Sam (Scout’s owner), Lee (Group owner) and 4 more')
+    expect(faces(many)).toHaveLength(3)
+    // Four are not many.
+    expect(words((await rows())[2]!)).toBe('Scout, Kim, Sam (Scout’s owner) and Lee (Group owner)')
+  })
+
+  it('names nobody while the Group has not confirmed who it is', async () => {
+    const { update } = setup()
+    fireEvent.click(await screen.findByRole('button', { name: 'Private conversations, 1 unread' }))
+    await rows()
+    await update({ permissionsPending: new Set(['atlas']) })
+    expect((await rows()).map(words)).toEqual(['Private conversation'])
+    expect((await rows()).map(faces)).toEqual([[]])
+  })
 })
 
 it('names the bots over an open private conversation', async () => {

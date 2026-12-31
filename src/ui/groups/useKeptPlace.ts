@@ -88,6 +88,16 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     setDrawn(still.current)
   }, [timeline, look])
 
+  /** What is drawn is about to change its height, not its messages (reactions come or go under them): `keep` follows. */
+  const hold = useCallback(() => {
+    const box = timeline.current
+    if (!box) return
+    look(box)
+    if (pinned.current && !selected.current.length) return
+    const { inView, above } = rowsFrom(box)
+    if (inView.length) place.current = { rows: [...inView, ...above], from: markScroll(box) }
+  }, [timeline, look])
+
   /** The chat's messages from now on; undefined when nothing of them may show. */
   const show = useCallback((next: Message[] | undefined) => {
     list.current = next
@@ -117,8 +127,8 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     box.addEventListener('scroll', moved, { passive: true })
     return () => box.removeEventListener('scroll', moved)
   }, [timeline, look, draw])
-  // Before the screen is drawn, so nobody sees it move.
-  useLayoutEffect(() => {
+  /** Puts what is looked at back where it was. Before the screen is drawn, so nobody sees it move. */
+  const keep = useCallback(() => {
     const box = timeline.current, was = place.current
     place.current = undefined
     if (!box) return
@@ -133,7 +143,8 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     scrolledTo.current = box.scrollTop
     // Selected at the end, with new messages below it now: they no longer look at the end.
     if (!atEnd(box)) pin(false)
-  }, [drawn, timeline, land, toEnd, pin])
+  }, [timeline, land, toEnd, pin])
+  useLayoutEffect(keep, [drawn, keep])
   /** Rows that wait, now shorter than the view or in a taller one, can be at their end with no scroll left to say so. */
   const recheck = useCallback(() => {
     const box = timeline.current
@@ -149,5 +160,5 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     return () => resized.disconnect()
   }, [waits, drawn, timeline, recheck])
 
-  return { messages: drawn, list, selected, show, accept, land, goToEnd, settle, away }
+  return { messages: drawn, list, selected, show, accept, land, goToEnd, settle, hold, keep, away }
 }

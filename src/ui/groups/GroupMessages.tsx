@@ -1,10 +1,8 @@
-import { createContext, Fragment, useContext, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
-import { LazyBotFace } from '../bots/face/LazyBotFace'
+import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SendingClock } from '../components/SendingClock'
-import { ReplyChip, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
+import { QuoteWordsContext, ReplyChip, ShowQuotedContext } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { DayLine } from '../bots/DayLine'
-import { BOT_COLOUR_HEX } from '../bots/look'
 import { botGroupTime, placeMessages } from '../bots/messageGroups'
 import { leadingReply } from '../lib/composerQuotes'
 import { lightUp } from '../lib/lightUp'
@@ -12,15 +10,19 @@ import { looseWords, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { prefersReducedMotion } from '../lib/transitions'
 import { showToast } from '../toast/toastStore'
 import type { GroupInfo, Message } from './contract'
-import { parseWireBotLook } from './groupLooks'
+import { Named } from './GroupChip'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
-import { Portrait } from './Roster'
+import { filesAlone, filesOf } from './groupFiles'
+import type { Upload } from './groupUploads'
+import { GroupMessageText } from './GroupMessageText'
+import { Who } from './GroupWho'
+import { groupLine } from './groupWords'
+import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
+import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
+import { GroupBotFace, Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
-
-/** A message as the chat shows it. `at`: when it was sent. Spaces sends no time yet, so only sample messages have one. */
-type TimedMessage = Message & { at?: string }
 
 /** What goes under a message, such as how many replies it has. Nothing does unless a screen around the chat says so. */
 export const UnderMessage = createContext<((message: Message) => ReactNode) | undefined>(undefined)
@@ -33,7 +35,20 @@ export const Branches = createContext<((message: Message) => ReactNode) | undefi
  * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
  * message ID, so it never posts twice.
  */
-export type Outgoing = { id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
+export type Outgoing = {
+  id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean
+  /** When it was written, by this phone's clock, and once the server took it, by the server's (Unix ms). */
+  since: number
+  files?: readonly Upload[]
+  /** The sequence it stands at among the page's: its own, or that of one that arrived before it. Without one it is last. */
+  at?: string
+  /** Ends the way up of its files, before the message itself goes. */
+  stop?(): void
+  /** On its way, and nothing answers. */
+  waiting?: boolean
+  /** Why it was not sent, where trying again can't help. */
+  why?: string
+}
 
 /** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
@@ -46,15 +61,20 @@ export function senderName(message: Message, people: Pick<People, 'members' | 'b
     ? (people.bots.find(b => b.botId === botId)?.name ?? 'Former bot')
     : (people.members.find(m => m.memberId === message.memberId)?.name ?? 'Former member')
 }
-/** What a message says itself: a person's words without what they replied to, and all of a bot's, its question too. */
+/**
+ * What a message says itself: a person's words without what they replied to, and all of a bot's, its question too. The
+ * names of its files when it has no words.
+ */
 export function messageWords(message: Message): string {
-  return (!botOf(message) && ownWords(message.text).trim()) || message.text
+  return filesAlone(message) || (!botOf(message) && ownWords(message.text).trim()) || message.text
 }
 /** The message a quote came from: the nearest of `earlier`, by the sender it names, else by its words alone. */
 function quotedMessage(quote: string, earlier: readonly Message[], people: People): Message | undefined {
   const words = quote.trim().replace(/…$/, '')
   const newestFirst = [...earlier].reverse()
-  const says = (message: Message, part: string) => !!looseWords(part) && looseWords(messageWords(message)).includes(looseWords(part))
+  // The words may have been quoted as they were written, or as the message shows them.
+  const says = (message: Message, part: string) => !!looseWords(part)
+    && [messageWords(message), groupLine(messageWords(message))].some(said => looseWords(said).includes(looseWords(part)))
   return newestFirst.find(message => {
     const by = senderName(message, people) + ': '
     return words.startsWith(by) && says(message, words.slice(by.length))
@@ -67,7 +87,10 @@ export const isOwn = (message: Message, myMemberId: string) => !botOf(message) &
 const senderKey = (message: Message) => (botOf(message) ? 'bot:' + botOf(message) : 'member:' + message.memberId)
 
 /** When a message was sent, if it has a time that can be read. */
-const sentAt = ({ at }: TimedMessage) => (typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : undefined)
+function sentAt({ committed }: Message) {
+  const at = new Date(typeof committed === 'number' ? committed : Number.NaN)
+  return Number.isNaN(at.getTime()) ? undefined : at.toISOString()
+}
 
 const TRANSFER_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 const HEX16 = /^[0-9a-f]{32}$/
@@ -98,29 +121,6 @@ export function isTransferControl(text: string): boolean {
     : keysAre(body, ['transferId', 'revision', 'expires', 'acceptance']) && typeof body.acceptance === 'string' && /^(?:[0-9a-f]{2})+$/.test(body.acceptance)
 }
 
-/** The bots (and people) a message names, under its words: a bot of the Group with its face on its colour. */
-function MentionChips({ ids, people }: { ids: readonly string[]; people: People }) {
-  if (!ids.length) return null
-  return (
-    <span className="mg-mentions" data-not-words>
-      {ids.map(id => {
-        const bot = people.bots.find(b => b.botId === id)
-        const look = parseWireBotLook(bot?.look)
-        if (bot && look) {
-          return (
-            <span key={id} className="mg-tag" style={{ '--tag-colour': BOT_COLOUR_HEX[look.colour] } as CSSProperties}>
-              <LazyBotFace look={look} state="idle" size={16} view="head" still />
-              <span className="mg-tag__name">{bot.name}</span>
-            </span>
-          )
-        }
-        const name = bot?.name ?? people.members.find(m => m.memberId === id)?.name ?? 'Someone'
-        return <span key={id} className="mg-tag is-gone">@{name}</span>
-      })}
-    </span>
-  )
-}
-
 /** What Mousse says of a bot's message: it went with its owner's OK. The bot can write none of this. */
 function MarkLine({ message, people }: { message: Message; people: People }) {
   const okBy = message.mark?.okBy
@@ -129,20 +129,22 @@ function MarkLine({ message, people }: { message: Message; people: People }) {
   return <p className="mg-mark" data-not-words>Sent with {name} OK</p>
 }
 
-/** Under a message that could not be delivered. Until then only its clock says it is on its way. */
-function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; writable: boolean; onRetry(): void; onRemove(): void }) {
+/** Under a message that could not be delivered, or not yet for want of a connection. Until then only its clock says it is on its way. */
+function NotSentLine({ of: { text, maybe, waiting, why }, writable, onRetry, onRemove }: { of: Outgoing; writable: boolean; onRetry(): void; onRemove(): void }) {
+  const [copied, setCopied] = useState(false)
   return (
-    <p className="mg-not-sent" role="alert">
-      {maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
-      <button type="button" disabled={!writable} onClick={onRetry}>Retry</button> ·{' '}
+    <p className="mg-not-sent" role={waiting ? 'status' : 'alert'}>
+      {waiting ? 'Waiting for a connection' : maybe ? 'May not have been sent' : 'Not sent'}{why && `: ${why}`} ·{' '}
+      {!waiting && !why && <><button type="button" disabled={!writable} onClick={onRetry}>Retry</button> ·{' '}</>}
+      {why && text && <><button type="button" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)) }}>{copied ? 'Copied' : 'Copy'}</button> ·{' '}</>}
       <button type="button" onClick={onRemove}>Remove</button>
     </p>
   )
 }
 
-type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: Message; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, under, branches, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+function MessageRow({ message, people, starts, under, branches, files, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
   // chat. Messages still on their way are not selectable.
   const row = useMessageRow(message.messageId)
@@ -150,11 +152,11 @@ function MessageRow({ message, people, starts, under, branches, outgoing, writab
   const own = isOwn(message, people.myMemberId)
   const name = senderName(message, people)
   const sender = own ? 'You' : name
-  const look = botId ? parseWireBotLook(people.bots.find(b => b.botId === botId)?.look) : undefined
   const asked = botId ? readGroupQuestion(message.text) : undefined
   // What a person replied to is one line over their words; a tap goes there.
   const reply = botId ? undefined : leadingReply(message.text)
-  const words = asked ? asked.lead : reply ? reply.body : message.text
+  // The line that stands in for files is for an app that shows none.
+  const words = files && filesAlone(message) ? '' : asked ? asked.lead : reply ? reply.body : message.text
   const at = sentAt(message)
   const sending = outgoing?.state === 'sending' && <SendingClock />
   return (
@@ -163,12 +165,12 @@ function MessageRow({ message, people, starts, under, branches, outgoing, writab
       {/* For a keyboard or screen reader, which have no long press. */}
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       <div className="mg-msg__side">
-        {!starts ? sending : look ? <LazyBotFace look={look} state="idle" size={32} view="head" still /> : <Portrait name={name} />}
+        {!starts ? sending : <Who id={botId ?? message.memberId} face>{botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <Portrait name={name} />}</Who>}
       </div>
       <div className="mg-msg__body">
         {starts ? (
           <div className="mg-msg__by" data-not-words>
-            <strong className="mg-msg__name">{sender}</strong>
+            <Who id={botId ?? message.memberId} className="mg-msg__who"><strong className="mg-msg__name">{sender}</strong></Who>
             {botId && <span className="mg-msg__bot">Bot</span>}
             {at && <time dateTime={at}>{botGroupTime(at)}</time>}
             {sending}
@@ -177,13 +179,16 @@ function MessageRow({ message, people, starts, under, branches, outgoing, writab
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
-        {words && <div className="mg-msg__text" dir="auto">{botId ? words : <WithSentQuotes text={words} messageId={message.messageId} render={part => part} />}</div>}
+        <Named text={words} ids={mentionsOf(message)} people={people}>
+          {words && <div className="mg-msg__text" dir="auto"><GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} /></div>}
+        </Named>
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
-        <MentionChips ids={mentionsOf(message)} people={people} />
+        {files}
         <MarkLine message={message} people={people} />
+        {reactions}
         {branches}
         {under}
-        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
+        {outgoing && (outgoing.state === 'failed' || outgoing.waiting) && onRetry && onRemove && <NotSentLine of={outgoing} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
       </div>
     </li>
   )
@@ -209,12 +214,12 @@ function useArrivals(keys: string[]) {
 
 /**
  * A channel's messages as the desktop's Group chat shows them: rows across the whole screen, one's own too. The first of
- * a run has the sender's face (a bot) or initial (a person), their name and its time; the others only their words. The
- * bots a message names are under its words. Messages that have a time are grouped by it, with day lines, as in a bot's
- * chat; the others by who wrote them.
+ * a run has the sender's face (a bot) or initial (a person), their name and its time; the others only their words. A name
+ * in the words is a chip. They are grouped by who wrote them and when, with day lines, as in a bot's
+ * chat.
  */
-export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS }: {
-  messages: readonly TimedMessage[]
+export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions }: {
+  messages: readonly Message[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
   outgoing?: readonly Outgoing[]
@@ -225,18 +230,26 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   onRemove?(id: string): void
   /** The channel's bots' questions; a bot's word on one shows in its question, not as a message of its own. */
   questions?: GroupQuestions
+  /** How the files of its messages are read, in a channel. */
+  files?: RowFiles
+  /** What people reacted with, where the channel has reactions. */
+  reactions?: RowReactions
 }) {
+  // The message and emoji held to see who reacted.
+  const [held, setHeld] = useState<{ messageId: string; emoji: string }>()
   const under = useContext(UnderMessage)
   const branches = useContext(Branches)
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
-  const shown: { message: TimedMessage; outgoing?: Outgoing }[] = [
-    ...messages.filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message })),
-    ...local.map(entry => ({
+  const shown: { message: Message; outgoing?: Outgoing }[] = messages
+    .filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message }))
+  for (const entry of local) {
+    const next = entry.at ? shown.findIndex(({ message }) => message.sequence && BigInt(message.sequence) >= BigInt(entry.at!)) : -1
+    shown.splice(next < 0 ? shown.length : next, 0, {
       outgoing: entry,
-      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
-    })),
-  ]
+      message: { messageId: 'local:' + entry.id, sequence: (entry.state === 'sent' && entry.at) || '', memberId: people.myMemberId, text: entry.text, committed: entry.since, mentions: entry.mentions },
+    })
+  }
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender.
   const places = placeMessages(shown.map(({ message }) => ({ author: senderKey(message), at: sentAt(message) })))
   const keys = shown.map(({ message, outgoing: own }) => {
@@ -254,6 +267,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   }
   return (
     <ShowQuotedContext.Provider value={showQuoted}>
+    <QuoteWordsContext.Provider value={groupLine}>
     <ol ref={list} className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
       {shown.map(({ message, outgoing: own }, index) => {
@@ -267,6 +281,8 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
               starts={starts}
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : branches?.(message)}
+              files={own ? !!own.files?.length && <SendingFiles files={own.files} onStop={own.stop} /> : files && filesOf(message).length > 0 && <MessageFiles message={message} files={files} />}
+              reactions={!own && reactions && <MessageReactions of={message.messageId} people={people} reactions={reactions} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
               outgoing={own}
               writable={writable}
               onRetry={own && onRetry ? () => onRetry(own.id) : undefined}
@@ -277,6 +293,8 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
         )
       })}
     </ol>
+    {reactions && <ReactedSheet held={held} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
+    </QuoteWordsContext.Provider>
     </ShowQuotedContext.Provider>
   )
 }

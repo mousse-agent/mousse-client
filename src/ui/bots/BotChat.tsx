@@ -8,6 +8,7 @@ import { botPageNeeds } from '../components/needsYou'
 import { noteSentTo } from '../share/shareShortcuts'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import {
+  asksOwner,
   botFileRefusal,
   BotReactionUncertainError,
   isBotsUnsupported,
@@ -20,6 +21,7 @@ import {
   type BotChip,
   type BotChipIcon,
   type BotError,
+  type BotQuestionAnswer,
   type BotSendOptions,
   type BotSnoozeChoice,
   type BotWatcherItem,
@@ -101,7 +103,7 @@ import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
 import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
 import { BackgroundRail } from '../components/BackgroundRail'
-import { BotQuestionReplies } from './BotQuestionReplies'
+import { BotQuestions } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { forgetDraftOrigin } from '../lib/draftAttachments'
@@ -116,7 +118,7 @@ import { BotWaiting } from './BotWaiting'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   aboveTurn,
-  quietLine,
+  shownText,
   waitingItems,
   type WaitingItem,
   botExchanges,
@@ -125,7 +127,9 @@ import {
   namesLine,
   plainCards,
   withNotes,
+  chatWaits,
   nextAloud,
+  withPending,
   type AskedAloud,
   type BotChatRow,
   type BotExchange,
@@ -388,9 +392,7 @@ export const botSpeechKey = (messageId: string): string => `bot:${messageId}`
  */
 export function botSpeechText(message: BotChatMessage): string {
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
-  if (from) return from.message
-  const drawn = !!message.question || !!message.cards?.length || !!message.applets?.length
-  return drawn && message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom).trimEnd() : message.text
+  return from ? from.message : shownText(message)
 }
 
 /** The words Copy, Share and Select take from a message: yours as typed, another bot's message itself, else the text with its cards' fallback. */
@@ -423,8 +425,6 @@ interface MessageProps {
   marks?: OwnerMarks
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
-  /** The chat's quiet line (`quietLine`): its words, smaller, with no label or steps. */
-  quiet?: boolean
   /** The first of its group: the face and name, and the group's space above it. */
   starts: boolean
   pending?: boolean
@@ -453,7 +453,7 @@ interface MessageProps {
   /** The bot's computer, by name. */
   computerName?: string
   onAnswerAction(actionId: string, digest: string, answer: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null>
-  onAnswerQuestion(questionId: string, choice: string): Promise<boolean>
+  onAnswerQuestion(questionId: string, answer: BotQuestionAnswer): Promise<boolean>
   onSnoozeReminder(messageId: string, choice: BotSnoozeChoice): Promise<boolean>
   onResume(): void
   onRetry?: () => void
@@ -481,7 +481,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
-  a.message === b.message && a.marks === b.marks && a.quote === b.quote && a.quiet === b.quiet &&
+  a.message === b.message && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
@@ -503,7 +503,6 @@ const Message = memo(function Message({
   message: row,
   marks,
   quote,
-  quiet,
   starts,
   pending,
   repeats,
@@ -542,13 +541,8 @@ const Message = memo(function Message({
     requestAnimationFrame(() => reactButton.current?.focus())
   }, [])
   const cards = row.cards?.length ? row.cards : undefined
-  const question = row.question
   const applets = row.applets?.length ? row.applets : undefined
-  // Slice plain fallback text when cards, applets or interactive question choices are drawn below.
-  const message = useMemo(() => {
-    if ((!question && !cards && !applets) || row.plainFrom === undefined) return row
-    return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd() }
-  }, [question, cards, applets, row])
+  const message = useMemo(() => ({ ...row, text: shownText(row) }), [row])
 
   const quoted = quote && message.replyTo
   // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
@@ -636,7 +630,7 @@ const Message = memo(function Message({
     ? ({ '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(sender?.look).colour] } as CSSProperties)
     : undefined
 
-  const label = quiet ? undefined : botMessageLabel(message)
+  const label = botMessageLabel(message)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // A background command the reply started is one of its steps, not a card in the transcript (as on the computer).
   const commands = cards?.filter((card) => card.type === 'watcher') ?? []
@@ -653,7 +647,7 @@ const Message = memo(function Message({
 
   return (
     <article
-      className={`bot-msg bot-msg--bot${from ? ' is-from-bot' : ''}${quiet ? ' is-quiet' : ''}${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${message.kind === 'run_report' ? ' is-report' : ''}${found ? ' is-found' : ''}${selectable.className}`}
+      className={`bot-msg bot-msg--bot${from ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${message.kind === 'run_report' ? ' is-report' : ''}${message.cut ? ' is-cut' : ''}${found ? ' is-found' : ''}${selectable.className}`}
       ref={selectable.ref}
       data-message-id={message.id}
       style={selectable.style ? { ...fromStyle, ...selectable.style } : fromStyle}
@@ -743,17 +737,20 @@ const Message = memo(function Message({
         <SameFileLinks files={sameAbove} onShow={onShow} />
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
-        {steps.length > 0 && !quiet && (
+        {(steps.length > 0 || message.cut) && (
           <div className="bot-bubble-foot">
-            <button
-              type="button"
-              className="bot-worked"
-              aria-expanded={stepsOpen}
-              onClick={() => setStepsOpen((open) => !open)}
-            >
-              {message.workedMs === undefined ? 'Steps' : formatWorkedFor(message.workedMs)}
-              <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
-            </button>
+            {steps.length > 0 && (
+              <button
+                type="button"
+                className="bot-worked"
+                aria-expanded={stepsOpen}
+                onClick={() => setStepsOpen((open) => !open)}
+              >
+                {message.workedMs === undefined ? 'Steps' : formatWorkedFor(message.workedMs)}
+                <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
+              </button>
+            )}
+            {message.cut && <span className="bot-cut-mark">Stopped</span>}
           </div>
         )}
         {reaction && (
@@ -810,18 +807,12 @@ const Message = memo(function Message({
         {message.reminder && (
           <BotReminderReplies reminder={message.reminder} onSnooze={(choice) => onSnoozeReminder(message.id, choice)} />
         )}
-        {question && onOpenPage && (question.status === 'open' || question.status === 'moved_on') && (
+        {onOpenPage && asksOwner(message) && (
           <div className="bot-open-page">
             <Button variant="primary" icon={<Globe size={16} aria-hidden="true" />} onClick={onOpenPage}>Open page</Button>
           </div>
         )}
-        {question && (
-          <BotQuestionReplies
-            question={question}
-            onAnswer={(choice) => onAnswerQuestion(question.questionId, choice)}
-            onOther={() => onReply?.(row)}
-          />
-        )}
+        {message.questions && <BotQuestions questions={message.questions} onAnswer={onAnswerQuestion} />}
       </div>
     </article>
   )
@@ -931,13 +922,14 @@ function confirmedKeysOf(messages: readonly BotChatMessage[] | undefined): Set<s
 }
 
 /** What a bot message in the outbox carries (`ComputerStore.bots`), when `item` is one to `botId`. */
-interface QueuedBotSend { text: string; replyTo?: string; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
+interface QueuedBotSend { text: string; replyTo?: string; after?: number; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
 function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined {
-  const meta = item.meta as { botId?: unknown; text?: unknown; replyTo?: unknown; attachments?: unknown; files?: unknown }
+  const meta = item.meta as { botId?: unknown; text?: unknown; replyTo?: unknown; after?: unknown; attachments?: unknown; files?: unknown }
   if (item.kind !== 'bot.send' || meta.botId !== botId || typeof meta.text !== 'string') return undefined
   return {
     text: meta.text,
     ...(typeof meta.replyTo === 'string' ? { replyTo: meta.replyTo } : {}),
+    ...(typeof meta.after === 'number' ? { after: meta.after } : {}),
     ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments as BotChatMessage['attachments'] } : {}),
     ...(Array.isArray(meta.files) ? { files: meta.files as File[] } : {}),
   }
@@ -1068,7 +1060,7 @@ export function BotChat({
       local.delete(id)
       const quoted = meta.replyTo ? chat?.messages.find((message) => message.id === meta.replyTo) : undefined
       ordered.push(own ?? {
-        seq: Number.MAX_SAFE_INTEGER, id, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [],
+        seq: meta.after ?? Number.MAX_SAFE_INTEGER, id, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [],
         ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
         ...(quoted ? { replyTo: quoteOf(quoted) } : {}),
       })
@@ -1384,7 +1376,7 @@ export function BotChat({
   const waiting = useMemo(() => waitingItems(unanswered), [unanswered])
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
   // question offers Open page. Bots don't ask for a person in the browser itself; they ask in their reply.
-  const waitsOnOwner = bot.needsOwner === true || messages.some((message) => message.question?.status === 'open')
+  const waitsOnOwner = bot.needsOwner === true || messages.some(asksOwner)
   // Read again as the transcript moves on, so a page the bot opened later still brings Open page.
   const pageOpen = useBrowserPageOpen(bots, bot.id, waitsOnOwner, `${messages.length}:${messages.at(-1)?.id ?? ''}`)
   const openPage = pageOpen && onOpenBrowser ? onOpenBrowser : undefined
@@ -1443,9 +1435,10 @@ export function BotChat({
   }, [messages, resumeOn, bot.name, notes])
 
   const shown = useMemo<BotChatRow[]>(
-    () => (allPending.length ? [...rows, ...allPending.map((message) => ({ kind: 'message' as const, message }))] : rows),
-    [rows, allPending],
+    () => withPending(rows, allPending, failedSends),
+    [rows, allPending, failedSends],
   )
+  const onItsWay = useMemo(() => new Set(allPending.map((message) => message.id)), [allPending])
 
   // `/secform`'s chips: what was shared with the bot, read again when a chip's line arrives (shared here or elsewhere).
   const shareLines = useMemo(() => rows.flatMap((row) => (row.kind === 'system' && row.secretShare ? [row.secretShare] : [])).join(' '), [rows])
@@ -1463,14 +1456,14 @@ export function BotChat({
   // A file may have been written again at its place since this chat was last open: what each is is read again.
   useEffect(() => { refreshBotFileInfo(bot.id) }, [bot.id])
   const places = useMemo(
-    () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: quietLine(row) ? 'quiet' : senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
+    () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],
   )
   // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
   // sent, say), so the group's last row never hides how it stands.
   const onItsWayEnds = (index: number): boolean => {
     const row = shown[index]
-    if (index < rows.length || row?.kind !== 'message' || failedSends.has(row.message.id)) return false
+    if (row?.kind !== 'message' || !onItsWay.has(row.message.id) || failedSends.has(row.message.id)) return false
     const next = shown[index + 1]
     return !next || next.kind !== 'message' || failedSends.has(next.message.id)
   }
@@ -1494,17 +1487,10 @@ export function BotChat({
     else for (const id of exchange.ids) ids.delete(id)
     return { botId: bot.id, ids }
   }), [bot.id])
-  const toggleQuiet = useCallback((id: string) => setOpened((current) => {
-    const ids = new Set(current.botId === bot.id ? current.ids : NO_OPEN_RUNS)
-    if (!ids.delete(id)) ids.add(id)
-    return { botId: bot.id, ids }
-  }), [bot.id])
   const toggleExchange = useCallback((exchange: BotExchange) => setRunOpen(exchange, !runOpen(exchange)), [setRunOpen, runOpen])
   unfoldRef.current = (id: string) => {
     const exchange = exchanges.find((run) => run.ids.includes(id))
     if (exchange && !runOpen(exchange)) setRunOpen(exchange, true)
-    const row = exchange || openIds.has(id) ? undefined : shown.find((one) => one.kind === 'message' && one.message.id === id)
-    if (row && quietLine(row)?.line) toggleQuiet(id)
   }
 
   const newestReply = useMemo(() => messages.reduce((id, message) => (message.author === 'bot' && message.text ? message.id : id), ''), [messages])
@@ -1642,11 +1628,7 @@ export function BotChat({
     setReplying(undefined)
     setError(undefined)
     toEnd()
-    const sending = options
-      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files, options)
-      : files.length
-        ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
-        : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+    const sending = bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files, { ...options, after: chatRef.current && (chatRef.current.messages.at(-1)?.seq ?? 0) })
     const unsent = (failure: unknown) => {
       failedSend.current = admission
       setReplying((current) => current ?? replyTarget)
@@ -1749,9 +1731,9 @@ export function BotChat({
           else addNote(SHARE_UPDATE, true)
           return true
         case 'stop': {
-          const ids = [...(bot.work ?? []).map((item) => item.id), ...(bot.watchers ?? []).map((item) => item.id)]
-          const stops: Array<Promise<unknown>> = ids.map((id) => bots.stopWork(bot.id, id))
-          if (bot.chat) stops.push(bots.stop(bot.id))
+          const { chat, work, watchers } = row ?? bot
+          const stops: Array<Promise<unknown>> = [...(work ?? []), ...(watchers ?? [])].map(({ id }) => bots.stopWork(bot.id, id))
+          if (chat) stops.push(bots.stop(bot.id, chat.activationId))
           if (!stops.length) { addNote('Nothing is running.'); return true }
           await Promise.all(stops)
           addNote(stops.length === 1 ? 'Stopped 1 thing.' : `Stopped ${stops.length} things.`)
@@ -1776,7 +1758,7 @@ export function BotChat({
       addNote(errorText(failure), true)
       return true
     }
-  }, [addNote, bot, bots, onOpenMemory, toEnd])
+  }, [addNote, bot, bots, onOpenMemory, row, toEnd])
 
   const send = useCallback(async (text: string, extras: SendExtras & Pick<BotSendOptions, 'spoken'> = {}) => {
     const content = text.trim()
@@ -1928,13 +1910,13 @@ export function BotChat({
     return bots.answerAction(bot.id, actionId, digest, value, { botName: bot.name, serverName })
   }, [bot.id, bot.name, bots])
 
-  const answerQuestion = useCallback(async (questionId: string, choice: string): Promise<boolean> => {
+  const answerQuestion = useCallback(async (questionId: string, answer: BotQuestionAnswer): Promise<boolean> => {
     if (!bots.answerQuestion) {
       botFailure('Update Mousse on the computer to tap answers from your phone.')
       return false
     }
     try {
-      const result = await bots.answerQuestion(bot.id, questionId, choice)
+      const result = await bots.answerQuestion(bot.id, questionId, answer)
       put([result.message, ...(result.question ? [result.question] : [])])
       return true
     } catch (failure) {
@@ -1999,9 +1981,10 @@ export function BotChat({
     const text = botSpeechText(message)
     return text.trim() ? { speechKey: botSpeechKey(message.id), text } : undefined
   }, [messages])
+  const turnShown = row?.chat?.activationId
   const stop = useCallback(() => {
-    void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
-  }, [bot.id, bots])
+    void bots.stop(bot.id, turnShown).catch((failure) => botFailure(errorText(failure)))
+  }, [bot.id, bots, turnShown])
 
   // What voice chat sends is marked spoken, so the bot answers in a way that reads well aloud.
   const { lines } = followedChat
@@ -2011,7 +1994,9 @@ export function BotChat({
   const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
   // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
   const prepare = useCallback((current: () => boolean) => (live ? bots.prepare?.(bot.id, current) : undefined) ?? Promise.resolve(), [bot.id, bots, live])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  const waits = useMemo(() => chatWaits(unanswered, messages), [unanswered, messages])
+  // A turn no person started answers nothing they said.
+  const voice = useVoiceChat(speech, { working: working && !row?.chat?.fromBot, waiting: waits, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
   // What it asks of its own accord as they talk is said, as anything else it says.
   const askedAloud = useRef<AskedAloud>()
   useEffect(() => {
@@ -2157,13 +2142,7 @@ export function BotChat({
                   : day
                 // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
                 if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
-                // What the bot said of its own accord is one quiet line; one that says more opens its message under it.
-                const quiet = quietLine(row)
-                const line = quiet?.line
-                  ? <>{lead}<p className="bot-quiet-line"><button type="button" aria-expanded={openIds.has(message.id)} onClick={() => toggleQuiet(message.id)}><span>{quiet.line}</span><ChevronRight size={14} className="bot-exchange-chevron" aria-hidden /></button></p></>
-                  : lead
-                if (quiet?.line && !openIds.has(message.id)) return <Fragment key={message.id}>{line}{null}</Fragment>
-                const sending = index >= rows.length
+                const sending = onItsWay.has(message.id)
                 // A reply shows what it answers unless that is the message drawn right above it (not one folded there), or its
                 // turn's message above it shows it already.
                 const { at, quoted } = aboveTurn(shown, index, exchangeAt)
@@ -2173,7 +2152,7 @@ export function BotChat({
                 const quote = Boolean(message.replyTo) && !quoted && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
-                    {line}
+                    {lead}
                     <Message
                       bot={bot}
                       repeats={sending ? undefined : repeatsOf.get(message.id)}
@@ -2190,7 +2169,6 @@ export function BotChat({
                       found={find.open && find.currentMessageId === message.id}
                       newest={message.id === newestReply}
                       quote={quote}
-                      quiet={quiet !== undefined && !quiet.line}
                       starts={place.starts}
                       onReply={sending ? undefined : reply}
                       onShow={show}
@@ -2213,7 +2191,7 @@ export function BotChat({
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
-                      : !quiet && (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
+                      : (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
                           onDelete={waitsForLink(message.id) ? () => deleteSend(message.id.slice('pending:'.length)) : undefined} />}
                   </Fragment>
                 )
@@ -2246,7 +2224,7 @@ export function BotChat({
               </div>
             )}
             {live && <BotWaiting items={waitingOff} asking={waitingOff.length < waiting.length} onShow={(item) => void showWaiting(item)}
-              onAnswer={(item) => answerQuestion(item.questionId!, item.answer!)} />}
+              onAnswer={(item) => answerQuestion(item.questionId!, { choice: item.answer! })} />}
             {bot.chainHold && (
               <BotChainHoldNotice
                 botName={bot.name}
@@ -2277,7 +2255,7 @@ export function BotChat({
               <SecformCard
                 key={secform.opened}
                 fields={secform.fields}
-                botName={bot.name}
+                usableBy={`${bot.name} only`}
                 {...(computerName ? { storedOn: computerName } : {})}
                 onCancel={() => setSecform(null)}
                 onSave={(submission) => shareSecrets(submission, secform.opened)}

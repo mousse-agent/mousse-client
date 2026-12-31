@@ -126,16 +126,25 @@ export const botTag = (bot: TaggableBot) => `[@${tagName(bot.name)}](mousse://bo
 /** The word the composer shows for a tagged bot until the message goes: `@Name`. */
 export const botMention = (name: string) => `@${tagName(name)}`
 
-/** The most of a thread's title a draft shows. */
-const THREAD_TITLE_CHARS = 40
+/** The most of a thread's title a draft shows: what fits one line of the message box of a narrow phone, beside its buttons. */
+const THREAD_TITLE_CHARS = 18
 
-/** The words the composer shows for a thread's link until the message goes: `#Title`, as the desktop's `#` tags. */
+/** How a thread's chip starts in the draft: an invisible mark, then a blank the width of its icon, kept on one line. */
+export const THREAD_CHIP_HEAD = '\u2068\u2003\u2060'
+
+/**
+ * The characters that stand in the draft for a thread's link until the message goes, as in the desktop's composer
+ * (composerThreadChips.ts): the thread's title between two invisible marks, with a blank for the icon the composer
+ * draws there. The marks are no whitespace, so trimming the draft leaves them, and the chip stays on one line.
+ */
 export function threadMention(title: string): string {
-  const characters = [...title.split(/\s+/).filter(Boolean).join(' ')]
-  return `#${characters.length > THREAD_TITLE_CHARS ? `${characters.slice(0, THREAD_TITLE_CHARS - 1).join('').trimEnd()}…` : characters.join('') || 'thread'}`
+  const flat = title.replace(/[\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').split(/\s+/).filter(Boolean).join(' ')
+  const characters = [...flat]
+  const short = characters.length > THREAD_TITLE_CHARS ? `${characters.slice(0, THREAD_TITLE_CHARS - 1).join('').trimEnd()}…` : flat || 'Thread'
+  return `${THREAD_CHIP_HEAD}\u00a0${short.replace(/ /g, '\u00a0').replace(/-/g, '\u2011')}\u00a0\u2069`
 }
 
-/** A bot picked from the `@` list, where its `@Name` stands in the draft; or a thread, where its `#Title` stands for its link. */
+/** A bot picked from the `@` list, where its `@Name` stands in the draft; or a thread, where its chip stands for its link. */
 export interface BotToken {
   /** The bot's id, or the thread's whole link. */
   id: string
@@ -143,6 +152,8 @@ export interface BotToken {
   start: number
   end: number
   thread?: true
+  /** A thread whose title this phone did not know yet: its chip says Thread until it does. */
+  unnamed?: true
 }
 
 /** What the token reads in the draft. */
@@ -175,7 +186,7 @@ export function remapBotTokens(previous: string, next: string, tokens: readonly 
 
 /**
  * The message as it goes: each picked bot's `@Name` that still stands on its own as a word becomes the desktop's tag
- * for that bot's id, and each thread's `#Title` its link. Anything else, another `@Name` with the same text included,
+ * for that bot's id, and each thread's chip its link. Anything else, another `@Name` with the same text included,
  * stays as typed.
  */
 export function expandBotTokens(text: string, tokens: readonly BotToken[]): string {
@@ -191,7 +202,7 @@ export function expandBotTokens(text: string, tokens: readonly BotToken[]): stri
 const RUNS_ON = /[\p{L}\p{N}_:/-]/u
 
 /**
- * `text` with each thread's link in place of its `#Title`, set apart from words typed right against it, and the picked
+ * `text` with each thread's link in place of its chip, set apart from words typed right against it, and the picked
  * bots where they stand then. Words that leave the box (kept as a draft, sent, copied) go like this, so a link is never
  * lost with the tokens.
  */
@@ -209,13 +220,26 @@ export function withThreadLinks(text: string, tokens: readonly BotToken[]): { te
   return { text: out, tokens: bots }
 }
 
+/** A thread's whole id. A shorter one may be a link still being typed. */
+const WHOLE_THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
 /**
- * The draft with each thread's link whose title is known (`titleOf`) as its `#Title`, or undefined when there is none.
- * A link in code or in a Markdown link's target stays. At the draft's end a space follows, so typing goes on.
+ * The draft with each thread's link as its chip, or undefined when nothing changes. The chip has the thread's title
+ * (`titleOf`); a whole link to a thread this phone can't name says Thread, and gets its title once it is known. A link
+ * in code or in a Markdown link's target stays. At the draft's end a space follows, so typing goes on.
  */
 export function nameThreadLinks(text: string, tokens: readonly BotToken[], titleOf: (link: MousseLink) => string | undefined): { text: string; tokens: BotToken[] } | undefined {
   let out = text
   let held = [...tokens]
+  for (const token of tokens.filter((entry) => entry.unnamed && tokenHolds(text, entry)).sort((a, b) => b.start - a.start)) {
+    const link = parseMousseLink(token.id)
+    const title = link && titleOf(link)
+    if (!title) continue
+    const next = `${out.slice(0, token.start)}${threadMention(title)}${out.slice(token.end)}`
+    const named: BotToken = { id: token.id, name: title, start: token.start, end: token.start + threadMention(title).length, thread: true }
+    held = [...remapBotTokens(out, next, held.filter((entry) => entry !== token)), named]
+    out = next
+  }
   for (let from = 0; ;) {
     const found = bareLinkStart(out.slice(from), out[from - 1])
     if (found < 0) break
@@ -226,9 +250,11 @@ export function nameThreadLinks(text: string, tokens: readonly BotToken[], title
     // A title may hold a link of its own.
     if (held.some((token) => token.start < end && token.end > start)) continue
     const literal = out.slice(0, start).endsWith('](') || (out.slice(0, start).split('`').length - 1) % 2 === 1
-    const title = link?.kind === 'thread' && !literal ? titleOf(link) : undefined
-    if (!link || !title) continue
-    const token: BotToken = { id: link.href, name: title, start, end: start + threadMention(title).length, thread: true }
+    if (link?.kind !== 'thread' || literal) continue
+    const known = titleOf(link)
+    if (!known && !WHOLE_THREAD_ID.test(link.id)) continue
+    const title = known || 'Thread'
+    const token: BotToken = { id: link.href, name: title, start, end: start + threadMention(title).length, thread: true, ...(known ? {} : { unnamed: true as const }) }
     const next = `${out.slice(0, start)}${threadMention(title)}${out.slice(end) || ' '}`
     held = [...remapBotTokens(out, next, held), token]
     out = next
@@ -238,7 +264,7 @@ export function nameThreadLinks(text: string, tokens: readonly BotToken[], title
 }
 
 /**
- * A deletion that cuts into a thread's `#Title` takes all of it, as Backspace after a chip does on the desktop: the
+ * A deletion that cuts into a thread's chip takes all of it, as Backspace after a chip does on the desktop: the
  * draft then, and its caret. Undefined for any other change.
  */
 export function withoutCutThreads(previous: string, next: string, tokens: readonly BotToken[]): { text: string; caret: number } | undefined {
@@ -249,6 +275,18 @@ export function withoutCutThreads(previous: string, next: string, tokens: readon
   const start = Math.min(prefix, ...cut.map((token) => token.start))
   const end = Math.max(changedEnd, ...cut.map((token) => token.end))
   return { text: previous.slice(0, start) + previous.slice(end), caret: start }
+}
+
+/**
+ * Where a caret put inside a thread's chip goes, as words typed there would break the link: past it when an arrow key
+ * stepped in from one side (`before` is where the caret was), else to the nearer side. Undefined outside a chip.
+ */
+export function caretOffChip(at: number, before: number, tokens: readonly BotToken[]): number | undefined {
+  const chip = tokens.find((token) => token.thread && token.start < at && at < token.end)
+  if (!chip) return undefined
+  if (before === chip.end && at === chip.end - 1) return chip.start
+  if (before === chip.start && at === chip.start + 1) return chip.end
+  return at - chip.start < chip.end - at ? chip.start : chip.end
 }
 
 /** Whether the token still reads `@Name` in `text`, as a word of its own. */

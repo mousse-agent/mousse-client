@@ -891,6 +891,21 @@ describe('a computer removed with a save waiting', () => {
   })
 })
 
+describe('why a thread’s agent could not start', () => {
+  const row = (setupFailure: unknown) => listThread({ id: 't', name: 'T', updatedAt: 1, setupFailure })
+  const failure = { reason: 'The folder isn’t answering.', detail: 'Timed out', at: '2026-12-31T11:12:00.000Z', runId: 'r1', retryable: true }
+
+  it('reads the reason, the detail and whether Retry sends it again', () => {
+    expect(row(failure)?.setupFailure).toEqual({ reason: 'The folder isn’t answering.', detail: 'Timed out', at: '2026-12-31T11:12:00.000Z', retryable: true })
+    expect(row({ reason: 'No agent.', at: '2026-12-31T11:12:00.000Z', retryable: false, passed: true })?.setupFailure)
+      .toEqual({ reason: 'No agent.', at: '2026-12-31T11:12:00.000Z', retryable: false, passed: true })
+  })
+
+  it('leaves out what does not say why', () => {
+    for (const junk of [undefined, null, 'failed', {}, { ...failure, reason: '' }, { ...failure, reason: 4 }]) expect(row(junk)).not.toHaveProperty('setupFailure')
+  })
+})
+
 describe('open secret requests', () => {
   const row = (openSecretRequests?: unknown) => listThread({ id: 't', name: 'T', updatedAt: 1, ...(openSecretRequests !== undefined ? { openSecretRequests } : {}) })
 

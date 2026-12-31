@@ -66,7 +66,7 @@ async function list() {
 const kept = (scope: GroupsCacheScope, groupId: string) => KEYS(groupId).map(key => scope.peek(key) !== undefined)
 const tap = () => fireEvent.click(screen.getByLabelText('Open #g1-general'))
 
-it.each([['with nothing typed', false], ['with something typed', true]])('asks the server on a tap, offers no sending meanwhile, and lets go of everything of the Group once refused, %s', async (_, typing) => {
+it.each([['with nothing typed', ''], ['with something typed', 'typed'], ['with something sent', 'sent']])('asks the server on a tap, sends nothing meanwhile, and lets go of everything of the Group once refused, %s', async (_, typing) => {
   const { scope, asked, removed, refuse } = await list()
   // Another channel of it, saved and not on screen.
   scope.write(chatKey('g1', 'side'), savedChat([{ messageId: 'side', sequence: '1', memberId: 'me', text: 'side' }], 1))
@@ -74,7 +74,8 @@ it.each([['with nothing typed', false], ['with something typed', true]])('asks t
   tap()
   await waitFor(() => expect(asked.some(one => one.method === 'groups.info' && one.groupId === 'g1')).toBe(true))
   if (typing) fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'too late' } })
-  expect(await screen.findByRole('button', { name: 'Send' })).toBeDisabled()
+  const send = await screen.findByRole('button', { name: 'Send' })
+  if (typing === 'sent') fireEvent.click(send)
   await refuse('access_denied')
   await waitFor(() => expect(screen.queryByText('read before in g1')).toBeNull())
   await waitFor(() => expect(kept(scope, 'g1')).toEqual([false, false]))

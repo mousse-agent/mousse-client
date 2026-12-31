@@ -61,6 +61,11 @@ export interface SpeechOptions {
   /** Read aloud only: the speed the computer reads at unless a request names one. */
   speed?: number
   /**
+   * Read aloud only: whether voice chat makes the quiet waiting sound on the computer (its Settings switch). Voice chat
+   * here does the same until the person asks otherwise by voice. Older computers do not say.
+   */
+  processingCues?: boolean
+  /**
    * Dictation only: the computer can warm its model without stopping a recording that runs on another model now.
    * Older computers do not say, and their dictation is never warmed: there a warm could cut off someone's recording.
    */
@@ -140,6 +145,12 @@ export interface ComputerSpeech {
   download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState>
   /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
   startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
+  /**
+   * The thread's computer's waiting sound switch (`processingCues`), asked of it apart, when `readAloud` (options this
+   * speech gave) came from another computer. Absent, or undefined, when `readAloud`'s own switch is the thread's
+   * computer's, or there is no thread's computer.
+   */
+  threadProcessingCues?(readAloud: SpeechOptions): Promise<boolean | undefined> | undefined
   /** What the computer lets whoever holds this phone do now (the last known while offline); absent when it is not known. */
   whose?(): Access | undefined
   /**
@@ -413,6 +424,7 @@ export class LeafComputerSpeech implements ComputerSpeech {
       selection: selection(value.selection),
       ...(typeof value.voice === 'string' ? { voice: value.voice } : {}),
       ...(typeof value.speed === 'number' ? { speed: value.speed } : {}),
+      ...(kind === 'readAloud' && typeof value.processingCues === 'boolean' ? { processingCues: value.processingCues } : {}),
       ...(warmKeepsListening ? { warmKeepsListening } : {}),
       ...(takesVoice ? { takesVoice } : {}),
       providers: Array.isArray(value.providers)

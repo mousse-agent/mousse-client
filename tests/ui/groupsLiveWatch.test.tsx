@@ -201,6 +201,26 @@ it('counts what came in a channel before it was live, once it is', async () => {
   expect(screen.getByLabelText('4 unread')).toBeVisible()
 })
 
+it('takes a word of reactions for the open channel alone: no list, message or readers are read for it', async () => {
+  const { list, tell } = await mount()
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  const box = await screen.findByRole('textbox')
+  const reads = list.mock.calls.length
+  for (const event of [{ channelId: 'g', messageId: 'm1', version: '1' }, { channelId: 'other', messageId: 'm2', version: '1' }, {}]) await tell({ reason: 'reaction', ...event })
+  expect(list).toHaveBeenCalledTimes(reads)
+  expect(screen.getByRole('textbox')).toBe(box)
+})
+
+it('has reactions only with a build whose client reads and gives them', async () => {
+  const built = async (permissionMethods?: string[]) => {
+    engine.hostedSession.mockResolvedValue({ profileId: 'p', sessionId: 's', permissionMethods })
+    return (await nativeGroups(true)!.session())!.reactions
+  }
+  expect(await built(['groups.features', 'groups.reactions', 'groups.react'])).toBe(true)
+  expect(await built(['groups.features', 'groups.reactions'])).toBe(false)
+  expect(await built()).toBe(false)
+})
+
 it('hands the phone each watch only after the one before it', async () => {
   const calls: string[] = []
   let first!: () => void
@@ -219,6 +239,20 @@ it('hands the phone each watch only after the one before it', async () => {
   expect(calls).toEqual(['unwatch', 'watch'])
 })
 
+it('reads nothing when a watch only starts again, as each time the app leaves the screen, and everything once it goes on', async () => {
+  const { list, tell } = await mount()
+  expect(list).toHaveBeenCalledTimes(1)
+  // Told while the page still counts as seen.
+  await tell({ reason: 'ended', error: 'restarting' })
+  expect(list).toHaveBeenCalledTimes(1)
+  await tell({ reason: 'resumed' })
+  expect(list).toHaveBeenCalledTimes(2)
+  // Or it could not start: that is read.
+  await tell({ reason: 'ended', error: 'restarting' })
+  await tell({ reason: 'ended', error: 'unavailable' })
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
 describe('a removal of this person or this device, heard by the Group page itself', () => {
   const refusal = 'This device is no longer allowed in this Group.'
   const page = async () => {
@@ -228,6 +262,41 @@ describe('a removal of this person or this device, heard by the Group page itsel
     return opened
   }
   const removed = () => ({ ...atlas(), unreachable: 'access_denied', channels: [], members: [], bots: [] })
+
+  it('starts to watch once the page is loaded, so that the watch never holds up its loading', async () => {
+    const { watch, infos } = await mount()
+    let answer!: (group: unknown) => void
+    infos.push(() => new Promise(resolve => { answer = resolve }))
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    await screen.findByText('Loading…')
+    expect(watch).not.toHaveBeenCalled()
+    await act(async () => answer(atlas()))
+    expect(watch).toHaveBeenCalledWith('atlas', ['g'])
+  })
+
+  it('starts no watch while its read fails, and starts one once Try again loads it', async () => {
+    const { watch, infos } = await mount()
+    infos.push(() => Promise.reject({ code: 'offline' }))
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    const again = await screen.findByRole('button', { name: 'Try again' })
+    expect(watch).not.toHaveBeenCalled()
+    fireEvent.click(again)
+    await waitFor(() => expect(watch).toHaveBeenCalledWith('atlas', ['g']))
+    expect(watch).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets go of a Group that is gone by the time its page first reads it, with no watch to say so', async () => {
+    const { watch, list, infos } = await mount()
+    infos.push(() => Promise.reject({ code: 'not_found' }))
+    list.mockResolvedValue({ groups: [] })
+    const reads = list.mock.calls.length
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    expect(await screen.findByText('You no longer have access.')).toBeVisible()
+    expect(list.mock.calls.length).toBeGreaterThan(reads)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull())
+    expect(screen.queryByText('Could not load these details.')).toBeNull()
+    expect(watch).not.toHaveBeenCalled()
+  })
 
   it('watches the Group while its page is open, as its chat does, and stops when it closes', async () => {
     const { watch, unwatch } = await page()
@@ -269,4 +338,23 @@ describe('a removal of this person or this device, heard by the Group page itsel
     await waitFor(() => expect(screen.getAllByText(/\bJo\b/).length).toBeGreaterThan(0))
     expect(screen.queryByText(refusal, { exact: false })).toBeNull()
   })
+})
+
+it('draws again once it is known what the devices of an owner take, and reads nothing for it', async () => {
+  let notify!: (event: Changed) => void, botText = false
+  const request = vi.fn().mockResolvedValue({ groups: [atlas()] })
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: 's', writable: true, request: request as Request, uncapped: () => ({ approvals: false, botText }) }),
+    listen: async change => { notify = change; return () => {} },
+  }
+  const { result } = renderHook(() => {
+    const directory = useGroups(true, source)
+    return { status: directory?.status, botText: directory?.session.uncapped?.('atlas').botText }
+  })
+  await waitFor(() => expect(result.current).toEqual({ status: 'ready', botText: false }))
+  const asked = request.mock.calls.length
+  botText = true
+  await act(async () => notify({ groupId: 'atlas', reason: 'uncapped' }))
+  expect(result.current.botText).toBe(true)
+  expect(request).toHaveBeenCalledTimes(asked)
 })

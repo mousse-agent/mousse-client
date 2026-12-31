@@ -73,8 +73,8 @@ describe('a send that fails through the outbox', () => {
     })
     const delivered: Array<{ text: string; key: string; replyTo?: string; files?: string[] }> = []
     const bots = stubBots()
-    bots.send = (botId, text, replyTo, key, files) => outbox.enqueue('bot.send', key!, {
-      botId, text, ...(replyTo ? { replyTo } : {}), ...(files?.length ? { files, attachments: files.map((file) => ({ name: file.name })) } : {}),
+    bots.send = (botId, text, replyTo, key, files, options) => outbox.enqueue('bot.send', key!, {
+      botId, text, after: options?.after, ...(replyTo ? { replyTo } : {}), ...(files?.length ? { files, attachments: files.map((file) => ({ name: file.name })) } : {}),
     }, async (id) => {
       delivered.push({ text, key: id, ...(replyTo ? { replyTo } : {}), ...(files?.length ? { files: files.map((file) => file.name) } : {}) })
       return { seq: 50 + delivered.length, id: `sent-${delivered.length}`, at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text, chips: [], clientRequestId: id } as BotChatMessage
@@ -110,6 +110,26 @@ describe('a send that fails through the outbox', () => {
     expect(outbox.items()).toEqual([])
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
     expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
+  })
+
+  it('stays where it was sent as the chat goes on, also after the chat closes, and goes to the end once Retry sends it', async () => {
+    const { outbox, bots, fail, open } = setup()
+    const first = render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    await screen.findByText('Hello there')
+    await send('Book the table')
+    await fail()
+    const pending = `pending:${outbox.items()[0]!.key}`
+    const order = () => [...document.querySelectorAll('[data-message-id]')].map((row) => row.getAttribute('data-message-id'))
+    bots.chat = vi.fn(async () => ({ messages: [1, 2].map((seq): BotChatMessage => ({ seq, id: `m${seq}`, at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: `Hello ${seq}`, chips: [] })) }))
+    await act(refreshChats)
+    expect(order()).toEqual(['m1', pending, 'm2'])
+    first.unmount()
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    await screen.findByText('Hello 2')
+    expect(order()).toEqual(['m1', pending, 'm2'])
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(order()).toEqual(['m1', 'm2', 'sent-1']))
   })
 
   it('keeps the words on the phone while the message waits, for an app that is closed meanwhile', async () => {
@@ -270,12 +290,12 @@ describe('what a message on its way shows', () => {
     void outbox.enqueue('bot.send', 'k-new', { botId: 'bot-1', text: 'And a taxi' }, async () => undefined)
     render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} live={false} />)
     await screen.findByText('And a taxi')
-    // Two of the owner's messages a moment apart, one waiting and one not sent: each says how it stands under itself.
+    // Two of the owner's messages a moment apart, one not sent and one waiting: each says how it stands under itself.
     const clock = await screen.findByRole('img', { name: 'Waiting to send' })
     const newer = document.querySelector('[data-message-id="pending:k-new"]')!
     const older = document.querySelector('[data-message-id="pending:k-old"]')!
+    expect(older.compareDocumentPosition(newer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(newer.compareDocumentPosition(clock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(clock.compareDocumentPosition(older) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(document.querySelector('.bot-failed-send')).toHaveTextContent('Not sent · Retry · Delete')
   })
 

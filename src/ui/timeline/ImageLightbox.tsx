@@ -4,16 +4,25 @@
 // apps' picture viewer, a pinch or a double tap zooms in and a drag moves the zoomed picture; Zoom does it from a key.
 // While a picture loads (fetched, read from a bot or decoded) a spinner shows in its place, or the small copy already
 // on the phone with how far the read got; one that fails says so.
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type TouchEvent } from 'react'
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type TouchEvent } from 'react'
 import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
 import { Spinner } from '../components/primitives'
+import type { IconComponent } from '../components/icons'
+import { useToastFloor } from '../toast/ToastHost'
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from './icons'
 import { useResolvedGallery } from './replyImageSources'
 
 export interface GalleryImage {
   src: string
   name: string
+}
+
+/** Something to do with the picture shown, such as Save: a button at the bottom, in reach of the thumb. */
+export interface ImageAction {
+  label: string
+  icon: IconComponent
+  run(image: GalleryImage): void
 }
 
 /** Every image the thread shows, in order: prompt attachments and images in replies, folded work included. */
@@ -67,7 +76,7 @@ export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
  * fetch got, shown as a bar. `onUnreadable`: `src` came but can't be drawn (the caller lets go of any copy it kept); `onDrawn`: it was decoded and
  * drawn (the caller may keep it).
  */
-export function ImageLightbox({ src, name, onClose, failed = false, preview, progress, onUnreadable, onDrawn }: {
+export function ImageLightbox({ src, name, onClose, failed = false, preview, progress, onUnreadable, onDrawn, actions = [] }: {
   src: string | undefined
   name: string
   onClose: () => void
@@ -76,10 +85,13 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
   progress?: number
   onUnreadable?: () => void
   onDrawn?: () => void
+  actions?: readonly ImageAction[]
 }) {
   useBackLayer(true, onClose)
   const close = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
+  const bar = useRef<HTMLDivElement>(null)
+  useToastFloor(bar)
   const gallery = useResolvedGallery(useContext(ImageGalleryContext))
   const start = src === undefined ? -1 : gallery.findIndex((image) => image.src === src)
   // An image that is not in the thread's set (or a set of one) shows alone, with no arrows or counter.
@@ -222,6 +234,11 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
   }, [images, index])
   // Buttons act on their own taps; the picture's gestures leave them alone.
   const own = { onTouchStart: (event: TouchEvent) => event.stopPropagation(), onTouchEnd: (event: TouchEvent) => event.stopPropagation() }
+  const count = images.length > 1 && (
+    <div className="m-tl-lightbox__count" aria-live="polite">
+      {index + 1} / {images.length}
+    </div>
+  )
   // A portal keeps the overlay out of the paragraph or bubble that holds the image.
   return createPortal(
     <div
@@ -231,6 +248,7 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
       aria-modal="true"
       aria-label={current.name}
       data-zoomed={zoomed || undefined}
+      data-actions={actions.length > 0 || undefined}
       onClick={(event) => {
         // A click from a key (detail 0) closes at once; a mouse click is a tap.
         if (event.detail === 0) onClose()
@@ -388,10 +406,21 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
               <ChevronRight size={22} />
             </button>
           )}
-          <div className="m-tl-lightbox__count" aria-live="polite">
-            {index + 1} / {images.length}
-          </div>
+          {!actions.length && count}
         </>
+      )}
+      {actions.length > 0 && (
+        <div ref={bar} className="m-tl-lightbox__bar">
+          {actions.map(({ label, icon: Icon, run }, at) => (
+            <Fragment key={label}>
+              {at === 1 && count}
+              <button type="button" className="m-tl-lightbox__action" aria-label={label} aria-disabled={!ready} onClick={(event) => (event.stopPropagation(), ready && run(current))} {...own}>
+                <Icon size={22} />
+              </button>
+            </Fragment>
+          ))}
+          {actions.length === 1 && count}
+        </div>
       )}
     </div>,
     document.body,

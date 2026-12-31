@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { botMention, botTag, expandBotTokens, markFill, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, threadMention, visibleLength, welcomeLine, withoutCutThreads, withThreadLinks } from '../../src/ui/lib/composerText'
+import { botMention, botTag, caretOffChip, expandBotTokens, markFill, mentionQuery, namedBots, nameThreadLinks, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, threadMention, visibleLength, welcomeLine, withoutCutThreads, withThreadLinks } from '../../src/ui/lib/composerText'
 
 describe('welcome line', () => {
   it('picks a line by the hour and keeps one per thread', () => {
@@ -91,11 +91,14 @@ describe('thread names in the text', () => {
   /** The draft as it shows, and as it goes. */
   const both = (text: string) => { const named = name(text)!; return [named.text, expandBotTokens(named.text, named.tokens)] }
 
-  it('shows a link as its thread’s name and sends the same link', () => {
-    expect(both(`look at ${A} and mousse://thread/t-2, please`)).toEqual(['look at #Relay reconnect and #Landing page, please', `look at ${A} and mousse://thread/t-2, please`])
+  const RELAY = threadMention('Relay reconnect')
+  const LANDING = threadMention('Landing page')
+
+  it('shows a link as its thread’s chip and sends the same link', () => {
+    expect(both(`look at ${A} and mousse://thread/t-2, please`)).toEqual([`look at ${RELAY} and ${LANDING}, please`, `look at ${A} and mousse://thread/t-2, please`])
     // A space follows a link that ends the draft, so typing goes on after the name.
-    expect(both(A)).toEqual(['#Relay reconnect ', `${A} `])
-    expect(both(`${A}\nmousse://thread/t-2\n`)[0]).toBe('#Relay reconnect\n#Landing page\n')
+    expect(both(A)).toEqual([`${RELAY} `, `${A} `])
+    expect(both(`${A}\nmousse://thread/t-2\n`)[0]).toBe(`${RELAY}\n${LANDING}\n`)
   })
 
   it('leaves unknown threads, bots, code and Markdown targets as written', () => {
@@ -109,10 +112,12 @@ describe('thread names in the text', () => {
   })
 
   it('cuts a long title, and never reads a link inside a title', () => {
-    expect(threadMention('x'.repeat(60))).toBe(`#${'x'.repeat(39)}…`)
-    expect(threadMention('  two\n lines ')).toBe('#two lines')
+    expect(threadMention('x'.repeat(60))).toContain(`${'x'.repeat(17)}…`)
+    // No spaces or hyphens to wrap at, and nothing trimming the draft would take.
+    expect(threadMention('  two\n li-nes ')).toBe('\u2068\u2003\u2060\u00a0two\u00a0li\u2011nes\u00a0\u2069')
+    expect(threadMention('a').trim()).toBe(threadMention('a'))
     const own = nameThreadLinks('mousse://thread/t-2 ', [], () => 'mousse://thread/t-2')!
-    expect(own.text).toBe('#mousse://thread/t-2 ')
+    expect(own.text).toBe(`${threadMention('mousse://thread/t-2')} `)
     expect(nameThreadLinks(own.text, own.tokens, () => 'mousse://thread/t-2')).toBeUndefined()
     expect(expandBotTokens(own.text, own.tokens)).toBe('mousse://thread/t-2 ')
   })
@@ -122,7 +127,7 @@ describe('thread names in the text', () => {
     const text = `${A} for @Ada`
     expect(text.slice(bot.start, bot.end)).toBe('@Ada')
     const named = name(text, [bot])!
-    expect(named.text).toBe('#Relay reconnect for @Ada')
+    expect(named.text).toBe(`${RELAY} for @Ada`)
     expect(expandBotTokens(named.text, named.tokens)).toBe(`${A} for [@Ada](mousse://bot/b1)`)
     expect(withThreadLinks(named.text, named.tokens)).toEqual({ text, tokens: [bot] })
     expect(namedBots(named.text, named.tokens)).toEqual(['b1'])
@@ -130,12 +135,33 @@ describe('thread names in the text', () => {
 
   it('deletes a name whole', () => {
     const { text, tokens } = name(`see ${A} now`)!
-    expect(text).toBe('see #Relay reconnect now')
-    // Backspace right after the name, and a selection that ends inside it.
-    expect(withoutCutThreads(text, 'see #Relay reconnec now', tokens)).toEqual({ text: 'see  now', caret: 4 })
-    expect(withoutCutThreads(text, 'sreconnect now', tokens)).toEqual({ text: 's now', caret: 1 })
+    expect(text).toBe(`see ${RELAY} now`)
+    // Backspace right after the chip, and a selection that ends inside it.
+    expect(withoutCutThreads(text, `see ${RELAY.slice(0, -1)} now`, tokens)).toEqual({ text: 'see  now', caret: 4 })
+    expect(withoutCutThreads(text, `s${RELAY.slice(6)} now`, tokens)).toEqual({ text: 's now', caret: 1 })
     // Other edits stay as they are.
-    expect(withoutCutThreads(text, 'see #Relay reconnect no', tokens)).toBeUndefined()
-    expect(withoutCutThreads(text, 'see #Relay Xreconnect now', tokens)).toBeUndefined()
+    expect(withoutCutThreads(text, `see ${RELAY} no`, tokens)).toBeUndefined()
+  })
+
+  it('says Thread for a whole link it can’t name, and its title once that is known', () => {
+    const far = 'mousse://thread/cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa:251f71e5-e051-4d6b-bc2c-a9e1b16d776b'
+    const { text, tokens } = name(`see ${far} and ${A}`)!
+    expect(text).toBe(`see ${threadMention('Thread')} and ${RELAY} `)
+    expect(expandBotTokens(text, tokens)).toBe(`see ${far} and ${A} `)
+    expect(name(text, tokens)).toBeUndefined()
+    const named = nameThreadLinks(text, tokens, () => 'Plan the release')!
+    expect(named.text).toBe(`see ${threadMention('Plan the release')} and ${RELAY} `)
+    expect(expandBotTokens(named.text, named.tokens)).toBe(`see ${far} and ${A} `)
+    // One still being typed stays as typed.
+    expect(name(far.slice(0, -1))).toBeUndefined()
+  })
+
+  it('keeps the caret out of a chip', () => {
+    const { tokens } = name(`see ${A} now`)!
+    const [start, end] = [tokens[0]!.start, tokens[0]!.end]
+    expect([start, end, 1].map((at) => caretOffChip(at, 0, tokens))).toEqual([undefined, undefined, undefined])
+    // A tap goes to the nearer side, an arrow key across.
+    expect([caretOffChip(start + 2, 0, tokens), caretOffChip(end - 2, 0, tokens)]).toEqual([start, end])
+    expect([caretOffChip(end - 1, end, tokens), caretOffChip(start + 1, start, tokens)]).toEqual([start, end])
   })
 })

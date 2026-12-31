@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedDetails, chatKey, detailsKey, groupsCache, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedDetails, cachedMessages, chatKey, detailsKey, groupsCache, GROUPS_LIST_KEY, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
+import { linkOf } from '../../src/ui/groups/groupUploads'
 import type { ChannelInfo, GroupInfo, GroupSummary, Message, Session } from '../../src/ui/groups/contract'
 import type { Directory } from '../../src/ui/groups/useGroups'
 
@@ -54,8 +55,13 @@ function seed(scope: GroupsCacheScope, messages = [message(1), message(2)]) {
 
 const typed = () => fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'hello' } })
 const send = () => screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
+/** Whether what is written goes now. Else Send takes it, and it waits. */
+function goes() {
+  expect(send().disabled).toBe(false)
+  return linkOf('g1/general')!.ready
+}
 
-it('shows saved history while the details never come, and does not let the person send', () => {
+it('shows saved history while the details never come, and takes words without sending them', () => {
   const { request, scope } = computer()
   seed(scope)
   screenFor(request)
@@ -63,20 +69,40 @@ it('shows saved history while the details never come, and does not let the perso
   expect(screen.getByText('m2')).toBeTruthy()
   expect(screen.queryByText('Loading…')).toBeNull()
   typed()
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
+})
+
+it('shows messages saved without a time, and gives them theirs with the first page, as the same messages', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope, [message(1), message(2), message(3)])
+  screenFor(request)
+  const [second, third] = [screen.getByText('m2'), screen.getByText('m3')]
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect(document.querySelector('time')).toBeNull()
+  const committed = Date.now() - 60_000
+  const page = [2, 3].map(n => ({ ...message(n), created: committed - 5_000, committed }))
+  await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '3', messages: page }))
+  expect(screen.getAllByText('m2')).toEqual([second])
+  expect(screen.getAllByText('m3')).toEqual([third])
+  expect(document.querySelector('time')).toHaveAttribute('datetime', new Date(committed).toISOString())
+  // One the page does not have is read again above them, with its time.
+  expect(cachedMessages(scope.peek(chat))).toEqual(page)
 })
 
 it('reads saved details back from disk after a restart', async () => {
   const backend = memoryThreadCacheBackend()
   const first = groupsCache(backend).scope('acct', 'node')
-  seed(first)
+  const committed = Date.now() - 3_600_000
+  seed(first, [{ ...message(1), committed }, { ...message(2), committed }])
   await new Promise(resolve => setTimeout(resolve, 0))
   const { request } = computer()
   bindGroupsScope(request, groupsCache(backend).scope('acct', 'node'))
   screenFor(request)
   await waitFor(() => expect(screen.getByText('m2')).toBeTruthy())
+  // Its messages still have their time.
+  expect(document.querySelector('time')).toHaveAttribute('datetime', new Date(committed).toISOString())
   typed()
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
 })
 
 it('replaces saved details with the live ones without reading the messages twice', async () => {
@@ -88,7 +114,7 @@ it('replaces saved details with the live ones without reading the messages twice
     answer('groups.info')!.resolve(info)
     answer('groups.channels.info')!.resolve(channel)
   })
-  await waitFor(() => expect(send().disabled).toBe(false))
+  await waitFor(() => expect(goes()).toBe(true))
   expect(asked.get('groups.open')).toHaveLength(1)
   await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '3', messages: [message(2), message(3)] }))
   await waitFor(() => expect(screen.getByText('m3')).toBeTruthy())
@@ -160,15 +186,15 @@ it('never shows saved details for a Group refused or only discovered', () => {
   }
 })
 
-it('keeps saved history on screen, read-only, when the details cannot be read offline', async () => {
+it('keeps saved history on screen, and sends nothing, when the details cannot be read offline', async () => {
   const { request, scope, answer } = computer()
   seed(scope)
   screenFor(request)
   await act(async () => answer('groups.info')!.reject({ code: 'offline' }))
-  await waitFor(() => expect(screen.getByText('Could not load this channel.')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/^No connection to Group g1/)).toBeTruthy())
   expect(screen.getByText('m1')).toBeTruthy()
   typed()
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
   expect(scope.peek(details)).toBeDefined()
 })
 
@@ -389,7 +415,7 @@ it('a channel opened again lets go of saved messages an earlier refused read too
   expect(scope.peek(chat)).toBeUndefined()
 })
 
-it('an open chat stays, read-only with its draft, when reading it again fails for want of a connection', async () => {
+it('an open chat stays, with its draft and sending nothing, when reading it again fails for want of a connection', async () => {
   const { request, answer } = computer()
   const directory = (current: () => boolean): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request },
@@ -409,13 +435,13 @@ it('an open chat stays, read-only with its draft, when reading it again fails fo
   // The list is read again (a new directory), and reading the channel again fails offline.
   view.rerender(<ChannelScreen directory={directory(() => true)} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
   await act(async () => answer('groups.info', 1)!.reject({ code: 'offline' }))
-  await waitFor(() => expect(screen.getByText('Could not load this channel.')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/^No connection to Group g1/)).toBeTruthy())
   expect(screen.getByText('m1')).toBeTruthy()
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
 })
 
-it('an open chat stays read-only, with the reason, while its Group is out of reach for now', async () => {
+it('an open chat stays, says why and sends nothing, while its Group is out of reach for now', async () => {
   const { request, answer } = computer()
   const target = { groupId: 'g1', channelId: 'general' }
   const directory: Directory = {
@@ -434,19 +460,21 @@ it('an open chat stays read-only, with the reason, while its Group is out of rea
   // The list read again says the Group's server does not answer: it lists no channels and no place in it.
   const away: GroupSummary = { ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' }
   view.rerender(<ChannelScreen directory={{ ...directory, groups: [away] }} summary={away} target={target} show={() => {}} reload={vi.fn()} />)
-  await waitFor(() => expect(screen.getByText(/can’t be opened right now/)).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/^No connection to Group g1/)).toBeTruthy())
   expect(screen.getByText('m1')).toBeTruthy()
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
 })
 
-it('a Group out of reach opens its channel from what was saved, read-only; a refused one does not', async () => {
+it('a Group out of reach opens its channel from what was saved, and sends nothing; a refused one does not', async () => {
   const { request, scope } = computer()
   seed(scope)
+  scope.write(GROUPS_LIST_KEY, { kind: 'list', groups: [summary], savedAt: 1 })
   const away: GroupSummary = { ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' }
   const first = screenFor(request, away)
   expect(screen.getByText('m1')).toBeTruthy()
-  expect(send().disabled).toBe(true)
+  typed()
+  expect(goes()).toBe(false)
   first.unmount()
   screenFor(request, { ...away, unreachable: 'access_denied' })
   expect(screen.queryByText('m1')).toBeNull()
@@ -485,8 +513,8 @@ async function chatThenAway() {
   typed()
   const away: GroupSummary = { ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' }
   view.rerender(<ChannelScreen directory={directory(away)} summary={away} target={target} show={() => {}} reload={reload} />)
-  await waitFor(() => expect(screen.getByText(/can’t be opened right now/)).toBeTruthy())
-  expect(send().disabled).toBe(true)
+  await waitFor(() => expect(screen.getByText(/^No connection to Group g1/)).toBeTruthy())
+  expect(goes()).toBe(false)
   const rerender = (group: GroupSummary) => view.rerender(<ChannelScreen directory={directory(group)} summary={group} target={target} show={() => {}} reload={reload} />)
   return { ...c, hear: () => heard!(), reload, rerender }
 }
@@ -497,13 +525,13 @@ it('recovers by itself when a live read answers while the list still says the Gr
   await act(async () => answer('groups.open', 1)!.resolve({ groupId: 'g1', channelId: 'general', head: '2', messages: [message(1), message(2)] }))
   // The channel is read again, as the list last placed this sign-in, and its answer is checked before Send comes back.
   await waitFor(() => expect(asked.get('groups.info')?.length).toBe(2))
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
   await act(async () => {
     answer('groups.info', 1)!.resolve(info)
     answer('groups.channels.info', 1)!.resolve(channel)
   })
-  await waitFor(() => expect(screen.queryByText(/can’t be opened right now/)).toBeNull())
-  expect(send().disabled).toBe(false)
+  await waitFor(() => expect(screen.queryByText(/^No connection to Group g1/)).toBeNull())
+  expect(goes()).toBe(true)
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
   expect(screen.getByText('m2')).toBeTruthy()
 })
@@ -516,8 +544,8 @@ it('recovers by itself when the Group’s live watch goes on, with no new messag
     answer('groups.info', 1)!.resolve(info)
     answer('groups.channels.info', 1)!.resolve(channel)
   })
-  await waitFor(() => expect(screen.queryByText(/can’t be opened right now/)).toBeNull())
-  expect(send().disabled).toBe(false)
+  await waitFor(() => expect(screen.queryByText(/^No connection to Group g1/)).toBeNull())
+  expect(goes()).toBe(true)
 })
 
 it('a refusal when checking again after the Group answered takes the chat away and keeps nothing saved', async () => {
@@ -530,22 +558,22 @@ it('a refusal when checking again after the Group answered takes the chat away a
   expect(scope.peek(chat)).toBeUndefined()
 })
 
-it('an offline answer when checking again keeps the chat read-only, and the next answer of the Group tries again', async () => {
+it('an offline answer when checking again sends nothing, and the next answer of the Group tries again', async () => {
   const { toldGroupAnswered } = await import('../../src/connection/groupsCache')
   const { answer } = await chatThenAway()
   await act(async () => { toldGroupAnswered('g1') })
   await act(async () => answer('groups.info', 1)!.reject({ code: 'offline' }))
-  expect(send().disabled).toBe(true)
-  expect(screen.getByText(/can’t be opened right now/)).toBeTruthy()
+  expect(goes()).toBe(false)
+  expect(screen.getByText(/^No connection to Group g1/)).toBeTruthy()
   await act(async () => { toldGroupAnswered('g1') })
   await act(async () => {
     answer('groups.info', 2)!.resolve(info)
     answer('groups.channels.info', 2)!.resolve(channel)
   })
-  await waitFor(() => expect(send().disabled).toBe(false))
+  await waitFor(() => expect(goes()).toBe(true))
 })
 
-it('a Group that changed while out of reach stays read-only and has its list read quietly', async () => {
+it('a Group that changed while out of reach sends nothing and has its list read quietly', async () => {
   const { toldGroupAnswered } = await import('../../src/connection/groupsCache')
   const { answer, reload } = await chatThenAway()
   await act(async () => { toldGroupAnswered('g1') })
@@ -554,7 +582,7 @@ it('a Group that changed while out of reach stays read-only and has its list rea
     answer('groups.channels.info', 1)!.resolve({ ...channel, revision: '2' })
   })
   await waitFor(() => expect(reload).toHaveBeenCalledWith({ groupId: 'g1', channelId: 'general' }, undefined, true))
-  expect(send().disabled).toBe(true)
+  expect(goes()).toBe(false)
 })
 
 it('checks a changed Group again only once for the same list, without a loop of reads', async () => {
@@ -583,7 +611,7 @@ it('a channel taken away after it came back while out of reach goes', async () =
     answer('groups.info', 1)!.resolve(info)
     answer('groups.channels.info', 1)!.resolve(channel)
   })
-  await waitFor(() => expect(send().disabled).toBe(false))
+  await waitFor(() => expect(goes()).toBe(true))
   await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
   await waitFor(() => expect(screen.queryByLabelText('Message')).toBeNull())
 })

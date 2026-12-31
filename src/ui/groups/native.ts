@@ -1,6 +1,6 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
+import { FILE_METHODS, GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
@@ -11,6 +11,8 @@ const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
 const LIMITS = 'groups.limits'
 /** This phone declared long names: its names have no length limit of their own. */
 const LONG_NAMES = 'groups.names'
+/** Named by a build whose client has reactions. */
+const REACTIONS: readonly Method[] = ['groups.reactions', 'groups.react']
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -69,6 +71,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const names = Array.isArray(built) ? built as unknown[] : []
   const trusts = !plus && SERVER_TRUST.every(method => names.includes(method))
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
+  const files = new Set<string>(FILE_METHODS.every(method => names.includes(method)) ? FILE_METHODS : [])
   const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
   const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
   /** The latest time each Group was asked. A failed answer that a later ask overtook takes nothing back. */
@@ -96,7 +99,7 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     // What it offered before is no word of what it offers now.
     if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
     const works = privatelyOffered(asked, names, standing.watched(groupId))
-    let methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
+    let methods = asked.filter(method => (has.has(method) || files.has(method)) && method !== 'groups.features' && works(method))
     if (turn > (answered.get(groupId) ?? 0)) {
       answered.set(groupId, turn)
       said.set(groupId, { at, methods: new Set(methods) })
@@ -182,16 +185,18 @@ function liveWatches() {
   const lifted = new Map<string, Partial<Limits>>()
   // What the watch of each Group, up now, said the owner's devices all take past the old caps.
   const owned = new Map<string, Partial<Uncapped>>()
+  /** Those of `asked` that no screen asked for. */
+  const spares = new Set<string>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
   /**
-   * What works there is asked anew, now that private conversations may, or may no longer. A build without them offers
-   * the same whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
+   * What works there is asked anew, now that private conversations may no longer. A build without them offers the same
+   * whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
    */
   const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
-  const clear = () => { asked.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
+  const clear = () => { asked.clear(); spares.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -206,6 +211,7 @@ function liveWatches() {
         standing,
         session: {
           longNames: names.includes(LONG_NAMES),
+          reactions: REACTIONS.every(method => names.includes(method)),
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           limits: (groupId: string): Limits => {
             const said = watched(groupId) ? lifted.get(groupId) : undefined
@@ -216,14 +222,21 @@ function liveWatches() {
             const said = watched(groupId) ? owned.get(groupId) : undefined
             return { approvals: said?.approvals === true, botText: said?.botText === true }
           },
-          watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
+          watch: (groupId: string, channelIds: string[], spare = false) => inOrder(async () => {
+            if (spare && asked.has(groupId)) return
+            if (spare && current === sessionId) spares.add(groupId)
+            else spares.delete(groupId)
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
             // one that goes on: it is begun anew, and says so.
             if (current === sessionId && hasPrivate && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
             if (current === sessionId) asked.add(groupId)
-            return calls.watch(groupId, channelIds)
+            return calls.watch(groupId, channelIds).catch(reason => {
+              if (spares.delete(groupId)) asked.delete(groupId)
+              throw reason
+            })
           }),
-          unwatch: (groupId: string) => inOrder(async () => {
+          unwatch: (groupId: string, spare = false) => inOrder(async () => {
+            if (!spares.delete(groupId) && spare) return
             if (current === sessionId) {
               asked.delete(groupId)
               lifted.delete(groupId)
@@ -260,7 +273,8 @@ function liveWatches() {
             }
           }
           change(event)
-          if (began) changed(groupId)
+          // Now they may. That takes nothing away: what was read, and what else the Group offered, still holds.
+          if (began && hasPrivate) change({ groupId, reason: 'watched' })
         },
         stop() { if (tell === change) tell = undefined },
       }
@@ -304,20 +318,23 @@ export async function prepareGroups(): Promise<void> {
   for (const reset of [...resets]) reset()
 }
 
+/** The bridges carry objects only, and hand over the client's `null` as nothing at all. Here it is `null` again. */
+const answered = async <T>(answer: Promise<T>) => (await answer) ?? null as T
+
 const hosted: GroupsSource = {
   async session() {
     // Signed in to Plus: the phone's own profile is not offered.
     setPreparable(false)
     const { profileId, sessionId, pending, audienceV1, permissionMethods } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
-      return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
+      return answered(hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) }))
     }
     const { standing, session } = hostedWatches.of(sessionId, permissionMethods, {
       watch: async (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }),
       unwatch: async groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }),
     })
     return {
-      profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
+      profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }), namesReaders: audienceV1 === true,
       request: phoneRequests(send, { audienceV1, permissionMethods }, standing, true), ...session,
       creation: {
         pending: pending ? { request: pending } : undefined,
@@ -378,7 +395,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
     let timer: number | undefined
     try {
       return await Promise.race([
-        plugin.request<T>({ sessionId, method, input }),
+        answered(plugin.request<T>({ sessionId, method, input })),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
           timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
@@ -402,7 +419,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       setPreparable(prepareV1 === true && !usable)
       if (!usable) return
       function send<T>(method: string, input: object) {
-        return plugin.request<T>({ sessionId, method, input })
+        return answered(plugin.request<T>({ sessionId, method, input }))
       }
       const port = {
         kind: 'private' as const,
@@ -420,7 +437,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       return {
         // A build that cannot watch has nothing that needs one either.
         ...(watchV1 === true ? session : {}),
-        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }),
+        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }), namesReaders: audienceV1 === true,
         writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }, standing),
       }
     },

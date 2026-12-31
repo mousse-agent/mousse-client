@@ -1,6 +1,6 @@
 import { LinkPreviewsContext } from '../links/LinkPreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type Computer, type ComposerOptions, type ComputerSession, type ListProject, type ModelChoice, type PermissionMode, type ProjectBranches, type ThreadSummary } from '../../connection/types'
+import { type Computer, type ComposerCommand, type ComposerOptions, type ComputerSession, type ListProject, type ModelChoice, type PermissionMode, type ProjectBranches, type ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { isLimited, mayWrite, refusalText } from '../../net/accessByPerson'
 import { errorMessage } from '../hooks/useAsync'
@@ -22,9 +22,13 @@ import { COMPOSER_HANDOVER_EVENT, handoverOf, loadFavorites, loadLastComputer, l
 import { defaultComputer, defaultProject, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
 import { pictureTiles, startFirstMessage } from '../lib/startThread'
 import { sendQuietly } from '../lib/sendQuietly'
+import { newThreadRefusal, THREAD_COMMANDS } from '../lib/threadCommands'
 import { Outgoing } from '../timeline/OutgoingMessages'
 import { StartingLine } from '../timeline/StartingLine'
 import { beginNewThread, markNewThreadTrace } from '../../perf/newThread'
+
+/** The list above the box shows none of a thread's own commands here. */
+const NONE_OFFERED: readonly ComposerCommand[] = []
 
 /**
  * A new thread, as the phone app's empty thread (ThreadWelcome.kt): a plain top bar, the outline Mousse mark and the
@@ -294,6 +298,14 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     shown.current = true
     return () => { shown.current = false }
   }, [])
+  // A thread's own commands have no thread to run in yet: said here, not sent to the agent as text.
+  const runCommand = async (name: string, args: string): Promise<boolean> => {
+    const refusal = newThreadRefusal(name, args)
+    setError(refusal)
+    if (refusal) return false
+    router.push({ name: 'usage' })
+    return true
+  }
   const send = async (text: string, extras: SendExtras): Promise<boolean> => {
     if (!session) return false
     setError(undefined)
@@ -453,6 +465,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           disabled={!mayWrite(session?.access) || noneOnline || !!starting}
           draftKey={`${computer.nodeId}.new`}
           controls={settings.controls}
+          ownCommands={{ list: THREAD_COMMANDS, offered: NONE_OFFERED, run: runCommand }}
           speech={speech}
           onSend={send}
           onStop={() => undefined}

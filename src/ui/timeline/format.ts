@@ -1278,6 +1278,7 @@ function toolProgress(item: ChatItem): TurnProgress {
 
 /** The desktop's words for each step of a turn's setup (turn-progress.tsx `PREPARING`). */
 export const SETUP_LABELS: Record<TurnSetupStep, string> = {
+  folder: 'Waiting for the folder…',
   check: 'Checking worktree…',
   worktree: 'Creating worktree…',
   restore: 'Restoring worktree…',

@@ -24,10 +24,10 @@ import type {
 } from '../net/engine/contract'
 import { Capacitor } from '@capacitor/core'
 import { RoutedSessionLink } from '../net/engine/routedSession'
-import { EngineClient } from '../net/engine/client'
+import { EngineClient, type HelloAnswer } from '../net/engine/client'
 import { LoopbackPipeClient } from '../net/engine/pipe'
 import { publishPeerStates } from '../net/engine/peerState'
-import { appComputerIdentity, phoneProofPort, withoutPairing } from './computerProofPort'
+import { appComputerIdentity, appComputerPins, phoneProofPort, withoutPairing } from './computerProofPort'
 import { LiveViews } from './liveViews'
 import type { Access } from '../net/accessByPerson'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
@@ -373,9 +373,15 @@ export class EngineMousseConnection implements MousseConnection {
     const proved = this.proved.take(generation)
     if (proved) {
       const { client, hello } = proved
+      this.heard(identity, hello)
       return new RoutedSessionLink(client, hello)
     }
     return this.openLink(pipe.connectionAt(identity, generation))
+  }
+
+  /** Keeps the computer id a plain hello said, for the references that name that computer. */
+  private heard(identity: string, hello: HelloAnswer): void {
+    if (hello.saidComputer) void appComputerPins().say(identity, hello.saidComputer)
   }
 
   private async sayHello(connection: EngineConnection): Promise<SessionLink> {
@@ -383,6 +389,7 @@ export class EngineMousseConnection implements MousseConnection {
     try {
       const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
       const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(connection.peer))
+      this.heard(connection.peer, hello)
       return new RoutedSessionLink(client, hello)
     } catch (error) {
       client.close()

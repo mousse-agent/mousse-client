@@ -536,6 +536,22 @@ describe('computer session', () => {
     routed.session.close()
   })
 
+  it('asks the computer to send again what it kept when the agent could not start, and words a refusal', async () => {
+    const { session, remote } = setup()
+    try {
+      const retried = session.retrySetup('t1')
+      const call = await remote.answer('orchestrator.retrySetup', { ok: true, queued: false })
+      expect(call.params).toEqual({ threadId: 't1' })
+      expect(call.idem).toBeTruthy()
+      await retried
+      const refused = expect(session.retrySetup('t1')).rejects.toThrow('This was already sent again.')
+      await remote.send({ t: 'rpc.result', id: (await remote.next()).id, error: { code: 'nothing_to_retry', message: 'Nothing to retry.' } })
+      await refused
+    } finally {
+      session.close()
+    }
+  })
+
   it('has no more to say of a drop that came with no words', () => {
     const { session, leaf } = setup()
     leaf.close(new NetError('peer_offline', undefined, { reason: 'offline' }))
@@ -760,6 +776,34 @@ describe('composer controls', () => {
     const unable = expect(session.compact('t1')).rejects.toThrow('This thread’s agent can’t compact its context.')
     await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: false })
     await unable
+    expect(remote.asked()).toBe(false)
+    session.close()
+  })
+
+  it('clears a thread’s context, and sets, reads and clears its goal', async () => {
+    const { session, remote } = setup()
+    const cleared = session.clearContext('t1')
+    await remote.answer('net.info', { routed: { 'threads.clearContext': 1, 'threads.goal': 1, 'thread.fork': 2 } })
+    expect((await remote.answer('threads.clearContext', { ok: true })).params).toEqual({ threadId: 't1' })
+    await expect(cleared).resolves.toBeUndefined()
+    const set = session.threadGoal('t1', 'set', 'all tests pass')
+    expect((await remote.answer('threads.goal', { text: 'Goal set.' })).params).toEqual({ threadId: 't1', action: 'set', text: 'all tests pass' })
+    await set
+    const shown = session.threadGoal('t1', 'show')
+    expect((await remote.answer('threads.goal', { text: 'Goal: all tests pass' })).params).toEqual({ threadId: 't1', action: 'show' })
+    await expect(shown).resolves.toBe('Goal: all tests pass')
+    const side = session.startSideChat('t1', 'key-1')
+    const call = await remote.answer('thread.fork', { threadId: 't2' })
+    expect(call).toMatchObject({ idem: 'key-1', params: { sourceThreadId: 't1', sideChat: true, clientRequestId: 'key-1' } })
+    await expect(side).resolves.toBe('t2')
+    session.close()
+  })
+
+  it('asks an older computer for none of these: it would fork the thread for a side chat', async () => {
+    const { session, remote } = setup()
+    const refused = [session.clearContext('t1'), session.threadGoal('t1', 'show'), session.startSideChat('t1', 'key-1')].map((made) => expect(made).rejects.toMatchObject({ code: 'upgrade_required' }))
+    await remote.answer('net.info', { routed: { 'thread.fork': 1 } })
+    await Promise.all(refused)
     expect(remote.asked()).toBe(false)
     session.close()
   })

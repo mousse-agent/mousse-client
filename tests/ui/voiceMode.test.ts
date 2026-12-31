@@ -15,6 +15,7 @@ import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { FakeConnection } from '../net/engine/harness'
 import { FULL } from '../access'
 import { NetError } from '../../src/net/errors'
+import { RoutedSpeech } from '../../src/connection/routedSpeech'
 
 it('maps a frame to loudness', () => {
   expect(frameLevel(new Float32Array(64))).toBe(0)
@@ -159,10 +160,17 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean } = {}) {
+/** A promise settled by the test. */
+function later() {
+  let resolve!: (value: string) => void
+  const promise = new Promise<string>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; lasting?: boolean; settleMs?: number; lineWholeMs?: number; localVoice?: boolean; pickedOffline?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
-  const transcripts: Array<string | Error> = []
+  const transcripts: Array<string | Error | Promise<string>> = []
   /** Tells voice chat words of the latest recording as the computer finds them. */
   const heard = { words: (_words: SentWords) => undefined as void }
   const startRecording = speech.startRecording.bind(speech)
@@ -203,7 +211,8 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     stop: vi.fn(),
   }
   voice = new VoiceModeController({
-    speech,
+    // Another computer picked for speech, offline: the thread's computer speaks for it.
+    speech: options.pickedOffline ? new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: speech }) : speech,
     openMic: async (events) => mic.open(speech, events),
     createPlayer: (events) => {
       const player = new FakePlayer(events)
@@ -1310,7 +1319,8 @@ describe('voice chat', () => {
 
     it('sends what is said while the agent thinks right after it, and reads only the reply to both', async () => {
       const ctx = await thinking()
-      ctx.transcripts.push('and the tests too')
+      const words = later()
+      ctx.transcripts.push(words.promise)
       ctx.mic.speak()
       expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true })
       // The reply to the first words comes meanwhile: it does not start over the person's voice.
@@ -1318,12 +1328,13 @@ describe('voice chat', () => {
       await waitFor(() => expect(ctx.players[0]?.clips).toHaveLength(1))
       expect(ctx.players[0].paused).toBe(true)
       expect(ctx.voice.get().phase).toBe('listening')
+      // Once they stop speaking it plays, without waiting for their words to be written down.
       ctx.mic.pause()
-      // The wait goes on from here: the reply that waits is not coming.
-      expect(ctx.mic).toMatchObject({ waiting: true, waits: 2 })
+      await waitFor(() => expect(ctx.players[0].paused).toBe(false))
+      // Their words are real: they are sent, and the reply to the first words stops.
+      words.resolve('and the tests too')
       await waitFor(() => expect(ctx.sent).toEqual(['Look at the build', 'and the tests too']))
-      expect(ctx.mic).toMatchObject({ waiting: true, waits: 2 })
-      expect(ctx.players[0]).toMatchObject({ paused: true, stopped: true })
+      expect(ctx.players[0]).toMatchObject({ stopped: true })
       ctx.reply('r2', 'Both are red.', false)
       await waitFor(() => expect(ctx.players[1]?.paused).toBe(false))
       expect(ctx.speech.spoken).toEqual(['The build is red.', 'Both are red.'])
@@ -1466,6 +1477,138 @@ describe('voice chat', () => {
       expect(ctx.mic.waiting).toBe(false)
       await ctx.voice.takeAsk({ askId: 'a2', set: { processingCues: true } })
       expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+    })
+
+    it('makes no waiting sound when the computer\'s switch is off, and says so', async () => {
+      const ctx = setup()
+      ctx.speech.processingCues = false
+      const answers: unknown[] = []
+      ctx.change({ voiceAnswer: async (askId, values) => { answers.push([askId, values]) } })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.voice.get().phase).toBe('thinking')
+      expect(ctx.mic.waiting).toBe(false)
+      expect(ctx.mic.waits).toBe(0)
+      await ctx.voice.takeAsk({ askId: 'a1' })
+      expect(answers).toEqual([['a1', { speed: 1, processingCues: false, endOfTurnMs: 800 }]])
+      ctx.voice.exit()
+    })
+
+    it('makes the waiting sound when the person asks for it by voice, whatever the computer\'s switch says', async () => {
+      const ctx = setup()
+      ctx.speech.processingCues = false
+      ctx.change({ voiceAnswer: async () => undefined })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(false)
+      await ctx.voice.takeAsk({ askId: 'a1', set: { processingCues: true } })
+      expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+    })
+
+    it('follows the computer\'s switch as it is when each voice chat starts, not an answer from an earlier one', async () => {
+      const ctx = setup()
+      const options = ctx.speech.options.bind(ctx.speech)
+      const held: Array<() => void> = []
+      // The first voice chat's answers say the switch is off, and come only after it was closed and another opened.
+      ctx.speech.processingCues = false
+      ctx.speech.options = (kind) => {
+        const value = options(kind)
+        return new Promise((resolve) => { held.push(() => resolve(value)) })
+      }
+      const first = ctx.voice.start()
+      await waitFor(() => expect(held).toHaveLength(2))
+      ctx.voice.exit()
+      ctx.speech.options = options
+      ctx.speech.processingCues = true
+      await ctx.voice.start()
+      for (const answer of held) answer()
+      await first
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+      // Switched off on the computer meanwhile: the next voice chat is quiet.
+      ctx.speech.processingCues = false
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(false)
+      ctx.voice.exit()
+    })
+
+    it('takes the thread\'s computer\'s switch over the speaking computer\'s, without waiting for it to start', async () => {
+      const ctx = setup()
+      // The speaking computer says on; the thread's computer, asked apart, says off once it answers.
+      ctx.speech.processingCues = true
+      let answer!: (cues: boolean | undefined) => void
+      const thread = vi.fn(() => new Promise<boolean | undefined>((resolve) => { answer = resolve }))
+      Object.assign(ctx.speech, { threadProcessingCues: thread })
+      await ctx.voice.start()
+      expect(ctx.voice.get().phase).toBe('listening')
+      await speakTurn(ctx)
+      // Unsaid so far: the sound plays as on any computer that does not say.
+      expect(ctx.mic.waiting).toBe(true)
+      answer(false)
+      await waitFor(() => expect(ctx.mic.waiting).toBe(false))
+      ctx.voice.exit()
+      // A late answer for a voice chat that ended changes nothing in the next one.
+      let late!: (cues: boolean | undefined) => void
+      thread.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+      await ctx.voice.start()
+      ctx.voice.exit()
+      thread.mockImplementationOnce(async () => true)
+      await ctx.voice.start()
+      late(false)
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+    })
+
+    it('asks the thread\'s computer once at the start when it speaks for a picked computer that is offline', async () => {
+      const ctx = setup({ pickedOffline: true })
+      ctx.speech.processingCues = false
+      const options = ctx.speech.options.bind(ctx.speech)
+      const asked: string[] = []
+      let fail = true
+      ctx.speech.options = async (kind) => {
+        asked.push(kind)
+        if (kind === 'readAloud' && fail) { fail = false; throw new NetError('disconnected') }
+        return options(kind)
+      }
+      // Its one answer fails: voice chat says so, and does not play on as if the computer had no switch.
+      await ctx.voice.start()
+      expect(ctx.voice.get().phase).toBe('error')
+      expect(asked.filter((kind) => kind === 'readAloud')).toHaveLength(1)
+      // Its one answer comes: the switch is off for the whole voice chat.
+      asked.length = 0
+      await ctx.voice.start()
+      expect(asked.filter((kind) => kind === 'readAloud')).toHaveLength(1)
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(false)
+      expect(ctx.mic.waits).toBe(0)
+      ctx.voice.exit()
+    })
+
+    it('answers the agent with the switch as it was asked, not as a later voice chat has it', async () => {
+      const ctx = setup()
+      ctx.speech.processingCues = false
+      const answers: unknown[] = []
+      ctx.change({ voiceAnswer: async (askId, values) => { answers.push([askId, values]) } })
+      await ctx.voice.start()
+      // The computer's speed is read for the answer, and comes only after another voice chat began.
+      const options = ctx.speech.options.bind(ctx.speech)
+      let release!: () => void
+      ctx.speech.options = (kind) => new Promise((resolve) => { release = () => resolve(options(kind)) })
+      const asked = ctx.voice.takeAsk({ askId: 'a1' })
+      await waitFor(() => expect(release).toBeTypeOf('function'))
+      const held = release
+      ctx.voice.exit()
+      ctx.speech.options = options
+      ctx.speech.processingCues = true
+      await ctx.voice.start()
+      held()
+      await asked
+      expect(answers).toEqual([['a1', { speed: 1, processingCues: false, endOfTurnMs: 800 }]])
       ctx.voice.exit()
     })
 
