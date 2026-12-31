@@ -11,7 +11,7 @@ import { fetchReplyFile, fileSizeText, mayFetchAgain, openReplyFile, stopReplyFi
 import { ImageGalleryContext, ImageLightbox } from '../timeline/ImageLightbox'
 import type { Message, Request } from './contract'
 import { fileKey, filesOf, isPicture, mayComeLater, pictureOf, readAgain, readerOf, SHOWN_BY_ITSELF, subscribePictures, wantPicture, type FileAt } from './groupFiles'
-import { goOn, mayGoOn, removeFile, stepOf, subscribeUploads, type Upload } from './groupUploads'
+import { goOn, mayGoOn, percentOf, removeFile, stepOf, subscribeUploads, type Upload } from './groupUploads'
 
 /** What the files of a chat's messages need of it. */
 export type RowFiles = {
@@ -206,18 +206,19 @@ const Stop = ({ name, onStop }: { name: string; onStop(): void }) => <button typ
 
 function SendingPicture({ upload, alone, onStop }: { upload: Upload; alone: boolean; onStop?(): void }) {
   const step = useStep(upload), url = useUrl(upload)
-  const going = onStop && step.at !== 'done' && step.at !== 'failed'
+  // One that stopped is tried again by itself for as long as its message is on its way.
+  const going = onStop && step.at !== 'done'
   return (
     <Frame name={upload.name} url={url} known={upload.id} alone={alone}>
-      {going && <><UploadMark phase={step.at === 'sending' ? { kind: 'sending', percent: step.percent } : { kind: 'waiting' }} name={upload.name} /><Stop name={upload.name} onStop={onStop} /></>}
+      {going && <><UploadMark phase={{ kind: 'sending', percent: percentOf(upload) }} name={upload.name} /><Stop name={upload.name} onStop={onStop} /></>}
     </Frame>
   )
 }
 function SendingLine({ upload, onStop }: { upload: Upload; onStop?(): void }) {
   const step = useStep(upload)
-  const going = onStop && step.at !== 'done' && step.at !== 'failed'
+  const going = onStop && step.at !== 'done'
   return (
-    <Line name={upload.name} size={upload.picked.size} {...(going ? { percent: step.at === 'sending' ? step.percent : 0 } : {})}>
+    <Line name={upload.name} size={upload.picked.size} {...(going ? { percent: percentOf(upload) } : {})}>
       {going && <Stop name={upload.name} onStop={onStop} />}
     </Line>
   )

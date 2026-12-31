@@ -251,10 +251,27 @@ call from any thread there. A sign-out does not wait for older pages either.
 The chat lets its next read go after 35 seconds without an answer, should a call
 never come back at all. A late answer or refusal still counts in its order.
 
+### Messages on their way
+
+`src/ui/groups/groupOutbox.ts` holds what was written until its channel has it, as the desktop's `groupOutbox.ts` does.
+
+- A message shows in the chat at once and the box is free. A channel's messages go one at a time, in the order they were
+  written, each after its own files: nobody sees words from after a picture before the picture. Channels do not wait for
+  one another.
+- What may pass by itself is tried again quietly under the same `clientMessageId`, after 1, 2, 4 and then 8 seconds, and
+  at once when the network, the app or the channel comes back. After 30 seconds with nothing taken it says "Not sent", or
+  "May not have been sent", with Retry and Remove, and the next message goes. Time with the app off screen does not count.
+- One that failed stays above what arrived after it. Retry makes it the newest.
+- It goes on with the channel closed. If one fails there, a toast says so. While a message's files go up, Android keeps
+  the app running, as for files to a computer (`uploadKeepAlive`).
+- It is in memory only. What had not arrived is gone once the app is closed, as are drafts of channels.
+- Once a channel is refused, nothing that waits goes there by itself. The words stay, to copy or remove. A sign-out
+  removes all of it.
+
 ### Files of messages
 
-A file goes in pieces of 128 KiB, each a request of its own, so a new message
-never waits for a whole file.
+A file goes in pieces of 128 KiB, each a request of its own, so reads and other
+channels never wait for a whole file.
 
 - A picked file goes up at once, one file at a time in a channel:
   `groups.files.begin` gives its upload, and `groups.files.part` takes each

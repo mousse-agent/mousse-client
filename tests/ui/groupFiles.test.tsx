@@ -12,6 +12,8 @@ import { resetToasts } from '../../src/ui/toast/toastStore'
 import { jpegWithGps } from '../fixtures/jpegWithGps'
 import { atlas, design } from './atlas'
 
+vi.mock('../../src/ui/groups/groupOutbox', () => import('./impatientOutbox'))
+
 const hashOf = (bytes: Uint8Array) => Array.from(sha256(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
 const bytesOf = (size: number, first = 0) => Uint8Array.from({ length: size }, (_, i) => (i + first) % 251)
 
@@ -370,6 +372,71 @@ it('sends at once while a file still goes up: the message waits for it, and can 
   await act(async () => { fireEvent.click(within(last()).getByRole('button', { name: 'Retry' })) })
   await waitFor(() => expect(row('m2')).toBeTruthy())
   expect(server.asked('groups.send')).toMatchObject([{ text: 'Have a look', files: ['u1'] }])
+})
+
+it('takes the next messages, with files too, while a picture still goes up, and they arrive in the order they were written', async () => {
+  open()
+  await screen.findByText('Hello')
+  const answer = server.holdBack('groups.files.part')
+  await pick(photo())
+  write('The boats')
+  await send()
+  write('What do you think?')
+  await send()
+  await pick(pdf())
+  write('And the prices')
+  await send()
+  const mine = () => [...document.querySelectorAll('.is-own .mg-msg__text')].map(one => one.textContent)
+  expect(mine()).toEqual(['The boats', 'What do you think?', 'And the prices'])
+  expect(words().value).toBe('')
+  expect(tiles()).toEqual([])
+  // The picture shows how far it is; the words after it only that they are on their way.
+  expect(screen.getByRole('progressbar', { name: /boats\.png/ })).toBeInTheDocument()
+  expect(screen.getAllByRole('img', { name: 'Sending' })).toHaveLength(3)
+  expect(server.asked('groups.send')).toEqual([])
+  await answer()
+  await waitFor(() => expect(row('m4')).toBeTruthy())
+  expect(server.messages.map(message => message.text)).toEqual(['Hello', 'The boats', 'What do you think?', 'And the prices'])
+  expect(mine()).toEqual(['The boats', 'What do you think?', 'And the prices'])
+  expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull()
+})
+
+it('goes on with the next message when an upload fails, which stays above it with Retry and Remove', async () => {
+  open()
+  await screen.findByText('Hello')
+  server.refuse('groups.files.part', 'offline')
+  const answer = server.holdBack('groups.files.begin')
+  await pick(photo())
+  write('The boats')
+  await send()
+  write('Lunch?')
+  await send()
+  await answer()
+  await waitFor(() => expect(row('m2')).toHaveTextContent('Lunch?'))
+  const rows = [...document.querySelectorAll<HTMLElement>('[data-message-id]')]
+  expect(rows.map(one => one.querySelector('.mg-msg__text')!.textContent)).toEqual(['Hello', 'The boats', 'Lunch?'])
+  expect(within(rows[1]!).getByRole('alert')).toHaveTextContent('Not sent · Retry · Remove')
+  await act(async () => { fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Retry' })) })
+  await waitFor(() => expect(row('m3')).toHaveTextContent('The boats'))
+  expect(server.asked('groups.send').at(-1)).toMatchObject({ text: 'The boats', files: ['u1'] })
+})
+
+it('goes on with a picture and what was written after it while the channel is not open', async () => {
+  open()
+  await screen.findByText('Hello')
+  const answer = server.holdBack('groups.files.part')
+  await pick(photo())
+  write('The boats')
+  await send()
+  write('Lunch?')
+  await send()
+  cleanup()
+  await answer()
+  await waitFor(() => expect(server.messages.map(message => message.text)).toEqual(['Hello', 'The boats', 'Lunch?']))
+  open()
+  await screen.findByText('Lunch?')
+  expect(await within(row('m2')).findByLabelText('Open boats.png')).toBeInTheDocument()
+  expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull()
 })
 
 it('sends a message whose file failed again with one tap, under the same ID', async () => {

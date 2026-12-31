@@ -40,6 +40,8 @@ export const Branches = createContext<((message: Message) => ReactNode) | undefi
 export type Outgoing = {
   id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean
   files?: readonly Upload[]
+  /** The sequence it stands at among the page's: its own, or that of one that arrived before it. Without one it is last. */
+  at?: string
   /** Ends the way up of its files, before the message itself goes. */
   stop?(): void
 }
@@ -251,13 +253,15 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   const branches = useContext(Branches)
   const onPage = new Set(messages.map(message => message.messageId))
   const local = outgoing.filter(entry => !entry.messageId || !onPage.has(entry.messageId))
-  const shown: { message: TimedMessage; outgoing?: Outgoing }[] = [
-    ...messages.filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message })),
-    ...local.map(entry => ({
+  const shown: { message: TimedMessage; outgoing?: Outgoing }[] = messages
+    .filter(message => !isTransferControl(message.text) && !questions.told.has(message.messageId)).map(message => ({ message }))
+  for (const entry of local) {
+    const next = entry.at ? shown.findIndex(({ message }) => message.sequence && BigInt(message.sequence) >= BigInt(entry.at!)) : -1
+    shown.splice(next < 0 ? shown.length : next, 0, {
       outgoing: entry,
-      message: { messageId: 'local:' + entry.id, sequence: '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
-    })),
-  ]
+      message: { messageId: 'local:' + entry.id, sequence: (entry.state === 'sent' && entry.at) || '', memberId: people.myMemberId, text: entry.text, mentions: entry.mentions },
+    })
+  }
   // Placed once it is known which rows show. A person and a bot of theirs are never one sender.
   const places = placeMessages(shown.map(({ message }) => ({ author: senderKey(message), at: sentAt(message) })))
   const keys = shown.map(({ message, outgoing: own }) => {

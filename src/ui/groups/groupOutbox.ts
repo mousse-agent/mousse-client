@@ -1,0 +1,256 @@
+// Messages on their way into channels. One shows in the chat as soon as it is written, and the box is free for the next.
+// Those of a channel go one at a time, in the order they were written, so words after a picture wait for it: the same as
+// the desktop's outbox. Kept in memory, for as long as the app runs.
+import type { NetworkSignals } from '../../connection/networkSignals'
+import { holdUpload } from '../../connection/uploadKeepAlive'
+import { endUpload, reportUpload } from '../../connection/uploadProgress'
+import type { Message, Request, Send } from './contract'
+import { keepSent } from './groupFiles'
+import { arrived, bytesOf, letGoOfFiles, stopFiles, subscribeUploads, type Upload } from './groupUploads'
+import { codeOf, noLongerRead } from './problems'
+
+/** A message written here that its channel does not show yet. Tried again or given up, it is an object of its own. */
+export type Unsent = {
+  readonly input: Send
+  readonly files?: readonly Upload[]
+  readonly state: 'sending' | 'failed'
+  /** Its place among all that was written: tried again by hand, it is the newest. */
+  readonly order: number
+  /** When it was written, or tried again by hand. */
+  readonly since: number
+  /** A later one arrived first, at this sequence: this one stays above it. */
+  readonly before?: string
+  /** It went out, so its Group's client knows it. */
+  out?: true
+  /** It went out without a clear answer, so it may have arrived. */
+  maybe?: true
+  /** A page of its channel had it. */
+  found?: true
+}
+/** `copy`: the server's, when a page says it arrived instead of a receipt. */
+export type Delivered = Pick<Unsent, 'input' | 'files'> & { messageId: string; sequence: string; copy?: Message }
+
+/** Tried again quietly for this long before the message says it was not sent. */
+export const GIVE_UP_MS = 30_000
+const RETRY_MS = [1000, 2000, 4000, 8000]
+/** What may pass by itself. */
+const PASSING = new Set(['unknown', 'offline', 'disconnected', 'timeout', 'busy', 'rate_limited', 'unavailable', 'uncertain', 'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid'])
+/** No answer, or one that says nothing: the message may have arrived. */
+const UNCLEAR = new Set(['unknown', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
+/** The server let go of a file since: a day passed, or another message took it. */
+const FILE_GONE = new Set(['gone', 'invalid_request'])
+/** How many messages the Group's client looks for on a page. */
+const ASKED_AT_MOST = 64
+const NONE: readonly Unsent[] = []
+const hidden = () => document.visibilityState === 'hidden'
+
+export function createGroupOutbox(port: {
+  /** How a channel's server is asked, and whether it may be written to now. */
+  link(slot: string): { request: Request; ready: boolean } | undefined
+  /** Not refused, as far as is known. */
+  allowed(slot: string): boolean
+  /** Told of every change. `delivered`: that one arrived. */
+  changed(slot: string, delivered?: Delivered): void
+  /** One was given up. Its channel may not be on screen. */
+  failed(slot: string, maybe: boolean): void
+  /** The server refused this device. */
+  refused(slot: string): void
+  /** It did so for a message a page of the channel had: whether the channel may be read is for a read of it to say. */
+  doubted(slot: string): void
+  signals: NetworkSignals
+}, giveUpMs = GIVE_UP_MS) {
+  const lists = new Map<string, readonly Unsent[]>()
+  /** The message whose turn it is in each channel. */
+  const turns = new Map<string, Unsent>()
+  /** When each channel last took something, a piece of a file too. */
+  const took = new Map<string, number>()
+  /** Ends each pause before the next attempt. */
+  const wakes = new Set<() => void>()
+  let orders = 0
+  /** When the app or the network last came back: what stopped meanwhile has all its time again. */
+  let back = 0
+  /** Whose messages these are. */
+  let person = 0
+
+  const list = (slot: string) => lists.get(slot) ?? NONE
+  const find = (slot: string, id: string) => list(slot).find(one => one.input.clientMessageId === id)
+  function put(slot: string, next: readonly Unsent[], delivered?: Delivered) {
+    if (next.length) lists.set(slot, next)
+    else lists.delete(slot)
+    run(slot)
+    port.changed(slot, delivered)
+  }
+  /** Gives the turn to the next message once the one that has it is no longer on its way. */
+  function run(slot: string) {
+    if (list(slot).includes(turns.get(slot)!)) return
+    const next = list(slot).find(one => one.state === 'sending')
+    if (!next) return void turns.delete(slot)
+    turns.set(slot, next)
+    void send(slot, next)
+  }
+  const wake = () => { for (const end of [...wakes]) end() }
+  let listens = false
+  function listen() {
+    if (listens) return
+    listens = true
+    let online = navigator.onLine
+    port.signals.onChange(returned => {
+      const before = online
+      online = navigator.onLine
+      // Android tells of every change in how strong the network is, too: every few seconds, with nothing back.
+      if (!returned && (before || !online)) return
+      back = Date.now()
+      wake()
+    })
+  }
+  /** Whether it ended before its time. With none it lasts until the app or the network comes back. */
+  const pause = (ms?: number) => new Promise<boolean>(resolve => {
+    const end = (woken: boolean) => {
+      clearTimeout(timer)
+      wakes.delete(woke)
+      resolve(woken)
+    }
+    const woke = () => end(true)
+    const timer = ms === undefined ? undefined : setTimeout(() => end(false), ms)
+    wakes.add(woke)
+  })
+  function fail(slot: string, one: Unsent) {
+    put(slot, list(slot).map(other => (other === one ? { ...one, state: 'failed' as const } : other)))
+    port.failed(slot, !!one.maybe)
+  }
+  function deliver(slot: string, one: Unsent, { messageId, sequence }: Pick<Message, 'messageId' | 'sequence'>, copy?: Message) {
+    const { input, files } = one, at = list(slot).indexOf(one)
+    // Its pictures stay as the message's own.
+    if (files) keepSent({ ...input, messageId }, files)
+    letGoOfFiles(files)
+    took.set(slot, Date.now())
+    put(slot, list(slot).flatMap((other, index) => (other === one ? [] : [index < at && other.state === 'failed' && !other.before ? { ...other, before: sequence } : other])),
+      { input, files, messageId, sequence, copy })
+  }
+
+  /** The turn of a message: its files first, then the message itself, tried again for a while when that may help. */
+  async function send(slot: string, one: Unsent) {
+    const { input, files } = one, { clientMessageId: id, groupId, channelId } = input, whose = person
+    // Let go of, or found on a page, meanwhile: how the attempt ends changes nothing here.
+    const stands = () => list(slot).includes(one)
+    const report = () => { if (files) reportUpload(id, bytesOf(files).sent, bytesOf(files).all) }
+    const watch = files && subscribeUploads(report)
+    // Files go on while another app is on screen, as those for a computer do.
+    let hold = files && holdUpload(id)
+    let anew = false, sent = files ? bytesOf(files).sent : 0
+    try {
+      report()
+      for (let tries = 0; ; tries++) {
+        let out = false
+        try {
+          if (!port.link(slot)?.ready || !port.allowed(slot)) throw { code: 'offline' }
+          const ids = files && await arrived(files, anew)
+          if (!stands()) return
+          const { request } = port.link(slot) ?? {}
+          if (!request) throw { code: 'offline' }
+          one.out = out = true
+          const receipt = await request('groups.send', ids ? { ...input, files: ids } : input)
+          if (!stands()) return
+          if (receipt.clientMessageId !== id || receipt.groupId !== groupId || receipt.channelId !== channelId
+            || typeof receipt.messageId !== 'string' || !receipt.messageId
+            || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
+          return deliver(slot, one, receipt)
+        } catch (reason) {
+          const code = codeOf(reason)
+          if (!stands()) {
+            if (one.found && whose === person && noLongerRead(code)) port.doubted(slot)
+            return
+          }
+          // The file goes up again, once.
+          if (files && out && !anew && FILE_GONE.has(code)) {
+            anew = true
+            sent = 0
+            continue
+          }
+          if (out && UNCLEAR.has(code)) one.maybe = true
+          if (files && bytesOf(files).sent > sent) {
+            sent = bytesOf(files).sent
+            took.set(slot, Date.now())
+            tries = 0
+          }
+          if (noLongerRead(code)) port.refused(slot)
+          if (!PASSING.has(code) || !port.allowed(slot)) return fail(slot, one)
+        }
+        const late = Date.now() - Math.max(one.since, took.get(slot) ?? 0, back) >= giveUpMs
+        if (late && !hidden()) return fail(slot, one)
+        // Nobody looks: it waits for them, and keeps the phone awake no longer.
+        if (late) hold?.()
+        if (await pause(late ? undefined : RETRY_MS[Math.min(tries, RETRY_MS.length - 1)])) tries = -1
+        if (!stands()) return
+        if (late && files) hold = holdUpload(id)
+      }
+    } finally {
+      watch?.()
+      hold?.()
+      if (files) endUpload(id)
+    }
+  }
+
+  return {
+    /** The messages of a channel (`groupId/channelId`) that it does not have yet, in the order they were written. */
+    list,
+    slots: () => [...lists.keys()],
+    /** Shows a message at once and sends it when its turn comes. */
+    add(slot: string, input: Send, files?: readonly Upload[]) {
+      listen()
+      put(slot, [...list(slot), { input, files, state: 'sending', order: ++orders, since: Date.now() }])
+    },
+    /** One that was not sent is tried again: it goes to the end, as the newest, and never arrives twice. */
+    retry(slot: string, id: string) {
+      const one = find(slot, id)
+      if (one?.state === 'failed') put(slot, [...list(slot).filter(other => other !== one), { ...one, state: 'sending', order: ++orders, since: Date.now(), before: undefined }])
+    },
+    /** The person lets go of one that was not sent. */
+    remove(slot: string, id: string) {
+      const one = find(slot, id)
+      if (one?.state !== 'failed') return
+      letGoOfFiles(one.files)
+      put(slot, list(slot).filter(other => other !== one))
+    },
+    /** Ends one whose files still go up. */
+    stop(slot: string, id: string) {
+      const one = find(slot, id)
+      if (one?.state !== 'sending' || !one.files?.some(file => file.step.at !== 'done')) return
+      fail(slot, one)
+      stopFiles(one.files)
+    },
+    /** The channel is refused: nothing more goes there by itself. One already out may still arrive. */
+    refuse(slot: string) {
+      const now = turns.get(slot)
+      const next = list(slot).map(one => (one === now || one.state === 'failed' ? one : { ...one, state: 'failed' as const }))
+      if (next.some((one, index) => one !== list(slot)[index])) put(slot, next)
+      stopFiles(now?.files)
+      wake()
+    },
+    /** Lets go of everything written in these channels. */
+    forget(gone: (slot: string) => boolean = () => true) {
+      for (const [slot, all] of [...lists]) if (gone(slot)) {
+        for (const one of all) letGoOfFiles(one.files)
+        put(slot, NONE)
+      }
+      wake()
+    },
+    /** Another person, or no one, from now on. */
+    signOut() {
+      person++
+      this.forget()
+      took.clear()
+    },
+    /** A channel can be written to again: what waits to be tried again goes now. */
+    wake,
+    /** Those that may be on a page of the channel, for its Group's client to look for. */
+    unsure: (slot: string) => list(slot).filter(one => one.out).map(one => one.input.clientMessageId).slice(-ASKED_AT_MOST),
+    /** Its Group's client found one on a page the server gave. That is final, as a receipt is. */
+    arrived(slot: string, id: string, message: Message) {
+      const one = find(slot, id)
+      if (!one) return
+      one.found = true
+      deliver(slot, one, message, message)
+    },
+  }
+}

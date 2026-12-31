@@ -32,6 +32,8 @@ export type Upload = {
   located?: boolean
   sha256?: string
   uploadId?: string
+  /** How many of its bytes the server has. */
+  sent?: number
   /** Its way up now, and how to end that. */
   run?: { ends: Promise<void>; stop(code: string): void }
 }
@@ -54,6 +56,12 @@ const slotOf = ({ groupId, channelId }: Place) => `${groupId}/${channelId}`
 /** The files in a channel's message box. */
 export const boxFiles = (slot: string) => boxes.get(slot) ?? NONE
 export const stepOf = (upload: Upload) => upload.step
+/** How much of a file is there, also while it waits to go on. */
+export const percentOf = ({ sent = 0, file }: Upload) => (file?.size ? Math.floor(sent / file.size * 100) : 0)
+/** How many bytes of these files are there, of all they have. */
+export const bytesOf = (uploads: readonly Upload[]) => ({
+  sent: uploads.reduce((sum, { sent = 0 }) => sum + sent, 0), all: uploads.reduce((sum, { file, picked }) => sum + (file ?? picked).size, 0),
+})
 /** Whether trying again can help. */
 export const mayGoOn = (upload: Upload) => upload.step.at === 'failed' && upload.step.code !== 'unreadable'
 
@@ -128,11 +136,13 @@ async function goUp(upload: Upload, step: <T>(work: Promise<T>) => Promise<T>) {
   upload.uploadId = now.uploadId
   while (!now.complete) {
     const offset = Number(now.offset)
-    setStep(upload, { at: 'sending', percent: Math.floor(offset / file.size * 100) })
+    upload.sent = offset
+    setStep(upload, { at: 'sending', percent: percentOf(upload) })
     const bytes = await read(blobBytes(file.slice(offset, offset + FILE_PIECE)))
     now = await ask('groups.files.part', { uploadId: now.uploadId, offset: now.offset, data: bytesToBase64(bytes) })
     if (!now.complete && Number(now.offset) <= offset) throw { code: 'unavailable' }
   }
+  upload.sent = file.size
 }
 
 function start(upload: Upload): Promise<void> {
@@ -144,7 +154,7 @@ function start(upload: Upload): Promise<void> {
   const ends = (async () => {
     const before = lines.get(slot)
     await Promise.race([before, stopped])
-    setStep(upload, { at: 'sending', percent: upload.step.at === 'sending' ? upload.step.percent : 0 })
+    setStep(upload, { at: 'sending', percent: percentOf(upload) })
     await goUp(upload, work => Promise.race([work, stopped]))
   })().then(() => {
     upload.run = undefined
@@ -183,25 +193,34 @@ export function addFiles(place: Place, picked: readonly File[]) {
   if (links.get(slot)?.ready) for (const upload of added) void start(upload)
 }
 
-/** How a channel's server is asked from now on. Once it can be written to again, what had stopped for that goes on. */
+export const linkOf = (slot: string) => links.get(slot)
+/**
+ * How a channel's server is asked from now on. Once it can be written to again, what had stopped for that goes on.
+ * Returns whether that is now.
+ */
 export function linkUploads(slot: string, request: Request, ready: boolean) {
   const before = links.get(slot)
   links.set(slot, { request, ready })
-  if (!ready || before?.ready) return
+  if (!ready || before?.ready) return false
   for (const upload of boxFiles(slot)) {
     const { step } = upload
     if (step.at === 'waiting' || (step.at === 'failed' && !FINAL.has(step.code))) void start(upload)
   }
+  return true
 }
 
 export function goOn(uploads: readonly Upload[]) {
   for (const upload of uploads) if (mayGoOn(upload)) void start(upload)
 }
 
+/** Nothing more of these files goes up for now. */
+export function stopFiles(uploads: readonly Upload[] = NONE) {
+  for (const upload of uploads) upload.run?.stop('cancelled')
+}
 /** Lets go of files: nothing more of them goes up, and their pictures go. The server drops what it has of them. */
 export function letGoOfFiles(uploads: readonly Upload[] = NONE) {
+  stopFiles(uploads)
   for (const upload of uploads) {
-    upload.run?.stop('cancelled')
     if (upload.url && !upload.gone) releaseFileUrl(upload.picked)
     upload.gone = true
   }
@@ -219,18 +238,11 @@ export function takeFiles(slot: string): readonly Upload[] {
 
 /**
  * The IDs of these uploads once each has arrived; one that failed or stopped goes on first. `anew`: the server is asked
- * again also for those that had arrived. Ends at once with `signal`, and what was on its way stops.
+ * again also for those that had arrived.
  */
-export async function arrived(uploads: readonly Upload[], signal: AbortSignal, anew = false): Promise<string[]> {
-  if (signal.aborted) throw { code: 'cancelled' }
-  const stop = () => { for (const upload of uploads) upload.run?.stop('cancelled') }
-  signal.addEventListener('abort', stop)
-  try {
-    await Promise.all(uploads.map(upload => (upload.step.at === 'done' && !anew ? undefined : start(upload))))
-    return uploads.map(upload => upload.uploadId!)
-  } finally {
-    signal.removeEventListener('abort', stop)
-  }
+export async function arrived(uploads: readonly Upload[], anew = false): Promise<string[]> {
+  await Promise.all(uploads.map(upload => (upload.step.at === 'done' && !anew ? undefined : start(upload))))
+  return uploads.map(upload => upload.uploadId!)
 }
 
 /** These boxes (`groupId/channelId`) are no longer this person's to write in. */
