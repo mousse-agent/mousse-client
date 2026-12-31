@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import { Button, Notice } from '../components/primitives'
 import { Composer, handedOverSince, type DictationMark, type SendExtras, type SendResult } from '../components/Composer'
 import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
@@ -908,7 +909,8 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   useEffect(() => onSend((where, taken) => {
     if (where !== slot || !taken) return
     if (!drawn.current?.some(message => message.messageId === taken.messageId)) writtenAs.set(taken.messageId, taken.input.clientMessageId)
-    setSent(list => [...list, taken])
+    // At once, as `unsent` lets go of it: else its row would go for a moment, and slide in anew.
+    flushSync(() => setSent(list => [...list, taken]))
     if (!taken.copy) void load()
   }), [slot, load, writtenAs])
   // One found on a page waits only below what is older: once newer messages show, it shows in its place among them or not.
