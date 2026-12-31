@@ -308,8 +308,12 @@ describe('on the phone', () => {
   it('has its words, and the names around them, nowhere to read', async () => {
     await leave(['See you at ten'], { files: [new File(['Twenty posters'], 'Notes.txt', { type: 'text/plain' })] })
     const text = (value: unknown) => new TextDecoder('latin1').decode(value as Uint8Array)
-    const all = JSON.stringify([...[...store.rows].map(([key, value]) => [key, text(value)]), ...Object.entries(localStorage)])
-    for (const word of ['See you', 'Twenty', 'Notes', 'Atlas', 'general', 'mina']) expect(all).not.toContain(word)
+    const rows = JSON.stringify([...store.rows].map(([key, value]) => [key, text(value)]))
+    const others = JSON.stringify(Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!).map(key => [key, localStorage.getItem(key)]))
+    // The list of Groups keeps which channel was open, by member ID.
+    expect(others).toContain('groups.navigation')
+    for (const word of ['See you', 'Twenty', 'Notes', 'Atlas', 'general']) expect(rows + others).not.toContain(word)
+    expect(rows).not.toContain('mina')
   })
 
   it('is sent all the same when the phone can’t keep it', async () => {
