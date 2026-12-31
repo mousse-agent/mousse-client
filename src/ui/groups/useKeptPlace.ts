@@ -56,11 +56,16 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     box.scrollTop = box.scrollHeight
     scrolledTo.current = box.scrollTop
   }, [timeline])
-  /** Back to the end if the person did not leave it, after something changed its height. */
+  /**
+   * Back to the end if the person did not leave it, after something changed its height. A taller view (the keyboard
+   * closing) can bring the end into sight with no scroll to say so: that is the end too.
+   */
   const land = useCallback(() => {
+    const box = timeline.current
+    if (!pinned.current && box && atEnd(box)) pin(true)
     if (pinned.current) toEnd()
     return pinned.current
-  }, [toEnd])
+  }, [timeline, toEnd, pin])
   const look = useCallback((box: HTMLElement) => {
     // Only a scroll upwards leaves the end. The chat's own scroll is told of late, when a notice may have made it shorter.
     if (atEnd(box)) pin(true)
@@ -159,16 +164,6 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     for (const element of [box, box.querySelector('.mg-messages')]) if (element) resized.observe(element)
     return () => resized.disconnect()
   }, [waits, drawn, timeline, recheck])
-
-  // A taller view (the keyboard closing) or shorter rows can bring the end into sight with no scroll to say so.
-  const rows = !!drawn
-  useEffect(() => {
-    const box = timeline.current
-    if (!box || typeof ResizeObserver === 'undefined') return
-    const resized = new ResizeObserver(() => { if (!pinned.current && atEnd(box)) pin(true) })
-    for (const element of [box, box.querySelector('.mg-messages')]) if (element) resized.observe(element)
-    return () => resized.disconnect()
-  }, [rows, timeline, pin])
 
   return { messages: drawn, list, selected, show, accept, land, goToEnd, settle, hold, keep, away }
 }
