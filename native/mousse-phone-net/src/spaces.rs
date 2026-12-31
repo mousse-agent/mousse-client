@@ -239,7 +239,13 @@ pub(crate) const LONG_NAMES: &str = "groups.names";
 
 /// What this build can do with a message besides reading and sending it, named to the app too: an app newer than its
 /// native part then offers nothing that would only fail. Whether a Group's server takes them is for the server to say.
-pub(crate) const MESSAGE_METHODS: [&str; 2] = [REACTIONS, "groups.react"];
+pub(crate) const MESSAGE_METHODS: [&str; 5] = [
+    REACTIONS,
+    "groups.react",
+    "groups.files.begin",
+    "groups.files.part",
+    "groups.files.read",
+];
 
 /// The embedded client reads reactions, and its watch takes `reactions: true`. An older one refuses the whole watch.
 pub(crate) const REACTIONS: &str = "groups.reactions";
@@ -690,6 +696,9 @@ fn offered(op: Operation) -> bool {
             | Operation::Send
             | Operation::Reactions
             | Operation::React
+            | Operation::FilesBegin
+            | Operation::FilesPart
+            | Operation::FilesRead
             | Operation::JoinPreview
             | Operation::Join
             | Operation::JoinStatus
@@ -745,6 +754,7 @@ fn bounded(op: Operation) -> bool {
             | Operation::ReceiptsList
             | Operation::Open
             | Operation::Reactions
+            | Operation::FilesRead
             | Operation::PrivateChannels
             | Operation::PrivateList
             | Operation::PrivateOpen
@@ -1786,6 +1796,7 @@ fn is_hosted_read(method: &str) -> bool {
             | "groups.requests.list"
             | "groups.approvals.list"
             | "groups.reactions"
+            | "groups.files.read"
     )
 }
 

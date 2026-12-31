@@ -15,6 +15,9 @@ import type { GroupInfo, Message } from './contract'
 import { parseWireBotLook } from './groupLooks'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
+import { filesAlone, filesOf } from './groupFiles'
+import type { Upload } from './groupUploads'
+import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
 import { Portrait } from './Roster'
 
@@ -34,7 +37,12 @@ export const Branches = createContext<((message: Message) => ReactNode) | undefi
  * (`sent`), or not delivered (`failed`, `maybe` when it may have gone). Retry sends it again under the same client
  * message ID, so it never posts twice.
  */
-export type Outgoing = { id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean }
+export type Outgoing = {
+  id: string; messageId?: string; text: string; mentions?: string[]; state: 'sending' | 'sent' | 'failed'; maybe?: boolean
+  files?: readonly Upload[]
+  /** Ends the way up of its files, before the message itself goes. */
+  stop?(): void
+}
 
 /** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
 const botOf = (message: Message) => (typeof message.botId === 'string' && message.botId ? message.botId : undefined)
@@ -47,9 +55,12 @@ export function senderName(message: Message, people: Pick<People, 'members' | 'b
     ? (people.bots.find(b => b.botId === botId)?.name ?? 'Former bot')
     : (people.members.find(m => m.memberId === message.memberId)?.name ?? 'Former member')
 }
-/** What a message says itself: a person's words without what they replied to, and all of a bot's, its question too. */
+/**
+ * What a message says itself: a person's words without what they replied to, and all of a bot's, its question too. The
+ * names of its files when it has no words.
+ */
 export function messageWords(message: Message): string {
-  return (!botOf(message) && ownWords(message.text).trim()) || message.text
+  return filesAlone(message) || (!botOf(message) && ownWords(message.text).trim()) || message.text
 }
 /** The message a quote came from: the nearest of `earlier`, by the sender it names, else by its words alone. */
 function quotedMessage(quote: string, earlier: readonly Message[], people: People): Message | undefined {
@@ -141,9 +152,9 @@ function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; 
   )
 }
 
-type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: TimedMessage; people: People; starts: boolean; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, under, branches, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+function MessageRow({ message, people, starts, under, branches, files, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
   // chat. Messages still on their way are not selectable.
   const row = useMessageRow(message.messageId)
@@ -155,7 +166,8 @@ function MessageRow({ message, people, starts, under, branches, reactions, outgo
   const asked = botId ? readGroupQuestion(message.text) : undefined
   // What a person replied to is one line over their words; a tap goes there.
   const reply = botId ? undefined : leadingReply(message.text)
-  const words = asked ? asked.lead : reply ? reply.body : message.text
+  // The line that stands in for files is for an app that shows none.
+  const words = files && filesAlone(message) ? '' : asked ? asked.lead : reply ? reply.body : message.text
   const at = sentAt(message)
   const sending = outgoing?.state === 'sending' && <SendingClock />
   return (
@@ -180,6 +192,7 @@ function MessageRow({ message, people, starts, under, branches, reactions, outgo
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
         {words && <div className="mg-msg__text" dir="auto">{botId ? words : <WithSentQuotes text={words} messageId={message.messageId} render={part => part} />}</div>}
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
+        {files}
         <MentionChips ids={mentionsOf(message)} people={people} />
         <MarkLine message={message} people={people} />
         {reactions}
@@ -215,7 +228,7 @@ function useArrivals(keys: string[]) {
  * bots a message names are under its words. Messages that have a time are grouped by it, with day lines, as in a bot's
  * chat; the others by who wrote them.
  */
-export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, reactions }: {
+export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions }: {
   messages: readonly TimedMessage[]
   people: People
   /** Messages written here, after the page's, until the page shows them. */
@@ -227,6 +240,8 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   onRemove?(id: string): void
   /** The channel's bots' questions; a bot's word on one shows in its question, not as a message of its own. */
   questions?: GroupQuestions
+  /** How the files of its messages are read, in a channel. */
+  files?: RowFiles
   /** What people reacted with, where the channel has reactions. */
   reactions?: RowReactions
 }) {
@@ -273,6 +288,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
               starts={starts}
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : branches?.(message)}
+              files={own ? !!own.files?.length && <SendingFiles files={own.files} onStop={own.stop} /> : files && filesOf(message).length > 0 && <MessageFiles message={message} files={files} />}
               reactions={!own && reactions && <MessageReactions of={message.messageId} people={people} reactions={reactions} onHold={emoji => setHeld({ messageId: message.messageId, emoji })} />}
               outgoing={own}
               writable={writable}

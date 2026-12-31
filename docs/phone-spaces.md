@@ -240,9 +240,9 @@ must not wait for them:
   a refusal: the channel stays.
 - A read answers `timeout` after 30 seconds, with the wait for its turn. On a
   private server these are `groups.list`, `groups.info`, `groups.channels.info`,
-  `groups.open`, `groups.reactions` and `groups.history`; with Mousse Plus
-  `groups.open`, `groups.reactions` and `groups.history`. A read the app gave up
-  on while it waited is not made.
+  `groups.open`, `groups.reactions`, `groups.files.read` and `groups.history`;
+  with Mousse Plus `groups.open`, `groups.reactions`, `groups.files.read` and
+  `groups.history`. A read the app gave up on while it waited is not made.
 - A send, or any other request that changes something, is never stopped.
 
 Mousse Plus Groups follow the same order inside the library, so the app may
@@ -250,6 +250,28 @@ call from any thread there. A sign-out does not wait for older pages either.
 
 The chat lets its next read go after 35 seconds without an answer, should a call
 never come back at all. A late answer or refusal still counts in its order.
+
+### Files of messages
+
+A file goes in pieces of 128 KiB, each a request of its own, so a new message
+never waits for a whole file.
+
+- A picked file goes up at once, one file at a time in a channel:
+  `groups.files.begin` gives its upload, and `groups.files.part` takes each
+  piece at the offset the last answer named. The same file begun again goes on
+  from there. The details in a photo are taken out first.
+- `groups.send` names the uploads in `files`, once all of them are there. It has
+  no words when there are only files. A send refused because the server let an
+  upload go puts the files up again, once.
+- A message names its files, with their size and hash. `groups.files.read` gives
+  a piece only once its bytes match the hash. Pictures up to 10 MB are read as
+  they come near the screen, one at a time, and only after the channel's
+  messages came. Any other file is read when it is tapped.
+- `fallback` marks the line a message has for an app that shows no files. The
+  chat leaves it out.
+- The box offers files only where `groups.features` names all three calls.
+- Pictures stay in memory, and go with the access to their channel, as do an
+  opened file and what was picked for the channel.
 
 ## Bots
 

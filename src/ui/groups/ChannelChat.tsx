@@ -19,7 +19,10 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
+import { dropFiles, filesAlone, filesOf, keepSent, shareFile } from './groupFiles'
 import { dropReactions, reactionsOf } from './groupReactions'
+import { addFiles, arrived, boxFiles, dropUploads, letGoOfFiles, linkUploads, mayGoOn, subscribeUploads, takeFiles, type Upload } from './groupUploads'
+import { BoxFiles, type RowFiles } from './MessageFiles'
 import { useChannelReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
@@ -44,8 +47,8 @@ type Fill = {
   owner: { order: number; save(list: Message[]): void }
 }
 
-/** `found`: a page had it before this attempt ended. */
-type Pending = { input: Send; busy: boolean; maybe?: boolean; found?: true }
+/** `found`: a page had it before this attempt ended. `stop`: ends it while its files still go up. */
+type Pending = { input: Send; files?: readonly Upload[]; busy: boolean; maybe?: boolean; found?: true; stop?(): void }
 export { replyQuote }
 const noop = () => {}
 function loose(cards: NonNullable<Privacy['loose']>, messages: readonly Message[]) {
@@ -57,12 +60,16 @@ function loose(cards: NonNullable<Privacy['loose']>, messages: readonly Message[
 // of, and its end changes nothing.
 const unconfirmed = new Map<string, Pending>()
 /** `copy`: the server's, when a page says it went instead of a receipt. */
-type Taken = { input: Send; messageId: string; copy?: Message }
+type Taken = { input: Send; files?: readonly Upload[]; messageId: string; copy?: Message }
 // Open chats are told of every change, also how a send ended that began in a chat closed since. `taken`: it went.
 const sendListeners = new Set<(slot: string, taken?: Taken) => void>()
 function setUnconfirmed(slot: string, next?: Pending, taken?: Taken) {
+  const before = unconfirmed.get(slot)
   if (next) unconfirmed.set(slot, next)
   else unconfirmed.delete(slot)
+  // Its pictures stay as the message's own, or go with it when the person let go of it.
+  if (taken?.files) keepSent({ ...taken.input, messageId: taken.messageId }, taken.files)
+  if (!next) letGoOfFiles(before?.files)
   for (const listener of [...sendListeners]) listener(slot, taken)
 }
 function onSend(listener: (slot: string, taken?: Taken) => void) {
@@ -86,7 +93,7 @@ function pageMessages(slot: string, { messages }: Pick<Page, 'messages'>): Messa
   const attempt = unconfirmed.get(slot), found = named[0]
   if (attempt && found && named.length === 1 && !found.message.botId && found.clientMessageId === attempt.input.clientMessageId) {
     attempt.found = true
-    setUnconfirmed(slot, undefined, { input: attempt.input, messageId: found.message.messageId, copy: found.message })
+    setUnconfirmed(slot, undefined, { input: attempt.input, files: attempt.files, messageId: found.message.messageId, copy: found.message })
   }
   return named.length ? messages.map(({ clientMessageId: _, ...message }) => message) : messages
 }
@@ -108,6 +115,7 @@ function dropHandedOver(slot: string) {
   if (!marks.some(handedOverSince)) return
   drafts.delete(slot)
   picks.delete(slot)
+  dropUploads(one => one === slot)
   setLock(slot)
   dictatedOn.delete(slot)
   sending.delete(slot)
@@ -144,9 +152,15 @@ const lost = new Set<string>()
 const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
 // Open chats are told at once when their channel is lost, or allowed again, wherever that came from.
 const lostListeners = new Set<(slot: string, lostNow: boolean) => void>()
+/** Nothing of these channels shows any more, nor goes up to them. */
+function letGoOf(gone?: (slot: string) => boolean) {
+  dropReactions(gone)
+  dropFiles(gone)
+  dropUploads(gone)
+}
 function markLost(slot: string) {
   lost.add(slot)
-  dropReactions(one => one === slot)
+  letGoOf(one => one === slot)
   for (const listener of [...lostListeners]) listener(slot, true)
 }
 /** Open chats of the channel read it anew, whichever chat of it heard why. */
@@ -197,7 +211,7 @@ export function forgetUnconfirmedSends() {
   forgetPrivate()
   forgetDraftSync()
   forgetUnsettled()
-  dropReactions()
+  letGoOf()
   dictatedOn.clear()
   sending.clear()
   lost.clear()
@@ -210,7 +224,7 @@ export function forgetUnconfirmedSends() {
  */
 export function loseChannel(groupId: string, channelId?: string) {
   if (channelId) return markLost(slotOf(groupId, channelId))
-  dropReactions(slot => slot.startsWith(groupId + '/'))
+  letGoOf(slot => slot.startsWith(groupId + '/'))
   for (const key of new Set([...drafts.keys(), ...unconfirmed.keys()])) if (key.startsWith(groupId + '/')) markLost(key)
 }
 /**
@@ -274,8 +288,8 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, reacts = false, hear, recount, writable, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
-  group: GroupInfo; channel: ChannelInfo; request: Request; /** This phone can read and give reactions. */ reacts?: boolean; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
+export function ChannelChat({ group, channel, request, reacts = false, takesFiles = false, hear, recount, writable, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; /** This phone can read and give reactions. */ reacts?: boolean; /** The Group takes files, and this phone can send them. */ takesFiles?: boolean; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean; placeholder?: string
   /** Whether the Group takes messages over 16 KiB now (`Limits.longBody`). Asked at each send: a watch may say otherwise since. */
   longBody?(): boolean
   /** Whether the Group takes more than 32 mentions in a message now (`Limits.unbounded`). Asked at each send too. */
@@ -706,6 +720,12 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
     groupId, channelId, me: group.myMemberId, request, reacts, may: writable && !refusedNow, messages, answers, timeline, hold, keep,
   })
 
+  const files = useMemo((): RowFiles => ({ groupId, channelId, request, answers, hold, keep }), [groupId, channelId, request, answers, hold, keep])
+  // Picked for the next message: they go up meanwhile, and on once the channel can be written to again.
+  const uploads = useSyncExternalStore(subscribeUploads, () => boxFiles(slot))
+  const mayWrite = writable && !refusedNow && (!channel.adminsOnly || group.role !== 'member')
+  useEffect(() => linkUploads(slot, request, mayWrite), [slot, request, mayWrite])
+
   /** Whether messages older than those shown can still be read: not past the start of the channel or retention. */
   const olderLeft = (list = shownMessages.current) => {
     const lowest = list?.[0]?.sequence
@@ -826,13 +846,26 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
     return () => document.removeEventListener('visibilitychange', left)
   }, [])
 
-  async function send(input: Send) {
+  async function send(input: Send, files?: readonly Upload[]) {
     // An earlier attempt with no answer may have gone, whatever this one says.
-    const attempt: Pending = { input, busy: true, maybe: unconfirmed.get(slot)?.maybe }
+    const stopped = new AbortController()
+    const attempt: Pending = { input, busy: true, maybe: unconfirmed.get(slot)?.maybe, ...(files ? { files, stop: () => stopped.abort() } : {}) }
+    // It goes once its files are there; until `went` it can't have arrived.
+    let went = false
+    const go = async (anew = false) => {
+      const ids = files && await arrived(files, stopped.signal, anew)
+      went = true
+      return request('groups.send', ids ? { ...input, files: ids } : input)
+    }
     const began = channelRead(groupId, channelId)
     setUnconfirmed(slot, attempt)
     try {
-      const receipt = await request('groups.send', input)
+      const receipt = await go().catch(reason => {
+        // The server let go of a file since (a day passed, or another message took it): it goes up again, once.
+        if (!files || !went || !['gone', 'invalid_request'].includes(codeOf(reason))) throw reason
+        went = false
+        return go(true)
+      })
       // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing.
       if (unconfirmed.get(slot) !== attempt) return
       if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
@@ -840,7 +873,7 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
         || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
       // Sent, it is sent, also after a refusal or once the chat closed.
       // The box emptied when it went: a draft there now was written after it, also one with the same words.
-      setUnconfirmed(slot, undefined, { input, messageId: receipt.messageId })
+      setUnconfirmed(slot, undefined, { input, files, messageId: receipt.messageId })
     } catch (reason) {
       if (unconfirmed.get(slot) !== attempt) {
         // Delivered all the same. Whether the channel may still be read is for a read of it to say, by the chat open now.
@@ -860,7 +893,7 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
       }
       // No answer may still mean it went: Retry sends it under the same ID, so it never posts twice.
       const code = codeOf(reason)
-      setUnconfirmed(slot, { input, busy: false, maybe: attempt.maybe || ['timeout', 'unavailable', 'unknown'].includes(code) })
+      setUnconfirmed(slot, { input, files, busy: false, maybe: attempt.maybe || (went && ['timeout', 'unavailable', 'unknown'].includes(code)) })
     }
   }
 
@@ -879,8 +912,8 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
     && !(copy && messages?.length && counter(messages.at(-1)!.sequence) > counter(copy.sequence))
   useEffect(() => setSent(list => (list.every(waits) ? list : list.filter(waits))), [messages, sent])
   const outgoing: Outgoing[] = [
-    ...sent.filter(waits).map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, mentions: entry.input.mentions, state: 'sent' })),
-    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, mentions: pending.input.mentions, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
+    ...sent.filter(waits).map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, mentions: entry.input.mentions, files: entry.files, state: 'sent' })),
+    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, mentions: pending.input.mentions, files: pending.files, stop: pending.stop, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
   ]
   // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
   // `about`: the earlier send that held it back, in the state it was in. The words go with that state too.
@@ -942,6 +975,10 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
     }
     // Locked, it goes privately or not at all: never to the channel in its place.
     if (secret.locked && writable) {
+      if (uploads.length) {
+        setSaidFor({ text: typed, words: 'Files can’t be sent privately yet.' })
+        return false
+      }
       if (!messageText(typed)) return false
       const taken = secret.send(typed, mentions)
       setSaidFor(taken === true ? undefined : { text: typed, words: taken })
@@ -951,7 +988,9 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
       setSaidFor({ text: typed, words: 'Messages can’t be sent right now. What you wrote stays here.' })
       return false
     }
-    if (!messageText(typed, long())) return false
+    if (!messageText(typed, long()) && (typed || !uploads.length)) return false
+    // It says so under its tile: sent with it, the message could never go.
+    if (uploads.some(one => one.step.at === 'failed' && !mayGoOn(one))) return false
     // A picked bot that left the channel hears nothing: it is said, rather than sent as if it did.
     const here = new Set(channelBots(group, channel).map(bot => bot.botId))
     const gone = mentions.find(id => !here.has(id))
@@ -964,7 +1003,7 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
     }
     setSaidFor(undefined)
     // A bot hears only of a message that carries its ID, and only a pick gives that: a typed `@Name` is only words.
-    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions })
+    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions }, uploads.length ? takeFiles(slot) : undefined)
     return true
   }
 
@@ -1003,12 +1042,15 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
   }
   const selectionContext = useMemo(() => ({ selection, eligible, ...(replyable ? { reply: replyTo } : {}) }), [selection, eligible, replyable, replyTo])
   const picked = useMemo<SelectedMessage[]>(
-    () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => ({ id: m.messageId, text: m.text })) : []),
-    [messages, selection],
+    () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => {
+      const messageId = m.messageId, names = filesAlone(m), [file, another] = filesOf(m)
+      return names && file ? { id: messageId, text: names, wordless: another ? {} : { share: () => shareFile(request, { groupId, channelId, messageId, file }) } } : { id: messageId, text: m.text }
+    }) : []),
+    [messages, selection, request, groupId, channelId],
   )
   const readAloud = useCallback((one: SelectedMessage) => {
     const message = messages?.find(m => m.messageId === one.id)
-    if (!message || isOwn(message, group.myMemberId) || !message.text.trim()) return undefined
+    if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
   }, [messages, group.myMemberId, groupId, channelId])
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
@@ -1058,9 +1100,9 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}
         {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing} writtenAs={writtenAs}
           writable={writable && canPost}
-          onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
+          onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input, pending.files) }}
           onRemove={() => setUnconfirmed(slot)}
-          questions={questions} {...(reactions ? { reactions } : {})} />}
+          questions={questions} files={files} {...(reactions ? { reactions } : {})} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
       {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
@@ -1084,6 +1126,7 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
             sendable={writable}
             placeholder={secret.locked ? 'Ask privately' : placeholder}
             accessory={secret.toggle}
+            attach={{ count: uploads.length, tiles: <BoxFiles slot={slot} files={uploads} />, ...(takesFiles && !secret.locked ? { onPick: (picked: File[]) => addFiles({ groupId, channelId }, picked) } : {}) }}
             initialText={text}
             {...(prefill ? { prefill } : {})}
             onTextChange={setText}
@@ -1105,6 +1148,7 @@ export function ChannelChat({ group, channel, request, reacts = false, hear, rec
         </div>
       )}
       <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud}
+        canPickText={id => !picked.some(one => one.id === id && one.wordless)}
         {...(reactions?.react ? { reactions: { mine: reactions.mine, react: reactions.react } } : {})}
         {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})}
         {...(replyable && secret.offered ? { onAskPrivately: (message: SelectedMessage) => secret.ask(message.id) } : {})} />

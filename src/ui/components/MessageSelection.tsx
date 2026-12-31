@@ -380,6 +380,8 @@ export function SwipeReplyMark() {
 export interface SelectedMessage {
   id: string
   text: string
+  /** It is files without words: `text` names them. Share gives the file itself, and isn't there for several. */
+  wordless?: { share?(): Promise<void> }
 }
 
 export interface MessageSelectionBarProps {
@@ -406,6 +408,8 @@ function messageActions({ selection, picked, onReply, onAskPrivately, onBring, c
   const words = joinMessages(picked.map((message) => message.text))
   const speech = one && readAloud?.(one)
   const then = (act: () => void) => () => { act(); selection.clear() }
+  const notShared = () => showToast({ key: 'share', tone: 'error', message: 'Could not share' })
+  const file = one?.wordless
   return [
     ...(one && onReply ? [{ label: 'Reply', icon: Reply, run: then(() => onReply(one)) }] : []),
     ...(one && onAskPrivately ? [{ label: 'Ask privately', icon: Lock, run: then(() => onAskPrivately(one)) }] : []),
@@ -414,13 +418,13 @@ function messageActions({ selection, picked, onReply, onAskPrivately, onBring, c
       label: 'Copy', icon: Copy, disabled: !words,
       run: then(() => void copyText(words).then((ok) => showToast(ok ? { key: 'copy', message: picked.length === 1 ? 'Message copied' : 'Messages copied' } : { key: 'copy', tone: 'error', message: 'Could not copy' }))),
     },
-    {
+    ...(file && !file.share ? [] : [{
       label: 'Share', icon: Share, disabled: !words,
-      run: then(() => void shareText(words).then((outcome) => {
+      run: then(() => void (file?.share ? file.share().catch(notShared) : shareText(words).then((outcome) => {
         if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
-        else if (outcome === 'failed') showToast({ key: 'share', tone: 'error', message: 'Could not share' })
-      })),
-    },
+        else if (outcome === 'failed') notShared()
+      }))),
+    }]),
     ...(speech ? [{ speech }] : []),
     ...(one && one.text.trim() && (canPickText?.(one.id) ?? true) ? [{ label: 'Select text', icon: TextSelect, run: () => selection.pickText(one.id) }] : []),
   ]

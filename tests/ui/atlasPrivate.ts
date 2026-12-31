@@ -49,7 +49,7 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
     calls.push({ method, input })
     const channel = input as { groupId: string; channelId: string; conversationId?: string }
     switch (method) {
-      case 'groups.features': return { methods: [...PRIVATE, ...more] }
+      case 'groups.features': return { methods: [...PRIVATE, ...more, ...(await plain('groups.features', input as Input<'groups.features'>)).methods.filter(one => one.startsWith('groups.files.'))] }
       case 'groups.audience': {
         const one = channel.conversationId && conversations.get(channel.conversationId)
         // The version of a channel is the Group's revision, of a private conversation its own.

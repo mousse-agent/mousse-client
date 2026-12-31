@@ -1625,6 +1625,16 @@ fn a_profile_offers_reactions_and_waits_for_a_change_of_one() {
     assert!(!bounded(Operation::React) && !is_hosted_read("groups.react"));
 }
 
+/// People send and open files from the phone. A piece read is a read; an upload is a write, a piece at a time.
+#[test]
+fn a_profile_offers_files_and_waits_for_each_piece_sent() {
+    assert!(offered(Operation::FilesRead) && bounded(Operation::FilesRead) && is_hosted_read("groups.files.read"));
+    for (op, name) in [(Operation::FilesBegin, "groups.files.begin"), (Operation::FilesPart, "groups.files.part")] {
+        assert!(offered(op) && hosted_offered(name));
+        assert!(!bounded(op) && !is_hosted_read(name));
+    }
+}
+
 /// The app offers reactions only with a client that has them, and only such a client is asked to watch them.
 #[test]
 fn the_app_is_told_of_reactions_only_when_the_embedded_client_has_them() {

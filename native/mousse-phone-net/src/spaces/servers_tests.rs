@@ -903,3 +903,73 @@ fn a_reaction_goes_from_one_person_to_another() {
     jo.shutdown().unwrap();
     mina.shutdown().unwrap();
 }
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let n = three.iter().chain([0; 2].iter()).take(3).fold(0u32, |n, byte| (n << 8) | u32::from(*byte));
+        for at in 0..4 {
+            out.push(if at > three.len() { '=' } else { SET[(n >> (18 - 6 * at) & 63) as usize] as char });
+        }
+    }
+    out
+}
+
+/// Two people's phones and a real server: one sends a file with no words, which goes up in pieces and goes on where it
+/// stopped, and the other reads the same bytes.
+#[test]
+fn a_file_goes_from_one_person_to_another() {
+    use sha2::{Digest, Sha256};
+    const PIECE: usize = 128 * 1024;
+    let Some(host) = own_address() else {
+        eprintln!("skipped: this computer is on no network");
+        return;
+    };
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start_for(&runtime, 14, 24, "Atlas", &host);
+    let (home, away) = (Folder::new(), Folder::new());
+    let mina = open(&home, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&mina), "Atlas");
+    let (jo, there) = joined(&mina, &a, &away, "Jo");
+    let features = ask(&jo, "groups.features", json!({"groupId": there})).unwrap();
+    for name in ["groups.files.begin", "groups.files.part", "groups.files.read"] {
+        assert!(features["methods"].as_array().unwrap().iter().any(|method| method == name));
+    }
+
+    let photo: Vec<u8> = (0..300_000u32).map(|n| (n * 31 % 251) as u8).collect();
+    let sha256 = hex(&Sha256::digest(&photo));
+    let about = json!({"groupId": there, "channelId": a.general, "name": "boats.jpg", "type": "image/jpeg", "size": "300000", "sha256": sha256});
+    let part = |upload: &Value, at: usize| {
+        let data = base64(&photo[at..photo.len().min(at + PIECE)]);
+        ask(&jo, "groups.files.part", json!({"uploadId": upload, "offset": at.to_string(), "data": data})).unwrap()
+    };
+    let begun = ask(&jo, "groups.files.begin", about.clone()).unwrap();
+    assert_eq!((&begun["offset"], &begun["complete"]), (&json!("0"), &json!(false)));
+    part(&begun["uploadId"], 0);
+    // Begun again, as after a lost connection: what the server has is not sent twice.
+    let again = ask(&jo, "groups.files.begin", about).unwrap();
+    assert_eq!((&again["uploadId"], &again["offset"]), (&begun["uploadId"], &json!(PIECE.to_string())));
+    part(&again["uploadId"], PIECE);
+    assert_eq!(part(&again["uploadId"], 2 * PIECE)["complete"], true);
+    let message = json!({"groupId": there, "channelId": a.general, "clientMessageId": "f1", "text": "", "mentions": [], "files": [again["uploadId"]]});
+    let sent = ask(&jo, "groups.send", message.clone()).unwrap();
+    assert_eq!(ask(&jo, "groups.send", message).unwrap()["messageId"], sent["messageId"]);
+
+    let page = ask(&mina, "groups.open", json!({"groupId": atlas, "channelId": a.general, "includeMeta": true})).unwrap();
+    let last = page["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["fallback"], true);
+    assert_eq!(last["files"], json!([{"index": 0, "name": "boats.jpg", "type": "image/jpeg", "size": "300000", "sha256": sha256}]));
+    let read = |at: usize| {
+        let input = json!({"groupId": atlas, "channelId": a.general, "messageId": last["messageId"], "index": 0, "offset": at.to_string()});
+        ask(&mina, "groups.files.read", input).unwrap()
+    };
+    for at in [0, PIECE, 2 * PIECE] {
+        let piece = read(at);
+        let end = photo.len().min(at + PIECE);
+        assert_eq!(piece["data"], base64(&photo[at..end]));
+        assert_eq!((&piece["more"], &piece["sha256"]), (&json!(end < photo.len()), &json!(sha256)));
+    }
+    jo.shutdown().unwrap();
+    mina.shutdown().unwrap();
+}
