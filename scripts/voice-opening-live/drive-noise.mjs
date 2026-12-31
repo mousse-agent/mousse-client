@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Phone, APP, sleep } from './phone.mjs'
-import { SCENARIOS, runScenario, scenarioRow } from './scenarios.mjs'
+import { chosen, runScenario, scenarioRow } from './scenarios.mjs'
 
 const [out, build] = process.argv.slice(2)
 mkdirSync(out, { recursive: true })
@@ -68,7 +68,7 @@ async function openVoice() {
 }
 
 const rows = []
-for (const name of Object.keys(SCENARIOS)) {
+for (const name of chosen()) {
   const film = spawn('adb', ['shell', 'screenrecord', '--bit-rate', '4000000', '--time-limit', '150', `/sdcard/${name}.mp4`])
   await sleep(1500)
   try {

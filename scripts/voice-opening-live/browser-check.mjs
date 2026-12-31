@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { SCENARIOS, runScenario, scenarioRow } from './scenarios.mjs'
+import { chosen, runScenario, scenarioRow } from './scenarios.mjs'
 
 const [url, out = 'browser-check-out'] = process.argv.slice(2)
 mkdirSync(out, { recursive: true })
@@ -17,7 +17,7 @@ const picture = (name) => page.screenshot({ path: join(out, `${name}.png`) })
 const log = (...args) => console.log('[check]', ...args)
 
 const rows = []
-for (const name of Object.keys(SCENARIOS)) {
+for (const name of chosen()) {
   await tap('Voice chat')
   await page.waitForFunction(() => document.querySelector('[data-voice-state]')?.getAttribute('data-voice-state') === 'listening', null, { timeout: 30_000 })
   await page.waitForTimeout(1000)

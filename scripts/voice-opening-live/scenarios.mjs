@@ -12,7 +12,11 @@ export const SCENARIOS = {
   end: { plan: 'later', late: 'um', tap: 'End voice chat', about: 'End voice chat is tapped while the reply is held; "um" comes back late' },
   // 4. Real words come back after the cutoff.
   words: { plan: 'later', late: 'Tell me more', about: '"Tell me more" comes back after the cutoff' },
+  // 4b. The sound's words never come back; after the reply plays on, "Tell me more" is said over it.
+  said: { plan: 'never', next: 'Tell me more', about: '"Tell me more" is said after the reply played on, the first transcript never comes' },
 }
+/** The scenarios a run takes: all, or those named in VOICE_SCENARIOS (comma separated). */
+export const chosen = () => (globalThis.process?.env?.VOICE_SCENARIOS || Object.keys(SCENARIOS).join(',')).split(',').filter((name) => SCENARIOS[name])
 
 /** The cutoff of the PR (HELD_UNDECIDED_MS), counted from the end of the sound's utterance (its 800 ms pause). */
 export const CUTOFF_MS = 10_000
@@ -73,6 +77,15 @@ export async function runScenario(name, { probe, tap, picture, log }) {
     await probe(`window.__probe.release(${JSON.stringify(scenario.late)})`)
     await sleep(4000)
     await picture(`${name}-3-after-cutoff`, `${scenario.about}: past the cutoff and the late words`)
+  } else if (name === 'said') {
+    const resumed = await until('the reply plays on', cutoff + 4000 - (await now()), playedOn)
+    if (resumed) await sleep(1500)
+    await picture(`${name}-2-before-words`, `${scenario.about}: just before the words are said`)
+    const second = await probe(`(window.__probe.hear(${JSON.stringify(scenario.next)}), window.__probe.events.length)`)
+    await probe('window.__probe.say()')
+    await until('the words end', 15_000, async () => (await events(second)).find((event) => event.ev === 'say-end'))
+    await sleep(2500)
+    await picture(`${name}-3-after-words`, `${scenario.about}: 2.5 s after the words`)
   } else if (name === 'words') {
     const resumed = await until('the reply plays on', cutoff + 4000 - (await now()), playedOn)
     if (resumed) await sleep(1500)
@@ -125,6 +138,7 @@ export function scenarioRow(name, events, start, sound) {
     clips.set(event.clip, clip)
   }
   const given = after.find((event) => event.ev === 'transcript-given')
+  const asks = after.filter((event) => event.ev === 'transcript-asked')
   // A clip that ends also fires 'pause': a stop is a pause with no 'ended' of that clip right after it.
   const stop = given && after.find((event) => event.ev === 'pause' && event.t >= given.t &&
     !after.some((other) => other.ev === 'ended' && other.clip === event.clip && other.t >= event.t && other.t - event.t < 100))
@@ -141,6 +155,7 @@ export function scenarioRow(name, events, start, sound) {
     lateWords: given?.text ?? null,
     stoppedMsAfterWords: stop ? Math.round(stop.t - given.t) : null,
     sentAfterSound: sent,
+    secondUtteranceEndMsAfterFirst: asks[1] ? Math.round(asks[1].t - asks[0].t) : null,
     piecesSpoken: requests.length,
     spokenEqualsReply: replyStart ? norm(requests.join(' ')) === norm(replyStart.text) : null,
     piecesRepeated: requests.length !== new Set(requests).size,
