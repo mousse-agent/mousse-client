@@ -158,6 +158,8 @@ it('drops a direct channel’s readers during a foreground check and names only 
   const { state, open, away, back } = await mount({ direct: true })
   const group = state.groups[0]!
   await open('plans')
+  // Who can read it is in the channel's info.
+  fireEvent.click(screen.getAllByRole('button', { name: 'Channel info for #plans' })[0]!)
   const line = () => screen.queryByRole('button', { name: /^(Could read at .+|Can read):/ })
   await waitFor(() => expect(line()).toHaveTextContent('you and Jo'))
   await away()

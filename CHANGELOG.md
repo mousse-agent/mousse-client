@@ -32,7 +32,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group channel stays open when you come back to the app without a connection, and keeps a photo you picked.
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
-- Who can read a Group channel, and the plus for files, show much sooner after you open it.
+- The plus for files in a Group channel shows much sooner after you open it.
 - Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
 - The list of private conversations in a Group channel shows who is in each one.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
@@ -43,6 +43,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.
 - In voice chat, a noise written down as a sound, or an "mm-hmm", no longer stops a reply or goes as a message.
 - Group info opens faster. It no longer waits for live updates to connect first.
+- Who can read a Group channel now shows in the channel's info, not over its chat.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
 - Voice chat makes no waiting sound when it is turned off on your computer, once the computer is updated.
