@@ -30,7 +30,7 @@ for (const name of conditions) {
   console.log(`| ${name} | ${cells.join(' | ')} |`)
 }
 console.log('\n### Every turn\n')
-console.log('| run | condition | end→sent | think | text→sound | end→sound | paused after start | holds (at ms after text, why, ms, release) | decides | sent after the question | first reply sounded ms | sent → its answer sounds | reply over the person's speech / over detector-confirmed speech ms | longtasks (max ms) | cue | spoken = reply |')
+console.log('| run | condition | end→sent | think | text→sound | end→sound | paused after start | holds (at ms after text, why, ms, release) | decides | sent after the question | first reply sounded ms | sent → its answer sounds | reply over the person speaking / over detector-confirmed speech ms | longtasks (max ms) | cue | spoken = reply |')
 console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
 for (const row of all) {
   const holds = row.holds.map((hold) => `${hold.at} ${hold.why}${hold.phase ? `/${hold.phase}` : ''} ${hold.ms ?? 'never'}${hold.release ? ` ${hold.release}` : ''}`).join('; ') || '–'
