@@ -333,6 +333,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot chat that opens on an applet no longer jumps right after it shows.
 - Scroll up with your finger on an applet and the chat stays there. Before, the next words took you back to the end.
 
+## 0.5.3 (2026-12-30)
+
+- A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
+
 ## 0.4.9-rc.2 (2026-12-13)
 
 - The Usage tab checks each computer itself and groups limits by account, with each account shown once.
