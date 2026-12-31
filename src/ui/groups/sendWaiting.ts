@@ -9,6 +9,7 @@ import { dropDraft } from './privateDraftSync'
 import { allSendings, restorePrivate, sendingOf, setSending, watchPrivate } from './privateStore'
 import { codeOf, isRefusal } from './problems'
 import { anyUnsent, openUnsent } from './unsentStore'
+import type { Session } from './contract'
 import type { Directory } from './useGroups'
 
 /** How long after a look at a Group that failed, or was not answered, it is looked at again. */
@@ -51,7 +52,7 @@ export function sendWaiting(directory = latest) {
 }
 
 /** No word on whether it may go: it is asked again, for as long as the queue of a channel would (`groupOutbox.ts`). */
-const LATER = new Set(['timeout', 'unavailable', 'unknown', 'offline', 'cancelled', 'closed', 'busy', 'stale_revision', 'no_watch', 'unsupported'])
+const LATER = new Set(['timeout', 'unavailable', 'unknown', 'offline', 'cancelled', 'closed', 'busy', 'stale_revision', 'no_watch', 'unsupported', 'not_available', 'cannot_check'])
 /** By box, the message that is tried, and since when. */
 const tries = new Map<string, { id: string; since: number; busy: boolean }>()
 /**
@@ -62,14 +63,20 @@ async function goPrivately(directory: Directory, slot: string) {
   const [groupId, channelId, , conversationId] = slot.split('/') as [string, string, string?, string?]
   const group = directory.groups.find(one => one.groupId === groupId), { session } = directory, { request } = session
   if (group && (group.discovered || (group.unreachable && !isRefusal(group.unreachable)))) return sendingOf(slot)?.waits && askAgain(directory)
-  if (!group?.channels.some(channel => channel.channelId === channelId)) return setSending(slot)
-  // Its live watch is not up yet: nobody can say who would read it. A new list comes with it.
-  if (session.listsPrivate?.(groupId) === false) return
+  if (!group?.channels.some(channel => channel.channelId === channelId)) { setSending(slot); return letGo(session, groupId) }
   const one = sendingOf(slot)!, id = one.input.clientMessageId, before = tries.get(slot)
+  // Nothing private goes without the Group's live watch. An open chat keeps one: with none, it is begun for this message.
+  if (session.listsPrivate?.(groupId) === false) {
+    if (!one.waits) return
+    session.watch?.(groupId, [channelId], true).catch(() => {})
+    return askAgain(directory)
+  }
   if (before?.busy) return
   const mine = { id, since: before?.id === id ? before.since : Date.now(), busy: true }
   tries.set(slot, mine)
   try {
+    // What the Group offers is asked anew with each watch, and before that nothing private goes.
+    await request('groups.features', { groupId })
     if (conversationId && !(await request('groups.private.list', { groupId, channelId })).conversations.some(it => it.conversationId === conversationId)) {
       if (directory.current()) setSending(slot)
       return
@@ -90,7 +97,12 @@ async function goPrivately(directory: Directory, slot: string) {
     again = setTimeout(sendWaiting, AGAIN_MS)
   } finally {
     mine.busy = false
+    letGo(session, groupId)
   }
+}
+/** Ends the watch begun for the messages of a Group, once none waits there. */
+function letGo(session: Session, groupId: string) {
+  if (!allSendings().some(([slot, { waits }]) => waits && slot.startsWith(groupId + '/'))) void session.unwatch?.(groupId, true).catch(() => {})
 }
 
 /** Reads the list again, behind what is on screen, until one comes: that one says what is next. */

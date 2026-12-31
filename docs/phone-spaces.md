@@ -297,11 +297,12 @@ removed it. Nothing is sent while the app is closed.
   **Unsent messages** below the Groups, to copy or remove. A Group that only can't be reached is no such case.
 - **Whose.** Signing out of Mousse Plus deletes all of it, and so does another profile's sign-in. A check of the sign-in
   that fails deletes nothing. What does not open with the key is deleted; while the key can't be read, everything stays.
-- **A private message** is kept in the same place, with the box it was written in and who would read it then. After a start
-  one whose sending was cut off goes by itself, with the same ID and the same `audienceVersion`: to the readers it was
-  written for, or to nobody. With no word for 30 seconds, or refused, it stands where it was written, with Retry and Remove,
-  as does one that had failed before. Once its Group, channel or conversation is not listed any more, it is deleted with
-  its words. It is not shown under Unsent messages.
+- **A private message** is kept in the same place, with the box it was written in and who would read it then. After a
+  start one whose sending was cut off goes by itself, with the same ID and the same `audienceVersion`: to the readers it
+  was written for, or to nobody. It needs the Group's live watch: with no chat open it begins a `spare` one, which ends
+  once nothing waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
+  was written, with Retry and Remove, as does one that had failed before. Once its Group, channel or conversation is not
+  listed any more, it is deleted with its words. It is not shown under Unsent messages.
 
 ### Files of messages
 

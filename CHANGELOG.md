@@ -20,6 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
+- Group info says Forever when a Group keeps its messages for good. It used to say 0 days.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
 - In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.

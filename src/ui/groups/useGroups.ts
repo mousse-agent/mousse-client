@@ -440,7 +440,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'capabilities' || event?.reason === 'uncapped') return
       if (event?.reason === 'watched') {
         ++watchesBegun
-        return setDirectory(shown => shown && { ...shown, watchesBegun })
+        setDirectory(shown => shown && { ...shown, watchesBegun })
+        return sendWaiting()
       }
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { base64ToBytes } from '../../src/connection/speech'
 import type { ThreadCacheBackend, ThreadCacheRow } from '../../src/connection/threadCache'
-import { FILE_METHODS, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
+import { FILE_METHODS, type Changed, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
 import { atlas } from './atlas'
 import { fakeIndexedDb } from './fakeIndexedDb'
 
@@ -49,10 +49,12 @@ function world() {
   const state = { profile: 'one' as string | undefined, /** The check of the sign-in fails with this. */ trouble: '', session: 1, groups: [group], adminsOnly: false, offline: false, bots: ['notes'], taken: [] as (Message & { input: Send })[],
     /** Private conversations with Jo, and the version of who reads them. */
     talks: [] as { groupId: string; channelId: string; conversationId: string; startedBy: string; said: { clientMessageId: string; text: string }[] }[], readers: 1,
-    /** The Group's live watch is up. */
+    /** A live watch of the Group comes up when it is asked for. */
     watched: true,
     /** What is written behind a lock, as the other devices of the person see it. */
     drafts: [] as { id: string; draft: unknown }[] }
+  /** Nothing private goes without the Group's live watch, nor before it was asked what the Group offers since it came up. */
+  let live: { for?: 'screen' | 'message'; up?: boolean; offered?: boolean } = {}
   const sends: Send[] = [], uploads = new Map<string, { name: string; sha256: string; size: number; had: number[] }>()
   /** The next calls of a method, instead of the usual answer. */
   const next: Record<string, ((usual: () => Promise<unknown>) => Promise<unknown>)[]> = {}
@@ -90,7 +92,7 @@ function world() {
   async function usual(method: string, input: Sent): Promise<unknown> {
     if (state.offline) throw { code: 'offline' }
     if (method === 'groups.list') return { groups: structuredClone(state.groups) }
-    if (method === 'groups.features') return { methods: [...FILE_METHODS, ...PRIVATE] }
+    if (method === 'groups.features') { live.offered = live.up; return { methods: [...FILE_METHODS, ...live.up ? PRIVATE : []] } }
     if (method === 'groups.files.part') {
       const upload = uploads.get(input.uploadId!)!
       for (const byte of base64ToBytes(input.data!)) upload.had.push(byte)
@@ -99,7 +101,10 @@ function world() {
     const found = state.groups.find(({ groupId }) => groupId === input.groupId)
     if (!found) throw { code: 'access_denied' }
     if (method === 'groups.info') return structuredClone(found)
-    if (method.startsWith('groups.private.') || method === 'groups.audience') return privately(method, input as never)
+    if (method.startsWith('groups.private.') || method === 'groups.audience') {
+      if (!live.offered && (method !== 'groups.audience' || 'conversationId' in input)) throw { code: 'not_available' }
+      return privately(method, input as never)
+    }
     const channel = found.channels.find(({ channelId }) => channelId === input.channelId)
     if (!channel) throw { code: 'not_found' }
     if (method === 'groups.send') return take(input)
@@ -121,16 +126,33 @@ function world() {
     const planned = next[method]?.shift()
     return planned ? planned(() => usual(method, input)) : usual(method, input)
   }) as unknown as Request
-  let reset!: () => void, again!: () => void
+  let reset!: () => void, again!: () => void, tell!: (event: Changed) => void
   const source: GroupsSource = {
     async session() {
       if (state.trouble) throw { code: state.trouble }
       if (!state.profile) return undefined
-      return { profileId: state.profile, sessionId: `s${state.session}`, writable: true, manage: true, chat: true, request, listsPrivate: () => state.watched }
+      live = {}
+      return {
+        profileId: state.profile, sessionId: `s${state.session}`, writable: true, manage: true, chat: true, request, listsPrivate: () => live.up === true,
+        async watch(groupId, _, spare) {
+          if (spare && live.for) return
+          live.for = spare ? 'message' : 'screen'
+          if (live.up || !state.watched) return
+          live.up = true
+          tell({ groupId, reason: 'coverage', notLive: [] })
+          tell({ groupId, reason: 'watched' })
+        },
+        async unwatch(groupId, spare) {
+          if (spare && live.for !== 'message') return
+          const { up } = live
+          live = {}
+          if (up) tell({ groupId, reason: 'permissions', what: 'private' })
+        },
+      }
     },
-    listen: async (notify, signedIn) => { again = () => notify({ groupId: '', reason: 'discovery' }); reset = signedIn; return () => {} },
+    listen: async (notify, signedIn) => { tell = notify; again = () => notify({ groupId: '', reason: 'discovery' }); reset = signedIn; return () => {} },
   }
-  return { state, sends, uploads, next, source, listAgain: () => again(), signInChanged: () => reset() }
+  return { state, sends, uploads, next, source, watches: () => live.up && live.for, listAgain: () => again(), signInChanged: () => reset() }
 }
 let server: ReturnType<typeof world>
 let end: (() => Promise<void>) | undefined
@@ -589,6 +611,8 @@ describe('a private message', () => {
       expect(server.sends[1]).toEqual(server.sends[0])
       expect(said()).toEqual([['Can you swap?']])
       expect(store.rows.size).toBe(0)
+      // The watch begun for it is over.
+      expect(server.watches()).toBeUndefined()
       server.next['groups.private.send'] = [lost]
       await talk(next)
       await answer(next, 'On Friday')
@@ -696,6 +720,18 @@ describe('a private message', () => {
     await app.settle()
     expect(said()).toEqual([['Hello Jo', 'For Jo']])
     expect(app.screen.queryByText('waits')).toBeNull()
+  })
+
+  it('leaves the watch to a chat that is opened meanwhile', async () => {
+    await left('For Jo')
+    server.next['groups.private.send'] = [fails('unavailable')]
+    const app = await start()
+    expect(server.watches()).toBe('message')
+    await app.open('plans')
+    expect(server.watches()).toBe('screen')
+    await app.listAgain()
+    expect(said()).toEqual([['Hello Jo', 'For Jo']])
+    expect(server.watches()).toBe('screen')
   })
 
   it('that waits for its writer has nothing read for it', async () => {
