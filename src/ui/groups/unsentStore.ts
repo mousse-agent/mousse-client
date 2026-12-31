@@ -7,10 +7,13 @@ import { groupsKey, sealed, unsealed } from '../../connection/groupsCache'
 import { blobBytes } from '../../net/engine/stagedFiles'
 import type { Unsent } from './groupOutbox'
 import { keptUpload, readied, type Upload } from './groupUploads'
+import type { PrivateSending } from './privateStore'
 
 /** `sha256`: all of its bytes are kept. */
 type KeptFile = Pick<Upload, 'name' | 'type' | 'size' | 'sha256' | 'located'>
 type Kept = Omit<Unsent, 'files' | 'state' | 'out' | 'found'> & { failed?: true; files?: KeptFile[] }
+/** A private message, by the box it was written in. */
+type KeptPrivate = { slot: string; sending: PrivateSending }
 
 const DATABASE = 'mousse-groups-unsent'
 const STORE = 'kept'
@@ -65,8 +68,15 @@ const keeps = () => Capacitor.isNativePlatform() && !!globalThis.indexedDB && !!
 let now: { whose: string; messages: Map<string, Unsent> } | undefined
 
 const isText = (value: unknown): value is string => typeof value === 'string'
-function read(text: string): Kept | undefined {
-  const one = JSON.parse(text) as Kept, { input, from, files } = one
+const areTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText)
+function read(text: string): Kept | KeptPrivate | undefined {
+  const saved = JSON.parse(text) as Kept | KeptPrivate
+  if ('slot' in saved) {
+    const { input, audience, state } = saved.sending
+    return [saved.slot, state, input.clientMessageId, input.text].every(isText) && [input.mentions, input.memberIds, input.botIds].every(areTexts)
+      && Number.isSafeInteger(input.audienceVersion) && [audience.readers, audience.bots].every(Array.isArray) ? saved : undefined
+  }
+  const one = saved, { input, from, files } = one
   const whole = [input.groupId, input.channelId, input.clientMessageId, input.text, from.memberId, from.group, from.channel].every(isText)
     && Array.isArray(input.mentions) && input.mentions.every(isText) && Number.isFinite(one.order) && Number.isFinite(one.since)
     && (files === undefined || (Array.isArray(files) && files.every(file => isText(file.name) && isText(file.type) && Number.isFinite(file.size))))
@@ -88,14 +98,14 @@ async function fileOf(key: string, { name, type, size, sha256 }: KeptFile): Prom
  * The messages kept of this sign-in, oldest first, and from now on each that is saved. Those of any other sign-in of the
  * same source go. Rejects when they can't be read for now: they stay, for the next time.
  */
-export async function openUnsent(source: string, profileId: string): Promise<Unsent[]> {
-  const whose = keyOf(source, profileId, '')
-  if (!keeps() || now?.whose === whose) return []
+export async function openUnsent(source: string, profileId: string): Promise<{ messages: Unsent[]; privately: KeptPrivate[] }> {
+  const whose = keyOf(source, profileId, ''), none = { messages: [], privately: [] }
+  if (!keeps() || now?.whose === whose) return none
   const mine = now = { whose, messages: new Map<string, Unsent>() }
   const messageOf = (key: string) => key.slice(whose.length).split('\n')[0]!
   try {
     return await step(async () => {
-      const keys = (await run('readonly', store => store.getAllKeys())).map(String), found = new Map<string, Unsent>()
+      const keys = (await run('readonly', store => store.getAllKeys())).map(String), found = new Map<string, Unsent>(), secrets = new Map<string, KeptPrivate>()
       for (const key of keys) {
         const id = messageOf(key)
         if (!key.startsWith(whose) || key !== whose + id) continue
@@ -103,17 +113,18 @@ export async function openUnsent(source: string, profileId: string): Promise<Uns
         // One that does not open with the key that is here never will.
         const one = await unsealed(lock, secret).then(bytes => read(new TextDecoder().decode(bytes))).catch(() => undefined)
         if (!one) continue
+        if ('slot' in one) { secrets.set(id, one); continue }
         const { failed: given, files, ...rest } = one, { groupId, channelId } = one.input
         found.set(id, {
           ...rest, out: true, ...(given ? { state: 'failed' } : { state: 'sending', maybe: true }),
           ...(files ? { files: files.map((file, index) => keptUpload({ groupId, channelId }, file, fileOf(keyOf(key, index), file))) } : {}),
         })
       }
-      const goes = (key: string) => key.startsWith(source + '\n') && !(key.startsWith(whose) && found.has(messageOf(key)))
+      const goes = (key: string) => key.startsWith(source + '\n') && !(key.startsWith(whose) && (found.has(messageOf(key)) || secrets.has(messageOf(key))))
       if (keys.some(goes)) await drop(goes)
-      if (now !== mine) return []
+      if (now !== mine) return none
       for (const [id, one] of found) mine.messages.set(id, one)
-      return [...found.values()].sort((a, b) => a.order - b.order)
+      return { messages: [...found.values()].sort((a, b) => a.order - b.order), privately: [...secrets.values()] }
     })
   } catch (reason) {
     if (now === mine) now = undefined
@@ -166,9 +177,13 @@ export function saveUnsent(one: Unsent) {
     await write()
   })().catch(failed('a file of an unsent message is not kept'))
 }
-/** It arrived, or its writer removed it. */
-export function dropUnsent(id: string) {
+/** Keeps a private message as it stands now. */
+export function savePrivate(slot: string, sending: PrivateSending) {
   const mine = now
-  if (!mine?.messages.delete(id)) return
-  void step(() => drop(key => key === mine.whose + id || key.startsWith(mine.whose + id + '\n'))).catch(failed('an unsent message was not deleted'))
+  if (mine) void step(() => put(mine.whose + sending.input.clientMessageId, new TextEncoder().encode(JSON.stringify({ slot, sending } satisfies KeptPrivate)))).catch(failed('a private message is not kept'))
 }
+const away = (whose: string, id: string) =>
+  void step(() => drop(key => key === whose + id || key.startsWith(whose + id + '\n'))).catch(failed('an unsent message was not deleted'))
+/** It arrived, or its writer removed it. */
+export function dropUnsent(id: string) { if (now?.messages.delete(id)) away(now.whose, id) }
+export function dropPrivate(id: string) { if (now) away(now.whose, id) }

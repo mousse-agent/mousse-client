@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - A Group message that has not gone out yet, and its files, survive closing the app. It goes when you open it again.
+- A private message in a Group that has not gone out yet survives closing the app too.
 - A Group channel stays open when you come back to the app without a connection, and keeps a photo you picked.
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.

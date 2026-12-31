@@ -3,7 +3,10 @@
 import { useSyncExternalStore } from 'react'
 import { goOnAs, hasChat, isLost, loseChannel, onSend, outbox } from './ChannelChat'
 import { details } from './GroupSheet'
+import { GIVE_UP_MS } from './groupOutbox'
 import { linkOf, linkUploads } from './groupUploads'
+import { dropDraft } from './privateDraftSync'
+import { allSendings, restorePrivate, sendingOf, setSending, watchPrivate } from './privateStore'
 import { codeOf, isRefusal } from './problems'
 import { anyUnsent, openUnsent } from './unsentStore'
 import type { Directory } from './useGroups'
@@ -19,6 +22,7 @@ export function sendWaiting(directory = latest) {
   clearTimeout(again)
   if (!directory?.current()) return
   const { groups, session: { request } } = directory
+  for (const [slot] of allSendings()) void goPrivately(directory, slot)
   for (const slot of outbox.slots()) {
     const [groupId, channelId] = slot.split('/') as [string, string], group = groups.find(one => one.groupId === groupId)
     // Out of reach for now, or not opened here yet: that says nothing of the channel.
@@ -46,6 +50,49 @@ export function sendWaiting(directory = latest) {
   }
 }
 
+/** No word on whether it may go: it is asked again, for as long as the queue of a channel would (`groupOutbox.ts`). */
+const LATER = new Set(['timeout', 'unavailable', 'unknown', 'offline', 'cancelled', 'closed', 'busy', 'stale_revision', 'no_watch', 'unsupported'])
+/** By box, the message that is tried, and since when. */
+const tries = new Map<string, { id: string; since: number; busy: boolean }>()
+/**
+ * A private message of a box: it goes on if the app was closed while it was sent, to the same readers or to nobody. Whatever
+ * its state, it is gone with the conversation, the channel or the Group it was written in.
+ */
+async function goPrivately(directory: Directory, slot: string) {
+  const [groupId, channelId, , conversationId] = slot.split('/') as [string, string, string?, string?]
+  const group = directory.groups.find(one => one.groupId === groupId), { session } = directory, { request } = session
+  if (group && (group.discovered || (group.unreachable && !isRefusal(group.unreachable)))) return sendingOf(slot)?.waits && askAgain(directory)
+  if (!group?.channels.some(channel => channel.channelId === channelId)) return setSending(slot)
+  // Its live watch is not up yet: nobody can say who would read it. A new list comes with it.
+  if (session.listsPrivate?.(groupId) === false) return
+  const one = sendingOf(slot)!, id = one.input.clientMessageId, before = tries.get(slot)
+  if (before?.busy) return
+  const mine = { id, since: before?.id === id ? before.since : Date.now(), busy: true }
+  tries.set(slot, mine)
+  try {
+    if (conversationId && !(await request('groups.private.list', { groupId, channelId })).conversations.some(it => it.conversationId === conversationId)) {
+      if (directory.current()) setSending(slot)
+      return
+    }
+    if (!one.waits || sendingOf(slot) !== one) return
+    const { clientMessageId, text, mentions, audienceVersion, botIds, memberIds, under } = one.input
+    await (conversationId ? request('groups.private.send', { groupId, conversationId, clientMessageId, text, mentions, audienceVersion })
+      : request('groups.private.start', { groupId, channelId, clientMessageId, text, mentions, audienceVersion, botIds, memberIds, ...(under ? { under } : {}) }))
+    if (sendingOf(slot) !== one) return
+    setSending(slot)
+    void dropDraft(session, { groupId, channelId }, slot, one.draftId)
+  } catch (reason) {
+    if (!one.waits || sendingOf(slot) !== one) return
+    const code = codeOf(reason), { waits: _, ...rest } = one
+    if (!LATER.has(code) || Date.now() - mine.since > GIVE_UP_MS) return setSending(slot, { ...rest, state: code === 'readers_changed' ? 'changed' : 'maybe' })
+    if (!directory.current()) return
+    clearTimeout(again)
+    again = setTimeout(sendWaiting, AGAIN_MS)
+  } finally {
+    mine.busy = false
+  }
+}
+
 /** Reads the list again, behind what is on screen, until one comes: that one says what is next. */
 function askAgain(directory: Directory) {
   clearTimeout(again)
@@ -66,19 +113,20 @@ function setKept(next: boolean) {
 }
 /** This sign-in is there: what the phone kept of it goes on. */
 export function restoreUnsent(source: string, profileId: string) {
-  openUnsent(source, profileId).then(messages => {
+  openUnsent(source, profileId).then(({ messages, privately }) => {
     outbox.restore(messages)
+    for (const { slot, sending } of privately) restorePrivate(slot, sending)
     setKept(false)
-    if (messages.length) sendWaiting()
+    if (messages.length || privately.length) sendWaiting()
   }, (reason: unknown) => { console.warn(`[groups] unsent messages can not be read now: ${(reason as Error | null)?.name ?? 'unknown'}`) })
 }
 
 function watch(watcher: () => void) {
-  if (!watchers.size) void anyUnsent().then(any => { if (any && !outbox.slots().length) setKept(true) }, () => {})
+  if (!watchers.size) void anyUnsent().then(any => { if (any && !outbox.slots().length && !allSendings().length) setKept(true) }, () => {})
   watchers.add(watcher)
-  const stop = onSend(watcher)
-  return () => { watchers.delete(watcher); stop() }
+  const stop = onSend(watcher), stopPrivate = watchPrivate(watcher)
+  return () => { watchers.delete(watcher); stop(); stopPrivate() }
 }
-const waits = () => kept || outbox.slots().some(slot => outbox.list(slot).some(one => one.state === 'sending'))
+const waits = () => kept || allSendings().some(([, one]) => one.waits) || outbox.slots().some(slot => outbox.list(slot).some(one => one.state === 'sending'))
 /** Whether something written in a Group waits to go: then Groups are read on every tab. */
 export const useWaitsToGo = () => useSyncExternalStore(watch, waits)
