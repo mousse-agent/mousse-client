@@ -38,6 +38,9 @@
 /* Idle bots sleep (paused pose + floating z) at full colour, without the fade a paused bot has. */
 .bot-row-face.is-resting .bot-face[data-state='paused'][data-drawn] .bot-face-canvas,
 .bot-row-face.is-resting .bot-face[data-state='paused'] .bot-face-shot { opacity: 1; }
+/* A resting face's fade is a layer of its own: an older Android WebView (124) can paint only a sliver of the face in a
+ * row after a cold start, until something repaints it. */
+.bot-list-row .bot-face[data-state='paused'] .bot-face-layers { will-change: opacity; }
 .bot-row-dot {
   position: absolute;
   top: 0;
