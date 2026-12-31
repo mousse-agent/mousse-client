@@ -11,6 +11,10 @@ name: Groups 564 timings
 on:
   push:
     branches: [ci/groups-564-timing]
+    # The final report is packaged by groups-564-report.yml; it does not run the emulator again.
+    paths-ignore:
+      - scripts/groups-fresh-live/564-report/**
+      - .github/workflows/groups-564-report.yml
 
 permissions:
   contents: read
