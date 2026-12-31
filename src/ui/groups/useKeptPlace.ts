@@ -146,8 +146,9 @@ export function useKeptPlace(timeline: RefObject<HTMLElement>, initial: () => Me
     }
     letGo.current = keepInPlace(box, row.element, row.top, row.element.closest('.mg-messages'), was.from)
     scrolledTo.current = box.scrollTop
-    // Selected at the end, with new messages below it now: they no longer look at the end.
-    if (!atEnd(box)) pin(false)
+    // Selected at the end, with new messages below it now: they no longer look at the end. Rows that got shorter can
+    // bring the end into sight with no scroll: that is the end then.
+    pin(atEnd(box))
   }, [timeline, land, toEnd, pin])
   useLayoutEffect(keep, [drawn, keep])
   /** Rows that wait, now shorter than the view or in a taller one, can be at their end with no scroll left to say so. */
