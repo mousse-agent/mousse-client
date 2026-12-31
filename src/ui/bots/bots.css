@@ -1567,7 +1567,7 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 }
 
 /* A message the outbox could not send (BotChat FailedSendLine): calm text, with Retry and Delete as plain links. */
-.bot-failed-send button, .bot-group-time button { color: var(--accent-text); font-weight: 500; padding: 6px 2px; }
+.bot-failed-send button, .bot-group-time button, .bot-cut-mark button { color: var(--accent-text); font-weight: 500; padding: 6px 2px; }
 /* A picture or video in the picture boxes (BotMediaTile), the same while it goes up and once sent. */
 .bot-media { border: 0; color: #ffffff; }
 .bot-media.is-video { background: #16161a; }

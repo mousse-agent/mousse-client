@@ -15,10 +15,11 @@ import {
   type SecretRequestView,
 } from '../../connection/secretRequests'
 import { BOX_RANK, BoxRow, type BoxBarItem } from '../components/BoxBar'
-import { Check, ExternalLink, Eye, EyeOff, Lock, X } from '../components/icons'
+import { Check, ExternalLink, Lock, X } from '../components/icons'
 import { Button } from '../components/primitives'
+import { SecretBox } from '../components/SecretBox'
 import { Sheet } from '../components/Sheet'
-import { holdPrivateScreen, onAppHidden, revealAllowed } from '../lib/privateScreen'
+import { revealAllowed } from '../lib/privateScreen'
 
 export const answerSecretOn = (computer?: string): string => `Answer it on ${computer?.trim() || 'the computer'}.`
 
@@ -196,50 +197,6 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
         </div>
       </Sheet>
     </>
-  )
-}
-
-interface SecretBoxProps {
-  value: string
-  shown: boolean
-  label: string
-  placeholder: string
-  disabled: boolean
-  canReveal: boolean
-  onChange(value: string): void
-  onToggle(): void
-  onSubmit(): void
-  onLeave(): void
-}
-
-/** The masked box. While it is on screen, a sheet sliding away included, the window is secure; leaving the app empties it. */
-function SecretBox({ value, shown, label, placeholder, disabled, canReveal, onChange, onToggle, onSubmit, onLeave }: SecretBoxProps) {
-  const leave = useRef(onLeave)
-  leave.current = onLeave
-  useEffect(() => holdPrivateScreen(), [])
-  useEffect(() => onAppHidden(() => leave.current()), [])
-  return (
-    <form className="m-secret-sheet__field" onSubmit={(event) => { event.preventDefault(); onSubmit() }}>
-      <input
-        className="m-secret-sheet__input"
-        type={shown ? 'text' : 'password'}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        aria-label={label}
-        placeholder={placeholder}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="off"
-        spellCheck={false}
-        data-private="true"
-        disabled={disabled}
-      />
-      {canReveal && (
-        <button type="button" className="m-secret-sheet__eye" onClick={onToggle} aria-label={shown ? 'Hide the secret' : 'Show the secret'} aria-pressed={shown}>
-          {shown ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
-        </button>
-      )}
-    </form>
   )
 }
 

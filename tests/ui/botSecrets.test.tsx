@@ -64,6 +64,7 @@ function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
     chat: vi.fn(async () => ({ messages: [stubMessage()] })),
     send: vi.fn(async (_botId, text) => stubMessage({ seq: 99, id: 'sent-1', author: 'owner', text })),
     stop: vi.fn(async () => undefined),
+    retry: vi.fn(async () => undefined),
     stopWork: vi.fn(async () => undefined),
     markRead: vi.fn(async () => undefined),
     answer: vi.fn(async () => stubMessage()),

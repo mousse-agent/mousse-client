@@ -14,6 +14,7 @@ import { readAloud, useReadAloud } from '../speech/readAloud'
 import { useRouter } from '../state/router'
 import { showToast } from '../toast/toastStore'
 import { deviceIcon } from './DevicesPage'
+import { OnlineProviders } from './OnlineProviders'
 import { Group, MenuRow, Row, SettingsPage, SwitchRow, Tile, type Choice } from './parts'
 import { PopMenu } from './PopMenu'
 import { isSelected } from './speechSetup'
@@ -188,6 +189,7 @@ function ComputerVoice({ computer, runsOn, more }: { computer: Computer; runsOn?
           {more}
         </Group>
       )}
+      {setup && view.connections && <OnlineProviders view={view} setup={setup} computerName={computer.name} />}
       {!known && more && <Group label="Voice chat">{more}</Group>}
     </>
   )
