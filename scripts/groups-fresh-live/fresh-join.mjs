@@ -834,7 +834,7 @@ const ARM = (kind, live) => `(() => {
   const live = ${JSON.stringify(live ?? null)}
   const run = t.run = { kind: ${JSON.stringify(kind)}, armed, tap: null, marks: {}, done: false,
     timelineBefore: [...document.querySelectorAll('.mg-chat__timeline')].some(visible),
-    sheetBefore: !!document.querySelector('.m-sheet:not([data-closing]) .mg-sheet') }
+    sheetBefore: [...document.querySelectorAll('.m-sheet:not([data-closing]) .mg-sheet')].some((one) => one.className === 'mg-sheet') }
   const mark = (name) => { if (run.marks[name] === undefined) run.marks[name] = Math.round(performance.now() - run.tap) }
   const frame = () => {
     if (run.done) return
@@ -849,7 +849,8 @@ const ARM = (kind, live) => `(() => {
         if (text.includes('Could not load messages')) mark('error')
         if (run.marks.firstMessages !== undefined && (run.marks.liveShown !== undefined || !live)) run.done = true
       } else {
-        const sheets = [...document.querySelectorAll('.m-sheet:not([data-closing]) .mg-sheet')]
+        // GroupSheet's own body is exactly "mg-sheet"; the chat is "mg-sheet mg-chat", other sheets "mg-sheet mg-stack".
+        const sheets = [...document.querySelectorAll('.m-sheet:not([data-closing]) .mg-sheet')].filter((one) => one.className === 'mg-sheet')
         const sheet = sheets[sheets.length - 1]
         if (sheet) {
           mark('sheetShown')
