@@ -351,7 +351,7 @@ async fn an_open_group_hears_all_its_channels_and_asks_for_nothing_while_idle() 
 async fn each_message_that_people_react_to_is_told_of() {
     let phone = Phone::start(5, |_| {}).await;
     let any = (String::new(), String::new());
-    assert_eq!(phone.reactions(), [any.clone()]);
+    assert_eq!(phone.reactions(), std::slice::from_ref(&any));
     for (message, version) in [("m1", 1), ("m2", 1), ("m1", 2), ("m1", 3)] {
         phone.node().push(json!({
             "ev": "groups.changed", "groupId": GROUP, "channelId": "c1", "reason": "reaction",
