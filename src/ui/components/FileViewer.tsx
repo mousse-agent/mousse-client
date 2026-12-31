@@ -26,9 +26,11 @@ const PdfPages = lazy(() => import('./PdfPages'))
 
 const failed = (error: unknown) => showToast({ key: 'file-viewer', tone: 'error', message: error instanceof Error && error.message ? error.message : 'This file couldn’t be opened on this phone.' })
 const share = (name: string, file: ReadyFile) => void shareReplyFile(name, file).catch(failed)
+/** The phone's apps take only a file it keeps: one that still waits in a message box is just shown (lib/openDraftFile.ts). */
+const mayLeave = (file: ReadyFile) => !Capacitor.isNativePlatform() || !!file.uri
 /** Only Android opens a file in an app the person picks; elsewhere sharing is the way out. */
 const elsewhere = (name: string, file: ReadyFile) =>
-  Capacitor.getPlatform() === 'android' ? () => void openReplyFile(name, file).catch(failed) : undefined
+  Capacitor.getPlatform() === 'android' && mayLeave(file) ? () => void openReplyFile(name, file).catch(failed) : undefined
 
 /** Shows the opened file, over whichever screen is up; going to another screen closes it. */
 export function FileViewerHost() {
@@ -96,9 +98,9 @@ function FileViewer({ opened: { name, file, kind, channel } }: { opened: OpenedF
         trailing={
           <>
             {openElsewhere && <IconButton label="Open in another app" onClick={openElsewhere}><ExternalLink size={20} /></IconButton>}
-            {Capacitor.isNativePlatform()
+            {mayLeave(file) && (Capacitor.isNativePlatform()
               ? <IconButton label="Share" onClick={() => share(name, file)}><Share size={20} /></IconButton>
-              : <IconButton label="Download" onClick={() => share(name, file)}><Download size={20} /></IconButton>}
+              : <IconButton label="Download" onClick={() => share(name, file)}><Download size={20} /></IconButton>)}
           </>
         }
       />

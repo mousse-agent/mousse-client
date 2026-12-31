@@ -33,10 +33,14 @@ const CHECKING = 'Checking who can read this…'
  */
 const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_found', 'unsupported', 'stale_revision', 'invalid_request', 'update_required', 'busy', 'readers_not_ready'])
 /**
- * The client refuses to start a conversation while somebody chosen has no device that can read it: they never opened the
- * Group on one. Nothing went. The answer names nobody, so neither does this.
+ * The client refuses to start a conversation while one of its readers has no device that can read it: they never opened
+ * the Group on one. Nothing went. It does not say who, so only where there is hardly a choice are they named.
  */
-export const READERS_NOT_READY = 'Somebody you chose hasn’t opened this Group on a device yet, so they can’t read it. Nothing was sent.'
+export function readersNotReady({ readers }: PrivateSending['audience']) {
+  const owner = readers.filter(reader => reader.why === 'group_owner').map(({ name }) => `${name}, the Group’s owner,`)
+  const others = [...readers.filter(({ why }) => why !== 'you' && why !== 'group_owner').map(({ name }) => name), ...owner]
+  return `${others.length === 1 || others.length === 2 ? others.join(' or ') : 'Somebody who would read this'} hasn’t opened this Group on a device yet, so nothing was sent.`
+}
 
 /** Whom a send that was stopped would reach that it did not when it was written. */
 export function addedReaders(before: PrivateSending['audience'], now?: GroupAudience) {
@@ -84,7 +88,7 @@ export function SendingCard({ slot, now, again, keep, drop, disabled }: {
   const words = {
     sending: 'Sending privately…',
     maybe: 'This may not have been sent.',
-    failed: sending.why === 'readers_not_ready' ? READERS_NOT_READY : 'This was not sent.',
+    failed: sending.why === 'readers_not_ready' ? readersNotReady(sending.audience) : 'This was not sent.',
     changed: added.length ? `${names} ${added.length === 1 ? 'was' : 'were'} added. Nothing was sent. ${names} would read this too.` : 'Who can read this changed. Nothing was sent.',
   }[sending.state]
   return (
@@ -217,7 +221,9 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
       )}
     </>
   )
-  return { offered, locked: !!lock, toggle, bar: lock || sending ? bar : null, send, ask: (under: string, memberIds: string[] = []) => close({ under, memberIds }) }
+  return { offered, locked: !!lock, toggle, bar: lock || sending ? bar : null, send, ask: (under: string, memberIds: string[] = []) => close({ under, memberIds }),
+    // Words that were begun privately go on, with this person too: the line over the box names every reader.
+    message: (memberId: string) => { const before = text.trim() ? lock : undefined; close({ ...before, memberIds: [...new Set([...(before?.memberIds ?? []), memberId])], botIds: before?.botIds ?? [] }) } }
 }
 
 /** A refusal here is of the message or conversation, and says no more than that it is not there. */

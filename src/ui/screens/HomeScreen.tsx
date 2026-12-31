@@ -35,6 +35,7 @@ import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { loadLastBotComputer } from '../bots/newBotFlow'
 import type { NewBotComputer } from '../bots/NewBotSheet'
 import { isOffline, threadComputers } from '../lib/newThread'
+import type { ThreadMenu } from '../components/ThreadComposer'
 import { ThreadView } from './ThreadView'
 import type { ReadingPlace } from '../lib/readingPlace'
 import { ThreadPanelPage, type PanelOffers } from './ThreadPanels'
@@ -107,13 +108,15 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const [botOptionsKey, setBotOptionsKey] = useState<string>()
   // The thread whose options are open (its merged key).
   const [optionsKey, setOptionsKey] = useState<string>()
+  // Opened by `/rename` in the thread: on its rename box alone.
+  const [renaming, setRenaming] = useState(false)
   // What a change to threads (a swipe, the selection bar, a thread's options) did: a toast, with Undo while it can.
   const optionsResult = useCallback((result: ThreadOptionsResult | { error: string }) => {
     if ('error' in result) return showToast({ tone: 'error', message: result.error })
     return showToast({ message: result.message, ...(result.failed ? { tone: 'error' as const } : {}), ...(result.undo ? { action: { label: 'Undo', run: result.undo } } : {}) })
   }, [])
   const closeOptions = useCallback(() => setOptionsKey(undefined), [])
-  const openOptions = useCallback((thread: ListThread) => setOptionsKey(thread.id), [])
+  const openOptions = useCallback((thread: ListThread) => { setRenaming(false); setOptionsKey(thread.id) }, [])
 
   const enrolled = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
   const byNode = useMemo(() => new Map(enrolled.map((computer) => [computer.nodeId, computer])), [enrolled])
@@ -183,7 +186,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   }, [byNode, views])
 
   const listHidden = !wide && !!(selected || selectedBot)
-  const batch = useThreadBatch({ lists, inView: !listHidden, views, computerOf, onResult: optionsResult, onOptions: openOptions })
+  // Archived from inside (`/archive`), a thread that fills the screen closes, back to the list, where Undo is.
+  const closeArchived = (keys: readonly string[]) => { if (!wide && selectedKey && keys.includes(selectedKey)) router.pop() }
+  const batch = useThreadBatch({ lists, inView: !listHidden, views, computerOf, onResult: optionsResult, onOptions: openOptions, onArchived: closeArchived })
   const stopSelecting = batch.stop
   // Leaving the list (a thread or bot opens over it on a phone; Settings unmounts it) takes back the Undo of the last
   // archive: it is offered only while the list it changed is in view.
@@ -400,15 +405,25 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     )
   }
 
+  // The open thread's own options, for `/rename` and `/archive` typed in it. An agent chat's thread has none.
+  const openThreadRow = selectedKey ? lists?.threads.find((thread) => thread.id === selectedKey) : undefined
+  const threadMenu = openThreadRow && !lists?.chats.some((chat) => chat.threadId === selectedKey) ? {
+    rename: () => { setRenaming(true); setOptionsKey(openThreadRow.id) },
+    archive: () => {
+      if (openThreadRow.settled) throw new Error('This thread is archived already.')
+      batch.archiveThread(openThreadRow)
+    },
+  } : undefined
   const selectedComputer = selected ? byNode.get(selected.nodeId) : undefined
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
-    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} pullRequest={selected.pullRequest} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
+    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} pullRequest={selected.pullRequest} name={selectedComputer?.name ?? 'Computer'} wide={wide} menu={threadMenu} />
     : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} panel={selectedBot.panel} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
       <ThreadOptionsHost
         threadKey={optionsKey}
+        renaming={renaming}
         views={views}
         computerOf={computerOf}
         showComputer={labelled}
@@ -466,7 +481,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   )
 
   if (!wide) {
-    if (pane) return pane
+    // `/rename` and `/archive` in the thread ask over it.
+    if (pane) return <>{pane}{threadOptions}</>
     return (
       <main className="m-screen m-home-screen">
         <TopBar leading={brand} title={title} trailing={pages} />
@@ -577,7 +593,7 @@ function useActionsOffer(session: ComputerSession | undefined, active: boolean):
 }
 
 /** One thread on its computer: the timeline and composer once connected, or why it cannot open; its page (ThreadPanels.tsx) opens over it at `panel`. */
-function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wide }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; name: string; wide: boolean }) {
+function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wide, menu }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; name: string; wide: boolean; menu?: ThreadMenu }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
@@ -738,7 +754,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, notice: connectionNotice, ...(runStatus ? { status: runStatus } : {}), ...(thread?.setupFailure ? { setupFailure: thread.setupFailure } : {}) }} />
+        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} {...(menu ? { menu } : {})} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, notice: connectionNotice, ...(runStatus ? { status: runStatus } : {}), ...(thread?.setupFailure ? { setupFailure: thread.setupFailure } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (saved?.length) {

@@ -52,6 +52,20 @@ export interface BotSecretShare {
   singleUse: boolean
 }
 
+/** A form as it was sent, without its values. */
+export interface SecretShareForm {
+  fields: ReadonlyArray<{ name: string; label?: string }>
+  expiry: SecformExpiry
+  singleUse: boolean
+}
+
+/** `share` without its values. */
+export const secretShareForm = ({ fields, expiry, singleUse }: BotSecretShare): SecretShareForm => ({
+  fields: fields.map(({ name, label }) => ({ name, ...(label ? { label } : {}) })),
+  expiry,
+  singleUse,
+})
+
 /** The key a call from a person at a Mousse window carries (the desktop's `BOT_PERSON_KEY`), and its value. */
 export const BOT_PERSON_KEY = 'window'
 export const BOT_PERSON = 'person'

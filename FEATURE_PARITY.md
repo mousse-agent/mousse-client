@@ -5,6 +5,7 @@
 | Reaching a computer | Full (Android) | Pairing by QR, link or IP; the mousse-net engine does the connection. Mousse ID sign-in (in the system browser) links the account; opening the account's computers without pairing comes later |
 | Projects and thread lifecycle | Full core | `projects.*`, `threads.*`, `thread.snapshot` |
 | Chat streaming, tool events, steering, retries, stop | Full core | SSE plus `orchestrator.*`, `queue.*` |
+| Slash commands in a thread | Full core | The computer's own list (`composer.options`: `/new`, `/stop`, `/steer`, `/skills`) plus the ones the phone runs: `/secform` (`secrets.share`, `secrets.shares.*`), `/goal` (`threads.goal`), `/compact`, `/clear` (`threads.clearContext`), `/fork` and `/sidechat` (`thread.fork`), `/rename`, `/archive`, `/usage`. A command the computer is too old for says so. Not yet: a goal set as a new thread's first message, and the running goal shown in the thread |
 | Pending questions | Full core | `orchestrator.answerQuestions`, `orchestrator.dismissQuestions` |
 | Agents and tasks | Full core | `agents.*`, `tasks.*`, `mousseAgent.*` |
 | Workspace state, undo, redo, fork and publish | Full core | `workspace.*`, `actions.*`, `operations.*`, `publish.*` |

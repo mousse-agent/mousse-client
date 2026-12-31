@@ -2,7 +2,7 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
+import { memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
 import type { ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
@@ -11,6 +11,9 @@ import { KeepReading, OpeningContext, rowOf, useOpening } from '../lib/readingPl
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { ChevronUp, Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
+import { SecretShareChip, SecretSharesContext } from '../bots/SecretShareChip'
+import { plainErrorMessage } from '../lib/plainError'
+import { showToast } from '../toast/toastStore'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
 import {
@@ -463,8 +466,26 @@ function HandoffRow({ item }: { item: ChatItem }) {
   )
 }
 
+/** The line of the secrets the person shared with the thread (`/secform`): names, state and Revoke. */
+function SecretShareRow({ share }: { share: NonNullable<ChatItem['secretShare']> }) {
+  const shares = useContext(SecretSharesContext)
+  const revoke = async (shareId: string) => {
+    try {
+      await shares?.revoke(shareId)
+    } catch (cause) {
+      showToast({ key: `secret-share:${shareId}`, tone: 'error', message: plainErrorMessage(cause) })
+    }
+  }
+  return (
+    <div data-testid="chat-item" data-role="system">
+      <SecretShareChip share={shares?.get(share.shareId)} names={share.names} onRevoke={revoke} />
+    </div>
+  )
+}
+
 function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
   const offline = useOfflineComputer()
+  if (item.secretShare) return <SecretShareRow share={item.secretShare} />
   switch (item.kind) {
     case 'compaction': {
       // One a person started runs with no turn. Out of reach, it may be over: nothing turns, as with a turn's work.
