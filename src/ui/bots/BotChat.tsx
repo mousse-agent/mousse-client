@@ -2038,6 +2038,12 @@ export function BotChat({
   const typingStarts = !(lastRow?.kind === 'message' && lastRow.message.author === 'bot')
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
   const renderImage = useBotImageRenderer(bots, bot.id)
+  const replyStrip = replying && (
+    <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
+      <QuoteLine quote={replying} botName={bot.name} />
+      <button type="button" aria-label="Don't reply to this message" onPointerDown={(event) => event.preventDefault()} onClick={() => setReplying(undefined)}><X size={14} aria-hidden /></button>
+    </div>
+  )
 
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
@@ -2269,19 +2275,15 @@ export function BotChat({
               />
             )}
             <SelectionActions source={scroller} />
-            {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
+            {/* What is said in a voice chat goes to the message picked to reply to too. */}
+            {voice.open ? <>{replyStrip}<VoiceChatBar voice={voice} speech={speech} /></> : <Composer
               key={bot.id}
               active={working}
               placeholder={`Message ${bot.name}`}
               draftKey={`bot:${bot.id}`}
               draftOrigin={nodeId}
               prefill={composerPrefill}
-              {...(replying ? { replying: (
-                <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
-                  <QuoteLine quote={replying} botName={bot.name} />
-                  <button type="button" aria-label="Don't reply to this message" onPointerDown={(event) => event.preventDefault()} onClick={() => setReplying(undefined)}><X size={14} aria-hidden /></button>
-                </div>
-              ) } : {})}
+              replying={replyStrip}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}
               files={composerFiles}

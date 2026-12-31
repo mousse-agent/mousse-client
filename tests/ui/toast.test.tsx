@@ -401,6 +401,8 @@ describe('the toast host', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains('m-thread__composer')) return DOMRect.fromRect({ x: 0, y: height - 140, width: 390, height: 140 })
       if (this.classList.contains('m-box-bar')) return DOMRect.fromRect({ x: 8, y: height - 132, width: 374, height: 50 })
+      // Open, its list grows up from the same foot.
+      if (this.classList.contains('m-box-bar__card')) return DOMRect.fromRect({ x: 8, y: height - 82 - 160, width: 374, height: 160 })
       if (this.classList.contains('m-toast-swipe')) return DOMRect.fromRect({ x: 0, y: 0, width: 374, height: 64 })
       return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
     })
@@ -418,9 +420,9 @@ describe('the toast host', () => {
     expect(region().style.width).toBe('374px')
     expect(document.documentElement.style.getPropertyValue('--m-toast-space')).toBe('14px')
 
-    // Open, the bar is a list in use: the toast goes over the box's area instead.
+    // Open, the bar is a list in use: the toast goes over it, on none of its rows.
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
-    await waitFor(() => expect(region().style.bottom).toBe(`${140 - 8 + 8}px`))
+    await waitFor(() => expect(region().style.bottom).toBe(`${82 + 160 + 8}px`))
     expect(document.documentElement.style.getPropertyValue('--m-toast-space')).toBe('64px')
     fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
     await waitFor(() => expect(region().style.bottom).toBe(`${140 - 8 - 50}px`))

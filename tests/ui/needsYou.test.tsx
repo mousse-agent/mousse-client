@@ -57,14 +57,14 @@ describe('questions, approvals, asks and secrets', () => {
   it('stay as cards: a thread waiting on a question has no row for it', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-showcase' }] })
     await screen.findAllByTestId('question-prompt')
-    expect(screen.queryByRole('group', { name: 'Waiting on you' })).toBeNull()
+    expect(screen.queryByLabelText('Waiting on you')).toBeNull()
     expect(screen.queryByRole('button', { name: /\. (Answer|Review|Enter secret)$/ })).toBeNull()
   })
 
   it('stay as cards in a bot chat: its open ask is pinned as before, once', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
     await screen.findByPlaceholderText('Message Pip')
-    await waitFor(() => expect(within(screen.getByRole('group', { name: 'Waiting on you' })).getByRole('button', { name: /^Pip wants to read your Gmail/ })).toBeInTheDocument())
+    await waitFor(() => expect(within(screen.getByRole('status', { name: 'Waiting on you' })).getByRole('button', { name: /^Pip wants to read your Gmail/ })).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /\. Open page$/ })).toBeNull()
   })
 })

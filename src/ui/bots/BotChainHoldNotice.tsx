@@ -38,6 +38,7 @@ export function BotChainHoldNotice({ botName, hold, onAnswer }: {
       title={error ?? 'Bots paused'}
       detail={error ? undefined : onAnswer ? what : 'Update Mousse on the computer to answer this from your phone.'}
       news={error ? 'alert' : 'status'}
+      full
     >
       <BoxAction primary title={`${botName} kept going with other bots without you. This sends what waits and lets them go on`} disabled={blocked} busy={busy === 'continue'} onClick={() => void answer('continue')}>
         {busy === 'continue' ? 'Continuing…' : 'Continue'}

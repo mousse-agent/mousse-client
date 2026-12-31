@@ -63,7 +63,7 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
   const open = async (width: number, query = '') => {
     const page = await browser.newPage({ viewport: { width, height: 720 }, reducedMotion: 'reduce' })
     await page.goto(new URL(`tests/fixtures/boxBar/index.html${query}`, server.resolvedUrls!.local[0]).href)
-    await page.locator('.m-box-bar__toggle').waitFor({ timeout: 60_000 })
+    await page.locator('.m-box-row').first().waitFor({ timeout: 60_000 })
     await page.evaluate(() => document.fonts.ready)
     return page
   }
@@ -104,6 +104,30 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     const title = await page.locator('.m-box-row__title:visible').first().evaluate((words) => ({ whole: words.scrollHeight <= words.clientHeight + 1, lines: words.clientHeight / 18 }))
     expect(title.whole).toBe(true)
     expect(title.lines).toBeGreaterThan(2)
+    await page.close()
+  }, 90_000)
+
+  it('shows all of what the bots hold when that is all there is, and one short line of an error that Show leads to, at 320 px', async () => {
+    const held = await open(320, '?held')
+    const { bad, wide } = await measure(held)
+    expect({ bad, wide }).toEqual({ bad: [], wide: [] })
+    expect(await held.locator('.m-box-row__detail').evaluate((words) => words.scrollHeight <= words.clientHeight + 1)).toBe(true)
+    expect(await held.locator('.m-box-row__detail').textContent()).toMatch(/ and 2 wake-ups$/)
+    await held.close()
+    const pinned = await open(320, '?pinned')
+    const { card } = await measure(pinned)
+    expect(card.height).toBeLessThanOrEqual(52)
+    await pinned.close()
+  }, 90_000)
+
+  it('puts a toast over the open bar, on none of its rows, and a tap on it leaves the bar open', async () => {
+    const page = await open(360, '?toast')
+    await page.locator('.m-toast').waitFor()
+    // The toast lies over the closed bar's button: the keyboard opens the bar.
+    await page.locator('.m-box-bar__toggle').press('Enter')
+    await expect.poll(async () => { const { toast, card } = await measure(page); return card.top - toast!.bottom }, { timeout: 10_000 }).toBeGreaterThanOrEqual(4)
+    await page.locator('.m-toast').click({ position: { x: 20, y: 20 } })
+    expect((await measure(page)).rows).toBe(5)
     await page.close()
   }, 90_000)
 

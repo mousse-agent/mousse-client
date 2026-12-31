@@ -133,11 +133,12 @@ function readPlacement(): Placement {
     const inner = rect.width - px(style.paddingLeft) - px(style.paddingRight)
     const box = element.classList.contains('m-thread__composer')
     // The bar above the message box makes way for a toast: it lies right over it, and nothing piles up. Open, it is a
-    // list in use, and the toast goes above the box's area as anywhere else.
+    // list in use, which reaches up over the conversation, and the toast goes above it.
     const bar = box ? element.querySelector('.m-box-bar:not([data-open])')?.getBoundingClientRect() : undefined
+    const list = box ? element.querySelector('.m-box-bar[data-open] > .m-box-bar__card')?.getBoundingClientRect() : undefined
     const over = bar?.height ? bar : undefined
     const width = over ? inner : Math.min(inner, MAX_WIDTH)
-    const edge = over ? over.bottom : rect.top + px(style.paddingTop) - GAP
+    const edge = over ? over.bottom : (list?.height ? list.top : rect.top + px(style.paddingTop)) - GAP
     return {
       ...(box ? { box } : {}),
       ...(over ? { over: Math.round(over.height) } : {}),

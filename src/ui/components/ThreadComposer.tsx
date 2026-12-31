@@ -65,7 +65,7 @@ function ForkOntoRow({ reason, onto, onFork, onDismiss }: { reason?: string; ont
     }
   }
   return (
-    <BoxRow tone="danger" icon={<CircleAlert size={16} />} title={failed ?? reason} news="alert">
+    <BoxRow tone="danger" icon={<CircleAlert size={16} />} title={failed ?? reason} news="alert" full>
       <BoxAction disabled={busy} onClick={() => void fork()}>Fork in {PERMISSION_META[onto.permissionMode].label}</BoxAction>
       <BoxAction label="Dismiss" onClick={onDismiss}><X size={18} aria-hidden /></BoxAction>
     </BoxRow>

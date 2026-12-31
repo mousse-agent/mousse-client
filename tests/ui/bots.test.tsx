@@ -292,7 +292,7 @@ describe('bots', () => {
       // A picture the reply names in Pip's files folder is read from the computer too.
       expect(await screen.findByRole('button', { name: 'Open image: Spending by week' })).toBeInTheDocument()
       expect(screen.getByRole('link', { name: 'the bank’s site' })).toBeInTheDocument()
-      expect(within(screen.getByRole('group', { name: 'Waiting on you' })).getByRole('button', { name: /^Pip wants to read your Gmail/ })).toBeInTheDocument()
+      expect(within(screen.getByRole('status', { name: 'Waiting on you' })).getByRole('button', { name: /^Pip wants to read your Gmail/ })).toBeInTheDocument()
       // One face per group: Pip's first two messages share one.
       expect(document.querySelectorAll('.bot-msg--bot.is-group-start').length).toBeLessThan(document.querySelectorAll('.bot-msg--bot').length)
     })

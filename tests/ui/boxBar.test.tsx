@@ -5,7 +5,7 @@
 // by its button, a tap elsewhere, Escape, Back and a tap that leads somewhere; what failed.
 import { useState, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BOX_RANK, BoxAction, BoxBar, BoxRow, failedItem, linkItem, useWholeRow, type BoxBarItem } from '../../src/ui/components/BoxBar'
 import { Sheet } from '../../src/ui/components/Sheet'
 import { closeTopLayer, resetBackLayers } from '../../src/ui/state/backLayers'
@@ -89,12 +89,37 @@ describe('the bar above the message box', () => {
     expect(closeTopLayer()).toBe(false)
   })
 
-  it('stays open under a sheet a row opened: a tap or Escape there is the sheet’s', () => {
-    const closeSheet = vi.fn()
-    render(<><BoxBar items={some} /><Sheet open title="Over it" onClose={closeSheet}>Words</Sheet></>)
+  it('stays open under a sheet and a toast: a tap there is theirs', () => {
+    render(<><BoxBar items={some} /><Sheet open title="Over it" onClose={vi.fn()}>Words</Sheet><div className="m-toaster">Not saved</div></>)
     fireEvent.click(document.querySelector('.m-box-bar__toggle')!)
     fireEvent.pointerDown(screen.getByText('Words'))
+    fireEvent.pointerDown(screen.getByText('Not saved'))
     expect(document.querySelector('.m-box-bar')).toHaveAttribute('data-open')
+  })
+
+  it('keeps focus on its button as it opens and closes, also when a line speaks for the rows, and gives a sheet that button to come back to', async () => {
+    const user = (button: HTMLElement) => { button.focus(); fireEvent.click(button) }
+    const closed = { words: '2 more waiting for you', icon: null, count: 2 }
+    function Asking() {
+      const [open, setOpen] = useState(false)
+      return <><BoxRow icon={null} title="Second" onOpen={() => setOpen(true)} /><Sheet open={open} title="Its sheet" onClose={() => setOpen(false)}>Words</Sheet></>
+    }
+    render(<BoxBar items={[{ ...item('First', BOX_RANK.asks), closed }, { key: 'second', rank: BOX_RANK.asks, row: <Asking />, closed }]} />)
+    user(screen.getByRole('button', { name: 'Show all' }))
+    expect(screen.getByRole('button', { name: 'Show less' })).toHaveFocus()
+    user(screen.getByRole('button', { name: 'Show less' }))
+    expect(screen.getByRole('button', { name: 'Show all' })).toHaveFocus()
+    user(screen.getByRole('button', { name: 'Show all' }))
+    user(screen.getByRole('button', { name: 'Second' }))
+    expect(document.querySelector('.m-box-bar')).not.toHaveAttribute('data-open')
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Its sheet' })).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Show all' })).toHaveFocus())
+    // Focus elsewhere is left alone.
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    elsewhere.focus()
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(elsewhere).toHaveFocus()
+    elsewhere.remove()
   })
 
   it('goes out of the way when a tap on a row leads somewhere, and stays for a row’s button', () => {
@@ -133,6 +158,18 @@ describe('the bar above the message box', () => {
     expect(shown()).toEqual(['1 more waiting for you'])
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
     expect(shown()).toEqual(['First'])
+  })
+
+  it('marks the words that show nowhere else, to be whole wherever there is room', () => {
+    const only: BoxBarItem = { key: 'only', rank: BOX_RANK.held, row: <BoxRow icon={null} title="Paused" detail="What waits" full /> }
+    const { rerender } = render(<BoxBar items={[only]} />)
+    const row = () => screen.getByText('Paused').closest('.m-box-row')
+    expect(row()).toHaveAttribute('data-full', 'all')
+    rerender(<BoxBar items={[only, item('Work', BOX_RANK.work)]} />)
+    expect(row()).toHaveAttribute('data-full', 'title')
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
+    expect(row()).toHaveAttribute('data-full', 'all')
+    expect(screen.getByText('Work').closest('.m-box-row')).not.toHaveAttribute('data-full')
   })
 
   it('tells a row whether all its buttons fit', () => {

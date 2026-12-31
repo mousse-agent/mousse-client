@@ -1378,6 +1378,25 @@ describe('voice chat on the phone', () => {
   let microphone: ReturnType<typeof stubMicrophoneSound>
   beforeEach(() => { microphone = stubMicrophoneSound() })
 
+  it('shows which message of a bot the next spoken words reply to, and lets go of it', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    await screen.findByPlaceholderText('Message Juno')
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
+    const { speech } = (connection as FakeMousseConnection).lastSession as FakeSession
+    speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Reply' })).at(-1)!)
+    const strip = await screen.findByRole('status', { name: /^Replying to Juno's message/ })
+    // It is in the message box, and one strip in either place.
+    expect(strip.closest('form.m-composer')).not.toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(screen.getAllByRole('status', { name: /^Replying to Juno's message/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Don\'t reply to this message' }))
+    expect(screen.queryByRole('status', { name: /^Replying to/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+  })
+
   it('starts from the empty composer, sends what was said after a pause, reads the reply aloud and ends', async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)

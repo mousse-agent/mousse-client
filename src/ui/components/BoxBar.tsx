@@ -45,7 +45,12 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
   const bar = useRef<HTMLElement>(null)
   const [height, setHeight] = useState<number>()
   const cardId = useId()
-  const close = useCallback(() => setOpen(false), [])
+  /** Focus was in the bar when it opened or closed. */
+  const focused = useRef(false)
+  const close = useCallback(() => {
+    focused.current = !!bar.current?.contains(document.activeElement)
+    setOpen(false)
+  }, [])
   // Nothing left to list: the next thing does not find the bar open.
   useEffect(() => { if (!canOpen) setOpen(false) }, [canOpen])
   const onTop = useRef<() => boolean>(() => false)
@@ -54,8 +59,8 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
     if (!expanded) return undefined
     const elsewhere = (event: PointerEvent) => {
       const { target } = event
-      // A sheet opened from a row is over the bar, not elsewhere.
-      if (target instanceof Element && !bar.current?.contains(target) && !target.closest('.m-sheet')) close()
+      // A sheet opened from a row is over the bar, not elsewhere, and so is a toast.
+      if (target instanceof Element && !bar.current?.contains(target) && !target.closest('.m-sheet, .m-toaster')) close()
     }
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && onTop.current()) close() }
     document.addEventListener('pointerdown', elsewhere, true)
@@ -65,8 +70,17 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
       document.removeEventListener('keydown', escape)
     }
   }, [expanded, close])
-  // Toasts lie over the closed bar and above the open one.
-  useLayoutEffect(() => { toastFloorMoved() }, [expanded])
+  // The row that had focus can be out of sight now, and its button gone: the bar's own button takes it. A sheet that
+  // the row opened gives focus back there when it closes.
+  useLayoutEffect(() => {
+    if (!focused.current) return
+    focused.current = false
+    const now = document.activeElement
+    if (!now || !bar.current?.contains(now) || now.closest('[hidden]')) bar.current?.querySelector<HTMLElement>('.m-box-bar__toggle')?.focus({ preventScroll: true })
+  }, [expanded])
+  // Toasts lie over the closed bar and above the open one, however tall it is.
+  const listed = expanded ? rows.map((item) => item.key).join('\n') : ''
+  useLayoutEffect(() => { toastFloorMoved() }, [listed])
   if (!lead) return null
 
   const spoken = !expanded ? lead.closed : undefined
@@ -74,6 +88,7 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
   const flip = () => {
     // Open, it lies over the conversation: its place in the page keeps the height it had closed.
     if (!expanded) setHeight(bar.current?.offsetHeight || undefined)
+    focused.current = !!bar.current?.contains(document.activeElement)
     setOpen(!expanded)
   }
   const toggle = canOpen && (
@@ -84,7 +99,9 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
     </button>
   )
   return (
-    <section ref={bar} className="m-box-bar" aria-label="Above the message box" data-open={expanded || undefined} style={expanded ? { height } : undefined}>
+    <section ref={bar} className="m-box-bar" aria-label="Above the message box" data-open={expanded || undefined} style={expanded ? { height } : undefined}
+      // It slides in: only then is it where a toast already on screen goes.
+      onAnimationEnd={(event) => { if (event.target === bar.current) toastFloorMoved() }}>
       {/* The first row is at the foot of the card, where the closed bar has it; the rest open above it. */}
       <div id={cardId} className="m-box-bar__card">
         {spoken && (
@@ -121,6 +138,8 @@ export interface BoxRowProps {
   label?: string
   /** Its words are news: said when they come (`alert` for what failed). */
   news?: 'status' | 'alert'
+  /** Nowhere else has its words whole: they are never cut short, but for the detail while more waits in a closed bar. */
+  full?: boolean
   /** A tap on the words. */
   onOpen?(): void
   /** What that tap does, in a word or two, as a button's label at the end of the words. */
@@ -134,8 +153,8 @@ export interface BoxRowProps {
 }
 
 /** One thing in the bar: a mark, its words, and its buttons at the end. */
-export function BoxRow({ icon, bare, tone = 'accent', title, detail, label, news, onOpen, go, openLabel, children, testId }: BoxRowProps) {
-  const { toggle, close } = useContext(RowContext)
+export function BoxRow({ icon, bare, tone = 'accent', title, detail, label, news, full, onOpen, go, openLabel, children, testId }: BoxRowProps) {
+  const { toggle, whole, close } = useContext(RowContext)
   const words = (
     <>
       <span className="m-box-row__mark" data-bare={bare || undefined} aria-hidden>{icon}</span>
@@ -147,7 +166,9 @@ export function BoxRow({ icon, bare, tone = 'accent', title, detail, label, news
     </>
   )
   return (
-    <div className="m-box-row" data-tone={tone} {...(label ? { role: 'group', 'aria-label': label } : {})}>
+    // A button's words are its name, not news: the row says them then.
+    <div className="m-box-row" data-tone={tone} data-full={full ? (whole ? 'all' : 'title') : undefined}
+      {...(news && onOpen ? { role: news } : label ? { role: 'group' } : {})} {...(label ? { 'aria-label': label } : {})}>
       {onOpen
         ? <button type="button" className="m-box-row__words" data-testid={testId} {...(openLabel ? { 'aria-label': openLabel } : {})} onClick={() => { close?.(); onOpen() }}>{words}</button>
         : <div className="m-box-row__words" data-testid={testId}>{words}</div>}
@@ -183,7 +204,7 @@ export function failedItem(key: string, words: string, onDismiss: () => void, ac
   return {
     key, rank: BOX_RANK.failed,
     row: (
-      <BoxRow tone="danger" icon={<CircleAlert size={16} />} title={words} news="alert">
+      <BoxRow tone="danger" icon={<CircleAlert size={16} />} title={words} news="alert" full>
         {action}
         <BoxAction label="Dismiss" onClick={onDismiss}><X size={18} aria-hidden /></BoxAction>
       </BoxRow>
@@ -197,7 +218,7 @@ export function linkItem(behind: boolean, problem: string | undefined, onRetry: 
   return {
     key: 'link', rank: problem ? BOX_RANK.link : BOX_RANK.catchingUp,
     row: (
-      <BoxRow tone={problem ? 'warning' : 'quiet'} icon={problem ? <WifiOff size={16} /> : <Loader2 size={16} className="m-sb-spin" />} title={problem ?? 'Catching up…'} news="status">
+      <BoxRow tone={problem ? 'warning' : 'quiet'} icon={problem ? <WifiOff size={16} /> : <Loader2 size={16} className="m-sb-spin" />} title={problem ?? 'Catching up…'} news="status" full>
         <BoxAction onClick={onRetry}>Retry</BoxAction>
       </BoxRow>
     ),

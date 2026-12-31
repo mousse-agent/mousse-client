@@ -54,7 +54,7 @@ export function BotBoxBar({ bot, pinned, onShow, waiting, onAnswerHold, secrets,
         const { icon: Icon, tone } = PIN[item.kind], id = item.id
         return {
           key: `pinned:${item.kind}`, rank: BOX_RANK.asks,
-          row: <BoxRow label="Waiting on you" tone={tone} icon={<Icon size={16} />} title={item.text} {...(id ? { onOpen: () => onShow(id), go: 'Show' } : { news: 'status' as const })} />,
+          row: <BoxRow label="Waiting on you" tone={tone} icon={<Icon size={16} />} title={item.text} news="status" {...(id ? { onOpen: () => onShow(id), go: 'Show' } : { full: true })} />,
         }
       }),
       ...needs.map((need): BoxBarItem => ({
