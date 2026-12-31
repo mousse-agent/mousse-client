@@ -2,6 +2,7 @@ import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState,
 import { SendingClock } from '../components/SendingClock'
 import { QuoteWordsContext, ReplyChip, ShowQuotedContext } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
+import { AnswerMark, ChosenAnswer, type RowAnswers } from './ChosenAnswer'
 import { DayLine } from '../bots/DayLine'
 import { botFullTime, botGroupTime, placeMessages } from '../bots/messageGroups'
 import { leadingReply } from '../lib/composerQuotes'
@@ -9,7 +10,7 @@ import { lightUp } from '../lib/lightUp'
 import { looseWords, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { prefersReducedMotion } from '../lib/transitions'
 import { showToast } from '../toast/toastStore'
-import type { GroupInfo, Message } from './contract'
+import type { ChannelMessage, GroupInfo, Message } from './contract'
 import { Named } from './GroupChip'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
@@ -149,9 +150,9 @@ function Edited({ at }: { at?: number }) {
   return <> <time className="mg-msg__edited" dateTime={when} title={`Edited ${botFullTime(when)}`}>(edited)</time></>
 }
 
-type RowProps = { message: Message; people: People; starts: boolean; about?: ReactNode; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
+type RowProps = { message: Message & Pick<ChannelMessage, 'question'>; people: People; starts: boolean; onWriteAgain?(): void; answer?: ReactNode; about?: ReactNode; under?: ReactNode; branches?: ReactNode; files?: ReactNode; reactions?: ReactNode; outgoing?: Outgoing; writable: boolean; onRetry?(): void; onRemove?(): void; questions: GroupQuestions }
 
-function MessageRow({ message, people, starts, about, under, branches, files, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
+function MessageRow({ message, people, starts, onWriteAgain, answer, about, under, branches, files, reactions, outgoing, writable, onRetry, onRemove, questions }: RowProps) {
   // A long press selects it (Reply, Copy, Share, Read aloud, Select text), and a swipe to the left replies, as in a bot's
   // chat. Messages still on their way are not selectable.
   const row = useMessageRow(message.messageId)
@@ -165,7 +166,7 @@ function MessageRow({ message, people, starts, about, under, branches, files, re
   // The line that stands in for files is for an app that shows none.
   const words = files && filesAlone(message) ? '' : asked ? asked.lead : reply ? reply.body : message.text
   const at = sentAt(message)
-  const sending = outgoing?.state === 'sending' && <SendingClock />
+  const sending = message.waits ? <SendingClock label={message.removed ? 'Others can still see it' : undefined} /> : outgoing?.state === 'sending' && <SendingClock />
   return (
     <li ref={row.ref} style={row.style} className={'mg-msg' + (own ? ' is-own' : '') + (starts ? ' is-group-start' : '') + (row.className ? ' ' + row.className : '')} data-message-id={message.messageId}>
       <SwipeReplyMark />
@@ -184,6 +185,7 @@ function MessageRow({ message, people, starts, about, under, branches, files, re
           </div>
         ) : <span className="m-sr-only" data-not-words>{sender}: </span>}
         {about}
+        {message.question?.changed && <p className="mg-mark" data-not-words>Answered before the question was edited</p>}
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
@@ -195,11 +197,17 @@ function MessageRow({ message, people, starts, about, under, branches, files, re
             </div>
           )}
         </Named>
-        {message.removed && <p className="mg-msg__removed" data-not-words>Message removed</p>}
+        {message.removed && (
+          <p className="mg-msg__removed" data-not-words>
+            <span>{own && message.removed.by === people.myMemberId ? 'You removed a message' : 'Message removed'}</span>
+            {onWriteAgain && <button type="button" onClick={onWriteAgain}>Write it again</button>}
+          </p>
+        )}
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
         {files}
         <MarkLine message={message} people={people} />
         {reactions}
+        {answer}
         {branches}
         {under}
         {outgoing && (outgoing.state === 'failed' || outgoing.waiting) && onRetry && onRemove && <NotSentLine of={outgoing} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
@@ -232,7 +240,7 @@ function useArrivals(keys: string[]) {
  * in the words is a chip. They are grouped by who wrote them and when, with day lines, as in a bot's
  * chat.
  */
-export function GroupMessages({ messages, parent, fresh, about, replies, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions }: {
+export function GroupMessages({ messages, parent, fresh, about, replies, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions, answers, writeAgain }: {
   messages: readonly Message[]
   /** The message that these are the replies to stands first, with `after` between it and them. */
   parent?: { message?: Message; after: ReactNode }
@@ -256,6 +264,10 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
   files?: RowFiles
   /** What people reacted with, where the channel has reactions. */
   reactions?: RowReactions
+  /** The answers people chose, in a channel. */
+  answers?: RowAnswers
+  /** Puts back what a removed message said, where this phone still has it. */
+  writeAgain?(message: Message): (() => void) | undefined
 }) {
   // The message and emoji held to see who reacted.
   const [held, setHeld] = useState<{ messageId: string; emoji: string }>()
@@ -308,6 +320,8 @@ export function GroupMessages({ messages, parent, fresh, about, replies, people,
               people={people}
               // A list can open at that line, with nothing above it: who wrote this shows again.
               starts={starts || isFresh}
+              onWriteAgain={message.removed && writeAgain?.(message)}
+              answer={!own && answers && <><AnswerMark message={message} people={people} answers={answers} /><ChosenAnswer message={message} people={people} files={files} answers={answers} /></>}
               about={about?.(message)}
               under={own ? undefined : under?.(message)}
               branches={own ? undefined : <>{replies?.(message)}{branches?.(message)}</>}

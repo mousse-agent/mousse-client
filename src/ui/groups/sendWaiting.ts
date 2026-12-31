@@ -5,6 +5,7 @@ import { goOnAs, hasChat, isLost, loseChannel, onSend, outbox } from './ChannelC
 import { details } from './GroupSheet'
 import { GIVE_UP_MS } from './groupOutbox'
 import { linkOf, linkUploads } from './groupUploads'
+import { changes, subscribeChanges } from './messageChanges'
 import { dropDraft } from './privateDraftSync'
 import { allSendings, restorePrivate, sendingOf, setSending, watchPrivate } from './privateStore'
 import { codeOf, isRefusal } from './problems'
@@ -17,6 +18,9 @@ const AGAIN_MS = 10_000
 let latest: Directory | undefined
 let again: ReturnType<typeof setTimeout> | undefined
 
+/** Messages, and changes of messages, that go by themselves. */
+const goesOut = (slot: string) => outbox.list(slot).some(one => one.state === 'sending') || changes.waits(slot)
+const slots = () => [...new Set([...outbox.slots(), ...changes.slots()])]
 /** The Groups were read: what waits for one of their channels goes. */
 export function sendWaiting(directory = latest) {
   latest = directory
@@ -24,12 +28,12 @@ export function sendWaiting(directory = latest) {
   if (!directory?.current()) return
   const { groups, session: { request } } = directory
   for (const [slot] of allSendings()) void goPrivately(directory, slot)
-  for (const slot of outbox.slots()) {
+  for (const slot of slots()) {
     const [groupId, channelId] = slot.split('/') as [string, string], group = groups.find(one => one.groupId === groupId)
     // Out of reach for now, or not opened here yet: that says nothing of the channel.
     if (group && (group.discovered || (group.unreachable && !isRefusal(group.unreachable)))) {
       // Nothing else asks a Group again that gave no answer since the app started, also once the phone is back online.
-      if (outbox.list(slot).some(one => one.state === 'sending')) askAgain(directory)
+      if (goesOut(slot)) askAgain(directory)
       continue
     }
     if (!group?.channels.some(channel => channel.channelId === channelId)) {
@@ -37,9 +41,9 @@ export function sendWaiting(directory = latest) {
       outbox.keepWords(slot)
       continue
     }
-    if (hasChat(slot) || !outbox.list(slot).some(one => one.state === 'sending')) continue
+    if (hasChat(slot) || !goesOut(slot)) continue
     // Looked at before: only what is asked of it is asked for this list from now on.
-    if (linkOf(slot)?.ready) linkUploads(slot, request, true)
+    if (linkOf(slot)?.ready) { linkUploads(slot, request, true); changes.link(slot, request) }
     else void details(request, group, { groupId, channelId }).then(({ group: now, channel }) => {
       if (directory.current() && !hasChat(slot)) goOnAs(slot, request, now, channel!)
     }, reason => {
@@ -129,20 +133,21 @@ function setKept(next: boolean) {
 }
 /** This sign-in is there: what the phone kept of it goes on. */
 export function restoreUnsent(source: string, profileId: string) {
-  openUnsent(source, profileId).then(({ messages, privately }) => {
+  openUnsent(source, profileId).then(({ messages, privately, changes: made }) => {
     outbox.restore(messages)
+    changes.restore(made)
     for (const { slot, sending } of privately) restorePrivate(slot, sending)
     setKept(false)
-    if (messages.length || privately.length) sendWaiting()
+    if (messages.length || privately.length || made.length) sendWaiting()
   }, (reason: unknown) => { console.warn(`[groups] unsent messages can not be read now: ${(reason as Error | null)?.name ?? 'unknown'}`) })
 }
 
 function watch(watcher: () => void) {
-  if (!watchers.size) void anyUnsent().then(any => { if (any && !outbox.slots().length && !allSendings().length) setKept(true) }, () => {})
+  if (!watchers.size) void anyUnsent().then(any => { if (any && !slots().length && !allSendings().length) setKept(true) }, () => {})
   watchers.add(watcher)
-  const stop = onSend(watcher), stopPrivate = watchPrivate(watcher)
-  return () => { watchers.delete(watcher); stop(); stopPrivate() }
+  const stops = [onSend(watcher), watchPrivate(watcher), subscribeChanges(watcher)]
+  return () => { watchers.delete(watcher); for (const stop of stops) stop() }
 }
-const waits = () => kept || allSendings().some(([, one]) => one.waits) || outbox.slots().some(slot => outbox.list(slot).some(one => one.state === 'sending'))
+const waits = () => kept || allSendings().some(([, one]) => one.waits) || slots().some(goesOut)
 /** Whether something written in a Group waits to go: then Groups are read on every tab. */
 export const useWaitsToGo = () => useSyncExternalStore(watch, waits)

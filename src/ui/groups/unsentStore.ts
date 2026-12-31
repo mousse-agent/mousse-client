@@ -5,6 +5,7 @@
 import { Capacitor } from '@capacitor/core'
 import { groupsKey, sealed, unsealed } from '../../connection/groupsCache'
 import { blobBytes } from '../../net/engine/stagedFiles'
+import type { GroupChange } from './groupChanges'
 import type { Unsent } from './groupOutbox'
 import { keptUpload, readied, type Upload } from './groupUploads'
 import type { PrivateSending } from './privateStore'
@@ -14,6 +15,8 @@ type KeptFile = Pick<Upload, 'name' | 'type' | 'size' | 'sha256' | 'located'>
 type Kept = Omit<Unsent, 'files' | 'state' | 'out' | 'found'> & { failed?: true; files?: KeptFile[] }
 /** A private message, by the box it was written in. */
 type KeptPrivate = { slot: string; sending: PrivateSending }
+/** What was done with a message that stands in a channel. */
+type KeptChange = { change: GroupChange }
 
 const DATABASE = 'mousse-groups-unsent'
 const STORE = 'kept'
@@ -69,8 +72,13 @@ let now: { whose: string; messages: Map<string, Unsent> } | undefined
 
 const isText = (value: unknown): value is string => typeof value === 'string'
 const areTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText)
-function read(text: string): Kept | KeptPrivate | undefined {
-  const saved = JSON.parse(text) as Kept | KeptPrivate
+function read(text: string): Kept | KeptPrivate | KeptChange | undefined {
+  const saved = JSON.parse(text) as Kept | KeptPrivate | KeptChange
+  if ('change' in saved) {
+    const { kind, input, from, box, order, state } = saved.change
+    return [input.groupId, input.channelId, input.messageId, input.opId, box, state, from.memberId, from.group, from.channel].every(isText) && Number.isFinite(order) && Number.isFinite(input.createdAt)
+      && (kind === 'edit' ? isText(input.seen) && isText(input.text) && areTexts(input.mentions) : kind === 'answer' ? isText(input.seen) : kind === 'remove') ? saved : undefined
+  }
   if ('slot' in saved) {
     const { input, audience, state } = saved.sending
     return [saved.slot, state, input.clientMessageId, input.text].every(isText) && [input.mentions, input.memberIds, input.botIds].every(areTexts)
@@ -98,14 +106,14 @@ async function fileOf(key: string, { name, type, size, sha256 }: KeptFile): Prom
  * The messages kept of this sign-in, oldest first, and from now on each that is saved. Those of any other sign-in of the
  * same source go. Rejects when they can't be read for now: they stay, for the next time.
  */
-export async function openUnsent(source: string, profileId: string): Promise<{ messages: Unsent[]; privately: KeptPrivate[] }> {
-  const whose = keyOf(source, profileId, ''), none = { messages: [], privately: [] }
+export async function openUnsent(source: string, profileId: string): Promise<{ messages: Unsent[]; privately: KeptPrivate[]; changes: GroupChange[] }> {
+  const whose = keyOf(source, profileId, ''), none = { messages: [], privately: [], changes: [] }
   if (!keeps() || now?.whose === whose) return none
   const mine = now = { whose, messages: new Map<string, Unsent>() }
   const messageOf = (key: string) => key.slice(whose.length).split('\n')[0]!
   try {
     return await step(async () => {
-      const keys = (await run('readonly', store => store.getAllKeys())).map(String), found = new Map<string, Unsent>(), secrets = new Map<string, KeptPrivate>()
+      const keys = (await run('readonly', store => store.getAllKeys())).map(String), found = new Map<string, Unsent>(), secrets = new Map<string, KeptPrivate>(), changed = new Map<string, GroupChange>()
       for (const key of keys) {
         const id = messageOf(key)
         if (!key.startsWith(whose) || key !== whose + id) continue
@@ -114,17 +122,18 @@ export async function openUnsent(source: string, profileId: string): Promise<{ m
         const one = await unsealed(lock, secret).then(bytes => read(new TextDecoder().decode(bytes))).catch(() => undefined)
         if (!one) continue
         if ('slot' in one) { secrets.set(id, one); continue }
+        if ('change' in one) { changed.set(id, one.change); continue }
         const { failed: given, files, ...rest } = one, { groupId, channelId } = one.input
         found.set(id, {
           ...rest, out: true, ...(given ? { state: 'failed' } : { state: 'sending', maybe: true }),
           ...(files ? { files: files.map((file, index) => keptUpload({ groupId, channelId }, file, fileOf(keyOf(key, index), file))) } : {}),
         })
       }
-      const goes = (key: string) => key.startsWith(source + '\n') && !(key.startsWith(whose) && (found.has(messageOf(key)) || secrets.has(messageOf(key))))
+      const goes = (key: string) => key.startsWith(source + '\n') && !(key.startsWith(whose) && [found, secrets, changed].some(kept => kept.has(messageOf(key))))
       if (keys.some(goes)) await drop(goes)
       if (now !== mine) return none
       for (const [id, one] of found) mine.messages.set(id, one)
-      return { messages: [...found.values()].sort((a, b) => a.order - b.order), privately: [...secrets.values()] }
+      return { messages: [...found.values()].sort((a, b) => a.order - b.order), privately: [...secrets.values()], changes: [...changed.values()].sort((a, b) => a.order - b.order) }
     })
   } catch (reason) {
     if (now === mine) now = undefined
@@ -177,13 +186,17 @@ export function saveUnsent(one: Unsent) {
     await write()
   })().catch(failed('a file of an unsent message is not kept'))
 }
-/** Keeps a private message as it stands now. */
-export function savePrivate(slot: string, sending: PrivateSending) {
+function saveAs(id: string, what: string, kept: KeptPrivate | KeptChange) {
   const mine = now
-  if (mine) void step(() => put(mine.whose + sending.input.clientMessageId, new TextEncoder().encode(JSON.stringify({ slot, sending } satisfies KeptPrivate)))).catch(failed('a private message is not kept'))
+  if (mine) void step(() => put(mine.whose + id, new TextEncoder().encode(JSON.stringify(kept)))).catch(failed(`${what} is not kept`))
 }
+/** Keeps a private message as it stands now. */
+export const savePrivate = (slot: string, sending: PrivateSending) => saveAs(sending.input.clientMessageId, 'a private message', { slot, sending })
+/** Keeps a change of a message as it stands now. */
+export const saveChange = (change: GroupChange) => saveAs(change.input.opId, 'a change of a message', { change })
 const away = (whose: string, id: string) =>
   void step(() => drop(key => key === whose + id || key.startsWith(whose + id + '\n'))).catch(failed('an unsent message was not deleted'))
 /** It arrived, or its writer removed it. */
 export function dropUnsent(id: string) { if (now?.messages.delete(id)) away(now.whose, id) }
 export function dropPrivate(id: string) { if (now) away(now.whose, id) }
+export const dropChange = dropPrivate

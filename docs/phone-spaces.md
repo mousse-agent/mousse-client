@@ -113,6 +113,28 @@ desktop:
 - Replies are read, and marked as read, only while their page shows. New ones
   count for a Group's unread number only under messages one follows.
 
+### Editing, deleting and answers
+
+Hold a message for "Use this answer", Edit and Delete for everyone. The rules
+are the desktop's. What a person does shows at once and is kept on the phone
+(`groupChanges.ts`, `unsentStore.ts`), as a message on its way is: it goes on
+with no chat open, after the app was closed, and once this app or the server
+had its update.
+
+- The words of a message are changed in the box at the foot of its list, in
+  place of a new message, whose draft waits. Back closes the keyboard first and
+  then leaves the change.
+- When another device was faster, its words stand in the message and one's own
+  stay in the box under them. Save counts only 0.7 s after other words came.
+- An edit that was not saved opens in the box again where nothing else is
+  written. Else it waits over the box as a card: Edit again, or for a message
+  that is gone Write it again.
+- What a removed message said is only in the memory of the app that removed it
+  ("Write it again"). Its files are read before it goes, for up to 10 s.
+- An answer shows under its question, and at the reply as "Chosen by you". A
+  reply that was edited since says so, without its new words, until the person
+  who asked chooses it again.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.

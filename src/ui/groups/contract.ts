@@ -117,11 +117,12 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
  * `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
  * `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
  * `parentId`: the message it replies to. `alsoInChannel`: such a reply stands in the channel's main list too. `edited`: when its words were last changed. `removed`: nothing is left of it but its place and its replies.
+ * `waits`: only on this phone, what this person did with it is not at the server yet (`withChanges`).
  */
 export type Message = {
   messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string
   mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean
-  edited?: number; removed?: { by: string; at: number }; reactions?: Reaction[]; parentId?: string; alsoInChannel?: true
+  edited?: number; removed?: { by: string; at: number }; reactions?: Reaction[]; parentId?: string; alsoInChannel?: true; waits?: true
 }
 // `files`: complete uploads, in order. `text` may be empty only with them.
 /**

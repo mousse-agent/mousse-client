@@ -8,7 +8,7 @@ import type { Changed, ChannelInfo, GroupInfo, Request } from '../../src/ui/grou
 import { idOf, World } from './groupWorld'
 import { savedMessages } from './whole'
 
-type Held = { op: string; input: Record<string, unknown>; answer(): Promise<void>; refuse(code: string): Promise<void> }
+type Held = { op: string; input: Record<string, unknown>; answer(): Promise<void>; give(value: unknown): Promise<void>; refuse(code: string): Promise<void> }
 /** The chat of Atlas' #design for Jo, on a made-up server. `count`: how many messages Sam wrote there, `m1` with the ID `id1` and so on. */
 export function worldChat({ count = 0, most = 50 }: { count?: number; most?: number } = {}) {
   const world = new World({ page: most }), me = idOf('Jo')
@@ -16,16 +16,19 @@ export function worldChat({ count = 0, most = 50 }: { count?: number; most?: num
   const place = { groupId: group.groupId, channelId: channel.channelId }, where = 'Atlas #design'
   const say = (...numbers: number[]) => { for (const n of numbers) world.say('Sam', where, { messageId: `id${n}`, text: `m${n}` }) }
   say(...Array.from({ length: count }, (_, i) => i + 1))
-  /** Calls the test answers itself, from what stood when they were asked. */
-  const held = new Set<string>(), waiting: Held[] = []
+  /** Calls the test answers itself: from what stood when they were asked, or (`later`) reaching the server only then. */
+  const held = new Set<string>(), later = new Set<string>(), waiting: Held[] = []
   const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve() })
   const request = vi.fn(async (op: string, input: Record<string, unknown>) => {
-    if (!held.has(op)) return structuredClone(world.ask(me, op, input))
+    const ask = () => structuredClone(world.ask(me, op, input))
+    if (!held.has(op) && !later.has(op)) return ask()
     let said: unknown, refused: unknown
-    try { said = structuredClone(world.ask(me, op, input)) } catch (reason) { refused = reason }
+    const reach = () => { try { said = ask() } catch (reason) { refused = reason } }
+    if (held.has(op)) reach()
     return new Promise((resolve, reject) => waiting.push({
       op, input,
-      answer: async () => { if (refused) reject(refused); else resolve(said); await settle() },
+      answer: async () => { if (!held.has(op)) reach(); if (refused) reject(refused); else resolve(said); await settle() },
+      give: async value => { resolve(value); await settle() },
       refuse: async code => { reject({ code }); await settle() },
     }))
   }) as unknown as Request
@@ -42,7 +45,7 @@ export function worldChat({ count = 0, most = 50 }: { count?: number; most?: num
     for (const event of watch.missed) heard?.(event)
   })
   return {
-    world, group, channel, place, where, me, request, held, waiting, settle, live, cut,
+    world, group, channel, place, where, me, request, held, later, waiting, settle, live, cut,
     say: (...numbers: number[]) => act(async () => say(...numbers)),
     does: (work: () => unknown) => act(async () => { work() }),
     asked: (op: string) => (request as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([one]) => one === op).map(([, input]) => input),

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isMessagesEvent, mayTakeAccess, type Availability, type Changed, type GroupSummary, type GroupsSource, type Input, type Method, type Reply, type Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetUnconfirmedSends, loseChannel, outbox, writtenBy } from './ChannelChat'
+import { changes } from './messageChanges'
 import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
 import { deviceNetworkSignals, onBack } from '../../connection/networkSignals'
@@ -405,7 +406,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         setDirectory(shown => shown && { ...shown, behind })
       }
       // Its server answers: what waits to be sent there goes now.
-      if (begins) outbox.wake()
+      if (begins) { outbox.wake(); changes.wake() }
       // The channel on screen hears of its own messages also while the person is elsewhere: it is told once.
       if (event && isMessagesEvent(event)) channels.get(channelKey(event.groupId, event.channelId!))?.(event)
       if (event && begins) for (const { channelId } of event.channels ?? []) channels.get(channelKey(event.groupId, channelId))?.(event)
@@ -530,7 +531,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             if (isPermissionMethod(method)) return permission(method, input)
             // Join requests, leave, delete, devices and their status run through manageV1, not the edit flag.
             const managed = sourceSession.manage === true && MANAGED.has(method)
-            if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
+            // What a person does with messages changes nothing of the Group: it goes as what they write does.
+            if ('opId' in input && !method.startsWith('groups.messages.') && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
             // To read messages marks them as read. Not while nobody sees them, nor in a view that is about to close.
             if ((method === 'groups.open' || method === 'groups.messages.read') && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
             return sourceSession.request(method, input)
