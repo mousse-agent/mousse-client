@@ -69,12 +69,15 @@ it('shows saved history while the details never come, and does not let the perso
 it('reads saved details back from disk after a restart', async () => {
   const backend = memoryThreadCacheBackend()
   const first = groupsCache(backend).scope('acct', 'node')
-  seed(first)
+  const committed = Date.now() - 3_600_000
+  seed(first, [{ ...message(1), committed }, { ...message(2), committed }])
   await new Promise(resolve => setTimeout(resolve, 0))
   const { request } = computer()
   bindGroupsScope(request, groupsCache(backend).scope('acct', 'node'))
   screenFor(request)
   await waitFor(() => expect(screen.getByText('m2')).toBeTruthy())
+  // Its messages still have their time.
+  expect(document.querySelector('time')).toHaveAttribute('datetime', new Date(committed).toISOString())
   typed()
   expect(send().disabled).toBe(true)
 })

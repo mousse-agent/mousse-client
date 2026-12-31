@@ -11,7 +11,7 @@ import { groupsCacheKeyStorage } from '../storage'
 import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
 
 /** Bump when the saved shape changes: entries of another format are dropped, never read. */
-export const GROUPS_CACHE_FORMAT = 1
+export const GROUPS_CACHE_FORMAT = 2
 /** The groups list plus this many channel chats per account and computer, least recently used dropped first. */
 export const GROUPS_CACHE_MAX_ENTRIES = 48
 export const GROUPS_CACHE_MAX_BYTES = 4 * 1024 * 1024
