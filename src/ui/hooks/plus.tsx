@@ -7,7 +7,7 @@ import { plusLinked } from '../../net/engine/contract'
 import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
 import { withSafePicture } from '../../plus/profile'
 import { forgetGroups } from '../../connection/groupsCache'
-import { askMousseId } from '../groups/ownPicture'
+import { askMousseId } from '../groups/myPicture'
 import { forgetUnsent } from '../groups/unsentStore'
 
 /**

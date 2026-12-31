@@ -4,7 +4,7 @@ import { Button } from '../components/primitives'
 import { nativePhotoSources, photoCancelled, pickPhotos } from '../lib/nativePhotos'
 import { showToast } from '../toast/toastStore'
 import { useOwnChoice, type PeopleOfGroup } from './groupPictures'
-import { choose, lookAtMain, useMain, type OwnGroupPicture } from './ownPicture'
+import { choose, lookAtMain, useMain, type OwnGroupPicture } from './myPicture'
 import { codeOf } from './problems'
 
 /** What a Group takes: a still WebP with sides of the same length. */

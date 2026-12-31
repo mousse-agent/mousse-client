@@ -12,7 +12,7 @@ afterEach(() => { vi.useRealTimers() })
 /** The app on one phone: its own memory, as each phone has it. */
 async function phone(world: PictureWorld, id?: MadeUpId, me = 'jo') {
   vi.resetModules()
-  const own = await import('../../src/ui/groups/ownPicture'), pictures = await import('../../src/ui/groups/groupPictures')
+  const own = await import('../../src/ui/groups/myPicture'), pictures = await import('../../src/ui/groups/groupPictures')
   own.picturesFor(world.session(me, id), 'hosted')
   return {
     ...own, ...pictures,

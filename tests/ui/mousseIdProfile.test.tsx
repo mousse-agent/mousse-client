@@ -18,7 +18,7 @@ vi.mock('../../src/plus/avatarImage', async (importOriginal) => ({
 }))
 
 const askMousseId = vi.hoisted(() => vi.fn())
-vi.mock('../../src/ui/groups/ownPicture', async (original) => ({ ...(await original<typeof import('../../src/ui/groups/ownPicture')>()), askMousseId }))
+vi.mock('../../src/ui/groups/myPicture', async (original) => ({ ...(await original<typeof import('../../src/ui/groups/myPicture')>()), askMousseId }))
 
 /** The fake's Plus address, where its pictures are. */
 const PLUS = 'https://api.mousse.work'

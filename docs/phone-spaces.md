@@ -375,7 +375,7 @@ A person with a picture has it wherever the app draws them, and everybody in the
 is their letter in its colour. `PersonFace.tsx` is that face, the only one there is for people. The rules are the
 desktop's (its `docs/group-chats.md`, "Pictures of people"), so a phone and a computer of one person agree.
 
-- **The picture of the Mousse ID** is in every Group by itself (`ownPicture.ts`), 3 seconds after the Groups were read or
+- **The picture of the Mousse ID** is in every Group by itself (`myPicture.ts`), 3 seconds after the Groups were read or
   the profile got another picture. The app asks Mousse ID at each start and return. Whoever never chose one there has none
   here. The phone changes a picture only from what the Group and Mousse ID say at that moment, never because the Group's
   picture changed. So two devices don't undo each other's work, and one that was off for long brings no old picture back.

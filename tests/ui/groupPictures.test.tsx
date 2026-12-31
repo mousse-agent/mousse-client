@@ -14,7 +14,7 @@ import { GroupChip } from '../../src/ui/groups/GroupChip'
 import { useGroupCard } from '../../src/ui/groups/GroupCard'
 import { signedIn } from '../../src/ui/groups/groupPictures'
 import { PeopleOf } from '../../src/ui/groups/GroupWho'
-import { choose, picturesFor, picturesIn } from '../../src/ui/groups/ownPicture'
+import { choose, picturesFor, picturesIn } from '../../src/ui/groups/myPicture'
 import { PersonFace } from '../../src/ui/groups/PersonFace'
 import { ReaderList } from '../../src/ui/groups/Readers'
 import { Faces } from '../../src/ui/groups/ReplyBranch'
@@ -358,7 +358,7 @@ it('leaves the choice of a photo out where the phone can write no WebP, and keep
   canvas('image/png')
   // That is asked once in the life of the app.
   vi.resetModules()
-  const { OwnPicture } = await import('../../src/ui/groups/OwnPicture'), own = await import('../../src/ui/groups/ownPicture')
+  const { OwnPicture } = await import('../../src/ui/groups/OwnPicture'), own = await import('../../src/ui/groups/myPicture')
   const world = atlas().put('atlas', 'jo', 'hat')
   own.picturesFor(world.session('jo', new MadeUpId('jo-id', 'cat')), 'hosted')
   render(<OwnPicture group={world.info('atlas', 'jo')} changed={() => {}} />)
