@@ -2742,10 +2742,10 @@ index 962807aa..1bfce358 100644
 +  return `/tmp/mousse-attachments/${threadId}/${Math.random().toString(36).slice(2, 10)}-${name}`
 +}
 diff --git a/src/ui/dev/fakeSpeech.ts b/src/ui/dev/fakeSpeech.ts
-index 8daefb24..585ec219 100644
+index 93747dd6..2a527f71 100644
 --- a/src/ui/dev/fakeSpeech.ts
 +++ b/src/ui/dev/fakeSpeech.ts
-@@ -1,163 +1,177 @@
+@@ -1,166 +1,180 @@
 -// A computer's speech models for the fake connection: the dev preview and UI tests use it to show
 -// the first-use chooser, model downloads, dictation and read aloud without a desktop.
 -import {
@@ -2821,6 +2821,8 @@ index 8daefb24..585ec219 100644
 -  readonly recordings: number[] = []
 -  /** How many times voice chat asked to warm the models, for tests. */
 -  warmed = 0
+-  /** The computer's waiting sound switch for voice chat; unsaid, as from an older computer, when undefined. */
+-  processingCues: boolean | undefined
 -
 -  /** `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment). */
 -  constructor(private readonly delayMs = 5, private readonly msPerChar = 0) {}
@@ -2832,6 +2834,7 @@ index 8daefb24..585ec219 100644
 -      selection: this.selections[kind],
 -      ...(kind === 'readAloud' && this.selections.readAloud ? { voice: 'af_heart' } : {}),
 -      ...(kind === 'readAloud' ? { speed: 1 } : {}),
+-      ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
 -      providers: this.providers[kind],
 -      local: LOCAL[kind].map((model) => ({
 -        ...model,
@@ -2985,6 +2988,8 @@ index 8daefb24..585ec219 100644
 +  readonly recordings: number[] = []
 +  /** How many times voice chat asked to warm the models, for tests. */
 +  warmed = 0
++  /** The computer's waiting sound switch for voice chat; unsaid, as from an older computer, when undefined. */
++  processingCues: boolean | undefined
 +
 +  /** `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment). */
 +  constructor(private readonly delayMs = 5, private readonly msPerChar = 0) {}
@@ -2996,6 +3001,7 @@ index 8daefb24..585ec219 100644
 +      selection: this.selections[kind],
 +      ...(kind === 'readAloud' && this.selections.readAloud ? { voice: 'af_heart' } : {}),
 +      ...(kind === 'readAloud' ? { speed: 1 } : {}),
++      ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
 +      providers: this.providers[kind],
 +      local: LOCAL[kind].map((model) => ({
 +        ...model,
