@@ -43,6 +43,10 @@ export type Outgoing = {
   at?: string
   /** Ends the way up of its files, before the message itself goes. */
   stop?(): void
+  /** On its way, and nothing answers. */
+  waiting?: boolean
+  /** Why it was not sent, where trying again can't help. */
+  why?: string
 }
 
 /** The bot that wrote a message, when the page carried it (`includeMeta`). A saved message from an older build has none. */
@@ -124,12 +128,14 @@ function MarkLine({ message, people }: { message: Message; people: People }) {
   return <p className="mg-mark" data-not-words>Sent with {name} OK</p>
 }
 
-/** Under a message that could not be delivered. Until then only its clock says it is on its way. */
-function NotSentLine({ maybe, writable, onRetry, onRemove }: { maybe?: boolean; writable: boolean; onRetry(): void; onRemove(): void }) {
+/** Under a message that could not be delivered, or not yet for want of a connection. Until then only its clock says it is on its way. */
+function NotSentLine({ of: { text, maybe, waiting, why }, writable, onRetry, onRemove }: { of: Outgoing; writable: boolean; onRetry(): void; onRemove(): void }) {
+  const [copied, setCopied] = useState(false)
   return (
-    <p className="mg-not-sent" role="alert">
-      {maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
-      <button type="button" disabled={!writable} onClick={onRetry}>Retry</button> ·{' '}
+    <p className="mg-not-sent" role={waiting ? 'status' : 'alert'}>
+      {waiting ? 'Waiting for a connection' : maybe ? 'May not have been sent' : 'Not sent'}{why && `: ${why}`} ·{' '}
+      {!waiting && !why && <><button type="button" disabled={!writable} onClick={onRetry}>Retry</button> ·{' '}</>}
+      {why && text && <><button type="button" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)) }}>{copied ? 'Copied' : 'Copy'}</button> ·{' '}</>}
       <button type="button" onClick={onRemove}>Remove</button>
     </p>
   )
@@ -181,7 +187,7 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
         {reactions}
         {branches}
         {under}
-        {outgoing?.state === 'failed' && onRetry && onRemove && <NotSentLine maybe={outgoing.maybe} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
+        {outgoing && (outgoing.state === 'failed' || outgoing.waiting) && onRetry && onRemove && <NotSentLine of={outgoing} writable={writable} onRetry={onRetry} onRemove={onRemove} />}
       </div>
     </li>
   )

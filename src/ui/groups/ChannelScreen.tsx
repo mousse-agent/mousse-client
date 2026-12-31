@@ -5,7 +5,7 @@ import { ChannelPage } from './ChannelPage'
 import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter, useDraftHandover } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import { FILE_METHODS, type ChannelInfo, type GroupInfo, type GroupSummary } from './contract'
-import { isRefusal, whyFailed } from './problems'
+import { isRefusal, isSilence, whyFailed } from './problems'
 import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
@@ -43,6 +43,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Set once the computer answered or refused: saved details read back later no longer show.
   const settled = useRef(false)
   const [failed, setError] = useState('')
+  /** It failed for want of an answer. */
+  const [unheard, setUnheard] = useState(false)
   // Try again reads the channel anew also when the list it reads again has not changed.
   const [attempt, setAttempt] = useState(0)
   // A stale answer reads the list again once by itself. Should list and channel keep disagreeing, Try again is there.
@@ -132,6 +134,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       // Also a refusal the answers themselves show (no longer a member), and also once this screen is closed.
       if (isRefusal(code ?? '')) refused()
       if (!active || !current()) return
+      setUnheard(isSilence(code ?? ''))
       // A settings change elsewhere: the chat stays while the list is read again behind it, once.
       if (code === 'stale_revision' && staleReads.current++ < 1) {
         if (loaded) return reload({ groupId, channelId }, undefined, true)
@@ -249,6 +252,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     && data.group.revision === place?.revision && data.group.myMemberId === place.myMemberId
   // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
+  // Words are taken on what the phone read last, as the same member: they wait until it is confirmed (`goOnAs`).
+  const takes = !!data && data.group.myMemberId === place?.myMemberId
+  // Only nobody answers, and what was read before is there: one line says it.
+  const quiet = !!data && !!error && (unreachable ? isSilence(unreachable) : unheard)
+  const again = () => { setAttempt(n => n + 1); reload(target) }
   const features = useFeatures(directory, groupId, true)
   // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
   const takesFiles = useRef(FILE_METHODS.every(features.had))
@@ -263,10 +271,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
         {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
             notice or Try again over it. A failure for now keeps its notice and Try again. */}
-        {error && !(kept && !data && refusalShown) && (
+        {quiet && <p className="mg-earlier" role="status">No connection to {summary.name} · <button type="button" onClick={again}>Try again</button></p>}
+        {error && !quiet && !(kept && !data && refusalShown) && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
-            <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>
+            <Button onClick={again}>Try again</Button>
           </div>
         )}
         {!data && !error && !kept && <p role="status">Loading…</p>}
@@ -275,7 +284,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} reacts={directory.session.reactions} takesFiles={takesFiles.current} hear={directory.hear}
-            recount={directory.recount} writable={confirmed} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
+            recount={directory.recount} writable={confirmed} takes={takes} quiet={quiet} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
             longBody={() => directory.session.limits?.(data.group.groupId).longBody === true}
             unbounded={() => directory.session.limits?.(data.group.groupId).unbounded === true} />,
         )}

@@ -276,6 +276,19 @@ describe('when what the Group can do changes', () => {
     expect(sample.sent('groups.send')).toEqual([])
   })
 
+  it('is not taken before its Group was asked again: only a message to the channel waits for that', async () => {
+    const sample = setup()
+    await lockFor(/^Scout/)
+    write('Still a secret')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    // As on every return to the app.
+    await sample.update({ status: 'loading' })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(box()).toHaveValue('Still a secret')
+    expect(sample.sent('groups.private.start')).toEqual([])
+    expect(sample.sent('groups.send')).toEqual([])
+  })
+
   it('closes an open private conversation once they are off, with its words', async () => {
     const sample = setup()
     fireEvent.click(await screen.findByRole('button', { name: /private repl/ }))
