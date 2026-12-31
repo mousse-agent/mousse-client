@@ -33,11 +33,17 @@ export type Writer = { memberId: string; group: string; channel: string }
 /** `copy`: the server's, when a page says it arrived instead of a receipt. */
 export type Delivered = Pick<Unsent, 'input' | 'files' | 'since'> & { messageId: string; sequence: string; copy?: Message }
 
-/** Tried again quietly for this long before the message says it was not sent. */
+/** A server that can't take a message is asked again quietly for this long, before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
+/** With no answer at all for this long, a message says that it waits for a connection. It is never given up for that. */
+export const SILENT_MS = 5_000
+/** A piece of a file may take this long. */
+const SILENT_FILE_MS = 20_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
 /** What may pass by itself. */
 const PASSING = new Set(['unknown', 'offline', 'disconnected', 'timeout', 'busy', 'rate_limited', 'unavailable', 'uncertain', 'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid'])
+/** No answer. */
+const SILENT = new Set(['offline', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
 /** No answer, or one that says nothing: the message may have arrived. */
 const UNCLEAR = new Set(['unknown', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
 /** The server let go of a file since: a day passed, or another message took it. */
@@ -71,6 +77,8 @@ export function createGroupOutbox(port: {
   const turns = new Map<string, Unsent>()
   /** When each channel last took something, a piece of a file too. */
   const took = new Map<string, number>()
+  /** The channels where nothing answers for now. */
+  const silent = new Set<string>()
   /** Ends each pause before the next attempt. */
   const wakes = new Set<() => void>()
   let orders = 0
@@ -96,11 +104,20 @@ export function createGroupOutbox(port: {
   function run(slot: string) {
     if (list(slot).includes(turns.get(slot)!)) return
     const next = list(slot).find(one => one.state === 'sending')
-    if (!next) return void turns.delete(slot)
+    if (!next) {
+      silent.delete(slot)
+      return void turns.delete(slot)
+    }
     turns.set(slot, next)
     void send(slot, next)
   }
   const wake = () => { for (const end of [...wakes]) end() }
+  function setSilent(slot: string, now: boolean) {
+    if (silent.has(slot) === now) return
+    if (now) silent.add(slot)
+    else silent.delete(slot)
+    port.changed(slot)
+  }
   let listens = false
   function listen() {
     if (listens) return
@@ -136,33 +153,43 @@ export function createGroupOutbox(port: {
     if (files) keepSent({ ...input, messageId }, files)
     letGoOfFiles(files)
     took.set(slot, Date.now())
+    silent.delete(slot)
     put(slot, list(slot).flatMap((other, index) => (other === one ? [] : [index < at && other.state === 'failed' && !other.before ? { ...other, before: sequence } : other])),
       { input, files, since: committed ?? since, messageId, sequence, copy })
   }
 
-  /** The turn of a message: its files first, then the message itself, tried again for a while when that may help. */
+  /** The turn of a message: its files first, then the message itself, tried again for as long as that may help. */
   async function send(slot: string, one: Unsent) {
     const { input, files } = one, { clientMessageId: id, groupId, channelId } = input, whose = person
     // Let go of, or found on a page, meanwhile: how the attempt ends changes nothing here.
     const stands = () => list(slot).includes(one)
-    // Nobody can say yet whether it may go, as after the app was closed: it waits for that, however long it takes.
-    let began = one.since
-    while (!port.link(slot)?.ready && port.allowed(slot)) {
-      await pause()
-      if (!stands()) return
-      began = Date.now()
-    }
-    const report = () => { if (files) reportUpload(id, bytesOf(files).sent, bytesOf(files).all) }
-    const watch = files && subscribeUploads(report)
+    // From when it is asked, or would be, until it says something.
+    let quiet: ReturnType<typeof setTimeout> | undefined
+    const listenFor = () => { quiet ??= setTimeout(() => { if (stands()) setSilent(slot, true) }, files ? SILENT_FILE_MS : SILENT_MS) }
+    const heard = () => { clearTimeout(quiet); quiet = undefined; setSilent(slot, false) }
     // Files go on while another app is on screen, as those for a computer do.
-    let hold = files && holdUpload(id)
-    let anew = false, sent = files ? bytesOf(files).sent : 0
+    let hold: (() => void) | undefined
+    let anew = false, sent = files ? bytesOf(files).sent : 0, seen = sent
+    const report = () => {
+      const now = bytesOf(files!)
+      if (now.sent > seen) { heard(); listenFor() }
+      seen = now.sent
+      if (hold) reportUpload(id, now.sent, now.all)
+    }
+    const stayAwake = () => { hold ??= holdUpload(id); report() }
+    const rest = () => { if (hold) endUpload(id); hold = void hold?.() }
+    const watch = files && subscribeUploads(report)
+    // Since when what holds it up now does: a server that can't take it, or, while `unheard`, no answer.
+    let since = one.since, unheard = false, late = false
     try {
-      report()
       for (let tries = 0; ; tries++) {
         let out = false
+        // Nobody can say yet whether it may go, as after the app was closed or left: it waits for that.
+        const ready = !!port.link(slot)?.ready
+        listenFor()
         try {
-          if (!port.link(slot)?.ready || !port.allowed(slot)) throw { code: 'offline' }
+          if (!ready || !port.allowed(slot)) throw { code: 'offline' }
+          if (files && !late) stayAwake()
           const ids = files && await arrived(files, anew)
           if (!stands()) return
           const { request } = port.link(slot) ?? {}
@@ -194,19 +221,28 @@ export function createGroupOutbox(port: {
           }
           if (noLongerRead(code)) port.refused(slot)
           if (!PASSING.has(code) || !port.allowed(slot)) return fail(slot, one)
+          if (SILENT.has(code) !== unheard) {
+            unheard = !unheard
+            since = Date.now()
+          }
+          if (!unheard) heard()
         }
-        const late = Date.now() - Math.max(began, took.get(slot) ?? 0, back) >= giveUpMs
-        if (late && !hidden()) return fail(slot, one)
-        // Nobody looks: it waits for them, and keeps the phone awake no longer.
-        if (late) hold?.()
-        if (await pause(late ? undefined : RETRY_MS[Math.min(tries, RETRY_MS.length - 1)])) tries = -1
+        late = Date.now() - Math.max(since, took.get(slot) ?? 0, back) >= giveUpMs
+        // No answer says nothing of the message: it waits for one, however long that takes.
+        if (late && !unheard && !hidden()) return fail(slot, one)
+        // Nothing can be asked, or nobody looks: it waits for that. The phone need not stay awake for it.
+        const waits = !ready || (late && hidden())
+        if (waits || late) rest()
+        if (await pause(waits ? undefined : RETRY_MS[Math.min(tries, RETRY_MS.length - 1)])) {
+          tries = -1
+          late = false
+        }
         if (!stands()) return
-        if (late && files) hold = holdUpload(id)
       }
     } finally {
+      clearTimeout(quiet)
       watch?.()
-      hold?.()
-      if (files) endUpload(id)
+      rest()
     }
   }
 
@@ -236,13 +272,16 @@ export function createGroupOutbox(port: {
       const one = find(slot, id)
       if (one?.state === 'failed') put(slot, [...list(slot).filter(other => other !== one), { ...one, state: 'sending', order: next(), since: Date.now(), before: undefined }])
     },
-    /** The person lets go of one that was not sent. */
+    /** The person lets go of one that was not sent, or waits for a connection. */
     remove(slot: string, id: string) {
       const one = find(slot, id)
-      if (one?.state !== 'failed') return
+      if (!one || (one.state !== 'failed' && !silent.has(slot))) return
       letGoOfFiles(one.files)
       put(slot, list(slot).filter(other => other !== one))
+      wake()
     },
+    /** Whether nothing answers for this channel for now. */
+    silent: (slot: string) => silent.has(slot),
     /** Ends one whose files still go up. */
     stop(slot: string, id: string) {
       const one = find(slot, id)

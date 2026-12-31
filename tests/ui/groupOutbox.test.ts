@@ -4,7 +4,7 @@ import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import { resetUploadHolds, uploadSummary } from '../../src/connection/uploadKeepAlive'
 import { resetUploads } from '../../src/connection/uploadProgress'
 import type { Message, Request } from '../../src/ui/groups/contract'
-import { createGroupOutbox, GIVE_UP_MS, type Delivered, type Unsent } from '../../src/ui/groups/groupOutbox'
+import { createGroupOutbox, GIVE_UP_MS, SILENT_MS, type Delivered, type Unsent } from '../../src/ui/groups/groupOutbox'
 import { addFiles, dropUploads, linkOf, linkUploads, takeFiles } from '../../src/ui/groups/groupUploads'
 
 /**
@@ -52,7 +52,7 @@ function computer() {
     },
     sends: () => calls.filter(call => call.method === 'groups.send').map(call => call.input.text),
     /** What the chat shows of it. */
-    shown: () => outbox.list(SLOT).map(one => `${one.input.text} ${one.state}${one.maybe && one.state === 'failed' ? ' maybe' : ''}`),
+    shown: () => outbox.list(SLOT).map(one => `${one.input.text} ${one.state === 'sending' && outbox.silent(SLOT) ? 'waits' : one.state}${one.maybe && one.state === 'failed' ? ' maybe' : ''}`),
     seen: () => arrived.map(one => one.input.text),
   }
 }
@@ -85,9 +85,9 @@ it('sends a channel’s messages one at a time, in the order they were written',
   expect(c.shown()).toEqual([])
 })
 
-it('tries again quietly under the same ID after 1, 2, 4 and 8 seconds, and says so after half a minute', async () => {
+it('tries again quietly under the same ID after 1, 2, 4 and 8 seconds while the server can’t take it, and says so after half a minute', async () => {
   const c = computer(), at: number[] = [], began = Date.now()
-  c.answers(method => { if (method === 'groups.send') at.push((Date.now() - began) / 1000); return 'unavailable' })
+  c.answers(method => { if (method === 'groups.send') at.push((Date.now() - began) / 1000); return 'unknown' })
   c.write('One')
   await pass(29_000)
   expect(at).toEqual([0, 1, 3, 7, 15, 23])
@@ -103,7 +103,7 @@ it('tries again quietly under the same ID after 1, 2, 4 and 8 seconds, and says 
   expect(at).toHaveLength(tries)
 })
 
-it.each([['offline', 'One failed'], ['busy', 'One failed'], ['rate_limited', 'One failed'], ['timeout', 'One failed maybe'], ['unknown', 'One failed maybe']])('says whether a message may have arrived after %s', async (code, shown) => {
+it.each([['busy', 'One failed'], ['rate_limited', 'One failed'], ['unknown', 'One failed maybe']])('says whether a message may have arrived after %s', async (code, shown) => {
   const c = computer()
   c.answers(() => code)
   c.write('One')
@@ -122,7 +122,7 @@ it.each(['limit', 'invalid_request', 'trust_failed', 'cancelled'])('says at once
 
 it('goes on with the next message when one is given up, and shows that one above what came later', async () => {
   const c = computer()
-  c.answers((_method, input) => (input.text === 'One' ? 'offline' : c.receipt(input)))
+  c.answers((_method, input) => (input.text === 'One' ? 'busy' : c.receipt(input)))
   const one = c.write('One')
   c.write('Two')
   await pass(20_000)
@@ -138,17 +138,106 @@ it('goes on with the next message when one is given up, and shows that one above
   expect(c.seen()).toEqual(['Two', 'One'])
 })
 
-it('gives up all that waits soon after the first when the server stays away', async () => {
+it('gives up all that waits soon after the first when the server stays busy', async () => {
   const c = computer()
-  c.answers(() => 'offline')
+  c.answers(() => 'busy')
   for (const text of ['One', 'Two', 'Three']) c.write(text)
   await pass(GIVE_UP_MS + 2_000)
   expect(c.shown()).toEqual(['One failed', 'Two failed', 'Three failed'])
 })
 
-it('tries again at once when the network or the app comes back, with all its time again', async () => {
+it.each(['offline', 'timeout', 'unavailable', 'uncertain', 'disconnected'])('waits for an answer however long that takes, and says so after a moment (%s)', async code => {
+  const c = computer()
+  c.answers(() => code)
+  c.write('One')
+  c.write('Two')
+  await pass(SILENT_MS - 1)
+  expect(c.shown()).toEqual(['One sending', 'Two sending'])
+  await pass(1)
+  expect(c.shown()).toEqual(['One waits', 'Two waits'])
+  await pass(3_600_000)
+  expect(c.shown()).toEqual(['One waits', 'Two waits'])
+  expect(c.said).toEqual([])
+  c.takes()
+  await pass(8_000)
+  expect(c.seen()).toEqual(['One', 'Two'])
+  // The next one says nothing of what is over.
+  c.answers(() => undefined)
+  c.write('Three')
+  expect(c.shown()).toEqual(['Three sending'])
+})
+
+it('says that it waits when a server gives no answer at all, also with the first attempt still out', async () => {
+  const c = computer()
+  const one = c.write('One')
+  c.write('Two')
+  expect(c.sends()).toEqual(['One'])
+  // One on its way is not let go of: nothing says yet that it is held up.
+  c.outbox.remove(SLOT, one)
+  await pass(SILENT_MS)
+  expect(c.shown()).toEqual(['One waits', 'Two waits'])
+  // The person lets go of it: the next one is asked at once, and still waits.
+  c.outbox.remove(SLOT, one)
+  expect(c.shown()).toEqual(['Two waits'])
+  expect(c.sends()).toEqual(['One', 'Two'])
+  expect([...c.kept.values()].map(({ input }) => input.text)).toEqual(['Two'])
+  // What comes of the one let go of says nothing of the next.
+  c.calls[0]!.resolve(c.receipt(c.calls[0]!.input))
+  await pass(SILENT_MS)
+  expect(c.shown()).toEqual(['Two waits'])
+  c.calls[1]!.resolve(c.receipt(c.calls[1]!.input))
+  await pass()
+  expect(c.seen()).toEqual(['Two'])
+  expect(c.outbox.silent(SLOT)).toBe(false)
+  await pass(SILENT_MS)
+  expect(c.outbox.silent(SLOT)).toBe(false)
+})
+
+it('has half a minute from the first answer of a server that can’t take it, whatever time there was none', async () => {
   const c = computer()
   c.answers(() => 'offline')
+  c.write('One')
+  await pass(600_000)
+  c.answers(() => 'busy')
+  await pass(8_000)
+  // It answers: that is no wait for a connection.
+  expect(c.shown()).toEqual(['One sending'])
+  await pass(GIVE_UP_MS - 8_000)
+  expect(c.shown()).toEqual(['One sending'])
+  await pass(16_000)
+  expect(c.shown()).toEqual(['One failed'])
+})
+
+it('keeps the phone awake for a file only while something can come of it', async () => {
+  const c = computer()
+  linkUploads(SLOT, c.request, false)
+  c.write('The plan', 'plan.pdf')
+  await pass(1000)
+  expect(uploadSummary().count).toBe(0)
+  c.answers(() => 'offline')
+  linkUploads(SLOT, c.request, true)
+  c.outbox.wake()
+  await until(() => expect(c.calls.length).toBeGreaterThan(0))
+  expect(uploadSummary().count).toBe(1)
+  for (let at = 0; at < GIVE_UP_MS + 8_000; at += 1000) await pass(1000)
+  expect(c.shown()).toEqual(['The plan waits'])
+  expect(uploadSummary().count).toBe(0)
+  // Nor again with each try after that, before the network or the app is back.
+  const tries = c.calls.length
+  for (let at = 0; at < 20_000; at += 1000) await pass(1000)
+  expect(c.calls.length).toBeGreaterThan(tries)
+  expect(uploadSummary().count).toBe(0)
+  c.answers(() => undefined)
+  c.signals.fire(true)
+  await until(() => expect(uploadSummary().count).toBe(1))
+  c.takes()
+  c.calls.at(-1)!.resolve({ uploadId: 'u1', offset: '3', complete: true })
+  await until(() => expect(c.seen()).toEqual(['The plan']))
+})
+
+it('tries again at once when the network or the app comes back, with all its time again', async () => {
+  const c = computer()
+  c.answers(() => 'busy')
   c.write('One')
   online = false
   c.signals.fire()
@@ -168,7 +257,7 @@ it('tries again at once when the network or the app comes back, with all its tim
 
 it('gives up on time although the phone tells every few seconds how strong its network is', async () => {
   const c = computer()
-  c.answers((method, input) => (input.text === 'One' ? 'timeout' : c.receipt(input)))
+  c.answers((method, input) => (input.text === 'One' ? 'unknown' : c.receipt(input)))
   c.write('One')
   c.write('Two')
   for (let at = 0; at <= GIVE_UP_MS + 8_000; at += 3000) {
@@ -189,7 +278,7 @@ it('gives nothing up while the app is not on screen, however long that is, and g
   await pass(5_000)
   visible = 'hidden'
   await pass(3_600_000)
-  expect(c.shown()).toEqual(['One sending', 'Two sending'])
+  expect(c.shown()).toEqual(['One waits', 'Two waits'])
   // It is not tried for an hour either.
   expect(c.calls.length).toBeLessThan(12)
   visible = 'visible'
@@ -238,7 +327,7 @@ it('puts what was kept before what is written now, and sends none of it before t
   later.outbox.restore(kept)
   expect(later.shown()).toEqual(['Given up failed', 'Waits sending', 'New sending'])
   await pass(3_600_000)
-  expect(later.shown()).toEqual(['Given up failed', 'Waits sending', 'New sending'])
+  expect(later.shown()).toEqual(['Given up failed', 'Waits waits', 'New waits'])
   expect(later.sends()).toEqual([])
   // Then it has all its time: a server that is away for a while ends nothing.
   later.answers(() => 'unavailable')
@@ -280,7 +369,7 @@ it('sends words written after a file only once the file’s message arrived', as
   expect(uploadSummary().count).toBe(0)
 })
 
-it('goes on with a file from where the server has it, and gives a message up only half a minute after its last piece', async () => {
+it('goes on with a file from where the server has it', async () => {
   const c = computer()
   let had = 0, away = false
   const parts: unknown[] = []
@@ -298,14 +387,14 @@ it('goes on with a file from where the server has it, and gives a message up onl
   await pass(8_000)
   await until(() => expect(parts).toEqual(['0', '1']))
   await pass(25_000)
-  expect(c.shown()).toEqual(['The plan sending'])
+  expect(c.shown()).toEqual(['The plan waits'])
   away = false
   await pass(8_000)
   await until(() => expect(c.seen()).toEqual(['The plan']))
   expect(parts).toEqual(['0', '1', '2'])
 })
 
-it.each([['stays away', 'offline'], ['refuses it', 'limit']])('does not hold the next message back when the server %s for a file', async (_why, code) => {
+it.each([['stays busy', 'busy'], ['refuses it', 'limit']])('does not hold the next message back when the server %s for a file', async (_why, code) => {
   const c = computer()
   c.answers((method, input) => (method === 'groups.send' ? c.receipt(input) : code))
   c.write('The plan', 'plan.pdf')
@@ -357,7 +446,7 @@ it('takes the word of a page that a message arrived, sends the next at once, and
   expect(c.sends()).toEqual(['One', 'Two'])
   c.calls[0]!.reject({ code: 'timeout' })
   await pass(60_000)
-  expect(c.shown()).toEqual(['Two sending'])
+  expect(c.shown()).toEqual(['Two waits'])
   expect(c.sends().filter(text => text === 'One')).toHaveLength(1)
 })
 
