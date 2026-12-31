@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: voice-streaming-live-${{ github.ref }}
@@ -24,8 +25,29 @@ env:
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
 jobs:
+  # The APK of an earlier run of this workflow is used again when scripts/voice-streaming-live/apk.env names it (the
+  # probe in audio.patch unchanged since): only the emulator job runs then.
+  plan:
+    name: Build, or the APK of an earlier run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - id: plan
+        run: |
+          APK_FROM_RUN=''
+          [ -f scripts/voice-streaming-live/apk.env ] && . scripts/voice-streaming-live/apk.env
+          echo "run=$APK_FROM_RUN" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: Demo debug APK of main, with the audio probe
+    needs: plan
+    if: needs.plan.outputs.run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -102,7 +124,8 @@ jobs:
 
   emulator:
     name: Web Audio and <audio> on the emulator
-    needs: build
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -117,9 +140,18 @@ jobs:
         with:
           node-version: 24
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.run == ''
         with:
           name: voice-streaming-apk
           path: ${{ runner.temp }}/apk
+      - name: The APK of run ${{ needs.plan.outputs.run }}
+        if: needs.plan.outputs.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.run }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"run \(.id) of \(.head_branch) \(.head_sha): \(.path)"'
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n voice-streaming-apk -D "$RUNNER_TEMP/apk"
       - name: KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
