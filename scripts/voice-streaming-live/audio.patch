@@ -1,0 +1,292 @@
+diff --git a/src/ui/dev/audioProbe.ts b/src/ui/dev/audioProbe.ts
+new file mode 100644
+index 00000000..df50da49
+--- /dev/null
++++ b/src/ui/dev/audioProbe.ts
+@@ -0,0 +1,274 @@
++// TEST ONLY (branch ci/voice-streaming-live, never merged): checks on an emulator whether voice chat can play a reply's
++// WAV parts through Web Audio as they arrive. On with `?audioProbe`. Everything is driven over the WebView's debug
++// socket through `window.__audio`; nothing here runs from a tap.
++// - Parts are synthesized as the computer would send them: 24 kHz Int16 mono, 15,360 samples (30,720 bytes, 0.64 s).
++// - Web Audio: each part becomes an AudioBuffer, started back to back on one AudioContext (`schedule`).
++// - <audio>: the whole clip as one WAV blob URL, as ClipPlayer plays it today (`element`).
++// - A tap (an AudioWorklet fed what the graph renders) counts silent runs inside playback (gaps) and jumps in the
++//   waveform (clicks), and records when the first sound was rendered.
++// - `service(on)` offers a stand-in voice chat to backgroundVoice.ts, which shows MousseVoiceService as voice chat does.
++import { offerSpeech, type BackgroundSpeech } from '../speech/backgroundVoice'
++
++const on = typeof location !== 'undefined' && new URLSearchParams(location.search).has('audioProbe')
++const RATE = 24_000
++const PART_SAMPLES = 15_360
++type Event = { ev: string; t: number } & Record<string, unknown>
++const events: Event[] = []
++const now = () => Math.round(performance.now() * 10) / 10
++function mark(ev: string, data: Record<string, unknown> = {}): void {
++  events.push({ ev, t: now(), ...data })
++}
++
++/** One part of a continuous tone: part `index` of a clip, so the phase runs on across parts. */
++function part(index: number, freq: number): Int16Array {
++  const pcm = new Int16Array(PART_SAMPLES)
++  for (let at = 0; at < PART_SAMPLES; at++) pcm[at] = Math.round(Math.sin((2 * Math.PI * freq * (index * PART_SAMPLES + at)) / RATE) * 0.3 * 32767)
++  return pcm
++}
++
++function wav(parts: Int16Array[]): Blob {
++  const samples = parts.reduce((sum, one) => sum + one.length, 0)
++  const head = new DataView(new ArrayBuffer(44))
++  const ascii = (offset: number, text: string) => { for (let i = 0; i < text.length; i++) head.setUint8(offset + i, text.charCodeAt(i)) }
++  ascii(0, 'RIFF'); head.setUint32(4, 36 + samples * 2, true); ascii(8, 'WAVE'); ascii(12, 'fmt ')
++  head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, RATE, true)
++  head.setUint32(28, RATE * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); ascii(36, 'data'); head.setUint32(40, samples * 2, true)
++  return new Blob([head.buffer, ...parts.map((one) => one.buffer as ArrayBuffer)], { type: 'audio/wav' })
++}
++
++// What the graph renders, judged frame by frame. Silence inside playback is a gap; a second difference far above what
++// the tone itself has is a click. Reports every 0.25 s of audio, and at once on the first sound.
++const TAP = `
++class Tap extends AudioWorkletProcessor {
++  constructor() { super(); this.reset(); this.port.onmessage = () => this.reset() }
++  reset() { this.frames = 0; this.sound = 0; this.first = null; this.lastSound = null; this.zeroRun = 0; this.gaps = []; this.clicks = []; this.p1 = 0; this.p2 = 0; this.maxD2 = 0; this.since = 0 }
++  process(inputs) {
++    const input = inputs[0] && inputs[0][0]
++    const n = input ? input.length : 128
++    for (let i = 0; i < n; i++) {
++      const x = input ? input[i] : 0
++      const frame = currentFrame + i
++      if (x !== 0) {
++        if (this.first === null) { this.first = frame; this.port.postMessage({ first: frame, rate: sampleRate, currentTime }) }
++        if (this.zeroRun > 2 && this.lastSound !== null) this.gaps.push({ at: frame / sampleRate, ms: this.zeroRun / sampleRate * 1000 })
++        this.zeroRun = 0; this.sound++; this.lastSound = frame
++      } else if (this.first !== null) this.zeroRun++
++      const d2 = Math.abs(x - 2 * this.p1 + this.p2)
++      if (this.first !== null && this.zeroRun === 0 && frame > this.first + 2) {
++        if (d2 > this.maxD2) this.maxD2 = d2
++        if (d2 > 0.05 && this.clicks.length < 50) this.clicks.push({ at: frame / sampleRate, d2 })
++      }
++      this.p2 = this.p1; this.p1 = x
++    }
++    this.frames += n; this.since += n
++    if (this.since >= sampleRate / 4) {
++      this.since = 0
++      this.port.postMessage({ currentTime, frames: this.frames, sound: this.sound, first: this.first, lastSound: this.lastSound, gaps: this.gaps.splice(0), clicks: this.clicks.splice(0), maxD2: this.maxD2 })
++    }
++    return true
++  }
++}
++registerProcessor('tap', Tap)
++`
++
++interface Probe {
++  context: AudioContext
++  tap: AudioWorkletNode
++  out: GainNode
++  reports: Record<string, unknown>[]
++  first: { frame: number; at: number } | null
++}
++
++let probe: Probe | null = null
++let element: HTMLAudioElement | null = null
++
++/** A context made from a timer or a network callback: no tap or click led to it. */
++async function makeContext(how: string, sampleRate?: number): Promise<Probe> {
++  const context = new AudioContext({ latencyHint: 'interactive', ...(sampleRate ? { sampleRate } : {}) })
++  mark('context-made', { how, state: context.state, sampleRate: context.sampleRate, baseLatency: context.baseLatency })
++  context.onstatechange = () => mark('context-state', { how, state: context.state, currentTime: context.currentTime })
++  const url = URL.createObjectURL(new Blob([TAP], { type: 'text/javascript' }))
++  await context.audioWorklet.addModule(url)
++  URL.revokeObjectURL(url)
++  const tap = new AudioWorkletNode(context, 'tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] })
++  const silent = context.createGain()
++  silent.gain.value = 0
++  const out = context.createGain()
++  out.connect(context.destination)
++  out.connect(tap)
++  tap.connect(silent).connect(context.destination)
++  const made: Probe = { context, tap, out, reports: [], first: null }
++  tap.port.onmessage = ({ data }) => {
++    if (data.first !== undefined && data.frames === undefined) {
++      made.first = { frame: data.first, at: now() }
++      mark('first-sound-rendered', { contextTime: data.first / data.rate })
++      return
++    }
++    made.reports.push({ ...data, t: now() })
++    for (const gap of data.gaps) mark('gap', gap)
++    for (const click of data.clicks) mark('click', click)
++  }
++  await new Promise((resolve) => setTimeout(resolve, 300))
++  mark('context-after-300ms', { how, state: context.state, currentTime: context.currentTime, outputLatency: context.outputLatency, baseLatency: context.baseLatency })
++  return made
++}
++
++/** The context time `contextTime` comes out of the speaker, on the performance.now clock (getOutputTimestamp). */
++function outAt(context: AudioContext, contextTime: number): number | null {
++  const stamp = context.getOutputTimestamp()
++  if (stamp.contextTime === undefined || stamp.performanceTime === undefined || stamp.performanceTime === 0) return null
++  return stamp.performanceTime + (contextTime - stamp.contextTime) * 1000
++}
++
++const api = {
++  events,
++  get state() { return probe ? { state: probe.context.state, currentTime: probe.context.currentTime, outputLatency: probe.context.outputLatency, baseLatency: probe.context.baseLatency, reports: probe.reports.length, last: probe.reports.at(-1) } : null },
++  reports: () => probe?.reports ?? [],
++  /** 1: a context from a timer (no gesture), kept for the rest; at the device's rate, or at `sampleRate` (24000). */
++  fromTimer: (sampleRate?: number) => new Promise<string>((resolve) => setTimeout(async () => {
++    const before = probe
++    probe = await makeContext(sampleRate ? `timer-${sampleRate}` : 'timer', sampleRate)
++    if (before) void before.context.close()
++    resolve(probe.context.state)
++  }, 0)),
++  /** 1: a context from a network callback (a fetch's answer), closed after. */
++  fromFetch: async () => {
++    const answer = await fetch(`${location.origin}/index.html`, { cache: 'no-store' })
++    await answer.text()
++    const made = await makeContext('fetch')
++    const state = made.context.state
++    await made.context.close()
++    return state
++  },
++  resume: async () => { await probe?.context.resume(); mark('resumed', { state: probe?.context.state }) },
++  /**
++   * 5 and 2: a clip of `parts` parts of a tone, each arriving `everyMs` after the one before (a timer, standing in for
++   * the network), scheduled back to back. Each part's arrival, the context time then and where it was put is logged.
++   */
++  schedule(parts: number, everyMs: number, freq = 440): void {
++    if (!probe) throw new Error('no context')
++    const { context, out, tap } = probe
++    tap.port.postMessage('reset')
++    let next = 0
++    let index = 0
++    mark('schedule-start', { parts, everyMs })
++    const arrive = () => {
++      const pcm = part(index, freq)
++      const buffer = context.createBuffer(1, pcm.length, RATE)
++      const data = buffer.getChannelData(0)
++      for (let i = 0; i < pcm.length; i++) data[i] = pcm[i]! / 32768
++      const source = context.createBufferSource()
++      source.buffer = buffer
++      source.connect(out)
++      const late = next !== 0 && next < context.currentTime
++      // The first part starts at once; each next one where the one before ends, unless that moment has passed.
++      const at = next === 0 || late ? context.currentTime + 0.02 : next
++      source.start(at)
++      mark('part', { index, currentTime: context.currentTime, at, late, visible: document.visibilityState })
++      next = at + pcm.length / RATE
++      index++
++      if (index < parts) setTimeout(arrive, everyMs)
++      else mark('schedule-done', { endsAt: next })
++    }
++    arrive()
++  },
++  /** 4: one part available now on a warm context, started at once: when its first sample is rendered and heard. */
++  async latencyWeb(): Promise<Record<string, number | null>> {
++    if (!probe) throw new Error('no context')
++    const { context, out, tap } = probe
++    tap.port.postMessage('reset')
++    probe.first = null
++    await new Promise((resolve) => setTimeout(resolve, 100))
++    const available = now()
++    const pcm = part(0, 440)
++    const buffer = context.createBuffer(1, pcm.length, RATE)
++    const data = buffer.getChannelData(0)
++    for (let i = 0; i < pcm.length; i++) data[i] = pcm[i]! / 32768
++    const source = context.createBufferSource()
++    source.buffer = buffer
++    source.connect(out)
++    const startAt = context.currentTime
++    source.start()
++    const scheduled = now()
++    for (let waited = 0; !probe.first && waited < 3000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10))
++    const first = probe.first as { frame: number; at: number } | null
++    const firstContextTime = first ? first.frame / context.sampleRate : null
++    const heard = firstContextTime === null ? null : outAt(context, firstContextTime)
++    await new Promise((resolve) => setTimeout(resolve, 700))
++    const result = {
++      scheduleMs: scheduled - available,
++      renderedSeenMs: first ? first.at - available : null,
++      firstContextDelayMs: firstContextTime === null ? null : (firstContextTime - startAt) * 1000,
++      heardMs: heard === null ? null : heard - available,
++      outputLatencyMs: context.outputLatency * 1000,
++      baseLatencyMs: context.baseLatency * 1000,
++    }
++    mark('latency-web', result)
++    return result
++  },
++  /** 4: a context made at the moment the part is available (cold), then the same as latencyWeb. */
++  async latencyCold(): Promise<Record<string, number | null>> {
++    const saved = probe
++    const available = now()
++    const made = await makeContext('cold', saved?.context.sampleRate === RATE ? RATE : undefined)
++    const ready = now()
++    probe = made
++    const warm = await api.latencyWeb()
++    probe = saved
++    await made.context.close()
++    const result = { ...warm, contextReadyMs: ready - available, note: 0 }
++    mark('latency-cold', result)
++    return result
++  },
++  /** 4 and 2: the whole clip of `parts` parts as one WAV blob URL in an <audio> element, as ClipPlayer plays it. */
++  element(parts: number): Promise<Record<string, number | null>> {
++    const available = now()
++    const blob = wav(Array.from({ length: parts }, (_, index) => part(index, 440)))
++    const url = URL.createObjectURL(blob)
++    const audio = (element = new Audio(url))
++    for (const name of ['play', 'playing', 'pause', 'ended', 'waiting', 'stalled', 'suspend', 'error']) {
++      audio.addEventListener(name, () => mark(`element-${name}`, { currentTime: Math.round(audio.currentTime * 1000), visible: document.visibilityState }))
++    }
++    return new Promise((resolve) => {
++      audio.addEventListener('playing', () => {
++        const result = { playingMs: now() - available }
++        mark('latency-element', result)
++        resolve(result)
++      }, { once: true })
++      audio.play().catch((error: unknown) => { mark('element-play-refused', { error: String(error) }); resolve({ playingMs: null }) })
++    })
++  },
++  elementState: () => (element ? { currentTime: element.currentTime, paused: element.paused, ended: element.ended } : null),
++  stopElement: () => { element?.pause(); element = null },
++  /** 2: shows voice chat's service and notification through the same path voice chat takes. */
++  service: (() => {
++    let off: (() => void) | null = null
++    return (show: boolean) => {
++      off?.()
++      off = null
++      if (!show) return
++      const speech: BackgroundSpeech = { kind: 'voiceChat', status: 'speaking', label: 'Speaking' }
++      const listeners = new Set<() => void>()
++      off = offerSpeech({
++        subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
++        get: () => speech,
++        act: (action) => mark('service-action', { action }),
++        leave: () => mark('service-leave'),
++      })
++      mark('service-offered')
++    }
++  })(),
++  mark,
++}
++
++if (on) {
++  Object.assign(window, { __audio: api })
++  document.addEventListener('visibilitychange', () => mark('visibility', { state: document.visibilityState }))
++  mark('audio-probe-on')
++  // 1 without any driver at all: a context from a timer two seconds after the page loaded.
++  setTimeout(() => {
++    const context = new AudioContext()
++    mark('load-timer-context', { state: context.state })
++    setTimeout(() => { mark('load-timer-context-500ms', { state: context.state, currentTime: context.currentTime }); void context.close() }, 500)
++  }, 2000)
++}
+diff --git a/src/ui/dev/fakeConnection.ts b/src/ui/dev/fakeConnection.ts
+index 975e2047..892f35dd 100644
+--- a/src/ui/dev/fakeConnection.ts
++++ b/src/ui/dev/fakeConnection.ts
+@@ -54,6 +54,7 @@ import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
+ import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
+ import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
+ import { FakeComputerSpeech } from './fakeSpeech'
++import './audioProbe'
+ import { NetError } from '../../net/errors'
+ import { foldItems, toChatItem } from '../../connection/timelineItems'
+ import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
