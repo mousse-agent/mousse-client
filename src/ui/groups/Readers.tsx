@@ -1,10 +1,10 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useContext, useState, useSyncExternalStore } from 'react'
 import { ChevronRight, Eye, Lock } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import type { GroupAudience } from './groupPermissions'
 import { settled, useRead, type Features } from './permissionCalls'
 import { everyoneWords, isAudience, readersWords, reasonWords } from './audience'
-import { Portrait } from './Roster'
+import { GroupBotFace, GroupPeople, Portrait } from './Roster'
 import type { Directory } from './useGroups'
 
 /** `checked`: when this was read, for a Group that does not tell this phone of changes at once. */
@@ -84,6 +84,7 @@ export function ReadersSheet({ audience, checked, place, onClose }: { audience: 
 
 /** Every reader by name, with why. Nobody is left out or counted. */
 export function ReaderList({ audience }: { audience: GroupAudience }) {
+  const known = useContext(GroupPeople)?.bots
   return (
     <>
       {audience.readers.length > 0 && (
@@ -103,7 +104,7 @@ export function ReaderList({ audience }: { audience: GroupAudience }) {
         <section aria-label="Bots">
           <h3>{`Bots · ${audience.bots.length}`}</h3>
           <ul className="mg-card mg-list">
-            {audience.bots.map(bot => <li key={bot.botId} className="mg-row"><Portrait name={bot.name} /><span className="mg-name">{bot.name}</span></li>)}
+            {audience.bots.map(bot => <li key={bot.botId} className="mg-row"><GroupBotFace bot={known?.find(one => one.botId === bot.botId) ?? bot} /><span className="mg-name">{bot.name}</span></li>)}
           </ul>
         </section>
       )}

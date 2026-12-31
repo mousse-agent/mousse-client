@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
+- In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
