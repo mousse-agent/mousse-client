@@ -10,7 +10,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
+- Send works at once in a Group, also right after you come back and without a connection. The message goes when it can.
 - A Group message that has not gone out yet, and its files, survive closing the app. It goes when you open it again.
+- Without a connection you can still open a Group's channels, read what is saved and write. One line says so.
 - A Group channel stays open when you come back to the app without a connection, and keeps a photo you picked.
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
