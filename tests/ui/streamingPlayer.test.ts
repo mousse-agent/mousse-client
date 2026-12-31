@@ -646,4 +646,40 @@ describe('the streaming player', () => {
       expect(second!.start).toBeCloseTo(first!.start + first!.duration, 9)
     })
   })
+
+  describe('from the review of the clock fix', () => {
+    const staleClock = (ctx: ReturnType<typeof fakeAudio>['ctx'], staleMs: number) => {
+      Object.assign(ctx, { getOutputTimestamp: () => ({ contextTime: ctx.currentTime, performanceTime: performance.now() - staleMs }) })
+    }
+
+    it('skips nothing when held before the clock steps: the clip not begun plays from its start', () => {
+      const ctx = player()
+      ctx.ctx.currentTime = 5
+      ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      // The output's timestamp says the speaker moved on, and it is held before the next render block: the context's
+      // clock has not moved, and the clip has not begun.
+      staleClock(ctx.ctx, 61)
+      ctx.player.pause()
+      ctx.ctx.currentTime = 9
+      ctx.player.resume()
+      expect(ctx.scheduled.at(-1)!.offset).toBe(0)
+      expect(ctx.player.played()[0]!.share).toBe(0)
+    })
+
+    it('trusts no old timestamp: a suspended output neither counts sound as heard nor pushes new sound far ahead', () => {
+      const fake = fakeAudio()
+      fake.ctx.currentTime = 5
+      staleClock(fake.ctx, 3000)
+      expect(renderTime(fake.ctx as unknown as AudioContext)).toBe(5)
+      fake.ctx.state = 'suspended'
+      staleClock(fake.ctx, 10)
+      expect(renderTime(fake.ctx as unknown as AudioContext)).toBe(5)
+      const ctx = player(fake)
+      ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      // Woken to run, a fresh timestamp may bring it forward a little, never far.
+      expect(ctx.scheduled[0]!.start).toBeGreaterThanOrEqual(5.03)
+      expect(ctx.scheduled[0]!.start).toBeLessThan(5.03 + 0.2 + 1e-9)
+      expect(ctx.player.played()[0]!.share).toBe(0)
+    })
+  })
 })

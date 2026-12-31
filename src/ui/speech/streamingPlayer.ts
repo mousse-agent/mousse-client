@@ -233,7 +233,8 @@ export class StreamingClipPlayer {
     this.elementClip?.element?.audio.pause()
     const ctx = this.ctx
     if (!ctx) return
-    const now = renderTime(ctx)
+    // Where it has really rendered: an estimate ahead of it would skip sound on resume.
+    const now = ctx.currentTime
     let before = now
     for (const live of [...this.live].sort((a, b) => a.span.start - b.span.start)) {
       live.source.onended = null
@@ -320,7 +321,7 @@ export class StreamingClipPlayer {
   /** Brings each clip's share up to what has come out of the speaker by now: the output plays a little behind. */
   private measure(): void {
     if (this.stopped) return
-    const now = this.ctx ? renderTime(this.ctx) - outputLatency(this.ctx) : undefined
+    const now = this.ctx ? this.ctx.currentTime - outputLatency(this.ctx) : undefined
     for (const clip of this.clips) {
       if (clip.element) {
         const { currentTime, duration } = clip.element.audio
@@ -658,18 +659,27 @@ function joinParts(parts: readonly Uint8Array[]): Uint8Array {
   return joined
 }
 
+/** An output timestamp older than this, or a forward estimate larger than this, is not trusted. */
+const CLOCK_TRUST_S = 0.2
+
 /**
- * Where the context renders now. `currentTime` moves in steps (91 ms on the emulator), so it can be most of a step old:
- * sound scheduled from it starts in the past, overlapping what follows. The output's timestamp says which context time
- * the speaker played at a moment of the page's clock, so it brings the reading up to now.
+ * Where new sound can start now, for scheduling only. `currentTime` moves in steps (91 ms on the emulator), so it can be
+ * most of a step old: sound scheduled from it starts in the past, overlapping what follows. The output's timestamp says
+ * which context time the speaker played at a moment of the page's clock, which brings the reading forward. It is trusted
+ * only while the context runs and the timestamp is fresh, and never by more than CLOCK_TRUST_S: an old timestamp (a
+ * suspended or stalled output) would push sound far into the future. Never for where sound has played: that is
+ * `currentTime`, as an estimate ahead of it would skip sound.
  */
 export function renderTime(ctx: AudioContext): number {
   const read = ctx.currentTime
+  if (ctx.state !== 'running') return read
   const stamp = (ctx as { getOutputTimestamp?: () => AudioTimestamp }).getOutputTimestamp?.()
   if (!stamp || typeof stamp.contextTime !== 'number' || !(typeof stamp.performanceTime === 'number' && stamp.performanceTime > 0)) return read
-  const elapsed = Math.max(0, (performance.now() - stamp.performanceTime) / 1000)
+  const elapsed = (performance.now() - stamp.performanceTime) / 1000
+  if (elapsed < 0 || elapsed > CLOCK_TRUST_S) return read
   // The speaker plays what was rendered a latency before.
-  return Math.max(read, stamp.contextTime + elapsed + outputLatency(ctx))
+  const estimate = stamp.contextTime + elapsed + outputLatency(ctx)
+  return Math.min(Math.max(read, estimate), read + CLOCK_TRUST_S)
 }
 
 /** How far behind the context's clock the speaker plays. */
