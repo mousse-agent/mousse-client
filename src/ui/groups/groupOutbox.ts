@@ -43,7 +43,7 @@ const RETRY_MS = [1000, 2000, 4000, 8000]
 /** For what waits for an update, which can take days. The Group's live updates end the pause as they start (`wake`). */
 const BEHIND_LONGEST_MS = 5 * 60_000
 /** What may pass by itself. */
-const PASSING = new Set(['unknown', 'offline', 'disconnected', 'timeout', 'busy', 'rate_limited', 'unavailable', 'uncertain', 'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid'])
+export const PASSING = new Set(['unknown', 'offline', 'disconnected', 'timeout', 'busy', 'rate_limited', 'unavailable', 'uncertain', 'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid'])
 /** No answer, or one that says nothing: the message may have arrived. */
 const UNCLEAR = new Set(['unknown', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
 /** The server let go of a file since: a day passed, or another message took it. */
@@ -52,6 +52,25 @@ const FILE_GONE = new Set(['gone', 'invalid_request'])
 const ASKED_AT_MOST = 64
 const NONE: readonly Unsent[] = []
 const hidden = () => document.visibilityState === 'hidden'
+
+/** The pauses between attempts. Anything that may make the next one work ends them early (`wake`). */
+export function pauses() {
+  const ends = new Set<() => void>()
+  return {
+    wake() { for (const end of [...ends]) end() },
+    /** Whether it ended before its time. With none it lasts until something ends it. */
+    pause: (ms?: number) => new Promise<boolean>(resolve => {
+      const end = (woken: boolean) => {
+        clearTimeout(timer)
+        ends.delete(woke)
+        resolve(woken)
+      }
+      const woke = () => end(true)
+      const timer = ms === undefined ? undefined : setTimeout(() => end(false), ms)
+      ends.add(woke)
+    }),
+  }
+}
 
 export function createGroupOutbox(port: {
   /** How a channel's server is asked, and whether it may be written to now. */
@@ -79,8 +98,7 @@ export function createGroupOutbox(port: {
   const took = new Map<string, number>()
   /** The channels where nothing answers for now. */
   const silent = new Set<string>()
-  /** Ends each pause before the next attempt. */
-  const wakes = new Set<() => void>()
+  const { pause, wake } = pauses()
   let orders = 0
   /** When the app or the network last came back: what stopped meanwhile has all its time again. */
   let back = 0
@@ -111,7 +129,6 @@ export function createGroupOutbox(port: {
     turns.set(slot, next)
     void send(slot, next)
   }
-  const wake = () => { for (const end of [...wakes]) end() }
   function setSilent(slot: string, now: boolean) {
     if (silent.has(slot) === now) return
     if (now) silent.add(slot)
@@ -127,17 +144,6 @@ export function createGroupOutbox(port: {
       wake()
     })
   }
-  /** Whether it ended before its time. With none it lasts until the app or the network comes back. */
-  const pause = (ms?: number) => new Promise<boolean>(resolve => {
-    const end = (woken: boolean) => {
-      clearTimeout(timer)
-      wakes.delete(woke)
-      resolve(woken)
-    }
-    const woke = () => end(true)
-    const timer = ms === undefined ? undefined : setTimeout(() => end(false), ms)
-    wakes.add(woke)
-  })
   function fail(slot: string, one: Unsent) {
     put(slot, list(slot).map(other => (other === one ? { ...one, state: 'failed' as const } : other)))
     port.failed(slot, !!one.maybe)

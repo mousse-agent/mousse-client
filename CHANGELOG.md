@@ -23,6 +23,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Reply to one message in a Group: its replies stand together on a page, and a line under the message opens them.
 - A reply in a Group can go to the channel too. New replies are counted, and a button takes you to those out of sight.
+- Change or delete a message in a Group: hold it and tap More. A small clock shows until the others see it too.
+- After you delete your own message in a Group, Write it again brings its words and files back into the box.
+- Ask something in a Group, then hold the best reply and tap the tick: it stands under your question as the answer.
 - React to one message in a Group with several emoji.
 - When a Group's server or this app needs an update, the Group says so. What you write there waits and then goes.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.

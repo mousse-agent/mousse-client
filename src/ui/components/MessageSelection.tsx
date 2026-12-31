@@ -404,6 +404,8 @@ export interface MessageSelectionBarProps {
 }
 
 type MessageAction = { label: string; icon: IconComponent; run(): void; disabled?: boolean } | { speech: { speechKey: string; text: string } }
+/** Something the conversation offers for one held message beside the rest. `last`: at the end, away from the others. */
+export type HeldAction = { label: string; icon: IconComponent; run(): void; last?: 'plain' | 'danger' }
 
 /** What can be done with the selected messages, in order: Reply (one), Copy, Share, Read aloud and Select text (one). */
 function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud, shareFiles }: MessageSelectionBarProps): MessageAction[] {
@@ -475,7 +477,7 @@ export function MessageSelectionBar(props: MessageSelectionBarProps) {
 }
 
 /** What the pill over a held message has, the first three there are: what people do most. */
-const QUICK = ['Reply', 'React', 'Copy', 'Share', 'Select text']
+const QUICK = ['Use this answer', 'Reply', 'React', 'Copy', 'Share', 'Select text']
 /** The pill's size: four 48 buttons with 4 around them, and how far it keeps from the message and the edges. */
 const PILL = { width: 4 * 48 + 2 * 4, height: 48 + 2 * 4, gap: 8 }
 /** With the emoji: seven of them, a little closer to each other and to the edges on the narrowest screens. */
@@ -576,7 +578,7 @@ export interface HeldReactions {
  * screen, where the thumb is. React turns the pill into the most used emoji, which the sheet has on top too; their plus
  * opens all emoji in the sheet. Select more there goes on to the bar.
  */
-export function HeldMessageActions({ within, reactions, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement>; reactions?: HeldReactions }) {
+export function HeldMessageActions({ within, reactions, more, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement>; reactions?: HeldReactions; more?(id: string): HeldAction[] }) {
   const { selection, picked } = props
   const [step, setStep] = useState<'pill' | 'react' | 'sheet' | 'emoji' | 'bar'>('pill')
   useEffect(() => { if (!selection.selecting) setStep('pill') }, [selection.selecting])
@@ -590,17 +592,19 @@ export function HeldMessageActions({ within, reactions, ...props }: MessageSelec
   const one = selection.ids.size === 1 && picked.length === 1
   const open = one && (step === 'sheet' || step === 'emoji')
   // What it shows stays while it slides away.
-  const held = useRef({ ...props, reactions, step })
-  if (open) held.current = { ...props, reactions, step }
+  const others = open || step === 'pill' ? picked.slice(0, 1).flatMap(({ id }) => more?.(id) ?? []) : []
+  const held = useRef({ ...props, reactions, step, others })
+  if (open) held.current = { ...props, reactions, step, others }
   const about = held.current.picked[0]
   const reactTo = (id: string) => (emoji: string) => {
     reactions?.react(id, emoji, !reactions.mine(id).includes(emoji))
     selection.clear()
   }
-  const offered = [...messageActions(props), ...(reactions ? [{ label: 'React', icon: Smile, run: () => setStep('react') }] : [])]
+  const then = (run: () => void) => () => { run(); selection.clear() }
+  const offered = [...others.map(({ label, icon, run }) => ({ label, icon, run: then(run) })), ...messageActions(props), ...(reactions ? [{ label: 'React', icon: Smile, run: () => setStep('react') }] : [])]
   const emoji = (id: string) => reactions && <QuickReactions mine={reactions.mine(id)} onPick={reactTo(id)} onAll={() => setStep('emoji')} />
-  const option = (label: string, Icon: IconComponent, run: () => void, disabled?: boolean) => (
-    <button key={label} type="button" className="m-option" disabled={disabled} onClick={run}>
+  const option = (label: string, Icon: IconComponent, run: () => void, disabled?: boolean, danger?: boolean) => (
+    <button key={label} type="button" className={danger ? 'm-option m-option--danger' : 'm-option'} disabled={disabled} onClick={run}>
       <span className="m-option__leading"><Icon size={20} aria-hidden /></span>
       <span className="m-option__body"><span className="m-option__title">{label}</span></span>
     </button>
@@ -616,10 +620,13 @@ export function HeldMessageActions({ within, reactions, ...props }: MessageSelec
         {about && held.current.step === 'emoji' ? <EmojiChoices className="m-emoji-sheet" onPick={reactTo(about.id)} /> : <>
           {about && held.current.reactions && <div className="m-held-emoji" role="toolbar" aria-label="React">{emoji(about.id)}</div>}
           <div className="m-options">
+            {held.current.others.map(({ label, icon, run, last }) => !last && option(label, icon, then(run)))}
             {messageActions(held.current).map((action) => 'speech' in action
               ? <ReadAloudButton key="speech" {...action.speech} option onToggle={selection.clear} />
               : option(action.label, action.icon, action.run, action.disabled))}
+            {held.current.others.map(({ label, icon, run, last }) => last === 'plain' && option(label, icon, then(run)))}
             {option('Select more', SelectMessage, () => setStep('bar'))}
+            {held.current.others.map(({ label, icon, run, last }) => last === 'danger' && option(label, icon, then(run), false, true))}
           </div>
         </>}
       </Sheet>
