@@ -96,7 +96,7 @@ function notMeant({ type, raw }: Token, before: string): number {
     : 0
 }
 
-/** Words as they are, with nothing in them left to read. */
+/** Words as they are, with nothing in them left to read. `names`: somebody may be named in them (`MarkdownNames`). */
 const words = (text: string): Tokens.Escape => ({ type: 'escape', raw: text, text: text.replace(TURNS, '') })
 const line = (text: string): Tokens.Paragraph => ({ type: 'paragraph', raw: text, text, tokens: [words(text)] })
 
@@ -134,7 +134,7 @@ function asTyped(tokens: readonly Token[], own: boolean, inLink = false, depth =
     const read = (children: readonly Token[] | undefined, link = inLink) => asTyped(children ?? [], own, link, depth + 1)
     switch (token.type) {
       case 'text':
-        return token.tokens ? [{ ...token, tokens: read(token.tokens) }] : [words(decode(token.text))]
+        return token.tokens ? [{ ...token, tokens: read(token.tokens) }] : [{ ...words(decode(token.text)), names: !inLink && token.text.includes('@') }]
       case 'br':
         return [words('\n')]
       case 'escape':
