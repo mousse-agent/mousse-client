@@ -11,7 +11,7 @@ import { addWords, askedComputer, isOpen, signInOf, useOwnerAdds, useOwnerComput
 import { ReceiptsSheet } from './Receipts'
 import { goesOut, settled, useChange, useRead, type Features, type Read } from './permissionCalls'
 import { isRefusal } from './problems'
-import { Switch } from './Roster'
+import { GroupBotFace, Switch } from './Roster'
 import type { Directory } from './useGroups'
 
 /** As on the desktop. Choosing nobody leaves the owner out too: they are never in it unless they chose themselves. */
@@ -470,7 +470,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
                 return (
                   <button key={one.mousseBotId} type="button" className="mg-row" disabled={one.joined || waits || !link}
                     onClick={() => { asks.forget(one.mousseBotId); setOpened({ bot: one, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion, past: pastOf(one.mousseBotId) }); setChanged(undefined) }}>
-                    <span className="mg-name">{one.name}<small className="mg-plain">{waits ? 'Not confirmed yet' : one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
+                    {one.look && <GroupBotFace bot={{ botId: one.mousseBotId, look: one.look }} />}<span className="mg-name">{one.name}<small className="mg-plain">{waits ? 'Not confirmed yet' : one.joined ? 'Already here' : one.about}</small></span>{!one.joined && <ChevronRight size={18} aria-hidden />}
                   </button>
                 )
               })}

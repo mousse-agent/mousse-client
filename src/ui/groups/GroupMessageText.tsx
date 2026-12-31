@@ -1,6 +1,7 @@
 import { Component, memo, type ReactNode } from 'react'
 import { WithSentQuotes } from '../components/SentQuotes'
-import { CodeWrapsContext, MarkdownBlocks } from '../timeline/Markdown'
+import { CodeWrapsContext, MarkdownBlocks, MarkdownNames } from '../timeline/Markdown'
+import { Names } from './GroupChip'
 import './groupText.css'
 import { groupMarkdown, groupTokens, mayHaveMarks, TURNS } from './groupWords'
 
@@ -15,11 +16,12 @@ class Drawn extends Component<{ typed: string; children: ReactNode }, { failed: 
   }
 }
 
+const drawNames = (words: string) => <Names words={words} />
 const Words = ({ text, own }: { text: string; own: boolean }) => <MarkdownBlocks tokens={groupTokens(text, own)} className="m-md--person mg-md" />
 
 /**
  * What a message says, as Markdown (`groupWords.ts` has what is read as a mark, and what a message may show). In a
- * person's, each quote it answers is a pill.
+ * person's, each quote it answers is a pill. A name in the words is its chip where the row says whom it names (`Named`).
  */
 export const GroupMessageText = memo(function GroupMessageText({ text, by, messageId }: { text: string; by: 'me' | 'person' | 'bot'; messageId: string }) {
   if (!mayHaveMarks(text)) return <>{text}</>
@@ -32,7 +34,9 @@ export const GroupMessageText = memo(function GroupMessageText({ text, by, messa
   )
   return (
     <CodeWrapsContext.Provider value={false}>
-      {by === 'bot' ? draw(marked) : <WithSentQuotes text={marked} messageId={messageId} render={draw} />}
+      <MarkdownNames.Provider value={drawNames}>
+        {by === 'bot' ? draw(marked) : <WithSentQuotes text={marked} messageId={messageId} render={draw} />}
+      </MarkdownNames.Provider>
     </CodeWrapsContext.Provider>
   )
 })
