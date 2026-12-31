@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { RECONNECTING_HINT_MS, type ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
+import { computerSystem } from '../../connection/accountComputers'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
 import { useHeldFor } from '../hooks/useHeldFor'
@@ -182,7 +183,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const computer = nodeId ? byNode.get(nodeId) : undefined
     if (!computer) return undefined
     const view = views.get(computer.nodeId)
-    return { name: computer.name, offline: isOffline(computer, view), ...(isLimited(view?.access) ? { reads: true } : {}) }
+    return { name: computer.name, system: computerSystem(computer.platform), offline: isOffline(computer, view), ...(isLimited(view?.access) ? { reads: true } : {}) }
   }, [byNode, views])
 
   const listHidden = !wide && !!(selected || selectedBot)

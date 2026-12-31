@@ -326,13 +326,12 @@ describe('a person’s answers from the phone', () => {
     it('a held chain shows what waits, with Continue and Stop, and an answer that failed', async () => {
       const onAnswer = vi.fn(async (answer: 'continue' | 'stop') => { if (answer === 'stop') throw new Error('These were already answered. The chat shows what waits now.') })
       render(<BotChainHoldNotice botName="Juno" hold={{ holdId: 'h1', held: 3, to: ['Pip'], wakes: 1 }} onAnswer={onAnswer} />)
-      const notice = screen.getByRole('status', { name: 'Bot messages held' })
-      expect(notice).toHaveTextContent('Bots paused · 3 waiting')
-      expect(notice).toHaveTextContent('2 messages to Pip and a wake-up')
+      const notice = screen.getByRole('group', { name: 'Bot messages held' })
+      expect(within(notice).getByRole('status')).toHaveTextContent(/^Bots paused2 messages to Pip and a wake-up$/)
       fireEvent.click(within(notice).getByRole('button', { name: 'Continue' }))
       expect(onAnswer).toHaveBeenCalledWith('continue')
       fireEvent.click(await within(notice).findByRole('button', { name: 'Stop' }))
-      expect(await screen.findByRole('alert', { name: 'Bot messages held' })).toHaveTextContent('These were already answered.')
+      expect(await within(notice).findByRole('alert')).toHaveTextContent('These were already answered.')
     })
 
     it('a kept command offers Allow once and Keep allowing while the computer keeps it', async () => {
@@ -395,10 +394,10 @@ describe('a person’s answers from the phone', () => {
       fireEvent.click(within(await screen.findByRole('group', { name: 'Command sandbox' })).getByRole('button', { name: 'Keep allowing' }))
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep allowing' })).not.toBeInTheDocument())
 
-      const hold = screen.getByRole('status', { name: 'Bot messages held' })
-      expect(hold).toHaveTextContent('Bots paused · 3 waiting')
+      const hold = screen.getByRole('group', { name: 'Bot messages held' })
+      expect(hold).toHaveTextContent('Bots paused')
       fireEvent.click(within(hold).getByRole('button', { name: 'Continue' }))
-      await waitFor(() => expect(screen.queryByRole('status', { name: 'Bot messages held' })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Bot messages held' })).not.toBeInTheDocument())
     })
 
     it('an older computer is sent the export, then the ask’s Allow', async () => {

@@ -130,6 +130,38 @@ function connection(p: MousseNetPluginInterface, storage = memoryStorage(), open
 afterEach(() => void vi.unstubAllGlobals())
 
 describe('EngineMousseConnection account computers', () => {
+  it('lists what each computer runs from the account, also for a paired one, and keeps it for the next start', async () => {
+    const boot = memoryStorage()
+    const make = (p: MousseNetPluginInterface) => new EngineMousseConnection({ plugin: p, openSessionLink: async () => ({}) as SessionLink, bootStorage: boot, threadCache: null, accountStorage: memoryStorage() })
+    const first = plugin()
+    first.paired(DESK, 'Studio')
+    first.paired('04cc', 'Attic')
+    const conn = make(first.plugin)
+    const changed = vi.fn()
+    conn.onComputersChange(changed)
+    await conn.start()
+    const platforms = async (of: EngineMousseConnection) => (await of.listComputers()).map((c) => [c.name, c.platform])
+    await vi.waitFor(async () => expect(await platforms(conn)).toEqual([['Studio', 'macOS arm64'], ['Attic', undefined]]))
+
+    // The account learns of the other one later: the lists are told. The same answer again tells nobody.
+    changed.mockClear()
+    const both: AccountDevice[] = [{ identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' }, { identity: '04cc', endpoint: 'g', kind: 'computer', platform: 'Linux x86_64' }]
+    first.accountChanged(both)
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
+    expect(await platforms(conn)).toEqual([['Studio', 'macOS arm64'], ['Attic', 'Linux x86_64']])
+    first.accountChanged(both)
+    await Promise.resolve()
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    // The next start knows before the engine answers, and signed out (an empty list) it still does.
+    const second = plugin({ devices: [] })
+    second.paired(DESK, 'Studio')
+    const again = make(second.plugin)
+    expect(await platforms(again)).toEqual([['Studio', 'macOS arm64'], ['Attic', 'Linux x86_64']])
+    await again.start()
+    expect(await platforms(again)).toEqual([['Studio', 'macOS arm64']])
+  })
+
   it('connects with no pairing, keeps the computer, and adds it again before the next start lists computers', async () => {
     const storage = memoryStorage()
     const first = plugin()
@@ -149,6 +181,38 @@ describe('EngineMousseConnection account computers', () => {
     await again.start()
     expect(second.order).toEqual([`connect ${DESK}`, 'list'])
     expect(again.accounts.status(DESK)).toEqual({ identity: DESK, name: 'Mac', kind: 'offline', reason: 'awaiting_approval' })
+  })
+
+  it('takes only the newest answer about what computers run, none after a stop, and drops a system the account took back', async () => {
+    const { plugin: p, accountChanged, paired } = plugin()
+    paired(DESK, 'Studio')
+    const conn = connection(p)
+    await conn.start()
+    const platform = async () => (await conn.listComputers())[0]!.platform
+    await vi.waitFor(async () => expect(await platform()).toBe('macOS arm64'))
+    const says = (text: string) => ({ devices: [{ identity: DESK, endpoint: 'e', kind: 'computer' as const, platform: text }] })
+    const answers: ((text: string) => void)[] = []
+    p.accountDevices.mockImplementation(() => new Promise((resolve) => { answers.push((text) => resolve(says(text))) }))
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    accountChanged([])
+    accountChanged([])
+    answers[1]!('Linux x86_64')
+    await settled()
+    answers[0]!('Windows x86_64')
+    await settled()
+    expect(await platform()).toBe('Linux x86_64')
+
+    accountChanged([])
+    answers[2]!('')
+    await settled()
+    expect(await platform()).toBeUndefined()
+
+    accountChanged([])
+    await conn.stop()
+    answers[3]!('macOS arm64')
+    await settled()
+    expect(await platform()).toBeUndefined()
   })
 
   it('keeps the session that opened while Connect was still finishing', async () => {

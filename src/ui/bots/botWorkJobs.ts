@@ -1,6 +1,6 @@
-// A bot's running work and background commands as the background rail's jobs (components/BackgroundRail.tsx), so a bot's
-// chat shows them above its composer as a thread does: small chips, no Stop on them. A chip opens the bot's page on Now,
-// where each piece of work has its Stop.
+// A bot's running work and background commands as background jobs (components/BackgroundWork.tsx), so the bar above its
+// message box has them as a thread's has: one row, no Stop on it. A tap opens the bot's page on Now, where each piece of
+// work has its Stop.
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import type { BotChip, BotWatcherItem, BotWorkItem } from '../../connection/bots'
 import { workDoing } from './BotPresenceSheet'

@@ -57,7 +57,7 @@ async function open(options: { tickMs?: number } = {}) {
   return { scroller, transcript: scroller.querySelector('.m-transcript')! }
 }
 
-const jumpShown = () => !document.querySelector('.m-tl-jump')!.hasAttribute('data-hidden')
+const jumpShown = () => !document.querySelector('.m-to-latest')!.hasAttribute('data-hidden')
 
 function send(text: string) {
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } })
@@ -570,7 +570,7 @@ describe('older messages put in front of the reader', () => {
       fireEvent.scroll(scroller)
     })
     await act(async () => deliver())
-    fireEvent.click(host!.querySelector('.m-tl-jump')!)
+    fireEvent.click(host!.querySelector('.m-to-latest')!)
     // A message that came in is drawn at its real height while the view goes to the end: it stays at the end.
     browser.holds = false
     sizes.set('m5', 700)
@@ -641,12 +641,12 @@ describe('older messages put in front of the reader', () => {
       fireEvent.scroll(scroller)
     })
     expect(host!.querySelector('.m-loading')).not.toBeNull()
-    fireEvent.click(host!.querySelector('.m-tl-jump')!)
+    fireEvent.click(host!.querySelector('.m-to-latest')!)
     const end = () => scroller.scrollHeight - 500
     expect(scroller.scrollTop).toBe(end())
     await act(async () => deliver())
     expect(scroller.scrollTop).toBe(end())
-    expect(host!.querySelector('.m-tl-jump')).toHaveAttribute('data-hidden')
+    expect(host!.querySelector('.m-to-latest')).toHaveAttribute('data-hidden')
   })
 })
 

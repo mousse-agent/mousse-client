@@ -21,7 +21,7 @@ const message = (overrides: Partial<BotChatMessage> = {}): BotChatMessage => ({
 function stubBots(messages: BotChatMessage[]): ComputerBots {
   const none = vi.fn(async () => { throw new Error('unused') })
   return {
-    ...fakeFollow, chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+    ...fakeFollow, chat: vi.fn(async () => ({ messages })), send: none, stop: none, retry: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
     get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
     forgetMemory: none, attachment: none, removeSchedule: none, setSchedulePaused: none, restoreReminder: none, revokePermission: none,
   } as ComputerBots
@@ -83,12 +83,12 @@ describe('read aloud in a bot chat', () => {
     // Loading: the same button now stops, and the bar shows what is read.
     const stop = within(tools('m1')).getByRole('button', { name: 'Stop reading' })
     expect(stop.getAttribute('data-read-aloud')).toBe('loading')
-    expect(screen.getByRole('region', { name: 'Read aloud' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Read aloud' })).toBeTruthy()
 
     fireEvent.click(stop)
     expect(reads[0]!.signal?.aborted).toBe(true)
     expect(within(tools('m1')).getByRole('button', { name: 'Read aloud' })).toBeTruthy()
-    expect(screen.queryByRole('region', { name: 'Read aloud' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Read aloud' })).toBeNull()
   })
 
   it('without a computer voice it says no computer can read it, and the phone reads nothing', async () => {
@@ -98,7 +98,7 @@ describe('read aloud in a bot chat', () => {
     expect(readAloud.get().hint?.message).toBe(NO_COMPUTER_READ_MESSAGE)
     expect(screen.queryByRole('alert')).toBeNull()
     expect(within(tools('m1')).getByRole('button', { name: 'Read aloud' }).getAttribute('data-read-aloud')).toBe('idle')
-    expect(screen.queryByRole('region', { name: 'Read aloud' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Read aloud' })).toBeNull()
   })
 
   it('a long press on a bot reply offers Read aloud by the thumb, not on the owner’s messages', async () => {
@@ -122,7 +122,7 @@ describe('read aloud in a bot chat', () => {
     expect(reads.map((entry) => entry.text)).toEqual(['Hello there'])
     // The tap ends the selection; the bar over the message box shows the read and stops it.
     expect(screen.queryByRole('toolbar', { name: 'Selected messages' })).toBeNull()
-    expect(within(screen.getByRole('region', { name: 'Read aloud' })).getByRole('button', { name: 'Stop reading' })).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Read aloud' })).getByRole('button', { name: 'Stop reading' })).toBeTruthy()
 
     // Selected again while it reads, the bar offers Stop.
     longPress(within(article('m1')).getByText('Hello there'))
@@ -211,7 +211,7 @@ describe('read aloud in a bot chat', () => {
       expect(css).not.toMatch(/\.bot-msg__tools:has\(/)
       expect(tools('m1').matches('.bot-msg__tools:not(:focus-within)')).toBe(true)
 
-      const bar = screen.getByRole('region', { name: 'Read aloud' })
+      const bar = screen.getByRole('group', { name: 'Read aloud' })
       expect(within(bar).getByRole('status')).toHaveTextContent('Loading voice')
       fireEvent.click(within(bar).getByRole('button', { name: 'Go to the message being read: Hello there' }))
       await waitFor(() => expect(scrolled).toHaveBeenCalledWith('m1', { block: 'center' }))
@@ -219,7 +219,7 @@ describe('read aloud in a bot chat', () => {
 
       // Selected words read aloud belong to no message: their bar only says what is read.
       act(() => { readAloud.stop(); readAloud.toggle(speech, 'selection', 'there') })
-      expect(within(screen.getByRole('region', { name: 'Read aloud' })).queryByRole('button', { name: /^Go to/ })).toBeNull()
+      expect(within(screen.getByRole('group', { name: 'Read aloud' })).queryByRole('button', { name: /^Go to/ })).toBeNull()
     } finally {
       Element.prototype.scrollIntoView = before
     }

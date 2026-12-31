@@ -99,6 +99,8 @@
 /* The box waits out of sight as it was, its draft and a keyboard that is up with it (MessageDock.tsx sets data-docked). */
 .m-thread__composer[data-docked] .m-composer-wrap { position: absolute; inset: auto 8px 0; opacity: 0; pointer-events: none; }
 .m-thread__composer[data-docked] .m-read-only { display: none; }
+/* The emoji take the place of the bar above the box (components/BoxBar.tsx), at its height: two rows, and the page stays. */
+.m-thread__composer[data-docked]:has(.m-message-dock__emoji) .m-box-bar { display: none; }
 /* A copy of a thread with no message box: only the bar brings the place it stands in. */
 .m-thread__composer[data-bare]:not([data-docked]) { display: none; }
 

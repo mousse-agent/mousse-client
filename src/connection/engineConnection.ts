@@ -137,6 +137,10 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly accessEnded = new Set<string>()
   /** What each computer's owner gave this phone, as last heard. */
   private readonly access = new Map<string, Access>()
+  /** What each computer runs, as the account's device list last said (`Computer.platform`). */
+  private readonly platforms = new Map<string, string>()
+  /** The newest read of them; an older one that answers later is dropped (`readPlatforms`). */
+  private platformsRead = 0
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
@@ -212,6 +216,7 @@ export class EngineMousseConnection implements MousseConnection {
     for (const c of readBootCache(this.storage).computers) {
       this.computers.set(c.nodeId, { identity: c.nodeId, name: c.name, kind: 'offline' })
       if (c.access) this.access.set(c.nodeId, c.access)
+      if (c.platform) this.platforms.set(c.nodeId, c.platform)
     }
     // In the background: it only tidies, and never holds up connecting.
     void this.pruneForgottenIsMe()
@@ -244,7 +249,10 @@ export class EngineMousseConnection implements MousseConnection {
       }))
       // A build without account trust has nothing to tell.
       await Promise.resolve()
-        .then(() => this.plugin.addListener('accountChanged', () => this.announceAccounts()))
+        .then(() => this.plugin.addListener('accountChanged', () => {
+          this.announceAccounts()
+          void this.readPlatforms()
+        }))
         .then((handle) => { if (handle) this.handles.push(handle) }, () => undefined)
       // Signed out: the engine stops reaching the account's computers, and they are forgotten here too.
       await Promise.resolve()
@@ -261,6 +269,7 @@ export class EngineMousseConnection implements MousseConnection {
       await this.readdAccountComputers()
       const listed = await this.plugin.listComputers()
       this.applyComputers(listed.revision, listed.computers, true)
+      void this.readPlatforms()
     })
     return this.started
   }
@@ -268,6 +277,7 @@ export class EngineMousseConnection implements MousseConnection {
   async stop(): Promise<void> {
     const handles = this.handles
     this.handles = []
+    this.platformsRead++
     await Promise.all(handles.map((h) => h.remove()))
     this.controlEndpoint = undefined
     this.control?.close()
@@ -435,7 +445,7 @@ export class EngineMousseConnection implements MousseConnection {
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
       for (const id of this.computers.keys()) if (cache.threads[id]) threads[id] = cache.threads[id]
-      return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected', access: this.access.get(c.identity) })), threads }
+      return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected', access: this.access.get(c.identity), platform: this.platforms.get(c.identity) })), threads }
     }, this.storage)
     for (const listener of this.computerListeners) listener()
     this.announceAccounts()
@@ -443,6 +453,32 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   // --- Account computers ---
+
+  /**
+   * Reads what the account's computers run. One the list no longer names keeps what it said: a computer that is paired
+   * too stays after a sign-out, and still runs the same.
+   */
+  private async readPlatforms(): Promise<void> {
+    const read = ++this.platformsRead
+    let devices: AccountDevice[]
+    try {
+      devices = (await this.plugin.accountDevices?.())?.devices ?? []
+    } catch {
+      // Signed out, or a build without account trust: there is nothing to read.
+      return
+    }
+    if (read !== this.platformsRead) return
+    let listed = false
+    for (const { identity, platform = '' } of devices) {
+      if ((this.platforms.get(identity) ?? '') === platform) continue
+      if (platform) this.platforms.set(identity, platform)
+      else this.platforms.delete(identity)
+      listed ||= this.computers.has(identity)
+    }
+    if (!listed) return
+    updateBootCache((cache) => ({ ...cache, computers: cache.computers.map((c) => ({ ...c, platform: this.platforms.get(c.nodeId) })) }), this.storage)
+    for (const listener of this.computerListeners) listener()
+  }
 
   private announceAccounts(): void {
     for (const listener of [...this.accountListeners]) listener()
@@ -670,13 +706,17 @@ export class EngineMousseConnection implements MousseConnection {
   async listComputers({ fresh = false }: { fresh?: boolean } = {}): Promise<Computer[]> {
     // The privacy check on a report must see a successful read from the engine rather than the UI's boot cache.
     const computers = fresh ? (await this.plugin.listComputers()).computers : [...this.computers.values()]
-    return computers.filter((c) => c.kind !== 'removed').map((c) => ({
-      nodeId: c.identity,
-      name: c.name,
-      kind: 'computer',
-      online: c.kind === 'connected',
-      enrolled: true,
-    }))
+    return computers.filter((c) => c.kind !== 'removed').map((c) => {
+      const platform = this.platforms.get(c.identity)
+      return {
+        nodeId: c.identity,
+        name: c.name,
+        kind: 'computer',
+        online: c.kind === 'connected',
+        enrolled: true,
+        ...(platform ? { platform } : {}),
+      }
+    })
   }
 
   onComputersChange(listener: () => void): () => void {
