@@ -59,7 +59,7 @@ jobs:
           for which in $TARGETS; do
             file=scripts/groups-fresh-live/target-$which.env
             ( set -a; . "$file"; set +a
-              read -r run_head event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event] | @tsv')
+              read -r run_head event attempt < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.head_sha, .event, .run_attempt] | @tsv')
               echo "$which: run $RUN_ID of $run_head ($event)"
               test "$run_head" = "$HEAD_SHA" || { echo "run $RUN_ID is of $run_head, not $HEAD_SHA"; exit 1; }
               for _ in $(seq 1 80); do
@@ -88,7 +88,7 @@ jobs:
                 echo "$(echo "$which" | tr a-z A-Z)_MERGE=$merge" >> "$GITHUB_ENV"
               fi
               upper=$(echo "$which" | tr a-z A-Z)
-              { echo "${upper}_SHA=$HEAD_SHA"; echo "${upper}_RUN=$RUN_ID"; } >> "$GITHUB_ENV"
+              { echo "${upper}_SHA=$HEAD_SHA"; echo "${upper}_RUN=$RUN_ID"; echo "${upper}_ATTEMPT=$attempt"; } >> "$GITHUB_ENV"
             )
           done
 

@@ -1211,7 +1211,7 @@ function builtLines(afterKey, pr, changed) {
   const env = process.env, up = afterKey.toUpperCase()
   return [
     `- **After:** #${pr} head \`${env[`${up}_SHA`] ?? '?'}\`, CI debug APK (\`android-debug-apk\`) of pull_request run [${env[`${up}_RUN`] ?? '?'}](${runUrl(env[`${up}_RUN`])}). That run built merge commit \`${env[`${up}_MERGE`] ?? '?'}\`, read from its own checkout log; this run checked that its tree equals the head's. APK sha256 \`${env[`APK_${up}_SHA256`] ?? '?'}\`.`,
-    `- **Before:** main at \`${env.BEFORE_SHA ?? '?'}\` (the head's base), CI debug APK of push run [${env.BEFORE_RUN ?? '?'}](${runUrl(env.BEFORE_RUN)}). APK sha256 \`${env.APK_BEFORE_SHA256 ?? '?'}\`. The two differ only by #${pr}: ${changed}.`,
+    `- **Before:** main at \`${env.BEFORE_SHA ?? '?'}\` (the head's base), CI debug APK of push run [${env.BEFORE_RUN ?? '?'}](${runUrl(env.BEFORE_RUN)})${Number(env.BEFORE_ATTEMPT) > 1 ? `, attempt ${env.BEFORE_ATTEMPT} (its Android job was cancelled when main moved on and was re-run on GitHub; no local build)` : ''}. APK sha256 \`${env.APK_BEFORE_SHA256 ?? '?'}\`. The two differ only by #${pr}: ${changed}.`,
     '- **Build type:** debug APKs built by CI. No APK was built for this check.',
     `- **Emulator:** GitHub-hosted ubuntu-24.04 runner with KVM, \`${env.SYSTEM_IMAGE ?? '?'}\` (Android ${env.ANDROID_RELEASE ?? '?'}), pixel_6 profile, 4 GB, 3 cores. One boot for the whole run${new Set(timing.blocks.map((one) => one.which)).size > 2 ? `, shared with the other pull request's check (${new Set(timing.blocks.map((one) => one.which)).size} APKs in turn)` : ', both APKs in turn'}.`,
     `- **Groups server:** open-source mousse-spaces \`${(env.SPACES_COMMIT ?? '?').slice(0, 12)}…\`, the revision the app pins, on the runner's private address.`,
@@ -1325,7 +1325,7 @@ async function report577(afterKey = 'after577') {
     '', '### What bounds each number', '',
     '- **Resolution:** one frame (about 16 ms) for DOM marks; plugin times exact in the page\'s clock.',
     '- **One call at a time:** the phone answers Groups calls in turn, so asking `groups.open` first moves the newest message forward and the live details (and Send) back by about the time of the other call.',
-    '- **Network:** private server on the runner\'s LAN; each call still opens its own connection from an emulated phone. A real phone over the internet would show larger numbers. Debug builds are slower than release; both APKs equally so.',
+    '- **Network:** private server on the runner\'s LAN. This main keeps one connection for each Group (#580), so calls no longer each connect and sign in, and several can be in flight. A real phone over the internet would show larger numbers. Debug builds are slower than release; both APKs equally so.',
     '', '### Pictures (made-up data only)', '',
     ...picturesOf(['before-restart', `${afterKey}-restart`]),
     '- The GIFs show what opening looks like, **not how fast it is** (filmed in a warm-up round; screen captures slow the emulator).',
