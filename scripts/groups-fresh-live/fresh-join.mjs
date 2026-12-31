@@ -36,6 +36,8 @@ const NAME = 'Jo'
 // The own-bot check needs no older pages: only the welcome is written.
 // mousse-client#564 timings: about 100 messages in #general before the phone joins.
 const TIMING = !!process.env.TIMING
+// TIMING=577: mousse-client#577, #general opened after a real app restart; any other value: #564's rounds.
+const MODE = process.env.TIMING === '577' ? '577' : '564'
 const MANY = TIMING ? 100 : 0
 const BOT = 'Pantry Helper'
 const numbered = (n) => `Message ${n}`
@@ -841,7 +843,28 @@ const ARM = (kind, live) => `(() => {
     const now = performance.now()
     if (run.tap === null) { const tap = t.taps.find((one) => one >= armed); if (tap !== undefined) run.tap = tap }
     if (run.tap !== null) {
-      if (run.kind === 'channel') {
+      if (run.kind === 'restartChannel') {
+        // #577: after a restart. A draft is put in the box as soon as it shows, so that Send says whether the chat may
+        // post (it needs text, and the chat's live details): it is never sent, and is taken out after.
+        const text = [...document.querySelectorAll('.mg-chat__timeline')].filter(visible).map((one) => one.textContent).join('\\n')
+        if (text.includes('Loading messages')) mark('loadingShown')
+        if (/Message \\d+|Welcome to Harbour Bakery|Live check #\\d+ ok/.test(text)) mark('firstMessages')
+        if (live && text.includes(live)) mark('liveShown')
+        if (text.includes('Could not load messages')) mark('error')
+        const box = [...document.querySelectorAll('.m-composer textarea')].find(visible)
+        if (box) mark('composerShown')
+        if (box && !box.value && (run.drafts ?? 0) < 20) {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'A draft, never sent')
+          box.dispatchEvent(new Event('input', { bubbles: true }))
+          run.drafts = (run.drafts ?? 0) + 1
+        }
+        const send = [...document.querySelectorAll('button.m-composer__action')].find((one) => visible(one) && one.getAttribute('aria-label') === 'Send')
+        if (send && send.disabled) mark('sendOffSeen')
+        if (send && !send.disabled) mark('sendEnabled')
+        const shown = run.marks.firstMessages !== undefined && run.marks.liveShown !== undefined
+        if (shown && run.marks.sendEnabled !== undefined) run.done = true
+        if (shown && now - run.tap - run.marks.liveShown > 15000) { run.done = true; run.noSend = true }
+      } else if (run.kind === 'channel') {
         const text = [...document.querySelectorAll('.mg-chat__timeline')].filter(visible).map((one) => one.textContent).join('\\n')
         if (text.includes('Loading messages')) mark('loadingShown')
         if (/Message \\d+|Welcome to Harbour Bakery|Live check #\\d+ ok/.test(text)) mark('firstMessages')
@@ -880,7 +903,7 @@ const RESULT = `(() => {
   if (!run || !run.done) return null
   const at = (value) => value === null || value === undefined || run.tap === null ? null : Math.round(value - run.tap)
   const calls = t.calls.filter((one) => one.start >= run.armed).map((one) => ({ method: one.method, op: one.op, start: at(one.start), end: at(one.end), ok: one.ok, code: one.code }))
-  return { kind: run.kind, marks: run.marks, timedOut: !!run.timedOut, noTap: !!run.noTap, timelineBefore: run.timelineBefore, sheetBefore: run.sheetBefore, calls }
+  return { kind: run.kind, marks: run.marks, drafts: run.drafts ?? 0, noSend: !!run.noSend, timedOut: !!run.timedOut, noTap: !!run.noTap, timelineBefore: run.timelineBefore, sheetBefore: run.sheetBefore, calls }
 })()`
 
 /** Until no plugin call has started or ended for `idle` ms and none is waiting: what was asked before is done. */
@@ -964,12 +987,27 @@ async function measure({ which, block, round, kind, tapName, live, gif }) {
     Object.assign(derived, { fresh: info === null || channel === null ? null : Math.max(info, channel), infoStart: firstStart('groups.info') })
   }
   if (kind === 'channel') Object.assign(derived, { openAnswered: firstEnd('groups.open'), openStart: firstStart('groups.open') })
+  if (kind === 'restartChannel') {
+    const info = firstEnd('groups.info'), channel = firstEnd('groups.channels.info')
+    const starts = ['groups.open', 'groups.info', 'groups.channels.info'].map((op) => [op, firstStart(op)]).filter(([, at]) => at !== null).sort((a, b) => a[1] - b[1])
+    Object.assign(derived, {
+      openStart: firstStart('groups.open'), openAnswered: firstEnd('groups.open'),
+      infoStart: firstStart('groups.info'), channelInfoStart: firstStart('groups.channels.info'),
+      detailsAnswered: info === null || channel === null ? null : Math.max(info, channel),
+      order: starts.map(([op, at]) => `${op}@${at}`).join(' < '),
+      openFirst: starts.length > 0 && starts[0][0] === 'groups.open',
+    })
+    const shownAt = result.marks.firstMessages
+    derived.savedShownFirst = shownAt !== undefined && derived.openAnswered !== null && shownAt < derived.openAnswered
+    derived.sendAfterDetails = result.marks.sendEnabled === undefined ? null : derived.detailsAnswered !== null && result.marks.sendEnabled >= derived.detailsAnswered
+  }
   const rep = { which, block, round, kind, ...result, ...derived, settled, ...(frames ? { frames: frames.frames.length } : {}) }
   if (round > 0) timing.reps.push(rep)
   const said = { ...result.marks, ...derived, settledMs: settled.settledMs, ...(settled.notSettled ? { notSettled: settled.notSettled } : {}), ...(result.timedOut ? { timedOut: true } : {}), ...(result.noTap ? { noTap: true } : {}) }
   // A tap not seen, nothing shown within 30 s, or an error on screen fails the run, but the rounds go on: it is said
   // in the report, with a picture, and its marks count only where they were reached.
-  const ok = !result.noTap && !result.timedOut && result.marks.error === undefined
+  const ok = !result.noTap && !result.timedOut && result.marks.error === undefined && !result.noSend
+    && !(kind === 'restartChannel' && derived.sendAfterDetails === false)
   record(`#564 ${which} block ${block} ${round ? `round ${round}` : 'warm-up'}: ${kind}`, 'Android app (its page, over the debug socket)', ok, said)
   if (!ok) await phone.picture(`failed-${which}-${block}-${round}-${kind}`, `On screen after ${kind} did not show in time`).catch(() => {})
   return { rep, frames }
@@ -1017,6 +1055,49 @@ async function timingSetup() {
 }
 
 /** One block: the APK just joined is measured, then uninstalled and its member removed, so the next block starts alike. */
+/** Takes the draft out of the chat's box: it was only there to read Send. */
+const CLEAR_DRAFT = `(() => {
+  const box = [...document.querySelectorAll('.m-composer textarea')].find((one) => one.getClientRects().length > 0)
+  if (!box) return false
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, '')
+  box.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+})()`
+
+/**
+ * mousse-client#577 rounds. #general was opened at the join, so its details and messages are saved. Each round: the app
+ * is force-stopped (its process ends), Mina writes a new message while it is stopped, the app is started again, and
+ * #general is opened from the Groups list and measured: saved messages, the new message, Send, and the calls' order.
+ */
+async function restartRounds(which, block, first) {
+  await step(`#577 ${which} block ${block}: #general opened and closed once more, so its details and messages are saved`, SHOWN.app, async () => {
+    await toList()
+    await phone.tap(OPEN_GENERAL)
+    await phone.look('the messages of #general', 30_000, async () => (await phone.screen()).some((node) => /^(Message \d+|Live check #\d+ ok)$/.test(node.name) || node.name === WELCOME))
+    await sleep(3000)
+    await phone.shell('input keyevent 4')
+    await toList()
+  })
+  for (let round = 0; round <= REPS; round++) {
+    await phone.close()
+    const live = await postLive()
+    await phone.start()
+    await toList()
+    // What the app does as it starts is done before the probe is armed (calls begun before it was put in are not seen).
+    await sleep(3000)
+    const gif = round === 0 && first ? `${which}-restart` : undefined
+    const { rep } = await measure({ which, block, round, kind: 'restartChannel', tapName: OPEN_GENERAL, live, gif })
+    if (gif) {
+      timing.pictures.push({ name: `${which}-restart-open.gif`, about: `${which}: #general opened from the Groups list after a restart, from the tap (filmed warm-up: screen captures slow the emulator)` })
+      await phone.picture(`${which}-restart-open`, `${which}: #general after a restart, with "${live}" written while the app was stopped (made-up data)`)
+    }
+    const page = await phone.page()
+    try { rep.draftCleared = await page.evaluate(CLEAR_DRAFT) } finally { page.close() }
+    await sleep(500)
+    await phone.shell('input keyevent 4')
+  }
+}
+
 async function timingBlock(which, block) {
   const first = !timing.blocks.some((one) => one.which === which)
   timing.blocks.push({ which, block, apk: phone.apk })
@@ -1043,7 +1124,8 @@ async function timingBlock(which, block) {
     const page = await phone.page()
     try { return await page.evaluate(PROBE) } finally { page.close() }
   }).then((probe) => timing.probe.push({ which, block, ...probe }))
-  for (let round = 0; round <= REPS; round++) {
+  if (MODE === '577') await restartRounds(which, block, first)
+  else for (let round = 0; round <= REPS; round++) {
     const base = { which, block, round }
     // 1. Group info from the Groups list. Its warm-up in the first block of each APK is filmed (frames for the GIF).
     await toList()
@@ -1120,7 +1202,60 @@ const METRICS = [
 ]
 const pick = (rep, path) => path.split('.').reduce((value, key) => value?.[key], rep)
 
+/** mousse-client#577: the report of the restart rounds. */
+async function report577() {
+  const env = process.env
+  const reps = timing.reps.filter((rep) => rep.kind === 'restartChannel')
+  const METRICS577 = [
+    ['marks.firstMessages', '(a) First usable: messages shown (saved ones, if shown before groups.open answered)'],
+    ['marks.liveShown', '(b) The newest message (written while the app was stopped) shown'],
+    ['marks.sendEnabled', '(b) Send enabled (live details answered; a draft was in the box)'],
+    ['openAnswered', '`groups.open` answered on the page'],
+    ['detailsAnswered', 'Live details answered (`groups.info` and `groups.channels.info`)'],
+    ['openStart', '`groups.open` asked'],
+    ['infoStart', '`groups.info` asked'],
+  ]
+  const rows = METRICS577.map(([path, label]) => {
+    const cell = (which) => {
+      const values = reps.filter((rep) => rep.which === which).map((rep) => pick(rep, path)).filter((value) => typeof value === 'number')
+      return values.length ? { median: median(values), min: Math.min(...values), max: Math.max(...values), n: values.length, values } : null
+    }
+    return { path, label, before: cell('before'), after: cell('after') }
+  })
+  const show = (cell) => cell ? `${cell.median} (${cell.min}–${cell.max}, n=${cell.n})` : 'not measured'
+  const count = (which, test) => { const mine = reps.filter((rep) => rep.which === which); return `${mine.filter(test).length} of ${mine.length}` }
+  const run = `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY ?? 'mousse-agent/mousse-client'}/actions/runs/${env.GITHUB_RUN_ID ?? '?'}`
+  const lines = [
+    '## Verification report: mousse-client#577 (after a restart, the chat asks for its messages first)', '',
+    '**Emulator only.** A GitHub-hosted Android emulator measured these numbers; no physical device was measured. The Groups server is private and on the same runner (its LAN address).', '',
+    '### What was built', '',
+    `- After: pull request #577 head \`${env.AFTER_SHA ?? '?'}\`, debug APK of CI run ${env.AFTER_RUN ?? '?'} (pull_request; its merge commit \`${env.AFTER_MERGE ?? '?'}\`, read from that run's checkout log, has the head's tree). APK sha256 \`${env.APK_AFTER_SHA256 ?? '?'}\`.`,
+    `- Before: main at \`${env.BEFORE_SHA ?? '?'}\`, debug APK of CI push run ${env.BEFORE_RUN ?? '?'}. APK sha256 \`${env.APK_BEFORE_SHA256 ?? '?'}\`.`,
+    `- Emulator: GitHub-hosted ubuntu-24.04, KVM, \`${env.SYSTEM_IMAGE ?? '?'}\` (Android ${env.ANDROID_RELEASE ?? '?'}), pixel_6, 4 GB, 3 cores. One boot. Server: mousse-spaces \`${env.SPACES_COMMIT ?? '?'}\`.`,
+    `- Run: ${run}`, '',
+    '### What happened (ms from the tap: median (range, n))', '',
+    '| Measured | Before (main) | After (#577) | Median change |', '| --- | --- | --- | --- |',
+    ...rows.map((row) => `| ${row.label} | ${show(row.before)} | ${show(row.after)} | ${row.before && row.after ? `${row.after.median - row.before.median > 0 ? '+' : ''}${row.after.median - row.before.median}` : ''} |`),
+    '', '| Check | Before | After |', '| --- | --- | --- |',
+    `| \`groups.open\` asked before \`groups.info\` and \`groups.channels.info\` | ${count('before', (rep) => rep.openFirst)} | ${count('after', (rep) => rep.openFirst)} |`,
+    `| Saved messages shown before \`groups.open\` answered | ${count('before', (rep) => rep.savedShownFirst)} | ${count('after', (rep) => rep.savedShownFirst)} |`,
+    `| The message written while stopped shown (saved data replaced) | ${count('before', (rep) => rep.marks.liveShown !== undefined)} | ${count('after', (rep) => rep.marks.liveShown !== undefined)} |`,
+    `| Send off when first seen | ${count('before', (rep) => rep.marks.sendOffSeen !== undefined)} | ${count('after', (rep) => rep.marks.sendOffSeen !== undefined)} |`,
+    `| Send enabled only after the live details answered | ${count('before', (rep) => rep.sendAfterDetails === true)} | ${count('after', (rep) => rep.sendAfterDetails === true)} |`,
+    '', 'Order of the calls after the tap, each round:', '',
+    ...reps.map((rep) => `- ${rep.which} block ${rep.block} round ${rep.round}: ${rep.order || 'none seen'}`),
+    '', '### Pictures (made-up data only)', '',
+    ...[...timing.pictures, ...phone.pictures.filter((one) => /^(before|after)-/.test(one.name)).map((one) => ({ name: `${one.name}.png`, about: one.about }))].map((one) => `- \`${one.name}\`: ${one.about}`),
+    ...(reps.some((rep) => rep.timedOut || rep.noTap || rep.noSend || rep.marks.error !== undefined) ? ['', `**Rounds that did not end:** ${reps.filter((rep) => rep.timedOut || rep.noTap || rep.noSend || rep.marks.error !== undefined).map((rep) => `${rep.which} block ${rep.block} round ${rep.round}`).join('; ')}`] : []),
+    ...(failed ? ['', `**The run did not finish:** ${String(failed.message ?? failed).slice(0, 400)}`] : []),
+    ...(facts.crashes?.length ? ['', '**The app crashed:**', '```', ...facts.crashes.slice(0, 10), '```'] : []),
+  ]
+  writeFileSync(join(out, 'report.md'), lines.join('\n') + '\n')
+  writeFileSync(join(out, 'timing.json'), JSON.stringify({ blocks: timing.blocks, probe: timing.probe, rows, reps }, null, 2))
+}
+
 async function timingReport() {
+  if (MODE === '577') return report577()
   const env = process.env
   const rows = METRICS.map(([kind, path, label]) => {
     const cell = (which) => {
