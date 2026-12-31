@@ -158,7 +158,8 @@ jobs:
             # #568: the merge commit that run's Android job checked out (its checkout log names it), not today's merge ref,
             # which moves with main. Its tree must be the head's, as before.
             job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .id][0]')
-            built=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | grep -m1 -oE "\+[0-9a-f]{40}:refs/remotes/pull/$PR/merge" | cut -c2-41)
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/apk-job.log" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs"
+            built=$(grep -oE "\+[0-9a-f]{40}:refs/remotes/pull/$PR/merge" "$RUNNER_TEMP/apk-job.log" | head -n1 | cut -c2-41 || true)
             echo "the Android job built merge commit ${built:-?}"
             test -n "$built"
             git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "$built"
