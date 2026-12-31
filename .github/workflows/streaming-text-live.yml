@@ -60,7 +60,7 @@ jobs:
           git -C before rev-parse HEAD; git -C after rev-parse HEAD
           test "$(git -C before rev-parse HEAD)" = "$BEFORE_SHA"; test "$(git -C after rev-parse HEAD)" = "$AFTER_SHA"
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff.txt" || true
-          test "$(grep -v -E 'src/ui/timeline/Markdown.tsx|tests/ui/markdownStreaming.test.tsx|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
+          test "$(grep -v -E 'src/ui/timeline/Markdown.tsx|markdownStreaming\.test\.tsx|CHANGELOG.md' "$RUNNER_TEMP/tree-diff.txt" | wc -l)" = 0
           for tree in before after; do git -C "$tree" apply --whitespace=nowarn "$GITHUB_WORKSPACE/probe/scripts/streaming-text-live/hooks.patch"; git -C "$tree" status --short; done
           diff -rq --exclude=.git before after | tee "$RUNNER_TEMP/tree-diff-probed.txt" || true
 
