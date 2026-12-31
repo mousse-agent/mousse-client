@@ -9,6 +9,8 @@ export function regressTurnDone(events, from, now) {
   const count = (name) => mine.filter((event) => event.ev === name).length
   if (count('speak-request') !== count('speak-clips') + count('speak-aborted')) return false
   if (count('noise-start') !== count('noise-end')) return false
+  // Every message sent got its reply, written to its end (words sent over a reply get one after the agent thinks).
+  if (count('message-sent') > count('reply-start') || count('reply-start') !== count('reply-done')) return false
   // Every transcription asked for came back, failed or was dropped (a slow one may outlast the reply).
   if (count('transcribe-start') !== count('transcript') + count('transcript-failed') + count('transcript-aborted')) return false
   const playing = new Set()

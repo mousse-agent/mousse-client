@@ -68,7 +68,14 @@ async function turn(label, reply, named = null) {
   const noise = named && (({ name: _, ...rest }) => rest)(named)
   const from = await probe(`(window.__probeMark('turn', ${JSON.stringify({ label, noise: noiseName(named) })}), window.__probe.set(${JSON.stringify(reply)}, 300, ${JSON.stringify(noise)}, ${THINK_MS}), window.__probe.events.length - 1)`)
   await probe('window.__probe.say()')
-  await phone.look(`the ${label} ${reply} ${noiseName(named) ?? 'quiet'} turn ends`, 90_000, () => probe(`(${regressTurnDone.toString()})(window.__probe.events, ${from}, performance.now())`), 300)
+  try {
+    await phone.look(`the ${label} ${reply} ${noiseName(named) ?? 'quiet'} turn ends`, 90_000, () => probe(`(${regressTurnDone.toString()})(window.__probe.events, ${from}, performance.now())`), 300)
+  } catch (error) {
+    // Kept as it is in the events; the next turns still run.
+    log(`TURN DID NOT END: ${error.message}`)
+    await probe(`window.__probeMark('turn-timeout', {})`).catch(() => {})
+    await sleep(5000)
+  }
   if (!(await probe(`document.body.innerText.includes('Listening')`))) {
     log('not listening after the turn; waiting up to 15 s')
     await phone.look('listening again', 15_000, () => probe(`document.body.innerText.includes('Listening')`), 500).catch((error) => log(error.message))
