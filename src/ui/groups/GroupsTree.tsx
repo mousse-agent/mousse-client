@@ -13,6 +13,7 @@ import { hasText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
 import { usePrivateUnread, type PrivateUnread } from './privateUnread'
+import { UnsentMessages } from './UnsentMessages'
 import { useWaiting, WaitingList } from './Waiting'
 
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
@@ -460,6 +461,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           )
         })}
       </div>
+      {status === 'ready' && !needle && <UnsentMessages />}
       {/* Plus lists Plus Groups only: a private server's link gets plain words, not a sheet that can't join it. */}
       {hosted && status === 'ready' && !needle && <button className="mg-link" onClick={() => setAdding('link')}>Have a link to a private Groups server?</button>}
       {!empty && children}

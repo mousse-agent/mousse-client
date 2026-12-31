@@ -263,6 +263,41 @@ describe('a removal of this person or this device, heard by the Group page itsel
   }
   const removed = () => ({ ...atlas(), unreachable: 'access_denied', channels: [], members: [], bots: [] })
 
+  it('starts to watch once the page is loaded, so that the watch never holds up its loading', async () => {
+    const { watch, infos } = await mount()
+    let answer!: (group: unknown) => void
+    infos.push(() => new Promise(resolve => { answer = resolve }))
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    await screen.findByText('Loading…')
+    expect(watch).not.toHaveBeenCalled()
+    await act(async () => answer(atlas()))
+    expect(watch).toHaveBeenCalledWith('atlas', ['g'])
+  })
+
+  it('starts no watch while its read fails, and starts one once Try again loads it', async () => {
+    const { watch, infos } = await mount()
+    infos.push(() => Promise.reject({ code: 'offline' }))
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    const again = await screen.findByRole('button', { name: 'Try again' })
+    expect(watch).not.toHaveBeenCalled()
+    fireEvent.click(again)
+    await waitFor(() => expect(watch).toHaveBeenCalledWith('atlas', ['g']))
+    expect(watch).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets go of a Group that is gone by the time its page first reads it, with no watch to say so', async () => {
+    const { watch, list, infos } = await mount()
+    infos.push(() => Promise.reject({ code: 'not_found' }))
+    list.mockResolvedValue({ groups: [] })
+    const reads = list.mock.calls.length
+    fireEvent.click(await screen.findByLabelText('Group info for Atlas'))
+    expect(await screen.findByText('You no longer have access.')).toBeVisible()
+    expect(list.mock.calls.length).toBeGreaterThan(reads)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull())
+    expect(screen.queryByText('Could not load these details.')).toBeNull()
+    expect(watch).not.toHaveBeenCalled()
+  })
+
   it('watches the Group while its page is open, as its chat does, and stops when it closes', async () => {
     const { watch, unwatch } = await page()
     expect(watch).toHaveBeenCalledTimes(1)

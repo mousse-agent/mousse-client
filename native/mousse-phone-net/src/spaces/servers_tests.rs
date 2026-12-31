@@ -322,6 +322,37 @@ fn a_page_names_the_send_it_was_asked_about_and_no_other_with_the_same_words() {
 }
 
 #[test]
+fn a_send_with_its_time_arrives_once_also_after_the_phone_lost_its_record() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 11, 21, "Atlas");
+    let (first, second) = (Folder::new(), Folder::new());
+    let phone = open(&first, a.server(), vec![], &[&a]).unwrap();
+    let atlas = named(&listed(&phone), "Atlas");
+    let kept = |text: &str| {
+        json!({
+            "groupId": atlas, "channelId": a.general, "clientMessageId": "0a".repeat(16),
+            "createdAt": 1_766_000_000_000_u64, "text": text, "mentions": [],
+        })
+    };
+    let receipt = ask(&phone, "groups.send", kept("On my way")).unwrap();
+    phone.shutdown().unwrap();
+
+    // The same enrollment with a new database, as after an older copy of it came back.
+    let phone = open(&second, a.server(), vec![], &[&a]).unwrap();
+    assert_eq!(named(&listed(&phone), "Atlas"), atlas);
+    assert_eq!(
+        ask(&phone, "groups.send", kept("On my way")),
+        Ok(receipt)
+    );
+    assert_eq!(
+        ask(&phone, "groups.send", kept("Not on my way")),
+        Err(failure("id_conflict"))
+    );
+    assert_eq!(texts(&phone, (&atlas, &a)), ["On my way"]);
+    phone.shutdown().unwrap();
+}
+
+#[test]
 fn a_wrong_further_server_opens_nothing_or_fails_only_its_own_group() {
     let runtime = Runtime::new().unwrap();
     let a = Private::start(&runtime, 11, 21, "Atlas");

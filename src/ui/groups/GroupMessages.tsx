@@ -1,10 +1,8 @@
-import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { LazyBotFace } from '../bots/face/LazyBotFace'
+import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SendingClock } from '../components/SendingClock'
-import { ReplyChip, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
+import { QuoteWordsContext, ReplyChip, ShowQuotedContext } from '../components/SentQuotes'
 import { SelectMessageButton, SwipeReplyMark, useMessageRow } from '../components/MessageSelection'
 import { DayLine } from '../bots/DayLine'
-import { BOT_COLOUR_HEX } from '../bots/look'
 import { botGroupTime, placeMessages } from '../bots/messageGroups'
 import { leadingReply } from '../lib/composerQuotes'
 import { lightUp } from '../lib/lightUp'
@@ -12,14 +10,16 @@ import { looseWords, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { prefersReducedMotion } from '../lib/transitions'
 import { showToast } from '../toast/toastStore'
 import type { GroupInfo, Message } from './contract'
-import { parseWireBotLook } from './groupLooks'
+import { Named } from './GroupChip'
 import { GroupQuestionCard, NO_QUESTIONS, type GroupQuestions } from './GroupQuestionCard'
 import { readGroupQuestion } from './groupQuestions'
 import { filesAlone, filesOf } from './groupFiles'
 import type { Upload } from './groupUploads'
+import { GroupMessageText } from './GroupMessageText'
+import { groupLine } from './groupWords'
 import { MessageFiles, SendingFiles, type RowFiles } from './MessageFiles'
 import { MessageReactions, ReactedSheet, type RowReactions } from './MessageReactions'
-import { Portrait } from './Roster'
+import { GroupBotFace, Portrait } from './Roster'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
 
@@ -67,7 +67,9 @@ export function messageWords(message: Message): string {
 function quotedMessage(quote: string, earlier: readonly Message[], people: People): Message | undefined {
   const words = quote.trim().replace(/…$/, '')
   const newestFirst = [...earlier].reverse()
-  const says = (message: Message, part: string) => !!looseWords(part) && looseWords(messageWords(message)).includes(looseWords(part))
+  // The words may have been quoted as they were written, or as the message shows them.
+  const says = (message: Message, part: string) => !!looseWords(part)
+    && [messageWords(message), groupLine(messageWords(message))].some(said => looseWords(said).includes(looseWords(part)))
   return newestFirst.find(message => {
     const by = senderName(message, people) + ': '
     return words.startsWith(by) && says(message, words.slice(by.length))
@@ -114,29 +116,6 @@ export function isTransferControl(text: string): boolean {
     : keysAre(body, ['transferId', 'revision', 'expires', 'acceptance']) && typeof body.acceptance === 'string' && /^(?:[0-9a-f]{2})+$/.test(body.acceptance)
 }
 
-/** The bots (and people) a message names, under its words: a bot of the Group with its face on its colour. */
-function MentionChips({ ids, people }: { ids: readonly string[]; people: People }) {
-  if (!ids.length) return null
-  return (
-    <span className="mg-mentions" data-not-words>
-      {ids.map(id => {
-        const bot = people.bots.find(b => b.botId === id)
-        const look = parseWireBotLook(bot?.look)
-        if (bot && look) {
-          return (
-            <span key={id} className="mg-tag" style={{ '--tag-colour': BOT_COLOUR_HEX[look.colour] } as CSSProperties}>
-              <LazyBotFace look={look} state="idle" size={16} view="head" still />
-              <span className="mg-tag__name">{bot.name}</span>
-            </span>
-          )
-        }
-        const name = bot?.name ?? people.members.find(m => m.memberId === id)?.name ?? 'Someone'
-        return <span key={id} className="mg-tag is-gone">@{name}</span>
-      })}
-    </span>
-  )
-}
-
 /** What Mousse says of a bot's message: it went with its owner's OK. The bot can write none of this. */
 function MarkLine({ message, people }: { message: Message; people: People }) {
   const okBy = message.mark?.okBy
@@ -166,7 +145,6 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
   const own = isOwn(message, people.myMemberId)
   const name = senderName(message, people)
   const sender = own ? 'You' : name
-  const look = botId ? parseWireBotLook(people.bots.find(b => b.botId === botId)?.look) : undefined
   const asked = botId ? readGroupQuestion(message.text) : undefined
   // What a person replied to is one line over their words; a tap goes there.
   const reply = botId ? undefined : leadingReply(message.text)
@@ -180,7 +158,7 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
       {/* For a keyboard or screen reader, which have no long press. */}
       <SelectMessageButton id={message.messageId} className="m-sr-only" />
       <div className="mg-msg__side">
-        {!starts ? sending : look ? <LazyBotFace look={look} state="idle" size={32} view="head" still /> : <Portrait name={name} />}
+        {!starts ? sending : botId ? <GroupBotFace bot={people.bots.find(b => b.botId === botId) ?? { botId }} /> : <Portrait name={name} />}
       </div>
       <div className="mg-msg__body">
         {starts ? (
@@ -194,10 +172,11 @@ function MessageRow({ message, people, starts, under, branches, files, reactions
         {typeof message.mark?.earlierTo === 'string' && <p className="mg-mark" data-not-words>Earlier today, to “{message.mark.earlierTo}”</p>}
         {/* A bot's question: what it said first, then the question with its choices, only to read. */}
         {reply && <div className="mg-msg__reply" data-not-words><ReplyChip text={reply.quote} messageId={message.messageId} /></div>}
-        {words && <div className="mg-msg__text" dir="auto">{botId ? words : <WithSentQuotes text={words} messageId={message.messageId} render={part => part} />}</div>}
+        <Named text={words} ids={mentionsOf(message)} people={people}>
+          {words && <div className="mg-msg__text" dir="auto"><GroupMessageText text={words} by={botId ? 'bot' : own ? 'me' : 'person'} messageId={message.messageId} /></div>}
+        </Named>
         {asked && <GroupQuestionCard question={asked.question} botName={sender} settlement={questions.settled.get(message.messageId)} />}
         {files}
-        <MentionChips ids={mentionsOf(message)} people={people} />
         <MarkLine message={message} people={people} />
         {reactions}
         {branches}
@@ -228,8 +207,8 @@ function useArrivals(keys: string[]) {
 
 /**
  * A channel's messages as the desktop's Group chat shows them: rows across the whole screen, one's own too. The first of
- * a run has the sender's face (a bot) or initial (a person), their name and its time; the others only their words. The
- * bots a message names are under its words. They are grouped by who wrote them and when, with day lines, as in a bot's
+ * a run has the sender's face (a bot) or initial (a person), their name and its time; the others only their words. A name
+ * in the words is a chip. They are grouped by who wrote them and when, with day lines, as in a bot's
  * chat.
  */
 export function GroupMessages({ messages, people, outgoing = [], writtenAs, writable = true, onRetry, onRemove, questions = NO_QUESTIONS, files, reactions }: {
@@ -281,6 +260,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
   }
   return (
     <ShowQuotedContext.Provider value={showQuoted}>
+    <QuoteWordsContext.Provider value={groupLine}>
     <ol ref={list} className="mg-messages" aria-label="Messages">
       {shown.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
       {shown.map(({ message, outgoing: own }, index) => {
@@ -307,6 +287,7 @@ export function GroupMessages({ messages, people, outgoing = [], writtenAs, writ
       })}
     </ol>
     {reactions && <ReactedSheet held={held} people={people} reactions={reactions} onClose={() => setHeld(undefined)} />}
+    </QuoteWordsContext.Provider>
     </ShowQuotedContext.Provider>
   )
 }

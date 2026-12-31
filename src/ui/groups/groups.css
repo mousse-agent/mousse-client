@@ -107,6 +107,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-card.mg-stack { padding: 12px; gap: 8px; }
 .mg-card.mg-stack > p { padding: 0; }
 .mg-card.mg-stack > .mg-row { padding-inline: 0; }
+.mg-unsent > p { color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
 /* A join request wraps its Approve and Decline onto their own line on a narrow phone; the code stays whole. */
 .mg-card.mg-stack > .mg-line { flex-wrap: wrap; }
@@ -254,13 +255,20 @@ button.mg-picture__ask { height: 100%; font-weight: 500; color: var(--accent-tex
 .mg-reacted > li { display: flex; align-items: center; gap: 12px; min-height: 52px; font-size: 16px; }
 .mg-reacted .m-chat-avatar { width: 36px; height: 36px; font-size: 15px; }
 .mg-reacted__emoji { flex: none; font-size: 22px; line-height: 1; }
-.mg-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 13px; }
+/* Somebody a message names, in its words: a face or initial and the name, on a tint of their colour, as on the desktop.
+   Those the words don't name stand after them. */
+.mg-mentions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .mg-tag {
-  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px 0 2px; border-radius: 999px;
-  font-weight: 500; color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary)); background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+  /* A long name leaves room for the comma after it, and chips on lines above each other don't touch. */
+  display: inline-block; box-sizing: border-box; max-width: calc(100% - 1em); margin: 0 1px; padding: 0 6px 0 2px; clip-path: inset(1px 0 round 999px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; line-height: inherit; vertical-align: bottom;
+  color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary)); background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
 }
-.mg-tag__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-tag.is-gone { padding: 0; font-weight: inherit; color: var(--text-secondary); background: none; }
+td .mg-tag, th .mg-tag { max-width: 100%; }
+.mg-tag__face > * { display: inline-block; vertical-align: middle; margin: 0 3px 2px 0; }
+.mg-tag__face > .m-chat-avatar { display: inline-flex; width: 16px; height: 16px; font-size: 9px; line-height: 1; }
+/* The `@` it was written with: not drawn, but there for who listens to it or copies the sentence. */
+.mg-tag__at { font-size: 0; }
 .mg-messages__empty { color: var(--text-secondary); text-align: center; padding: 24px 0; }
 .mg-chat__composer {
   display: flex;

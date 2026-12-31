@@ -21,6 +21,7 @@ import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../comp
 import { waysIn } from '../groups/GroupsTree'
 import { KeptAdds, lostFullAccess, ownerComputer, OwnerComputers } from '../groups/ownerAdds'
 import { useGroups } from '../groups/useGroups'
+import { useWaitsToGo } from '../groups/sendWaiting'
 import { WaitingWatch } from '../groups/Waiting'
 import { listenToNotice, mayBeAsked, OPEN_GROUPS_EVENT } from '../groups/waitingNotices'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
@@ -148,8 +149,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const lastThread = useLastThread(selectedKey, lists ?? emptyLists)
   // Discover phone Groups even when there is no computer to supply the dock.
   // The Groups tab keeps this same subscription and sheet as computer lists come and go.
-  // A bot of this person's may wait for a yes: then Groups is read on every tab.
-  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists) || mayBeAsked(), undefined, plusLinked(plus.status))
+  // A bot of this person's may wait for a yes, or a message of theirs to go: then Groups is read on every tab.
+  const waitsToGo = useWaitsToGo()
+  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists) || mayBeAsked() || waitsToGo, undefined, plusLinked(plus.status))
   async function signIn() {
     if (plus.api && plusLinked(plus.status)) {
       // Plus no longer takes this link. While it is held, the sign-in screen would see it and say it is done.

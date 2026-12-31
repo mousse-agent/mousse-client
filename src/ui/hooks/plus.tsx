@@ -7,6 +7,7 @@ import { plusLinked } from '../../net/engine/contract'
 import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
 import { withSafePicture } from '../../plus/profile'
 import { forgetGroups } from '../../connection/groupsCache'
+import { forgetUnsent } from '../groups/unsentStore'
 
 /**
  * Whether Plus refuses this phone's link though it still holds one: the account says `signed_out` because Plus refused
@@ -119,7 +120,11 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
     if (mine === generation.current) {
       const link = linkOf(next)
       // Signed out, or signed in to another account: the Groups saved from Plus go, also with no Groups screen open.
-      if (link === undefined || (statusLink.current !== undefined && link !== statusLink.current)) void forgetGroups('groups:hosted')
+      if (link === undefined || (statusLink.current !== undefined && link !== statusLink.current)) {
+        void forgetGroups('groups:hosted')
+        // What was written and not sent too. Not while Plus only can't be opened, which names no URL.
+        if (next?.url) forgetUnsent('groups:hosted')
+      }
       statusLink.current = link
       setStatus(next)
     }

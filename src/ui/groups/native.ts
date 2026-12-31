@@ -190,8 +190,8 @@ function liveWatches() {
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
   /**
-   * What works there is asked anew, now that private conversations may, or may no longer. A build without them offers
-   * the same whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
+   * What works there is asked anew, now that private conversations may no longer. A build without them offers the same
+   * whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
    */
   const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
   const clear = () => { asked.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
@@ -264,7 +264,8 @@ function liveWatches() {
             }
           }
           change(event)
-          if (began) changed(groupId)
+          // Now they may. That takes nothing away: what was read, and what else the Group offered, still holds.
+          if (began && hasPrivate) change({ groupId, reason: 'watched' })
         },
         stop() { if (tell === change) tell = undefined },
       }
@@ -321,7 +322,7 @@ const hosted: GroupsSource = {
       unwatch: async groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }),
     })
     return {
-      profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }),
+      profileId, sessionId, chat: true, manage: true, writable: false, asksOwner: asksOwner({ permissionMethods }), namesReaders: audienceV1 === true,
       request: phoneRequests(send, { audienceV1, permissionMethods }, standing, true), ...session,
       creation: {
         pending: pending ? { request: pending } : undefined,
@@ -424,7 +425,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       return {
         // A build that cannot watch has nothing that needs one either.
         ...(watchV1 === true ? session : {}),
-        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }),
+        profileId, sessionId, creation: { port }, chat: chatV1 === true, manage: manageV1 === true, asksOwner: asksOwner({ permissionMethods }), namesReaders: audienceV1 === true,
         writable: writable === true, request: phoneRequests((method, input) => request(sessionId, method, input), { audienceV1, permissionMethods }, standing),
       }
     },

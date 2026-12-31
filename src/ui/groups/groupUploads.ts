@@ -1,6 +1,6 @@
 // Files on their way into channel messages. One picked goes up at once, while the words are written, and a send waits for
 // what is left. The server takes them a piece at a time and says how far it is, so one that stopped goes on from there.
-// Kept in memory with the channel's draft, for as long as the app runs.
+// Those of a draft are kept in memory, for as long as the app runs, and those of a message in `unsentStore.ts` too.
 import { bytesToBase64 } from '../../connection/speech'
 import { sha256Hasher } from '../../net/crypto'
 import { blobBytes, HASH_STEP_BYTES, nextTask } from '../../net/engine/stagedFiles'
@@ -18,6 +18,8 @@ export type Upload = {
   readonly place: Place
   readonly name: string
   readonly type: string
+  /** How many bytes it has. */
+  size: number
   /** What was picked: once it is `copied`, a copy that stays. */
   picked: File
   copied: Promise<void>
@@ -31,6 +33,10 @@ export type Upload = {
   /** A photo of a kind they can't be taken out of. */
   located?: boolean
   sha256?: string
+  /** These three are on their way (`readied`). */
+  readied?: Promise<void>
+  /** The phone's store has it, or takes it now (`unsentStore.ts`). */
+  kept?: 'whole' | 'saving'
   uploadId?: string
   /** How many of its bytes the server has. */
   sent?: number
@@ -57,10 +63,10 @@ const slotOf = ({ groupId, channelId }: Place) => `${groupId}/${channelId}`
 export const boxFiles = (slot: string) => boxes.get(slot) ?? NONE
 export const stepOf = (upload: Upload) => upload.step
 /** How much of a file is there, also while it waits to go on. */
-export const percentOf = ({ sent = 0, file }: Upload) => (file?.size ? Math.floor(sent / file.size * 100) : 0)
+export const percentOf = ({ sent = 0, size }: Upload) => (size ? Math.floor(sent / size * 100) : 0)
 /** How many bytes of these files are there, of all they have. */
 export const bytesOf = (uploads: readonly Upload[]) => ({
-  sent: uploads.reduce((sum, { sent = 0 }) => sum + sent, 0), all: uploads.reduce((sum, { file, picked }) => sum + (file ?? picked).size, 0),
+  sent: uploads.reduce((sum, { sent = 0 }) => sum + sent, 0), all: uploads.reduce((sum, { size }) => sum + size, 0),
 })
 /** Whether trying again can help. */
 export const mayGoOn = (upload: Upload) => upload.step.at === 'failed' && upload.step.code !== 'unreadable'
@@ -119,17 +125,26 @@ async function hashOf(file: File) {
   return Array.from(hash.digest(), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+/** Makes what goes up of a picked file, once: without a photo's details, and its hash. */
+export function readied(upload: Upload): Promise<void> {
+  if (!upload.readied) {
+    upload.readied = (async () => {
+      await upload.copied
+      if (upload.file) return
+      const { file, left } = await withoutPhotoDetails(upload.picked)
+      Object.assign(upload, { sha256: await hashOf(file), file, size: file.size, located: left })
+    })()
+    upload.readied.catch(() => { upload.readied = undefined })
+  }
+  return upload.readied
+}
+
 /** `step` runs each request and each read of the file, so what stops the upload ends it at once. */
 async function goUp(upload: Upload, step: <T>(work: Promise<T>) => Promise<T>) {
   const { place, name, type } = upload
   // A file that was moved or deleted as it was picked can't be read.
   const read = <T,>(work: Promise<T>) => step(work.catch(() => { throw { code: 'unreadable' } }))
-  if (!upload.file) {
-    await read(upload.copied)
-    const { file, left } = await read(withoutPhotoDetails(upload.picked))
-    const sha256 = await read(hashOf(file))
-    Object.assign(upload, { file, sha256, located: left })
-  }
+  if (!upload.file) await read(readied(upload))
   const file = upload.file!
   const ask: Request = (method, input) => step(links.get(slotOf(place))?.request(method, input) ?? Promise.reject({ code: 'offline' }))
   let now = await ask('groups.files.begin', { ...place, name, type, size: String(file.size), sha256: upload.sha256! })
@@ -172,19 +187,36 @@ function start(upload: Upload): Promise<void> {
   return ends
 }
 
+/** The bytes are here to stay: a picture shows from now on. */
+function here(upload: Upload, copy: File) {
+  upload.picked = copy
+  if (upload.gone || !isPicture(upload)) return
+  upload.url = holdFileUrl(copy)
+  tell()
+}
+
+/** What the phone's store says of a file, and what `read` gives of it: the file as it goes up. */
+export function keptUpload(place: Place, about: Pick<Upload, 'name' | 'type' | 'size' | 'sha256' | 'located'>, read: Promise<File>): Upload {
+  const { name, type } = about
+  const upload: Upload = {
+    ...about, id: operationId(), place, picked: new File([], name, { type }), step: { at: 'waiting' }, kept: 'whole',
+    copied: read.then(file => {
+      upload.file = file
+      here(upload, file)
+    }),
+  }
+  upload.copied.catch(() => {})
+  return upload
+}
+
 /** Puts picked files into a channel's box and begins to send them. */
 export function addFiles(place: Place, picked: readonly File[]) {
   const slot = slotOf(place)
   const added = picked.map((file): Upload => {
     const name = nameOf(file.name || 'file'), type = isType(file.type) ? file.type : openTypeOf(name)
     const upload: Upload = {
-      id: operationId(), place, name, type, picked: file, step: { at: 'waiting' },
-      copied: copyOf(file).then(copy => {
-        upload.picked = copy
-        if (upload.gone || !isPicture({ type })) return
-        upload.url = holdFileUrl(copy)
-        tell()
-      }),
+      id: operationId(), place, name, type, size: file.size, picked: file, step: { at: 'waiting' },
+      copied: copyOf(file).then(copy => here(upload, copy)),
     }
     upload.copied.catch(() => {})
     return upload
