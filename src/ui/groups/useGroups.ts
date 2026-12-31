@@ -43,6 +43,11 @@ export type Directory = {
   approvalsHeard?: number
   /** Counts each word that may have taken access away in some Group (`mayTakeAccess`): nothing read before it shows. */
   accessHeard?: number
+  /**
+   * By Group: counts each word that who reads what there may have changed (each that makes it pending), counted when it
+   * is heard. A private list read before the latest one is no answer, even when the list that catches up comes at once.
+   */
+  changesHeard?: Readonly<Record<string, number>>
   /** By Group: the channels whose messages do not show by themselves until its server is updated. */
   notLive?: ReadonlyMap<string, readonly string[]>
   status: 'loading' | 'ready' | 'failed'
@@ -172,6 +177,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
     const permissionsPending = new Map<string, number>()
     let accessHeard = 0
+    const changesHeard = new Map<string, number>()
+    const changesNow = () => Object.fromEntries(changesHeard)
     // A list and an audience at the same revision may both be older than a change this sign-in already saw.
     const revisions = new Map<string, bigint>()
     let sessionVersion = 0
@@ -382,10 +389,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const revision = event.revision && /^\d+$/.test(event.revision) ? BigInt(event.revision) : 0n
         if (revision > previous) revisions.set(event.groupId, revision)
         permissionsPending.set(event.groupId, started)
+        changesHeard.set(event.groupId, (changesHeard.get(event.groupId) ?? 0) + 1)
         const pending = new Set(permissionsPending.keys())
         const asks = event.reason === 'permissions' && event.what === 'approvals'
         if (mayTakeAccess(event)) ++accessHeard
-        setDirectory(shown => shown && { ...shown, permissionsPending: pending, ...(asks ? { approvalsHeard: (shown.approvalsHeard ?? 0) + 1 } : {}), accessHeard })
+        setDirectory(shown => shown && { ...shown, permissionsPending: pending, ...(asks ? { approvalsHeard: (shown.approvalsHeard ?? 0) + 1 } : {}), accessHeard, changesHeard: changesNow() })
       }
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
       // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the
@@ -507,7 +515,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return scoped
       }
       const directory = {
-        session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current, accessHeard,
+        session: scopedSession(), sessionVersion, signInCheck, version, readVersion, groups: [], current, accessHeard, changesHeard: changesNow(),
         canWrite: () => false,
         hear,
         // Not for another sign-in than the one that read.
@@ -564,7 +572,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
         const ready: Directory = {
           ...directory, session: scopedSession(groups), canWrite, groups, notLive, status: 'ready',
-          permissionsPending: new Set(permissionsPending.keys()), accessHeard,
+          permissionsPending: new Set(permissionsPending.keys()), accessHeard, changesHeard: changesNow(),
           reread: () => { if (current()) silentRefresh() },
         }
         // An older one that works after it does not pay for the newest.

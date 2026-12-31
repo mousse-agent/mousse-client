@@ -28,7 +28,7 @@ function setup() {
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined, ...more,
   } as Directory)
   const element = (more?: object) => <ChannelScreen directory={directory(more)} summary={group} target={{ groupId: 'atlas', channelId: 'd' }} show={() => {}} reload={() => {}} />
-  return { ...sample, says, list, open: () => { const view = render(element()); return { update: (more?: object) => act(async () => { if (!more) version++; view.rerender(element(more)) }) } } }
+  return { ...sample, says, list, open: () => { const view = render(element()); return { update: (more?: object, bump = !more) => act(async () => { if (bump) version++; view.rerender(element(more)) }) } } }
 }
 const row = () => screen.findByRole('button', { name: /private repl/ })
 const faces = async () => [...(await row()).querySelectorAll('.mg-branch__face')].map(face => face.textContent)
@@ -135,6 +135,48 @@ describe('only while the Group confirms it', () => {
     await update()
     await waitFor(() => expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull())
     expect(document.body.textContent).not.toMatch(/48 euros/)
+  })
+
+  it('stays while the list is read again with nothing changed, as on the desktop', async () => {
+    const { list, request, open } = setup()
+    const { update } = open()
+    await row()
+    const plain = await request('groups.private.list', { groupId: 'atlas', channelId: 'd' })
+    let answer!: (value: unknown) => void
+    let asked = 0
+    list.answer = () => { asked++; return new Promise(resolve => { answer = resolve }) }
+    // A new list of Groups, as after a message was read: the list is read again, slowly.
+    await update()
+    await waitFor(() => expect(asked).toBe(1))
+    expect(screen.getByRole('button', { name: /private repl/ })).toBeVisible()
+    await act(async () => answer(plain))
+    expect(screen.getByRole('button', { name: /private repl/ })).toBeVisible()
+  })
+
+  it('goes at once on a change, also when the list that catches up comes in the same moment, until a list read since', async () => {
+    const { list, request, open } = setup()
+    const { update } = open()
+    await row()
+    const plain = await request('groups.private.list', { groupId: 'atlas', channelId: 'd' })
+    const late: ((value: unknown) => void)[] = []
+    list.answer = () => new Promise(resolve => { late.push(resolve) })
+    // Read again with nothing changed, slowly. Then a change and the list that caught up with it, in one render: no
+    // render ever sees the Group pending.
+    await update()
+    await waitFor(() => expect(late).toHaveLength(1))
+    await update({ changesHeard: { atlas: 1 } }, true)
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
+    await waitFor(() => expect(late).toHaveLength(2))
+    // The answer asked for before the change counts for nothing; the one since says the conversation is not theirs.
+    await act(async () => late[0]!(plain))
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
+    await act(async () => late[1]!({ conversations: [] }))
+    expect(screen.queryByRole('button', { name: /private repl/ })).toBeNull()
+    // Given back, it shows again once a list says so.
+    await update({ changesHeard: { atlas: 1 } }, true)
+    await waitFor(() => expect(late).toHaveLength(3))
+    await act(async () => late[2]!(plain))
+    expect(await row()).toBeVisible()
   })
 
   it('takes no late answer over a newer one', async () => {
