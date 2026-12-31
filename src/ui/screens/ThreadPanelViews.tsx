@@ -382,7 +382,7 @@ export function SideChatsPanel({ nodeId, threadId, threadTitle, bar, onOpenThrea
   const chats = useMemo(() => (lists?.threads ?? []).filter((thread) => thread.sideOf === threadId).sort((a, b) => b.updatedAt - a.updatedAt), [lists, threadId])
   let body: ReactNode
   if (!lists) body = loading('Loading side chats')
-  else if (!chats.length) body = <Empty icon={<MessagesSquare size={28} aria-hidden="true" />}>No side chats yet. Start one beside this thread in Mousse on the computer.</Empty>
+  else if (!chats.length) body = <Empty icon={<MessagesSquare size={28} aria-hidden="true" />}>No side chats yet. Type /sidechat in this thread to ask something on the side.</Empty>
   else {
     body = (
       <ul className="m-files__list" aria-label="Side chats">

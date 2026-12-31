@@ -5,6 +5,7 @@ import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, f
 import { forgetUnconfirmedSends, loseChannel, writtenBy } from './ChannelChat'
 import { nativeGroups } from './native'
 import { isConfirming, onConfirmed } from './consent'
+import { deviceNetworkSignals, onBack } from '../../connection/networkSignals'
 import { isPermissionMethod } from './permissionCalls'
 import { leaveThrough } from './privateDraftSync'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -153,6 +154,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let readGeneration = 0
     /** A quiet reload failed, and nobody saw it. It runs again when Plus can be reached, or with any later reload. */
     let owed = false
+    /** The last list, or a Group on it, got no answer: it is read again once the network is back. */
+    let unanswered = false
     /** What is still to be read quietly: the list, or only the counts of some Groups. Set while one read is under way. */
     let quiet: { list: boolean; groups: Set<string> } | undefined
     /** The last list that was read whole. */
@@ -436,11 +439,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return owed ? silentRefresh() : undefined
       }
       // What the Group's server, or the owner's devices, take changed: each is asked at each send or save, and nothing
-      // shown goes.
-      if (event?.reason === 'capabilities' || event?.reason === 'uncapped') return
+      // shown goes. What the devices take is known only a moment after a watch began: an open form is held to it then.
+      if (event?.reason === 'capabilities') return
+      if (event?.reason === 'uncapped') return setDirectory(shown => shown && { ...shown })
       if (event?.reason === 'watched') {
         ++watchesBegun
-        return setDirectory(shown => shown && { ...shown, watchesBegun })
+        setDirectory(shown => shown && { ...shown, watchesBegun })
+        return sendWaiting()
       }
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
@@ -570,6 +575,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         }), version)
         if (!wanted()) return
         generation = version
+        const silentNow = ({ unreachable }: GroupSummary) => !!unreachable && !isRefusal(unreachable)
+        unanswered = groups.some(silentNow)
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
         // Readable again: a later refusal of it counts anew.
         for (const group of groups) if (!group.unreachable) refusedOnPage.delete(group.groupId)
@@ -586,7 +593,6 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
           // A Group that gives no answer for now stays saved as it was last read. Without a connection the app would come
           // back to no Groups at all, and close the channel that is open.
-          const silentNow = ({ unreachable }: GroupSummary) => !!unreachable && !isRefusal(unreachable)
           const save = () => {
             const before = cachedGroups(saved.peek(GROUPS_LIST_KEY))
             const list = groups.map(group => (silentNow(group) && before?.find(({ groupId }) => groupId === group.groupId)) || group)
@@ -594,7 +600,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           }
           // After a restart that copy may still be on disk.
           if (saved.peek(GROUPS_LIST_KEY) || !groups.some(silentNow)) save()
-          else void saved.read(GROUPS_LIST_KEY).then(save)
+          else void saved.read(GROUPS_LIST_KEY).then(() => {
+            save()
+            // The tree has the channels of such a Group from there.
+            if (live) setDirectory(shown => shown && { ...shown })
+          })
           // A Group or channel gone from the whole list takes its saved messages along. Checked when the set differs
           // from the last whole list, Groups that could not be reached included.
           const set = channelSet(groups)
@@ -624,6 +634,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const refusedList = isRefusal(codeOf(error))
         if (saved && under !== undefined && refusedList) void saved.refused(under)
         if (refusedList && live && session === sourceSession && version >= generation) generation = version
+        if (live && version === started) unanswered = keepsSaved(codeOf(error))
         if (current()) return void setDirectory(failed(directory, error))
         // No timer tries it again: the next event, connection or return to the app does.
         if (silent && live && version === started) owed = true
@@ -712,6 +723,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           return setDirectory(undefined)
         }
         const reason = signedOut ? { code: 'signed_out' } : error
+        unanswered = keepsSaved(codeOf(reason))
         const request = () => Promise.reject(reason)
         setDirectory(failed({
           session: { profileId: '', sessionId: '', writable: false, request }, sessionVersion: version, version, groups: [],
@@ -757,6 +769,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       cameBack = false
       identify(true)
     })
+    // The return to the app has everything read anew. What nobody answered is asked again with the network, too.
+    const unlisten = onBack(deviceNetworkSignals, returned => {
+      if (returned || !unanswered) return
+      if (listed?.current()) silentRefresh()
+      else identify(true)
+    })
     let appHandle: { remove(): Promise<void> } | undefined
     void source.listen(onChanged, reset, availability).then(remove => {
       if (!live) return remove()
@@ -775,6 +793,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     return () => {
       live = false
       unconfirm()
+      unlisten()
       if (optIn) previous.current = undefined
       stop?.()
       void appHandle?.remove()

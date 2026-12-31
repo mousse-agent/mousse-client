@@ -145,6 +145,37 @@ describe('timeline', () => {
     expect(screen.queryByTestId('run-interrupted')).not.toBeInTheDocument()
   })
 
+  it('says why the run failed after a call that failed in it, and not twice under a message that says it', () => {
+    const failedCall: ChatItem = { ...items[2]!, id: 'x1', status: 'error' }
+    const steer: ChatItem = { ...items[0]!, id: 'u9', text: 'Go on', createdAt: at + 5000, steered: true }
+    const said: ChatItem = { id: 'e1', role: 'assistant', kind: 'message', text: 'Rate limited', createdAt: at + 4000, status: 'error' }
+    const failed: ThreadDisplayState = { questions: [], phase: 'failed', turnError: 'The folder isn’t answering.' }
+    const { rerender } = render(<Timeline items={[items[0]!, failedCall]} display={failed} active={false} />)
+    expect(screen.getByText('The run failed')).toBeInTheDocument()
+    expect(screen.getByText('The folder isn’t answering.')).toBeInTheDocument()
+    rerender(<Timeline items={[items[0]!, failedCall, said]} display={failed} active={false} />)
+    expect(screen.queryByText('The run failed')).not.toBeInTheDocument()
+    // That message is from before what was sent last: it does not say how that ended.
+    rerender(<Timeline items={[items[0]!, said, steer]} display={failed} active={false} />)
+    expect(screen.getByText('The folder isn’t answering.')).toBeInTheDocument()
+  })
+
+  it('says the last run failed from the lists after a restart, unless a notice says it or the run goes on', () => {
+    const { rerender } = render(<Timeline items={items} display={idle} active={false} failure="The folder isn’t answering." />)
+    expect(screen.getByText('The run failed')).toBeInTheDocument()
+    expect(screen.getByText('The folder isn’t answering.')).toBeInTheDocument()
+    rerender(<Timeline items={items} display={idle} active={false} failure="" />)
+    expect(screen.getByText('The computer reported an error.')).toBeInTheDocument()
+    rerender(<Timeline items={items} display={idle} active={false} failure="The folder isn’t answering." failureShown />)
+    expect(screen.queryByText('The run failed')).not.toBeInTheDocument()
+    rerender(<Timeline items={items} display={{ questions: [], phase: 'thinking' }} active failure="The folder isn’t answering." />)
+    expect(screen.queryByText('The run failed')).not.toBeInTheDocument()
+    rerender(<Timeline items={items} display={{ questions: [], phase: 'stopped' }} active={false} failure="The folder isn’t answering." />)
+    expect(screen.queryByText('The run failed')).not.toBeInTheDocument()
+    rerender(<Timeline items={items} display={idle} active={false} />)
+    expect(screen.queryByText('The run failed')).not.toBeInTheDocument()
+  })
+
   it('marks only the live reply so its new blocks fade in', () => {
     const reply: ChatItem = { id: 'r1', role: 'assistant', kind: 'message', text: 'First block.\n\nSecond block.', createdAt: at + 1000, status: 'streaming' }
     const { container, rerender } = render(<Timeline items={[items[0], reply]} display={{ questions: [], phase: 'streaming' }} active />)

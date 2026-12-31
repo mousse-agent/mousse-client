@@ -21,6 +21,8 @@ import { attempt, BringSheet, isGone, NotAvailable, OtherDrafts, SendingCard } f
 import { sendingOf, written, type PrivateSending } from './privateStore'
 import { ReadersLine, useReaders } from './Readers'
 import { RequestLine } from './RequestLine'
+import { Faces } from './ReplyBranch'
+import { others, othersWords } from './audience'
 import { ApprovalCard, useApprovals } from './ApprovalCards'
 import type { Directory } from './useGroups'
 import { codeOf } from './problems'
@@ -42,14 +44,16 @@ export function useRequests(directory: Directory, features: Features, place: { g
     async () => (await directory.session.request('groups.requests.list', place)).requests.filter(one => one.conversationId === place.conversationId), { keep: true, ready: settled(directory, place.groupId) })
 }
 
-/** The row that opens a private conversation: under its message, or in the channel's list of them. */
-export function PrivateRow({ conversation, group, open }: { conversation: PrivateConversation; group: GroupInfo; open(): void }) {
-  const { last, unread, audience } = conversation
+/** The row that opens a private conversation, by who is in it. `named`: who that is was just confirmed. */
+function PrivateRow({ conversation: { last, unread, audience }, group, named, open }: { conversation: PrivateConversation; group: GroupInfo; named: boolean; open(): void }) {
+  const people = named ? others(audience, group.myMemberId) : []
   return (
     <button type="button" className="mg-private-row" onClick={open}>
-      <Lock size={14} aria-hidden />
-      <span className="mg-private-row__words" dir="auto">
-        <b>Private</b>{' '}{last ? `${senderName({ ...last, messageId: '', sequence: '' }, group)}: ${groupLine(last.text)}` : `${audience.readers.length + audience.bots.length} can read`}
+      {people.length ? <Faces of={people.slice(0, 3)} group={group} /> : <Lock size={14} aria-hidden />}
+      <span className="mg-private-row__words">
+        <span dir="auto">{othersWords(people, 4) || 'Private conversation'}</span>
+        {/* The phone's own client says who wrote last, not what. */}
+        {last?.text && <small dir="auto">{senderName({ ...last, messageId: '', sequence: '' }, group)}: {groupLine(last.text)}</small>}
       </span>
       {unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
       <ChevronRight size={14} aria-hidden />
@@ -57,12 +61,12 @@ export function PrivateRow({ conversation, group, open }: { conversation: Privat
   )
 }
 
-export function PrivateListSheet({ conversations, group, open, onClose }: { conversations: PrivateConversation[]; group: GroupInfo; open(id: string): void; onClose(): void }) {
+export function PrivateListSheet({ conversations, group, named, open, onClose }: { conversations: PrivateConversation[]; group: GroupInfo; named: boolean; open(id: string): void; onClose(): void }) {
   return (
     <Sheet open title="Private conversations" onClose={onClose}>
       <div className="mg-sheet mg-stack">
         <p>Only the people named in each one can see it.</p>
-        <div className="mg-card">{conversations.map(one => <PrivateRow key={one.conversationId} conversation={one} group={group} open={() => open(one.conversationId)} />)}</div>
+        <div className="mg-card">{conversations.map(one => <PrivateRow key={one.conversationId} conversation={one} group={group} named={named} open={() => open(one.conversationId)} />)}</div>
       </div>
     </Sheet>
   )

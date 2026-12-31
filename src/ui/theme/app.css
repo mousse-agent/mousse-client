@@ -1085,17 +1085,16 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
    is a chip in the middle of the tiles' height. */
 .m-composer__attachments[data-tiles] {
   flex-wrap: nowrap;
-  /* The 8px padding above and to the right keeps the scroll edge clear of each Remove's 48px tap area: a corner
-     button's reaches 8px past its tile, a chip's 11px past its chip. */
   align-items: center;
-  padding: 8px 12px 0 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  /* The row fades at its right edge, where more tiles wait. */
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
-  mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
 }
+/* The tiles sit 8px in from the field's edge, above as beside, so their corners follow its round ones; scrolled, they go
+   under that edge (inside its 1px line), not under a margin of their own. */
+.m-composer__field > .m-composer__attachments[data-tiles] { margin: 1px 1px 0; padding: 0 7px; }
+.m-composer__field > .m-composer__attachments[data-tiles]:first-child { padding-top: 7px; border-radius: 23px 23px 0 0; }
+.m-composer__attachments .m-tile { border-radius: 16px; }
 .m-composer__attachments[data-tiles]::-webkit-scrollbar { display: none; }
 .m-composer__attachments[data-tiles] > * { flex: none; }
 /* A shared file while the WebView reads it: its tile with a spinner, and "Getting it ready…" across its foot. */
@@ -1104,7 +1103,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   position: absolute;
   inset: auto 0 0 0;
   padding: 3px 4px;
-  border-radius: 0 0 14px 14px;
+  border-radius: 0 0 16px 16px;
   background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
   color: var(--text-secondary);
   font-size: 10.5px;
@@ -1294,9 +1293,9 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
 .m-queued__agents .m-agent-message:has(> .m-queued__line) { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-right: 0; }
 .m-queued__agents .m-agent-message > .m-queued__line { align-self: start; min-height: 32px; }
 .m-queued__item { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-.m-queued__bubble { opacity: 0.6; transition: opacity 150ms ease; -webkit-touch-callout: none; }
+.m-queued__message { opacity: 0.6; transition: opacity 150ms ease; -webkit-touch-callout: none; }
 .m-queued__note { margin: 2px 4px 0; color: var(--an-foreground-muted); font-size: 12.5px; }
-.m-queued__item[data-busy] .m-queued__bubble { opacity: 0.4; }
+.m-queued__item[data-busy] .m-queued__message { opacity: 0.4; }
 .m-queued__line {
   display: flex;
   align-items: center;

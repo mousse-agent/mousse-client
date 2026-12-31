@@ -415,6 +415,13 @@ const TURN_STOPPED_TEXT = 'Turn stopped.'
 const RESTART_INTERRUPTED_TEXT = 'Turn interrupted by a Mousse restart.'
 const TURN_END_CAUSES = new Set(['user', 'agent', 'launcher', 'daemon_restart', 'crash'])
 
+/** The form and names of a line of shared secrets; undefined without both. */
+function secretShareOf(value: unknown): ChatItem['secretShare'] {
+  if (!isObject(value) || typeof value.shareId !== 'string' || !value.shareId || !Array.isArray(value.names)) return undefined
+  const names = value.names.filter((name): name is string => typeof name === 'string' && !!name)
+  return names.length ? { shareId: value.shareId, names } : undefined
+}
+
 /** Why a Mousse line says its turn was cut off, or undefined when it says nothing of the kind. */
 function turnEndOf(message: DesktopMessage): TurnEnd | undefined {
   const end = message.turnEnd
@@ -560,6 +567,13 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   // The line a Stop, a restart or a crash wrote as it cut the turn off: a marker the turn's Worked line reads.
   const turnEnd = message.role === 'system' ? turnEndOf(message) : undefined
   if (turnEnd) return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done', turnEnd }
+
+  // The secrets the person shared with `/secform`: a chip with their names. The line's own words are for the agent.
+  const secretShare = message.role === 'system' ? secretShareOf(message.secretShare) : undefined
+  if (secretShare) return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done', secretShare }
+
+  // `/clear`: a line where the agent's memory of the thread starts anew.
+  if (message.kind === 'context_cleared') return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done' }
 
   // Mousse's other lines are kept for agents (thread_read) and not shown, as on the desktop (mousseToUI.ts and
   // OrchestratorService.addSystemMessage): "Created thread «…» in project …", "Changed by an agent in thread «…»". The

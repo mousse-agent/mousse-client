@@ -185,6 +185,8 @@ function liveWatches() {
   const lifted = new Map<string, Partial<Limits>>()
   // What the watch of each Group, up now, said the owner's devices all take past the old caps.
   const owned = new Map<string, Partial<Uncapped>>()
+  /** Those of `asked` that no screen asked for. */
+  const spares = new Set<string>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
@@ -194,7 +196,7 @@ function liveWatches() {
    * whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
    */
   const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
-  const clear = () => { asked.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
+  const clear = () => { asked.clear(); spares.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -220,14 +222,21 @@ function liveWatches() {
             const said = watched(groupId) ? owned.get(groupId) : undefined
             return { approvals: said?.approvals === true, botText: said?.botText === true }
           },
-          watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
+          watch: (groupId: string, channelIds: string[], spare = false) => inOrder(async () => {
+            if (spare && asked.has(groupId)) return
+            if (spare && current === sessionId) spares.add(groupId)
+            else spares.delete(groupId)
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
             // one that goes on: it is begun anew, and says so.
             if (current === sessionId && hasPrivate && !asked.has(groupId)) await calls.unwatch(groupId).catch(() => {})
             if (current === sessionId) asked.add(groupId)
-            return calls.watch(groupId, channelIds)
+            return calls.watch(groupId, channelIds).catch(reason => {
+              if (spares.delete(groupId)) asked.delete(groupId)
+              throw reason
+            })
           }),
-          unwatch: (groupId: string) => inOrder(async () => {
+          unwatch: (groupId: string, spare = false) => inOrder(async () => {
+            if (!spares.delete(groupId) && spare) return
             if (current === sessionId) {
               asked.delete(groupId)
               lifted.delete(groupId)
@@ -309,13 +318,16 @@ export async function prepareGroups(): Promise<void> {
   for (const reset of [...resets]) reset()
 }
 
+/** The bridges carry objects only, and hand over the client's `null` as nothing at all. Here it is `null` again. */
+const answered = async <T>(answer: Promise<T>) => (await answer) ?? null as T
+
 const hosted: GroupsSource = {
   async session() {
     // Signed in to Plus: the phone's own profile is not offered.
     setPreparable(false)
     const { profileId, sessionId, pending, audienceV1, permissionMethods } = await hostedEngine().hostedSession()
     function send<T>(method: string, input: object) {
-      return hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) })
+      return answered(hostedEngine().hostedRequest<T>({ sessionId, method, inputJson: JSON.stringify(input) }))
     }
     const { standing, session } = hostedWatches.of(sessionId, permissionMethods, {
       watch: async (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }),
@@ -383,7 +395,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
     let timer: number | undefined
     try {
       return await Promise.race([
-        plugin.request<T>({ sessionId, method, input }),
+        answered(plugin.request<T>({ sessionId, method, input })),
         new Promise<never>((_, reject) => {
           // The person may take their time over the phone's own prompt.
           timer = window.setTimeout(() => reject({ code: 'timeout' }), needsConsent(method, input) ? 5 * 60_000 : 30_000)
@@ -407,7 +419,7 @@ export function nativeGroups(linked = false): GroupsSource | undefined {
       setPreparable(prepareV1 === true && !usable)
       if (!usable) return
       function send<T>(method: string, input: object) {
-        return plugin.request<T>({ sessionId, method, input })
+        return answered(plugin.request<T>({ sessionId, method, input }))
       }
       const port = {
         kind: 'private' as const,
