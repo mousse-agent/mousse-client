@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Add your own bot to a Group from your phone again, in the Group's info. Update Mousse on your computer too.
 - Hold a message in a thread or a bot's chat and everything you can do with it comes up at the bottom, by your thumb.
 - While a bot's reply is read aloud, nothing covers its words. Tap the bar above the message box to go to that reply.
 - React to a bot's message with any emoji. If your thumb slips, tap Undo.

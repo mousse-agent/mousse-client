@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerView } from '../../src/connection/computerStore'
 import { RealComputerSession } from '../../src/connection/computerSession'
-import type { Access } from '../../src/net/accessByPerson'
+import { accessOf, type Access } from '../../src/net/accessByPerson'
 import { NetError } from '../../src/net/errors'
 import type { GroupPermissionMethod, GroupSummary, Method, Reply } from '../../src/ui/groups/contract'
 import type { KeptAdd } from '../../src/ui/groups/keptAdds'
@@ -15,7 +15,7 @@ import { fakeComputer } from '../connection/helpers'
 import { atlasChat } from './atlasChat'
 import { atlasPermissions, calendar, freeBusy } from './atlasPermissions'
 import { atlasPrivate } from './atlasPrivate'
-import { BOT, CALENDAR, phoneListAnswer, SNAPSHOT, TOOL, validPhoneAdd } from './fixtures/phoneGroupAnswers'
+import { asSent, BOT, CALENDAR, CALLS, known, phoneListAnswer, SAID_FULL, SNAPSHOT, TOOL, validPhoneAdd } from './fixtures/phoneGroupAnswers'
 
 /** The phone's secure storage. `fails`: what it can't do now; `loses`: it says it saved, and did not; `waits`: what a read waits for. */
 const safe = vi.hoisted(() => ({ values: new Map<string, string>(), isProtected: true, fails: undefined as 'set' | 'get' | 'keys' | 'remove' | undefined, loses: false, waits: undefined as Promise<void> | undefined }))
@@ -55,11 +55,13 @@ const AWAY = 'Studio Mac can’t be reached now. Nothing is sent, and what you f
 /** After the computer turned the add away with a code: what it said, and that how it ended isn't known yet. */
 const TURNED = (said: string) => `Studio Mac said that ${said}. It hasn’t said how this request ended, so whether Pip was added isn’t known yet. Nothing is sent again.`
 const lost = (code = 'deadline_exceeded') => () => { throw new NetError(code) }
-const MINE: Access = { level: 'full', isMe: true }
+const MINE: Access = SAID_FULL
 /** The computer's own word that it ended without a bot. */
 const refused = (code: string) => () => ({ state: 'refused', code })
 /** A call that the computer turns away. */
 const refuse = (reason: string) => () => { throw new NetError('conflict', undefined, { reason }) }
+/** The same as the computer says it itself. */
+const says = (code: string) => () => ({ ok: false, error: { code, message: code } })
 function held<T>() { let done!: (value: T) => void; const promise = new Promise<T>(resolve => { done = resolve }); return { promise, done } }
 const wait = (ms = 20) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -72,7 +74,7 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
   const calls: { call: Call; params: Record<string, any> }[] = []
   /** Answers one call by hand from now on. */
   const by = new Map<Call, (params: any) => unknown>()
-  const state = { version: 1, now: { state: 'confirm_on_computer' } as AddState & { botId?: string }, pending: [] as Pending[] }
+  const state = { version: CALLS, now: { state: 'confirm_on_computer' } as AddState & { botId?: string }, pending: [] as Pending[] }
   const own = (): Promise<Reply<'groups.personal.list'>> => sample.request('groups.personal.list', { groupId: 'atlas' })
   async function answer(call: Call, params: Record<string, any>) {
     const hand = by.get(call)
@@ -92,7 +94,9 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
         expect(method.startsWith(PREFIX)).toBe(true)
         calls.push({ call, params: params as Record<string, any> })
         if (call === 'add') sentIds.push((params as { opId: string }).opId)
-        return answer(call, params as Record<string, any>)
+        if (!known(params)) return refuse('not_available')()
+        const said = await answer(call, params as Record<string, any>)
+        return call === 'list' && !(said as { error?: unknown } | null)?.error ? asSent((params as { memberId: string }).memberId, said) : said
       },
     }),
     ...over,
@@ -153,10 +157,12 @@ describe('what the computer is asked', () => {
 
   it('is nothing unless it offers all three calls', async () => {
     const rpc = vi.fn()
-    const missing = new SessionGroupBots({ state: 'open', access: MINE, rpc, routedVersion: async method => (method.endsWith('.status') ? 0 : 1) })
+    const missing = new SessionGroupBots({ state: 'open', access: MINE, rpc, routedVersion: async method => (method.endsWith('.status') ? 0 : CALLS) })
+    // From before the Group was named by the member: it would take the phone's own ID of it for one of its own.
+    const older = new SessionGroupBots({ state: 'open', access: MINE, rpc, routedVersion: async () => 1 })
     const plain = new SessionGroupBots({ state: 'open', access: MINE, rpc })
     const silent = new SessionGroupBots({ state: 'open', access: MINE, rpc, routedVersion: async () => { throw new NetError('peer_offline') } })
-    for (const one of [missing, plain, silent]) {
+    for (const one of [missing, older, plain, silent]) {
       expect(await one.offered()).toBe(false)
       await expect(one.list(place)).rejects.toMatchObject({ code: 'not_available' })
       await expect(one.add('jo', input)).rejects.toMatchObject({ code: 'not_available', unsent: true })
@@ -167,9 +173,10 @@ describe('what the computer is asked', () => {
 
   it('goes once, with its ID in it and no key for the connection to keep an answer under', async () => {
     const rpc = vi.fn(async (_method: string, _params: unknown, _options?: unknown) => ({ state: 'confirm_on_computer' }))
-    const link = new SessionGroupBots({ state: 'open', access: MINE, routedVersion: async () => 1, rpc })
+    const link = new SessionGroupBots({ state: 'open', access: MINE, routedVersion: async () => CALLS, rpc })
     await link.add('jo', input)
-    expect(rpc.mock.calls).toEqual([['routed.groups.phone.personal.add', { memberId: 'jo', ...input }, { replay: false }]])
+    const { groupId: _ours, ...chosen } = input
+    expect(rpc.mock.calls).toEqual([['routed.groups.phone.personal.add', { memberId: 'jo', ...chosen }, { replay: false }]])
   })
 
   it('counts only with an answer that is one', async () => {
@@ -179,7 +186,7 @@ describe('what the computer is asked', () => {
     const pending = [{ opId: 'o1', mousseBotId: 'm1' }]
     studio.by.set('list', () => ({ ...good, pending: pending.map(one => ({ ...one, by: 'x' })), secret: 'x' }))
     expect(await link!.list(place)).toEqual({ ...good, pending })
-    for (const bad of [{ snapshotId: 'x' }, { rolesVersion: 9 }, { roles: undefined }, { roles: { ...good.roles, groupId: 'other' } }, { template: { ...good.template, groupId: 'other' } }, { bots: {} }, { pending: undefined }, { pending: null }, { pending: { opId: 'o1', mousseBotId: 'm1' } }, { partial: true }, { next: 'more' }, { pending: [{ opId: '' }] }, { pending: [{ opId: 'o1', mousseBotId: 'm1' }, { opId: 'o2', mousseBotId: 'm1' }] }]) {
+    for (const bad of [{ snapshotId: 'x' }, { rolesVersion: 9 }, { roles: undefined }, { memberId: 'sam' }, { memberId: undefined }, { template: undefined }, { bots: {} }, { pending: undefined }, { pending: null }, { pending: { opId: 'o1', mousseBotId: 'm1' } }, { partial: true }, { next: 'more' }, { pending: [{ opId: '' }] }, { pending: [{ opId: 'o1', mousseBotId: 'm1' }, { opId: 'o2', mousseBotId: 'm1' }] }]) {
       studio.by.set('list', () => ({ ...good, ...bad }))
       await expect(link!.list(place)).rejects.toMatchObject({ code: 'cannot_check' })
     }
@@ -191,20 +198,21 @@ describe('what the computer is asked', () => {
     }
   })
 
-  it('goes only to a computer that is this person’s own, and lets the phone change things', () => {
+  it('goes only to a computer that lets the phone change things, whatever else it says of the phone', () => {
     const { link } = computer(atlas()).connect()
-    const view = (over: object) => ({ nodeId: 'studio', link: 'open', listsState: 'live', access: { level: 'full', isMe: true }, session: { groupBots: link }, ...over }) as unknown as ComputerView
+    const view = (over: object) => ({ nodeId: 'studio', link: 'open', listsState: 'live', access: MINE, session: { groupBots: link }, ...over }) as unknown as ComputerView
     const of = (over: object) => ownerComputer({ nodeId: 'studio', name: 'Studio Mac' }, view(over))
     expect(of({})).toEqual([{ nodeId: 'studio', name: 'Studio Mac', grant: 0, link }])
     expect(of({ link: 'connecting' })).toEqual([{ nodeId: 'studio', name: 'Studio Mac', grant: 0 }])
-    for (const other of [{ access: { level: 'full', isMe: false } }, { access: { level: 'read', isMe: true } }, { access: undefined }, { link: 'removed' }]) expect(of(other)).toEqual([])
+    for (const isMe of [true, false]) expect(of({ access: { level: 'full', isMe } })).toHaveLength(1)
+    for (const other of [{ access: accessOf({ level: 'read' }) }, { access: accessOf({ level: 'off' }) }, { access: { level: 'read', isMe: true } }, { access: undefined }, { link: 'removed' }]) expect(of(other)).toEqual([])
   })
 })
 
-describe('a computer that is not this person’s own, or only lets them read', () => {
+describe('a computer that lets the phone change nothing', () => {
   const place = { groupId: 'atlas', memberId: 'jo' }
 
-  it.each<Access>([{ level: 'full', isMe: false }, { level: 'read', isMe: true }, { level: 'read', isMe: false }, { level: 'off', isMe: true }])('offers nothing and is never asked (%o)', async access => {
+  it.each<Access>([accessOf({ level: 'read' })!, accessOf({ level: 'off' })!, { level: 'read', isMe: true }, { level: 'off', isMe: true }])('offers nothing and is never asked (%o)', async access => {
     const { link } = fakeComputer({ access })
     const versions = vi.spyOn(link, 'routedVersion'), rpc = vi.spyOn(link, 'rpc')
     const session = new RealComputerSession({ nodeId: 'studio', leaf: link })
@@ -225,11 +233,11 @@ describe('a computer that is not this person’s own, or only lets them read', (
     session.close()
   })
 
-  it.each<Access | undefined>([{ level: 'full', isMe: false }, { level: 'read', isMe: true }, undefined])('stops at once when it becomes one, also for a call that waits (%o)', async access => {
+  it.each<Access | undefined>([accessOf({ level: 'read' }), { level: 'read', isMe: true }, undefined])('stops at once when it becomes one, also for a call that waits (%o)', async access => {
     let now: Access | undefined = MINE
     const answer = held<unknown>()
     const rpc = vi.fn(() => answer.promise)
-    const link = new SessionGroupBots({ state: 'open', get access() { return now }, routedVersion: async () => 1, rpc })
+    const link = new SessionGroupBots({ state: 'open', get access() { return now }, routedVersion: async () => CALLS, rpc })
     const waiting = link.status({ ...place, opId: 'o1' })
     const ended = expect(waiting).rejects.toMatchObject({ code: 'closed' })
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
@@ -245,7 +253,7 @@ describe('a computer that is not this person’s own, or only lets them read', (
     let state: 'open' | 'closed' = 'open'
     const answer = held<unknown>()
     const rpc = vi.fn(() => answer.promise)
-    const link = new SessionGroupBots({ get state() { return state }, access: MINE, routedVersion: async () => 1, rpc })
+    const link = new SessionGroupBots({ get state() { return state }, access: MINE, routedVersion: async () => CALLS, rpc })
     const ended = expect(link.status({ ...place, opId: 'o1' })).rejects.toMatchObject({ code: 'closed' })
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
     state = 'closed'
@@ -266,7 +274,7 @@ describe('Add your bot', () => {
       await view.again({ computers })
       expect(offered()).toBeNull()
     }
-    studio.state.version = 1
+    studio.state.version = CALLS
     without('groups.roles.list')
     await view.again({ computers: [studio.connect()] })
     expect(offered()).toBeNull()
@@ -275,7 +283,8 @@ describe('Add your bot', () => {
     expect(offered()).toBeVisible()
     // The Group's own client was asked for none of it, though it names the calls.
     expect(asked.filter(method => method.startsWith('groups.personal.'))).toEqual([])
-    expect(studio.calls).toEqual([])
+    // The computer, once it offers it, whether it is in this Group.
+    expect(studio.calls).toEqual([{ call: 'list', params: { memberId: 'jo' } }])
   })
 
   it('is confirmed on the computer, and done only once that says so', async () => {
@@ -289,9 +298,9 @@ describe('Add your bot', () => {
     expect(studio.sent('status')).toEqual([])
     await wait(ASK_EVERY_MS)
     const [added] = studio.sent('add')
-    expect(added).toMatchObject({ memberId: 'jo', groupId: 'atlas', channelId: 'd', mousseBotId: 'm1', snapshotId: expect.stringMatching(/^[0-9a-f]{64}$/), privateAnswers: [] })
+    expect(added).toMatchObject({ memberId: 'jo', channelId: 'd', mousseBotId: 'm1', snapshotId: expect.stringMatching(/^[0-9a-f]{64}$/), privateAnswers: [] })
     expect((added!.abilities as { to: unknown[] }[]).every(one => !one.to.length)).toBe(true)
-    expect(studio.sent('status')).toEqual([{ groupId: 'atlas', memberId: 'jo', opId: added!.opId }])
+    expect(studio.sent('status')).toEqual([{ memberId: 'jo', opId: added!.opId }])
     studio.state.now = { state: 'adding' }
     await wait(ASK_EVERY_MS)
     expect(screen.getByText('Adding…')).toBeVisible()
@@ -666,12 +675,55 @@ describe('an add that is not settled', () => {
     group.myMemberId = 'sam'
     await view.again()
     expect(screen.queryByRole('switch', { name: '#design' })).toBeNull()
-    expect(studio.sent('list').at(-1)).toEqual({ groupId: 'atlas', memberId: 'sam' })
+    expect(studio.sent('list').at(-1)).toEqual({ memberId: 'sam' })
+  })
+})
+
+describe('a computer that is not in this Group', () => {
+  it('has nothing to add, and is asked again at the next look', async () => {
+    const { info, studio } = setup()
+    studio.by.set('list', says('not_in_group'))
+    const view = info()
+    await screen.findByRole('button', { name: /^Notes/ })
+    await wait()
+    expect(studio.sent('list')).toEqual([{ memberId: 'jo' }])
+    await view.again()
+    expect(offered()).toBeNull()
+    // It joined the Group, and Group info is opened anew.
+    studio.by.delete('list')
+    await view.again({ key: 'anew' })
+    expect(offered()).toBeVisible()
+  })
+
+  it('is not what one that can’t tell now is: the sheet says that, and tries again', async () => {
+    const { info, studio } = setup()
+    studio.by.set('list', says('not_available'))
+    info()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
+    expect(await screen.findByText('Could not load your bots from Studio Mac.')).toBeVisible()
+    studio.by.delete('list')
+    press('Try again')
+    expect(await screen.findByRole('button', { name: /^Pip/ })).toBeVisible()
+  })
+
+  it('says nothing of how an earlier add ended', async () => {
+    const { begin, studio } = setup()
+    await begin()
+    press(ADD)
+    expect(await screen.findByText(CONFIRM)).toBeVisible()
+    studio.by.set('status', says('not_in_group'))
+    await wait(ASK_EVERY_MS)
+    expect(screen.queryByText(CONFIRM)).toBeNull()
+    expect(safe.values.size).toBe(1)
+    studio.by.delete('status')
+    studio.state.now = { state: 'added', botId: 'pip' }
+    await wait(ASK_EVERY_MS)
+    await waitFor(() => expect(sheet()).toBeNull())
   })
 })
 
 describe('two computers', () => {
-  it('are told apart by name, and only the one picked is asked', async () => {
+  it('are told apart by name, and only the one picked is asked for a bot', async () => {
     const { info, studio, ...sample } = setup()
     const laptop = computer(sample as unknown as ReturnType<typeof atlas>, 'Laptop', 'laptop')
     const view = info({ computers: [studio.connect(), laptop.connect()] })
@@ -679,7 +731,9 @@ describe('two computers', () => {
     await wait()
     press('Add your bot')
     expect(await screen.findByText('Which computer is your bot on?')).toBeVisible()
-    expect([...studio.calls, ...laptop.calls]).toEqual([])
+    // Whether it is in this Group, and no more.
+    const looked = [{ call: 'list', params: { memberId: 'jo' } }]
+    expect([studio.calls, laptop.calls]).toEqual([looked, looked])
     press('Laptop')
     fireEvent.click(await screen.findByRole('button', { name: /^Pip/ }))
     flip('#design')
@@ -692,7 +746,17 @@ describe('two computers', () => {
     await waitFor(() => expect(button(ADD)).toBeEnabled())
     press(ADD)
     expect(await screen.findByText('Open Mousse on Laptop and confirm it there.')).toBeVisible()
-    expect(studio.calls).toEqual([])
+    expect(studio.calls.filter(one => one.call !== 'list')).toEqual([])
+  })
+
+  it('are not asked about when one of them is not in this Group: it is left out', async () => {
+    const { info, studio, ...sample } = setup()
+    const laptop = computer(sample as unknown as ReturnType<typeof atlas>, 'Laptop', 'laptop')
+    studio.by.set('list', says('not_in_group'))
+    info({ computers: [studio.connect(), laptop.connect()] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your bot' }))
+    expect(await screen.findByRole('heading', { name: 'Your bots on Laptop' })).toBeVisible()
+    expect(screen.queryByText(/Studio Mac/)).toBeNull()
   })
 })
 
@@ -711,7 +775,7 @@ describe('what the phone keeps of an add', () => {
       const check = button('Check status')
       for (let n = 0; n < presses; n++) fireEvent.click(check)
       await wait()
-      expect(studio.sent('status').slice(asked)).toEqual([{ groupId: 'atlas', memberId: 'jo', opId }])
+      expect(studio.sent('status').slice(asked)).toEqual([{ memberId: 'jo', opId }])
       expect(studio.sent('add')).toHaveLength(added)
       expect(keptIds()).toEqual([opId])
     }
@@ -856,7 +920,7 @@ describe('what the phone keeps of an add', () => {
     await screen.findByRole('button', { name: 'Add your bot' })
     await wait()
     // Without the sheet, and with nothing in the computer's list: each connection is asked once.
-    expect(studio.sent('status')).toEqual([{ groupId: 'atlas', memberId: 'jo', opId: old }])
+    expect(studio.sent('status')).toEqual([{ memberId: 'jo', opId: old }])
     expect(sheet()).toBeNull()
     await openSheet()
     expect(await screen.findByRole('button', { name: /^Pip/ })).toHaveTextContent('Not confirmed yet')
@@ -1501,8 +1565,8 @@ describe('what the phone keeps of an add', () => {
     })
 
     it.each<[ComputerView['access'], boolean]>([
-      [undefined, false], [MINE, false], [{ level: 'full', isMe: false, isMeUnknown: true }, false],
-      [{ level: 'read', isMe: true }, true], [{ level: 'off', isMe: true }, true], [{ level: 'full', isMe: false }, true],
+      [undefined, false], [MINE, false], [{ level: 'full', isMe: false }, false],
+      [accessOf({ level: 'read' }), true], [accessOf({ level: 'off' }), true], [{ level: 'read', isMe: true }, true],
     ])('only the computer’s own word is one that it is over (%o)', (access, over) => {
       expect(lostFullAccess({ nodeId: 'studio', link: 'open', listsState: 'live', ...(access ? { access } : {}) })).toBe(over)
       // Removed, or out of reach, says it only with that.
@@ -1534,7 +1598,7 @@ describe('a list as the computer makes it', () => {
   const real = (value: unknown) => JSON.parse(JSON.stringify(value), (_key, v: unknown) => (typeof v === 'string' && REAL[v] ? REAL[v]!.padEnd(32, '1') : v)) as unknown
   function fromComputer(over?: Parameters<typeof phoneListAnswer>[1]) {
     const all = setup()
-    const place = () => ({ groupId: 'atlas', groupOwner: 'lee', rolesVersion: all.roles.version, roles: all.roles.roles })
+    const place = () => ({ memberId: 'jo', groupOwner: 'lee', rolesVersion: all.roles.version, roles: all.roles.roles })
     all.studio.by.set('list', () => phoneListAnswer(place(), over))
     // The sample's own computer would compare it with the sample's list.
     all.studio.by.set('add', () => all.studio.state.now)
@@ -1552,7 +1616,7 @@ describe('a list as the computer makes it', () => {
     press(ADD)
     expect(await screen.findByText(CONFIRM)).toBeVisible()
     const [sent] = studio.sent('add')
-    expect(sent).toMatchObject({ groupId: 'atlas', channelId: 'd', memberId: 'jo', mousseBotId: BOT.pip, snapshotId: SNAPSHOT, about: '', skills: [], privateAnswers: [] })
+    expect(sent).toMatchObject({ channelId: 'd', memberId: 'jo', mousseBotId: BOT.pip, snapshotId: SNAPSHOT, about: '', skills: [], privateAnswers: [] })
     const busy = (sent!.abilities as { abilityId: string }[]).find(one => one.abilityId === 'free_busy')
     // One tool digest for each calendar chosen, exactly as listed.
     expect(busy).toEqual({ abilityId: 'free_busy', version: 1, to: [{ kind: 'role', roleId: 'design' }], scope: [CALENDAR.work], tools: [{ id: CALENDAR.work, digest: TOOL.work }] })

@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AddInput, AddState } from '../../src/ui/groups/ownerComputer'
+import { CALLS, SAID_FULL } from './fixtures/phoneGroupAnswers'
 
 /**
  * Two phones of one person that ask the same computer at the same moment, and by chance under the same ID. Each has its
@@ -61,7 +62,7 @@ async function phone(name: string, computer: ReturnType<typeof studio>) {
   const adds = await import('../../src/ui/groups/ownerAdds')
   const { SessionGroupBots } = await import('../../src/ui/groups/ownerComputer')
   const link = new SessionGroupBots({
-    state: 'open', access: { level: 'full', isMe: true }, routedVersion: async () => 1,
+    state: 'open', access: SAID_FULL, routedVersion: async () => CALLS,
     rpc: (method, params) => computer.rpc(name, method, params as Record<string, any>),
   })
   const where = { signIn: adds.signInOf({ profileId: 'sample', sessionId: name }), nodeId: 'studio', grant: 0, ...place }
