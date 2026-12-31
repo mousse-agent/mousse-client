@@ -33,6 +33,8 @@ function fakeAudio() {
   let decode: (bytes: ArrayBuffer) => Promise<AudioBuffer> = async (bytes) => buffer(1, bytes.byteLength / 2, RATE)
   const ctx = {
     currentTime: 0,
+    baseLatency: 0,
+    outputLatency: 0,
     state: 'running' as AudioContextState,
     destination: {},
     suspend: vi.fn(async () => { ctx.state = 'suspended' }),
@@ -78,9 +80,9 @@ function fakeAudio() {
   return { ctx, audio, scheduled, elements, advance, setDecode: (fn: typeof decode) => { decode = fn } }
 }
 
-function player(fake = fakeAudio()) {
+function player(fake = fakeAudio(), keep = false) {
   const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
-  return { ...fake, events, player: new StreamingClipPlayer(events, fake.audio) }
+  return { ...fake, events, player: new StreamingClipPlayer(events, { ...fake.audio, keep }) }
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -230,5 +232,42 @@ describe('the streaming player', () => {
     ctx.player.pause()
     ctx.player.resume()
     expect(ctx.events.playing).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves voice chat\'s output open for the next turn, and wakes it if a turn left it held', async () => {
+    const fake = fakeAudio()
+    const first = player(fake, true)
+    first.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+    first.player.pause()
+    first.player.stop()
+    expect(fake.ctx.close).not.toHaveBeenCalled()
+    expect(fake.ctx.resume).toHaveBeenCalled()
+    fake.ctx.state = 'suspended'
+    const next = player(fake, true)
+    next.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+    expect(fake.ctx.resume).toHaveBeenCalledTimes(2)
+    next.player.end()
+    fake.advance(10)
+    expect(next.events.done).toHaveBeenCalled()
+    expect(fake.ctx.close).not.toHaveBeenCalled()
+  })
+
+  it('counts sound as heard, and tells it plays, only once it has come out of the speaker', async () => {
+    const ctx = player()
+    ctx.ctx.outputLatency = 0.2
+    vi.useFakeTimers()
+    try {
+      ctx.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
+      const start = ctx.scheduled[0]!.start
+      vi.advanceTimersByTime(Math.round(start * 1000) + 150)
+      expect(ctx.events.playing).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(100)
+      expect(ctx.events.playing).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+    // Half a second on the context's clock is 0.3 s out of the speaker.
+    ctx.ctx.currentTime = ctx.scheduled[0]!.start + 0.5
+    expect(ctx.player.played()[0]!.share).toBeCloseTo(0.3, 5)
   })
 })

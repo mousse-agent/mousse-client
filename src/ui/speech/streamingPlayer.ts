@@ -17,6 +17,8 @@ export interface StreamingPlayerEvents {
 /** What the player needs of Web Audio; a test passes a fake. */
 export interface PlayerAudio {
   context(): AudioContext
+  /** The context outlives the player (voice chat's output, open for all its turns): the player never closes it. */
+  keep?: boolean
   /** An audio element for a clip played at another rate. */
   element(clip: SpeechClip): { audio: HTMLAudioElement; release(): void }
 }
@@ -170,8 +172,16 @@ export class StreamingClipPlayer {
     }
     this.sources.clear()
     this.releaseElement()
-    void this.ctx?.close().catch(() => undefined)
+    this.letGo()
+  }
+
+  /** Done with the context: closed, or, when it outlives the player, left running for the next one. */
+  private letGo(): void {
+    const ctx = this.ctx
     this.ctx = null
+    if (!ctx) return
+    if (!this.audio.keep) void ctx.close().catch(() => undefined)
+    else if (this.paused) void ctx.resume().catch(() => undefined)
   }
 
   /** How much of each clip has played, in the order they came; it stays readable after `stop`. */
@@ -180,10 +190,10 @@ export class StreamingClipPlayer {
     return this.clips.map((clip) => clip.sound)
   }
 
-  /** Brings each clip's share up to what has played by now. */
+  /** Brings each clip's share up to what has come out of the speaker by now: the output plays a little behind. */
   private measure(): void {
     if (this.stopped) return
-    const now = this.ctx?.currentTime
+    const now = this.ctx ? this.ctx.currentTime - outputLatency(this.ctx) : undefined
     for (const clip of this.clips) {
       if (clip.element) {
         const { currentTime, duration } = clip.element.audio
@@ -206,6 +216,7 @@ export class StreamingClipPlayer {
       this.ctx = this.audio.context()
       this.cursor = this.ctx.currentTime
       if (this.paused) void this.ctx.suspend().catch(() => undefined)
+      else if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined)
     }
     return this.ctx
   }
@@ -322,7 +333,7 @@ export class StreamingClipPlayer {
       this.playingTimer = setTimeout(() => {
         this.playingTimer = null
         if (!this.stopped && !this.paused) this.events.playing()
-      }, Math.max(0, (start - now) * 1000))
+      }, Math.max(0, (start - now + outputLatency(ctx)) * 1000))
     }
   }
 
@@ -379,8 +390,7 @@ export class StreamingClipPlayer {
     if (this.head < this.clips.length || this.sources.size > 0 || this.elementClip) return
     for (const clip of this.clips) clip.sound.share = clip.spans.length || clip.sound.share ? 1 : clip.sound.share
     this.stopped = true
-    void this.ctx?.close().catch(() => undefined)
-    this.ctx = null
+    this.letGo()
     this.events.done()
   }
 
@@ -405,28 +415,60 @@ function joinParts(parts: readonly Uint8Array[]): Uint8Array {
   return joined
 }
 
+/** How far behind the context's clock the speaker plays. */
+function outputLatency(ctx: AudioContext): number {
+  const latency = (ctx as { outputLatency?: number }).outputLatency
+  return typeof latency === 'number' && latency > 0 ? latency : ctx.baseLatency > 0 ? ctx.baseLatency : 0
+}
+
+function newContext(): AudioContext {
+  const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  return new Context({ latencyHint: 'interactive' })
+}
+
 /** The phone's own Web Audio, and audio elements as ClipPlayer makes them. */
 export function webAudio(): PlayerAudio {
+  return { context: newContext, element: audioElement }
+}
+
+/**
+ * Voice chat's output: one context for all its turns, opened when voice chat starts (`warm`), so the first words of a
+ * reply do not wait for the phone to open its sound output, nor lose their start to an output still waking up. `close`
+ * lets it go when voice chat ends.
+ */
+export function voiceOutput(): PlayerAudio & { warm(): void; close(): void } {
+  let ctx: AudioContext | null = null
+  const open = () => {
+    if (!ctx || ctx.state === 'closed') ctx = newContext()
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
+    return ctx
+  }
   return {
-    context: () => {
-      const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-      return new Context({ latencyHint: 'interactive' })
+    keep: true,
+    context: open,
+    element: audioElement,
+    warm: () => { open() },
+    close: () => {
+      const closing = ctx
+      ctx = null
+      void closing?.close().catch(() => undefined)
     },
-    element: (clip) => {
-      const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
-      const audio = new Audio()
-      audio.preload = 'auto'
-      audio.src = url
-      audio.preservesPitch = true
-      audio.playbackRate = clip.rate
-      return {
-        audio,
-        release: () => {
-          audio.pause()
-          audio.removeAttribute('src')
-          URL.revokeObjectURL(url)
-        },
-      }
+  }
+}
+
+function audioElement(clip: SpeechClip): { audio: HTMLAudioElement; release(): void } {
+  const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
+  const audio = new Audio()
+  audio.preload = 'auto'
+  audio.src = url
+  audio.preservesPitch = true
+  audio.playbackRate = clip.rate
+  return {
+    audio,
+    release: () => {
+      audio.pause()
+      audio.removeAttribute('src')
+      URL.revokeObjectURL(url)
     },
   }
 }

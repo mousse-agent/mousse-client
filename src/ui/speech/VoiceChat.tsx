@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
 import { ClipPlayer, readAloud } from './readAloud'
-import { StreamingClipPlayer, canStream } from './streamingPlayer'
+import { StreamingClipPlayer, canStream, voiceOutput } from './streamingPlayer'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
@@ -43,18 +43,27 @@ export function useVoiceLinkBack(voice: VoiceChat, linked: boolean): void {
  * changing `conversationKey` (another thread or bot) ends voice chat, as on the desktop.
  */
 export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: VoiceConversation, conversationKey: string): VoiceChat {
+  // One sound output for all of voice chat's turns, where the phone has Web Audio: the voice starts as the first piece
+  // of audio arrives, on an output already open.
+  const output = useMemo(() => (canStream() ? voiceOutput() : null), [])
   const controller = useMemo(
     () => speech
       ? new VoiceModeController({
           speech,
           openMic: (events) => openVoiceMic(speech, events),
-          // The voice starts as the first piece of audio arrives, where the phone has Web Audio.
-          createPlayer: (events) => (canStream() ? new StreamingClipPlayer(events) : new ClipPlayer(events)),
+          createPlayer: (events) => (output ? new StreamingClipPlayer(events, output) : new ClipPlayer(events)),
         })
       : null,
-    [speech],
+    [speech, output],
   )
   const state = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.get ?? offState)
+  const open = state.phase !== 'off' && state.phase !== 'ended' && state.phase !== 'error'
+  useEffect(() => {
+    if (!output) return
+    if (open) output.warm()
+    else output.close()
+  }, [output, open])
+  useEffect(() => () => output?.close(), [output])
 
   useEffect(() => { controller?.update(conversation) })
   const { onVoiceAsk } = conversation
