@@ -31,7 +31,7 @@ import { addFiles, boxFiles, dropUploads, linkOf, linkUploads, mayGoOn, repliesB
 import { BoxFiles, type RowFiles } from './MessageFiles'
 import { useAnswers, type RowAnswers } from './ChosenAnswer'
 import { withChanges, type GroupEdit } from './groupChanges'
-import { LostEdit, MessageEditor, useKeyboardBack } from './MessageChanges'
+import { LostEdit, MessageEditor, useKeyboardBack } from './MessageEditor'
 import { changes, changesNow, chooseAnswer, editingIn, forgetChanges, joinChanges, lostEdits, loseChanges, removeMessage, startEdit, subscribeChanges, wasRemovedHere, writeAgain, writeNew, type Missed, type Place } from './messageChanges'
 import { useChannelReactions, type RowReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
