@@ -39,7 +39,9 @@ let failed
 try {
   await phone.freshInstall()
   await phone.run(['logcat', '-c'])
+  // As a person who allowed the microphone and notifications (voice chat's notification) when Android asked.
   await phone.shell('pm grant com.ryspa.mousse.client android.permission.RECORD_AUDIO').catch(() => {})
+  await phone.shell('pm grant com.ryspa.mousse.client android.permission.POST_NOTIFICATIONS').catch(() => {})
   await phone.start()
   await reopen()
   for (const one of CASES) {
@@ -52,6 +54,8 @@ try {
           await phone.tap('Voice chat')
           const sheet = await phone.look('the "Voice chat in other apps" sheet, if any', 5000, () => phone.find('Notification only')).catch(() => null)
           if (sheet) { await phone.picture(`${tag}-${one.id}-other-apps`, 'The first voice chat asks how it goes on in other apps'); await phone.shell(`input tap ${sheet.x} ${sheet.y}`) }
+          const allow = await phone.look('Android asking for notifications, if it does', 4000, () => phone.find('Allow')).catch(() => null)
+          if (allow) await phone.shell(`input tap ${allow.x} ${allow.y}`)
         },
         shot: (name, about) => phone.picture(`${tag}-${name}`, about),
       })
