@@ -37,7 +37,8 @@ const NOT_SENT = new Set(['no_watch', 'not_available', 'access_denied', 'not_fou
  * the Group on one. Nothing went. It does not say who, so only where there is hardly a choice are they named.
  */
 export function readersNotReady({ readers }: PrivateSending['audience']) {
-  const others = readers.filter(reader => reader.why !== 'you').map(({ name, why }) => (why === 'group_owner' ? `${name}, the Group’s owner,` : name))
+  const owner = readers.filter(reader => reader.why === 'group_owner').map(({ name }) => `${name}, the Group’s owner,`)
+  const others = [...readers.filter(({ why }) => why !== 'you' && why !== 'group_owner').map(({ name }) => name), ...owner]
   return `${others.length === 1 || others.length === 2 ? others.join(' or ') : 'Somebody who would read this'} hasn’t opened this Group on a device yet, so nothing was sent.`
 }
 

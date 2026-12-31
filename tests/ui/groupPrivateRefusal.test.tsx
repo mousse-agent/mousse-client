@@ -25,7 +25,7 @@ it('says plainly who cannot read it yet, that nothing was sent, and keeps the wo
 it('names who it can be, also the owner that nobody chose, and nobody among many: the client does not say who', () => {
   const [me, kim] = sending.audience.readers, lee = { memberId: 'lee', name: 'Lee', why: 'group_owner' as const }, sam = { memberId: 'sam', name: 'Sam', why: 'chosen' as const }
   const says = (...readers: typeof sending.audience.readers) => readersNotReady({ readers: [me!, ...readers], bots: [] }).replace(' hasn’t opened this Group on a device yet, so nothing was sent.', '')
-  expect([says(lee), says(kim!, lee), says(kim!, sam, lee), says()]).toEqual(['Lee, the Group’s owner,', 'Kim or Lee, the Group’s owner,', 'Somebody who would read this', 'Somebody who would read this'])
+  expect([says(lee), says(lee, kim!), says(kim!, sam, lee), says()]).toEqual(['Lee, the Group’s owner,', 'Kim or Lee, the Group’s owner,', 'Somebody who would read this', 'Somebody who would read this'])
 })
 
 it('says no more than "not sent" once the next try was refused for another reason', async () => {
