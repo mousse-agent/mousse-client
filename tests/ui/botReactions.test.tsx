@@ -184,26 +184,34 @@ describe('offer and sandbox cards', () => {
   })
 })
 
+/** The emoji for the one message selected, in the message box's place. */
+const strip = () => screen.queryByRole('group', { name: 'React to this message' })
+const toast = () => screen.getByRole('region', { name: 'Notifications' })
+
 describe('reacting in a bot chat', () => {
-  it('picks from the grid, shows it at once, announces sending then confirmed, and gives the focus back', async () => {
+  it('picks from all emoji, shows it at once, says sending then confirmed, and gives the focus back', async () => {
     let resolve!: (value: BotChatMessage) => void
     const react = vi.fn(() => new Promise<BotChatMessage>((done) => { resolve = done }))
     let saved = message({ reaction: '😂' })
     const bots = stubBots({ chat: vi.fn(async () => ({ messages: [saved] })), canReact: async () => true, react })
-    render(<BotChat bot={bot('bot-react-1')} bots={bots} />)
+    render(<><BotChat bot={bot('bot-react-1')} bots={bots} /><ToastHost /></>)
     expect(await screen.findByRole('button', { name: 'Your reaction 😂. Remove it' })).toBeTruthy()
     const add = await screen.findByRole('button', { name: 'Add reaction' })
+    add.focus()
     fireEvent.click(add)
-    const picker = screen.getByRole('group', { name: 'React to this message' })
-    expect(within(picker).getByRole('button', { name: 'Remove your reaction 😂' }).getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(within(picker).getByRole('button', { name: 'More reactions' }))
-    fireEvent.click(within(picker).getByRole('button', { name: 'React 🔥' }))
+    // Add reaction selects the message and goes to its emoji, to the one it has.
+    expect(screen.getByRole('toolbar', { name: 'Selected messages' }).contains(strip())).toBe(true)
+    const mine = within(strip()!).getByRole('button', { name: 'Remove your reaction 😂' })
+    expect(mine.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(mine)
+    fireEvent.click(within(strip()!).getByRole('button', { name: 'More reactions' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'fire' })[0]!)
     expect(react).toHaveBeenCalledWith('bot-react-1', 'm1', '🔥')
     expect(screen.getByRole('button', { name: 'Your reaction 🔥, waiting for the computer. Remove it' })).toBeTruthy()
     expect(liveRegion().textContent).toContain('Sending reaction 🔥')
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add reaction' })))
     resolve(message({ reaction: '🔥' }))
-    await waitFor(() => expect(liveRegion().textContent).toContain('Reacted 🔥'))
+    await waitFor(() => expect(toast()).toHaveTextContent('Reacted 🔥'))
     expect(reactionJournal.get('bot-react-1', 'm1')).toBeUndefined()
     // The computer's answer shows before the chat's live view brings the reaction, and stays once it does.
     expect(screen.getByRole('button', { name: 'Your reaction 🔥. Remove it' })).toBeTruthy()
@@ -212,30 +220,49 @@ describe('reacting in a bot chat', () => {
     expect(screen.getByRole('button', { name: 'Your reaction 🔥. Remove it' })).toBeTruthy()
   })
 
-  it('re-announces the same words, and Escape closes the picker back to Add reaction', async () => {
-    const react = vi.fn(async (_botId: string, _messageId: string, emoji: string | null) => message(emoji ? { reaction: emoji } : {}))
-    const bots = stubBots({ chat: vi.fn(async () => ({ messages: [message()] })), canReact: async () => true, react })
-    render(<BotChat bot={bot('bot-react-4')} bots={bots} />)
-    const add = await screen.findByRole('button', { name: 'Add reaction' })
-    fireEvent.click(add)
-    fireEvent.click(screen.getByRole('button', { name: 'React 👍' }))
-    await waitFor(() => expect(liveRegion().textContent).toContain('Reacted 👍'))
-    const first = liveRegion().textContent
-    fireEvent.click(screen.getByRole('button', { name: 'Your reaction 👍. Remove it' }))
-    await waitFor(() => expect(liveRegion().textContent).toContain('Reaction removed'))
-    fireEvent.click(screen.getByRole('button', { name: 'Add reaction' }))
-    fireEvent.click(screen.getByRole('button', { name: 'React 👍' }))
-    await waitFor(() => expect(liveRegion().textContent).toContain('Reacted 👍'))
-    expect(first).toContain('Reacted 👍')
+  it('says what was done with a way back: Undo brings back the reaction there was', async () => {
+    let saved: string | undefined = '😂'
+    const react = vi.fn(async (_botId: string, _messageId: string, emoji: string | null) => {
+      saved = emoji ?? undefined
+      return message(saved ? { reaction: saved } : {})
+    })
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: [message({ reaction: '😂' })] })), canReact: async () => true, react })
+    render(<><BotChat bot={bot('bot-react-4')} bots={bots} /><ToastHost /></>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add reaction' }))
+    fireEvent.click(within(strip()!).getByRole('button', { name: 'React 👍' }))
+    expect(strip()).toBeNull()
+    await waitFor(() => expect(toast()).toHaveTextContent('Reacted 👍'))
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(react).toHaveBeenLastCalledWith('bot-react-4', 'm1', '😂'))
+    // Undone, it is said once, with no second Undo.
+    await waitFor(() => expect(liveRegion().textContent).toContain('Reacted 😂'))
+    expect(within(toast()).queryByText('Reacted 😂')).toBeNull()
+    // The badge takes it away, and Undo puts it back: a slip of the thumb loses nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Your reaction 😂. Remove it' }))
+    await waitFor(() => expect(toast()).toHaveTextContent('Reaction removed'))
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Your reaction 😂. Remove it' })).toBeTruthy())
+    expect(react.mock.calls.map((call) => call[2])).toEqual(['👍', '😂', null, '😂'])
+  })
+
+  it('re-announces the same words, and Escape goes back to Add reaction', async () => {
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: [message()] })), canReact: async () => true, react: vi.fn() })
+    render(<BotChat bot={bot('bot-react-5')} bots={bots} />)
     // The same words twice in a row still change the region's text.
     const once = nextAnnouncement({ text: '', count: 0 }, 'Reaction not saved')
     const twice = nextAnnouncement(once, 'Reaction not saved')
     expect(announcementText(twice)).not.toBe(announcementText(once))
     expect(announcementText(nextAnnouncement(twice, 'Reacted 👍'))).toBe(announcementText(twice).replace('Reaction not saved', 'Reacted 👍'))
-    fireEvent.click(screen.getByRole('button', { name: 'Add reaction' }))
-    fireEvent.keyDown(screen.getByRole('group', { name: 'React to this message' }), { key: 'Escape' })
-    expect(screen.queryByRole('group', { name: 'React to this message' })).toBeNull()
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add reaction' })))
+    const add = await screen.findByRole('button', { name: 'Add reaction' })
+    add.focus()
+    fireEvent.click(add)
+    // Arrow keys move along the emoji, then the actions.
+    expect(document.activeElement).toBe(within(strip()!).getByRole('button', { name: 'React 👍' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(within(strip()!).getByRole('button', { name: 'React ❤️' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(strip()).toBeNull()
+    expect(document.activeElement).toBe(add)
   })
 
   it('shows what the chat holds after a lost answer, and drops a refused pick', async () => {
@@ -274,7 +301,6 @@ describe('message tools and the long-press reactions', () => {
   afterEach(() => vi.useRealTimers())
 
   const article = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
-  const strip = () => screen.queryByRole('group', { name: 'React to this message' })
   /** Holds a finger on a message until it is selected, then lifts it, as a phone does. */
   function longPress(target: Element) {
     vi.useFakeTimers()
@@ -322,7 +348,7 @@ describe('message tools and the long-press reactions', () => {
     expect(article('m2').querySelector('.bot-msg__meta')).toBeNull()
   })
 
-  it('a long press on one bot message offers the reactions; a pick reacts and ends the selection', async () => {
+  it('a long press on one bot message brings its emoji up in the message box’s place; a pick reacts and ends the selection', async () => {
     const react = vi.fn(async (_botId: string, _messageId: string, emoji: string | null) => message(emoji ? { reaction: emoji } : {}))
     const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react })
     render(<BotChat bot={bot('bot-tools-2')} bots={bots} />)
@@ -330,67 +356,82 @@ describe('message tools and the long-press reactions', () => {
     expect(strip()).toBeNull()
     longPress(within(article('m1')).getByText('Hello'))
     expect(screen.getByText('1 selected')).toBeTruthy()
-    const picker = within(article('m1')).getByRole('group', { name: 'React to this message' })
-    // The focus stays where it was: the strip came from a finger, not from Add reaction.
-    expect(picker.contains(document.activeElement)).toBe(false)
-    // Taps in the strip are its own, not taps that change the selection.
-    const more = within(picker).getByRole('button', { name: 'More reactions' })
-    fireEvent.touchStart(more, { touches: [{ identifier: 0, clientX: 80, clientY: 120 }] })
-    fireEvent.touchEnd(more, { touches: [], changedTouches: [{ identifier: 0 }] })
-    tap(more)
+    // By the thumb, however long the message is and wherever it was held; nothing is drawn in the message.
+    const area = document.querySelector<HTMLElement>('.bot-chat__composer')!
+    expect(area.contains(strip())).toBe(true)
+    expect(area.dataset.docked).toBe('')
+    expect(article('m1').contains(strip())).toBe(false)
+    // The focus stays where it was: this came from a finger, not from Add reaction.
+    expect(strip()!.contains(document.activeElement)).toBe(false)
+    tap(within(strip()!).getByRole('button', { name: 'More reactions' }))
     expect(screen.getByText('1 selected')).toBeTruthy()
-    tap(within(picker).getByRole('button', { name: 'React 🔥' }))
-    expect(react).toHaveBeenCalledWith('bot-tools-2', 'm1', '🔥')
+    // Closing all emoji goes back to the bar.
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
+    expect(strip()).not.toBeNull()
+    tap(within(strip()!).getByRole('button', { name: 'React ❤️' }))
+    expect(react).toHaveBeenCalledWith('bot-tools-2', 'm1', '❤️')
     expect(screen.queryByText('1 selected')).toBeNull()
     expect(strip()).toBeNull()
-    await screen.findByRole('button', { name: 'Your reaction 🔥. Remove it' })
-    // Picking the same one again removes it, as from Add reaction.
+    expect(area.dataset.docked).toBeUndefined()
+    await screen.findByRole('button', { name: 'Your reaction ❤️. Remove it' })
+    // Picking the same one again removes it, as from its badge.
     longPress(within(article('m1')).getByText('Hello'))
-    tap(within(article('m1')).getByRole('button', { name: 'More reactions' }))
-    tap(within(article('m1')).getByRole('button', { name: 'Remove your reaction 🔥' }))
+    tap(within(strip()!).getByRole('button', { name: 'Remove your reaction ❤️' }))
     expect(react).toHaveBeenLastCalledWith('bot-tools-2', 'm1', null)
-    expect(strip()).toBeNull()
-    // Escape ends the selection, and the strip with it.
+    // Escape ends the selection, and the emoji with it.
     longPress(within(article('m2')).getByText('Second'))
-    expect(within(article('m2')).getByRole('group', { name: 'React to this message' })).toBeTruthy()
+    expect(strip()).not.toBeNull()
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByText('1 selected')).toBeNull()
     expect(strip()).toBeNull()
   })
 
-  it('takes the first tap on the strip after a long press the browser sent no click for', async () => {
-    const react = vi.fn(async (_botId: string, _messageId: string, emoji: string | null) => message(emoji ? { reaction: emoji } : {}))
-    const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react })
+  it('the message box comes back as soon as someone goes on writing in it', async () => {
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react: vi.fn() })
     render(<BotChat bot={bot('bot-tools-5')} bots={bots} />)
     await screen.findAllByRole('button', { name: 'Add reaction' })
-    // Held and lifted with no click after it, as Android often does.
-    const hello = within(article('m1')).getByText('Hello')
-    vi.useFakeTimers()
-    fireEvent.touchStart(hello, { touches: [{ identifier: 0, clientX: 80, clientY: 80 }] })
-    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
-    fireEvent.touchEnd(hello, { touches: [], changedTouches: [{ identifier: 0 }] })
-    vi.useRealTimers()
-    const first = within(article('m1')).getAllByRole('button', { name: /^React / })[0]!
-    fireEvent.touchStart(first, { touches: [{ identifier: 0, clientX: 80, clientY: 120 }] })
-    fireEvent.touchEnd(first, { touches: [], changedTouches: [{ identifier: 0 }] })
-    tap(first)
-    expect(react).toHaveBeenCalledTimes(1)
+    const box = document.querySelector<HTMLTextAreaElement>('.bot-chat__composer .m-composer__input')!
+    box.focus()
+    longPress(within(article('m1')).getByText('Hello'))
+    // The keyboard that is up stays up, and typing with it goes on in the box.
+    expect(document.activeElement).toBe(box)
+    expect(strip()).not.toBeNull()
+    fireEvent.input(box, { target: { value: 'So' } })
+    expect(strip()).toBeNull()
+    expect(box.value).toBe('So')
+    // All emoji closed without a pick give the box its focus back, and the bar stays.
+    longPress(within(article('m1')).getByText('Hello'))
+    tap(within(strip()!).getByRole('button', { name: 'More reactions' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(strip()).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel selection' }))
+    // Going to the box does too.
+    box.blur()
+    longPress(within(article('m1')).getByText('Hello'))
+    act(() => box.focus())
+    expect(screen.queryByText('1 selected')).toBeNull()
+    // So does Reply, with the box ready to write in.
+    longPress(within(article('m1')).getByText('Hello'))
+    box.blur()
+    tap(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Reply' }))
+    await waitFor(() => expect(document.activeElement).toBe(box))
     expect(screen.queryByText('1 selected')).toBeNull()
   })
 
-  it('gives a keyboard’s focus back to Add reaction when the strip closes from inside it', async () => {
+  it('gives a keyboard’s focus back to where it came from when the bar closes', async () => {
     const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react: vi.fn() })
     render(<BotChat bot={bot('bot-tools-6')} bots={bots} />)
     await screen.findAllByRole('button', { name: 'Add reaction' })
-    fireEvent.click(within(article('m1')).getByRole('button', { name: 'Select message' }))
-    const picker = within(article('m1')).getByRole('group', { name: 'React to this message' })
-    fireEvent.keyDown(document.body, { key: 'Tab' })
-    within(picker).getByRole('button', { name: 'More reactions' }).focus()
-    fireEvent.click(within(picker).getByRole('button', { name: 'More reactions' }))
-    expect(picker.contains(document.activeElement)).toBe(true)
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    const select = within(article('m1')).getByRole('button', { name: 'Select message' })
+    select.focus()
+    fireEvent.click(select)
+    // Selecting leaves the focus there, for more messages.
+    expect(document.activeElement).toBe(select)
+    act(() => within(strip()!).getByRole('button', { name: 'More reactions' }).focus())
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel selection' }))
     expect(strip()).toBeNull()
-    await waitFor(() => expect(document.activeElement).toBe(within(article('m1')).getByRole('button', { name: 'Add reaction' })))
+    expect(document.activeElement).toBe(select)
   })
 
   it('shows no strip with two messages selected, for the owner’s own message, or when reactions are off', async () => {

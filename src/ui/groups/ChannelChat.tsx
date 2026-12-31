@@ -31,6 +31,7 @@ import { useChannelReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
+import { bringInView, lightUp } from '../lib/lightUp'
 import { showToast } from '../toast/toastStore'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
@@ -1068,6 +1069,15 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
     return { speechKey: `group:${groupId}:${channelId}:${message.messageId}`, text: message.text }
   }, [messages, group.myMemberId, groupId, channelId])
+  const goToRead = (key: string) => {
+    const id = messages?.find(one => key === `group:${groupId}:${channelId}:${one.messageId}`)?.messageId
+    return id && (() => {
+      const row = timeline.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
+      if (!row) return
+      bringInView(row, timeline.current)
+      lightUp(row)
+    }) || undefined
+  }
   // One's own message just written is followed to the end, wherever they were, as on the desktop.
   // So is one tried again, as it is the newest then.
   const written = unsent.at(-1)?.order ?? 0, followed = useRef(0)
@@ -1126,7 +1136,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
           questions={questions} files={files} {...(reactions ? { reactions } : {})} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
-      {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
+      {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar goTo={goToRead} /></div>}
       {/* Also where only admins post: the words of a message can be copied anywhere. */}
       {!refusedNow && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
       {refusedNow ? <KeptText key={unsent.map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => setTextState('')} />

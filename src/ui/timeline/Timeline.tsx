@@ -81,7 +81,8 @@ import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
 import { ReplyChip, WithSentQuotes } from '../components/SentQuotes'
 import { ownWords } from '../lib/quoteMatch'
-import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { MessageDock } from '../components/MessageDock'
+import { MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem, useNow } from './ToolCards'
@@ -1306,6 +1307,8 @@ export interface TimelineProps {
   failure?: string
   /** A notice below the thread says why the last run failed. */
   failureShown?: boolean
+  /** Where the bar for a held message is drawn: the last thing among what is over the message box. */
+  dock?: RefObject<HTMLElement | null>
 }
 
 /** The turns a long transcript draws: its newest ones, and older ones as the reader scrolls up to them. */
@@ -1410,7 +1413,10 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, failure, failureShown = false, away = false, loadingEarlier = false }: TimelineProps) {
+/** Drawn alone, with no message box: the bar goes to the end of the page. */
+const NO_DOCK: RefObject<HTMLElement | null> = { current: null }
+
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, failure, failureShown = false, away = false, loadingEarlier = false, dock = NO_DOCK }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1448,6 +1454,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.role === 'user' ? copiedLinkText(item.text) : item.text })) : []),
     [items, selection, eligible],
   )
+  // The replies' own Read aloud, by the thumb too.
+  const readAloud = (message: SelectedMessage) => (items.some((item) => item.id === message.id && item.role === 'assistant') ? { speechKey: message.id, text: message.text } : undefined)
   // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
   // were drawn then, for a key that went away), plus any older turn holding a selected message. `jump`: drawn to send
   // the view to a message, not to add to what the reader sees.
@@ -1594,7 +1602,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
         ))}
         {secretCards}
       </div>
-      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}
+      <MessageDock place={dock} selection={selection} picked={picked} readAloud={readAloud}
+        {...(selection.selecting && timelineRef.current && composerFor(timelineRef.current) ? { onReply: (message: SelectedMessage) => quoteWholeMessage(message.id, message.text, timelineRef.current) } : {})}
         canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
       />
       </OpeningContext.Provider>
