@@ -169,24 +169,27 @@ export function chatCheck({ phone, out, tag, kind, probe, expect, newest, step, 
       })
       // 2b. A message held (selected): no Go to latest while selecting; back once the selection is let go of.
       if (expect.select && up?.a11y) {
-        await step(`${tag}: a long press selects a message and Go to latest hides; Cancel selection brings it back`, async () => {
+        await step(`${tag}: a long press selects a message and Go to latest hides; a tap elsewhere lets go of it and brings it back`, async () => {
           const [, h] = size ?? (await phone.shell('wm size')).match(/(\d+)x(\d+)/).slice(1).map(Number)
           const target = (await phone.screen()).find((node) => /\(#\d+\)$/.test(node.name) && node.y > h * 0.35 && node.y < h * 0.6)
           if (!target) throw new Error('no message in the middle of the screen')
           await phone.shell(`input swipe ${target.x} ${target.y} ${target.x} ${target.y} 1000`)
           await sleep(1000)
           const held = await state()
-          const bar = await js("!!document.querySelector('.m-selection-bar')")
           const nodes = await shot('2b-selected', 'A message held (selected): no Go to latest while selecting')
+          const selected = nodes.some((node) => node.name === 'Deselect message')
           const pillWhileHeld = !!held.jump || nodes.some((node) => node.name === 'Go to latest')
-          const cancel = nodes.findLast((node) => node.enabled && node.name === 'Cancel selection')
-          if (!bar || !cancel) throw new Error(`no selection after the long press: ${JSON.stringify({ bar, held, message: target.name })}`)
-          await phone.shell(`input tap ${cancel.x} ${cancel.y}`)
+          if (!selected) throw new Error(`no selection after the long press: ${JSON.stringify({ held, message: target.name })}`)
+          // A tap on another message well below lets go of the selection (it does not select that one too).
+          const other = nodes.find((node) => /\(#\d+\)$/.test(node.name) && node.y > target.y + h * 0.15 && node.y < h * 0.72)
+          if (!other) throw new Error('no other message to tap')
+          await phone.shell(`input tap ${other.x} ${other.y}`)
           await sleep(1200)
           const after = await state()
-          const back = await phone.find('Go to latest')
-          await shot('2c-let-go', 'The selection let go of: Go to latest is back')
-          const result = { message: target.name, pillWhileHeld, barAfter: await js("!!document.querySelector('.m-selection-bar')"), pillAfter: !!(after.jump && back), held, after }
+          const afterNodes = await shot('2c-let-go', 'A tap elsewhere let go of the selection: Go to latest is back, the view where it was')
+          const back = afterNodes.findLast((node) => node.enabled && node.name === 'Go to latest')
+          const result = { message: target.name, tapped: other.name, pillWhileHeld, stillSelected: afterNodes.some((node) => node.name === 'Deselect message'), pillAfter: !!(after.jump && back), viewMoved: after.scrollTop - held.scrollTop, held, after }
+          if (result.stillSelected) throw new Error(`still selected after the tap: ${JSON.stringify(result)}`)
           if (pillWhileHeld) throw new Error(`Go to latest shows while a message is selected: ${JSON.stringify(result)}`)
           if (!result.pillAfter) throw new Error(`Go to latest is not back after Cancel selection: ${JSON.stringify(result)}`)
           up.a11y = { x: back.x, y: back.y }
