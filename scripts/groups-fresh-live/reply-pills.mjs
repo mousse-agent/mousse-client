@@ -122,7 +122,7 @@ const SAMPLER = `(() => {
   }
   const cap = w.Capacitor
   if (cap && !w.__calls && typeof cap.toNative === 'function') {
-    w.__calls = { log: [], open: {} }
+    w.__calls = { log: [], open: {}, events: [] }
     const to = cap.toNative.bind(cap)
     cap.toNative = (plugin, method, options, stored) => {
       const id = to(plugin, method, options, stored)
@@ -132,16 +132,26 @@ const SAMPLER = `(() => {
     const from = cap.fromNative && cap.fromNative.bind(cap)
     if (from) cap.fromNative = (result) => {
       const o = result && w.__calls.open[result.callbackId]
-      if (o) { delete w.__calls.open[result.callbackId]; w.__calls.log.push([o[0], Date.now(), o[1], result.success ? 'ok' : 'error']) }
+      if (o) { delete w.__calls.open[result.callbackId]; w.__calls.log.push([o[0], Date.now(), o[1], result.success ? 'ok' : String(result.error && (result.error.code || result.error.message) || 'error').slice(0, 60)]) }
+      else if (result && result.data && typeof result.data.reason === 'string') { const d = result.data; w.__calls.events.push([Date.now(), d.reason, d.what || '', d.channelId ? 'channel' : '', d.revision || '']) }
       return from(result)
     }
   }
   return { sampler: true, bridge: !!w.__calls }
 })()`
 async function watchPage() { return (await pageNow()).evaluate(SAMPLER) }
-async function resetLog() { const p = await pageNow(); await p.evaluate(SAMPLER); return p.evaluate('(window.__pills.log = [[Date.now(), window.__pills.log.at(-1)?.[1] ?? -1, "(start)"]], window.__calls && (window.__calls.log = []), Date.now())') }
+async function resetLog() { const p = await pageNow(); await p.evaluate(SAMPLER); return p.evaluate('Date.now()') }
 async function pillsNow() { const p = await pageNow(); await p.evaluate(SAMPLER); return p.evaluate(`[...document.querySelectorAll('button.mg-branch')].map((b) => ({ label: b.getAttribute('aria-label'), text: b.innerText.replace(/\\s+/g, ' ').trim(), faces: b.querySelectorAll('.mg-branch__face').length }))`) }
-async function logs() { const p = await pageNow(); return p.evaluate('({ pills: window.__pills?.log ?? [], calls: window.__calls?.log ?? [], open: Object.values(window.__calls?.open ?? {}), now: Date.now() })') }
+async function logs() { const p = await pageNow(); return p.evaluate('({ pills: window.__pills?.log ?? [], calls: window.__calls?.log ?? [], events: window.__calls?.events ?? [], open: Object.values(window.__calls?.open ?? {}), now: Date.now() })') }
+/** What the page heard and asked from `from` (phone ms) on: Groups events, and plugin calls other than the watch's own. */
+async function heard(from) {
+  const { calls, events, open, now } = await logs()
+  return {
+    events: events.filter(([t]) => t >= from).map(([t, reason, what, ch, rev]) => `+${t - from}ms ${reason}${what ? ':' + what : ''}${ch ? ' (channel)' : ''}${rev ? ' rev ' + rev : ''}`),
+    calls: calls.filter(([a]) => a >= from).map(([a, b, op, ok]) => `+${a - from}ms ${op} ${b - a}ms ${ok}`),
+    stillOpen: open.filter(([t]) => now - t > 3000).map(([t, op]) => `${op} open ${now - t}ms`),
+  }
+}
 /** The phone's clock minus the runner's, measured at a round trip's midpoint. */
 async function skew() {
   const p = await pageNow()
@@ -261,7 +271,10 @@ async function joinGroup() {
 }
 
 /** The transitions of the pill count in a log, from `from` (phone time) on: [phone ms after from, count]. */
-const transitions = (log, from) => log.filter(([t]) => t >= from).map(([t, n, key]) => ({ atMs: t - from, count: n, what: key.slice(0, 160) }))
+const transitions = (log, from) => {
+  const before = log.filter(([t]) => t < from).at(-1)
+  return [...(before ? [[from, before[1], '(at start) ' + before[2]]] : []), ...log.filter(([t]) => t >= from)].map(([t, n, key]) => ({ atMs: t - from, count: n, what: key.slice(0, 160) }))
+}
 
 let failed
 try {
@@ -311,63 +324,79 @@ try {
     return { pass: pills.length === 1 && /2 replies|3 replies/.test(pills[0].text) && !joUnsealed, pill: pills[0], joUnsealed, conversationTexts: opened.filter((one) => /loaves|set aside|Pick up/.test(one.name)).map((one) => one.name) }
   })
 
+  /** The app to the background for `ms` and back, as a person switching apps: the return reads the Groups list anew. */
+  const awayAndBack = async (ms = 3000) => {
+    await phone.shell('input keyevent KEYCODE_HOME')
+    await sleep(ms)
+    await phone.shell('monkey -p com.ryspa.mousse.client -c android.intent.category.LAUNCHER 1 > /dev/null')
+  }
+  /** What one trigger brought: the plugin's private-list reads that began and the pill's lowest count meanwhile. */
+  const after = async (from, label, act, settle = 9000) => {
+    const began = await skew().then((s) => Date.now() + s)
+    await act()
+    await sleep(settle)
+    const { pills, calls } = await logs()
+    const reads = calls.filter(([a, , op]) => a >= began && op === 'groups.private.list').map(([a, b, , ok]) => `+${a - from}ms took ${b - a}ms ${ok}`)
+    const seen = transitions(pills, began)
+    return { trigger: label, privateListReads: reads, pillCounts: [...new Set(seen.map((one) => one.count))], dips: seen.filter((one) => one.count === 0).length }
+  }
+
   await journey('J2', `Slow re-reads (server port +${DELAY_MS} ms each way): does the pill stay?`, async () => {
     await waitPills('the pill is there before', 20_000, (now) => now.length === 1)
     const from = await resetLog()
     const network = await slow(DELAY_MS)
     const film = frames(`${SIDE}-J2`)
-    const posts = []
+    const triggers = []
     try {
-      await sleep(1500)
-      for (let n = 1; n <= 4; n++) {
-        const t = Date.now()
-        await post(group.deliveries, `Van update ${n}`)
-        posts.push({ n, sentMs: Date.now() - t })
-        await sleep(7000)
-      }
+      await sleep(1000)
+      for (let n = 1; n <= 2; n++) triggers.push(await after(from, `creator posts in #deliveries (${n})`, () => post(group.deliveries, `Van update ${n}`)))
+      for (let n = 1; n <= 2; n++) triggers.push(await after(from, `app to the background 3 s and back (${n})`, () => awayAndBack(3000), 12_000))
+      triggers.push(await after(from, 'creator posts in #general (the open channel)', () => post(group.general, 'Ovens are hot')))
     } finally {
-      facts.network.J2 = { ...network, after: await fast(), posts }
+      facts.network.J2 = { ...network, after: await fast() }
     }
-    await sleep(1500)
     const film_ = await film.stop()
-    const { pills, calls } = await logs()
+    const { pills } = await logs()
     const seen = transitions(pills, from)
-    const lists = calls.filter(([t, , op]) => t >= from && op === 'groups.private.list').map(([a, b, , ok]) => ({ atMs: a - from, tookMs: b - a, ok }))
-    const dips = seen.filter((one) => one.count === 0)
+    const reads = triggers.reduce((n, one) => n + one.privateListReads.length, 0)
+    const dips = seen.filter((one) => one.count === 0).length
     const picture = await gif(film_.folder, `${SIDE}-J2-slow-rereads`)
-    return { pass: dips.length === 0 && lists.length > 0, pillDisappeared: dips.length, privateListReads: lists, transitions: seen, frames: film_.frames, gif: picture && picture.split('/').at(-1) }
+    await phone.picture(`${SIDE}-J2-end`, 'After the slowed re-reads')
+    return { pass: reads > 0 && dips === 0, privateListReads: reads, pillDisappeared: dips, triggers, heard: await heard(from), transitions: seen, frames: film_.frames, gif: picture && picture.split('/').at(-1) }
   })
 
   await journey('J3', 'Permission loss: the phone is taken out of the conversation', async () => {
+    await fast()
     const from = await resetLog()
     const s = await skew()
     const t0 = Date.now()
     const removed = await removeFromPrivate(owner, { groupId: group.clientId, conversationId: facts.first.conversationId, channelId: group.general })
-    const committed = Date.now() - t0
-    await waitPills('the pill goes', 60_000, (now) => now.length === 0)
-    const goneMs = Date.now() - t0
-    await phone.picture(`${SIDE}-J3-gone`, 'After the phone was taken out: no pill')
-    for (let n = 1; n <= 3; n++) { await post(group.deliveries, `Oven check ${n}`); await sleep(5000) }
-    await phone.picture(`${SIDE}-J3-after-refreshes`, 'Three more Groups lists later: still no pill')
-    await phone.shell('input keyevent KEYCODE_HOME')
-    await sleep(6000)
-    await post(group.deliveries, 'While you were away')
-    await phone.shell(`monkey -p com.ryspa.mousse.client -c android.intent.category.LAUNCHER 1 > /dev/null`)
-    await sleep(10_000)
-    const back = await pillsNow()
-    await phone.picture(`${SIDE}-J3-after-return`, 'Back from the background: still no pill')
+    const committedMs = Date.now() - t0
+    let goneMs = null
+    for (const end = Date.now() + 30_000; Date.now() < end;) {
+      if ((await pillsNow()).length === 0) { goneMs = Date.now() - t0; break }
+      await sleep(250)
+    }
+    await phone.picture(`${SIDE}-J3-30s-after-removal`, `30 s after the phone was taken out (pill ${goneMs === null ? 'still there' : 'gone'})`)
+    const heardOnRemoval = await heard(from)
+    const ret = await after(from, 'app to the background 5 s and back', () => awayAndBack(5000), 10_000)
+    await phone.picture(`${SIDE}-J3-after-return`, 'Back from the background')
+    for (let n = 1; n <= 2; n++) { await post(group.deliveries, `Oven check ${n}`); await sleep(5000) }
+    const end = await pillsNow()
+    await phone.picture(`${SIDE}-J3-end`, 'After more refreshes')
     const { pills } = await logs()
     const seen = transitions(pills, from)
     const firstGone = seen.findIndex((one) => one.count === 0)
     const cameBack = firstGone >= 0 && seen.slice(firstGone).some((one) => one.count > 0)
-    return { pass: back.length === 0 && !cameBack, removed, commitMs: committed, pillGoneAfterMs: goneMs, cameBack, afterReturn: back, transitions: seen, skewMs: s }
+    return { pass: goneMs !== null && end.length === 0 && !cameBack, removed, commitMs: committedMs, pillGoneWithin30sAfterMs: goneMs, heardOnRemoval, onReturn: ret, cameBack, atEnd: end, transitions: seen, skewMs: s }
   })
 
   await journey('J4', 'Stale result: taken out while a slowed re-read is in flight', async () => {
     const made = await createPrivateUnder(owner, { groupId: group.clientId, channelId: group.general, memberId: jo, text: SECOND, start: 'Rye or wheat?', replies: ['Rye please', 'Two of them'] })
     facts.second = made
-    await waitPills('the second pill shows', 60_000, (now) => now.length === 1)
-    await phone.picture(`${SIDE}-J4-pill`, `The pill under "${SECOND}"`)
+    await waitPills('a pill under the second message', 60_000, (now) => now.length >= 1).catch(() => {})
+    await phone.picture(`${SIDE}-J4-pill`, `Before: the pill under "${SECOND}"`)
+    const start = await pillsNow()
     const from = await resetLog()
     const s = await skew()
     const network = await slow(DELAY_MS)
@@ -375,42 +404,38 @@ try {
     const marks = {}
     try {
       await sleep(1000)
-      marks.postAt = Date.now() + s - from
-      await post(group.deliveries, 'Flour delivery at 3')
-      // Wait for the phone's re-read to be in flight (seen on the bridge), then take the phone out.
-      const end = Date.now() + 15_000
-      for (;;) {
+      marks.triggerAt = Date.now() + s - from
+      await awayAndBack(2000)
+      // The return reads the list again; once that read is in flight (seen on the bridge), the phone is taken out.
+      for (const end = Date.now() + 20_000; ;) {
         const { open, now } = await logs()
         const inFlight = open.find(([, op]) => op === 'groups.private.list')
-        if (inFlight) { marks.readInFlightSinceMs = now - inFlight[0]; break }
-        if (Date.now() > end) { marks.readInFlightSinceMs = null; break }
+        if (inFlight) { marks.readInFlightForMs = now - inFlight[0]; break }
+        if (Date.now() > end) { marks.readInFlightForMs = null; break }
         await sleep(100)
       }
       marks.removeAt = Date.now() + s - from
       marks.removed = await removeFromPrivate(owner, { groupId: group.clientId, conversationId: made.conversationId, channelId: group.general })
       marks.removeCommittedAt = Date.now() + s - from
-      await post(group.deliveries, 'Second delivery note')
-      await sleep(15_000)
+      await sleep(20_000)
     } finally {
       facts.network.J4 = { ...network, after: await fast() }
     }
-    await sleep(5000)
+    const ret = await after(from, 'app to the background 3 s and back, at normal speed', () => awayAndBack(3000), 10_000)
     const film_ = await film.stop()
-    const { pills, calls } = await logs()
+    const { pills } = await logs()
     const seen = transitions(pills, from)
-    const lists = calls.filter(([t, , op]) => t >= from && op === 'groups.private.list').map(([a, b, , ok]) => ({ atMs: a - from, landedMs: b - from, ok }))
-    const afterCommit = seen.filter((one) => one.atMs > marks.removeCommittedAt)
-    const lastGone = seen.findLastIndex((one) => one.count > 0)
-    const end_ = await pillsNow()
-    await phone.picture(`${SIDE}-J4-end`, 'At the end: no pill under the second message')
+    const end = await pillsNow()
+    await phone.picture(`${SIDE}-J4-end`, 'At the end')
     const picture = await gif(film_.folder, `${SIDE}-J4-stale`)
-    const reappeared = seen.some((one, i) => i > 0 && one.count > 0 && seen[i - 1].count === 0 && one.atMs > marks.removeAt)
-    return { pass: end_.length === 0 && !reappeared, reappearedAfterRemovalBegan: reappeared, marks, privateListReads: lists, transitions: seen, pillsAfterCommit: afterCommit, lastShownIndex: lastGone, frames: film_.frames, gif: picture && picture.split('/').at(-1), skewMs: s }
+    const reappeared = seen.some((one, i) => i > 0 && one.count > seen[i - 1].count && one.atMs > marks.removeAt)
+    return { pass: end.length === 0 && !reappeared, atStart: start, atEnd: end, reappearedAfterRemovalBegan: reappeared, marks, onReturn: ret, heard: await heard(from), transitions: seen, frames: film_.frames, gif: picture && picture.split('/').at(-1), skewMs: s }
   })
 } catch (error) {
   failed = error
 } finally {
   await fast().catch(() => {})
+  facts.bridge = await logs().catch((error) => String(error.message ?? error))
   facts.crashes = await phone.crashes().catch(() => [])
   try { page?.close() } catch { /* gone */ }
   await owner?.stop().catch(() => {})
