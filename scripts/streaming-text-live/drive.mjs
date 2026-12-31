@@ -49,19 +49,37 @@ async function open(tickMs) {
   await sleep(1500)
 }
 
+/** Where the WebView is on screen, from the screen reader's view (it names the WebView, not the page's message box). */
+async function webview() {
+  const node = await phone.look('the WebView on screen', 60_000, async () => (await phone.screen().catch(() => [])).find((one) => one.kind === 'WebView'))
+  return { left: node.x - node.width / 2, top: node.y - node.height / 2 }
+}
+
+/** The centre on screen of the one element `selector` names, once it is in view; undefined until then. */
+async function onScreen(selector) {
+  const css = await probe(`(() => { const all = document.querySelectorAll(${JSON.stringify(selector)}); if (all.length !== 1) return null; const r = all[0].getBoundingClientRect(); if (r.width === 0 || r.bottom > innerHeight || r.top < 0) return null; return { x: r.x + r.width / 2, y: r.y + r.height / 2, dpr: devicePixelRatio } })()`)
+  if (!css) return undefined
+  const view = await webview()
+  return { x: Math.round(view.left + css.x * css.dpr), y: Math.round(view.top + css.y * css.dpr) }
+}
+
 async function reply(tickMs, words, label) {
   await probe(`window.__probe.set(${words})`)
-  const box = await phone.look('the message box', 20_000, () => phone.find('Message')).catch(() => undefined)
-  if (box) await phone.shell(`input tap ${box.x} ${box.y}`)
-  else {
-    // The screen reader's view did not name it: the page gives it the keyboard's focus instead.
-    log('no "Message" node on screen: focused through the page')
+  // The thread's screen slides in: only once it has settled is its one message box where the page says.
+  const box = await phone.look('one message box in view', 30_000, () => onScreen('[aria-label="Message"]'), 1000)
+  await sleep(1000)
+  await phone.shell(`input tap ${box.x} ${box.y}`)
+  await sleep(800)
+  await phone.shell('input text Write%sthe%slong%sparagraph')
+  const typed = await phone.look('the words in the message box', 5_000, () => probe(`document.querySelector('[aria-label="Message"]').value.length > 0`), 250).catch(() => false)
+  if (!typed) {
+    log('the keyboard typed nothing: the words go in through DevTools (Input.insertText)')
     await probe(`document.querySelector('[aria-label="Message"]').focus()`)
+    await page.send('Input.insertText', { text: 'Write the long paragraph' })
   }
   await sleep(500)
-  await phone.shell('input text Write%sthe%slong%sparagraph')
-  await sleep(500)
-  await phone.tap('Send', 30_000)
+  const send = await phone.look('the Send button in view', 15_000, () => onScreen('button[aria-label="Send"]'), 500)
+  await phone.shell(`input tap ${send.x} ${send.y}`)
   await phone.look(`the ${label} reply ends`, 120_000, () => probe(`window.__probe.events.some((e) => e.ev === 'done')`), 500)
   // Room for the page to show the last words.
   await sleep(2000)
