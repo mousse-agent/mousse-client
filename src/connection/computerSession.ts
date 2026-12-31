@@ -206,6 +206,24 @@ export function pauseActionMessage(error: unknown, what: string): string {
   return line ? `Could not ${what}: ${line}` : `Could not ${what}. Try again.`
 }
 
+/** Why Retry on a thread whose agent could not start did not go through, in plain words. */
+export function retrySetupMessage(error: unknown): string {
+  const code = isObject(error) && typeof error.code === 'string' ? error.code : ''
+  if (code === 'nothing_to_retry') return 'This was already sent again.'
+  if (code === 'forbidden') return 'This computer doesn’t let this phone send it again. Tap Retry in Mousse on the computer.'
+  if (code === 'unknown_method' || code === 'not_found' || code === 'upgrade_required' || code === 'unsupported_version')
+    return 'Update Mousse on the computer to send it again from this phone.'
+  const line = error instanceof Error ? error.message.split('\n').map((part) => part.trim()).find(Boolean) : undefined
+  return line ? `Could not send it again: ${line}` : 'Could not send it again. Try again.'
+}
+
+/** A routed call that answers nothing on success: its refusal, thrown with its code. */
+function throwRefused(reply: unknown): void {
+  if (!isObject(reply) || reply.ok !== false) return
+  const error = isObject(reply.error) ? reply.error : {}
+  throw new NetError(typeof error.code === 'string' ? error.code : 'internal', typeof error.message === 'string' ? error.message : '')
+}
+
 function stringList(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
 }
@@ -652,13 +670,17 @@ export class RealComputerSession implements ComputerSession {
   /** Try now or Cancel on a run a usage limit paused, through the computer's routed rows (they answer nothing on success). */
   private async pauseAction(method: 'runs.resumeNow' | 'runs.cancelPause', threadId: string, runId: string, what: string): Promise<void> {
     try {
-      const reply = await this.leaf.rpc(`routed.${method}`, { threadId, runId }, { idem: crypto.randomUUID() })
-      if (isObject(reply) && reply.ok === false) {
-        const error = isObject(reply.error) ? reply.error : {}
-        throw new NetError(typeof error.code === 'string' ? error.code : 'internal', typeof error.message === 'string' ? error.message : '')
-      }
+      throwRefused(await this.leaf.rpc(`routed.${method}`, { threadId, runId }, { idem: crypto.randomUUID() }))
     } catch (error) {
       throw new Error(pauseActionMessage(error, what))
+    }
+  }
+
+  async retrySetup(threadId: string): Promise<void> {
+    try {
+      throwRefused(await this.leaf.rpc('routed.orchestrator.retrySetup', { threadId }, { idem: crypto.randomUUID() }))
+    } catch (error) {
+      throw new Error(retrySetupMessage(error))
     }
   }
 

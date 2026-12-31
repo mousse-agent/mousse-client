@@ -5,6 +5,7 @@ import { SearchField } from '../components/primitives'
 import { chatColor } from '../sidebar/model'
 import type { GroupInfo } from './contract'
 import { groupBotLook } from './groupLooks'
+import { Who } from './GroupWho'
 
 /** Who is in the Group on screen, for lists that name them without their looks. */
 export const GroupPeople = createContext<Pick<GroupInfo, 'members' | 'bots'> | undefined>(undefined)
@@ -82,7 +83,7 @@ export function Roster({ title, hint, entries, selection, actions }: {
               <span className="mg-name"><span className="mg-name__text">{name}{self && ' (you)'}</span><small className={plain ? 'mg-plain' : undefined}>{detail}</small></span>
             </>
           )
-          if (!selection) return <div key={id} className="mg-row">{content}{actions?.(id)}</div>
+          if (!selection) return <div key={id} className="mg-row"><Who id={id} className="mg-row__who">{content}</Who>{actions?.(id)}</div>
           const checked = selection.ids.includes(id)
           return (
             <Switch key={id} label={`${name}${self ? ' (you)' : ''} · ${detail}`} checked={checked} disabled={self}

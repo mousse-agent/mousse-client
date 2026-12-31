@@ -1,5 +1,16 @@
-//! One request at a time on a profile. Older pages of a channel give way to every other request, also once they run.
-use tokio::sync::{watch, Mutex, MutexGuard};
+//! One request at a time on a profile. Older pages of a channel give way to every other request, also once they run, and
+//! what can wait gives way to both.
+use std::{future::Future, pin::Pin, time::Duration};
+use tokio::{
+    sync::{watch, Mutex, MutexGuard},
+    time::sleep,
+};
+
+/// Longer than the app needs between two requests of one screen.
+const QUIET: Duration = Duration::from_millis(300);
+
+/// On the heap and of a plain type, so that a task can hold it.
+pub(crate) type Work<'a, R> = Pin<Box<dyn Future<Output = R> + Send + 'a>>;
 
 pub(crate) struct Turns<T> {
     slot: Mutex<T>,
@@ -67,13 +78,32 @@ impl<T> Turns<T> {
             done = done => Some(done),
         }
     }
+
+    /// Do `work`, which may be dropped halfway, once nothing was asked for [`QUIET`]. It is dropped when a request comes,
+    /// also one for older pages, and starts anew after it.
+    pub(crate) async fn quiet<R>(&self, work: impl Fn(&mut T) -> Work<'_, R>) -> R {
+        let (mut older, mut waiting) = (self.newest.subscribe(), self.waiting.subscribe());
+        loop {
+            let _ = waiting.wait_for(|n| *n == 0).await;
+            let mut slot = self.slot.lock().await;
+            tokio::select! {
+                biased;
+                _ = waiting.wait_for(|n| *n > 0) => {}
+                _ = older.changed() => {}
+                done = async {
+                    sleep(QUIET).await;
+                    work(&mut slot).await
+                } => return done,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Turns;
+    use super::{Turns, QUIET};
     use std::{cell::RefCell, time::Duration};
-    use tokio::time::{sleep, timeout};
+    use tokio::time::{sleep, timeout, Instant};
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -111,6 +141,34 @@ mod tests {
             turns.aside(async |_: &mut ()| 2).await
         };
         assert_eq!(tokio::join!(first, second), (None, Some(2)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_can_wait_is_done_once_nothing_was_asked_for_a_while() {
+        let turns = Turns::new(Vec::new());
+        let later = turns.quiet(|log| {
+            Box::pin(async {
+                log.push("later starts");
+                sleep(10 * SECOND).await;
+                log.push("later done");
+            })
+        });
+        let ask = async |after: Duration, name: &'static str| {
+            sleep(after).await;
+            turns.lock().await.push(name);
+        };
+        let older = async {
+            sleep(5 * SECOND).await;
+            turns.aside(async |log: &mut Vec<_>| log.push("older")).await
+        };
+        // Three soon after one another are asked before it starts. One request stops it, and so do older pages.
+        let soon = QUIET / 2;
+        let asks = async { tokio::join!(ask(Duration::ZERO, "1"), ask(soon, "2"), ask(2 * soon, "3"), ask(2 * SECOND, "4")) };
+        let start = Instant::now();
+        tokio::join!(asks, later, older);
+        assert_eq!(start.elapsed(), 5 * SECOND + QUIET + 10 * SECOND);
+        let expected = "1,2,3,later starts,4,later starts,older,later starts,later done";
+        assert_eq!(turns.lock().await.join(","), expected);
     }
 
     #[tokio::test(start_paused = true)]

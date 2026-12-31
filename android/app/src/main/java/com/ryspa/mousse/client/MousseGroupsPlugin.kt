@@ -352,7 +352,7 @@ class MousseGroupsPlugin : Plugin() {
             val current = holder.backend
             if (current == null || call.getString("sessionId") != holder.sessionId) return@run call.reject("closed", "closed")
             try {
-                call.resolve(JSObject(current.request(operation, inputJson, waitedMs)))
+                call.answer(current.request(operation, inputJson, waitedMs))
             } catch (failure: MousseGroupsFailure) {
                 call.reject(failure.code, failure.code)
             } catch (_: Exception) {

@@ -860,14 +860,14 @@ fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
     );
 }
 
-/// The app's Groups listener: what each `coverage` said in `uncapped`.
+/// The app's Groups listener: what each event said in `uncapped`.
 struct Uncapped(Arc<Mutex<Vec<Value>>>);
 
 impl GroupsEvents for Uncapped {
     fn groups_changed(&self, event_json: String) {
         let event: Value = serde_json::from_str(&event_json).unwrap();
-        if event["reason"] == "coverage" {
-            self.0.lock().unwrap().push(event["uncapped"].clone());
+        if let Some(uncapped) = event.get("uncapped") {
+            self.0.lock().unwrap().push(json!([event["reason"], uncapped]));
         }
     }
 }
@@ -889,7 +889,8 @@ fn every_open_declares_before_the_watch_so_the_owners_only_device_lifts_both() {
         phone.watch(atlas, vec![a.general.clone()]).unwrap();
         until(|| !said.lock().unwrap().is_empty());
         let first = said.lock().unwrap()[0].clone();
-        assert_eq!(first, json!({"approvals": true, "botText": true}));
+        // Read once the watch is up: its first word is no "they do not".
+        assert_eq!(first, json!(["uncapped", {"approvals": true, "botText": true}]));
         phone.shutdown().unwrap();
     }
 }

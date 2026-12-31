@@ -19,7 +19,8 @@ export function atlasPrivate(sample: Sample, more: GroupPermissionMethod[] = [])
   const name = (id: string) => group.members.find(m => m.memberId === id)?.name ?? id
   const reader = (memberId: string, why: GroupReader['why'], botId?: string): GroupReader => ({ memberId, name: name(memberId), why, ...(botId ? { botId } : {}) })
   function audience(memberIds: string[], botIds: string[], version = 1): GroupAudience {
-    const readers = [reader('jo', 'you'), ...memberIds.map(id => reader(id, 'chosen'))]
+    // The Group's owner reads it as that, also when somebody chose them.
+    const readers = [reader('jo', 'you'), ...memberIds.map(id => reader(id, id === 'lee' ? 'group_owner' : 'chosen'))]
     for (const id of botIds) { const owner = group.bots.find(b => b.botId === id)!.ownerMemberId; if (!readers.some(r => r.memberId === owner)) readers.push(reader(owner, 'bot_owner', id)) }
     if (!readers.some(r => r.memberId === 'lee')) readers.push(reader('lee', 'group_owner'))
     return { version, everyone: false, laterReadEarlier: false, readers, bots: botIds.map(botId => ({ botId, name: group.bots.find(b => b.botId === botId)!.name })) }

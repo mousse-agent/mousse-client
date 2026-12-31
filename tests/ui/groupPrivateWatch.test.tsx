@@ -6,13 +6,14 @@ const plugin = vi.hoisted(() => ({
   listeners: {} as Record<string, (event: any) => void>, sessionId: 's1', answer: (_method: string, _input: any): any => undefined,
   hostedSession: async (): Promise<any> => ({ profileId: 'p', sessionId: plugin.sessionId, pending: null, audienceV1: true, permissionMethods: plugin.built }),
   built: [] as string[], asked: [] as string[],
-  hostedRequest: async ({ method, inputJson }: { method: string; inputJson: string }) => { plugin.asked.push(method); return plugin.answer(method, JSON.parse(inputJson)) },
+  // No bridge carries a bare null: a page is handed nothing for it (MousseAnswer.kt, MousseAnswer.swift).
+  hostedRequest: async ({ method, inputJson }: { method: string; inputJson: string }) => { plugin.asked.push(method); return plugin.answer(method, JSON.parse(inputJson)) ?? undefined },
   hostedWatch: async () => ({}), hostedUnwatch: async () => {},
   addListener: async (name: string, listener: (event: any) => void) => { plugin.listeners[name] = listener; return { remove: async () => {} } },
   watchV1: false, watches: [] as object[],
   watch: async (args: object) => { plugin.watches.push(args); return {} }, unwatch: async (args: object) => { plugin.watches.push(args) },
   session: async () => ({ profileId: 'p', sessionId: plugin.sessionId, channelsV1: true, audienceV1: true, permissionMethods: plugin.built, watchV1: plugin.watchV1 }),
-  request: async ({ method, input }: { method: string; input: any }) => { plugin.asked.push(method); return plugin.answer(method, input) },
+  request: async ({ method, input }: { method: string; input: any }) => { plugin.asked.push(method); return plugin.answer(method, input) ?? undefined },
 }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true }, registerPlugin: () => plugin }))
 
@@ -28,12 +29,12 @@ function answers(extra: (method: string, input: any) => unknown = () => undefine
     'groups.private.list': { conversations: [row] }, 'groups.private.status': null,
   } as Record<string, unknown>)[method]
 }
-async function open(built = ['groups.features', ...NINE]) {
+async function open(built = ['groups.features', ...NINE], linked = true) {
   plugin.built = built
   plugin.asked = []
   answers()
   const heard: Changed[] = []
-  const source = nativeGroups(true)!
+  const source = nativeGroups(linked)!
   const stop = await source.listen(event => { heard.push(event) }, () => {}, () => {})
   const session = (await source.session())!
   return { session, heard, stop, tell: (event: object) => plugin.listeners['groups.changed']!({ ...club, ...event }), offers: async () => (await session.request('groups.features', club)).methods }
@@ -118,6 +119,26 @@ it('offers nothing on an answer about what works there that was asked for before
   answers(method => { if (method === 'groups.features') at.tell({ reason: 'permissions', what: 'rights' }) })
   await expect(at.offers()).rejects.toEqual({ code: 'stale_revision' })
   await expect(at.session.request('groups.private.list', dev)).rejects.toEqual(refused)
+})
+
+// The client answers `null` for an ID that it knows nothing of: each private message asks that before it goes.
+it.each([['a private server', false], ['Mousse Plus', true]])('sends a private message that the client knows nothing of yet, once, on %s', async (_, linked) => {
+  plugin.watchV1 = true
+  const at = await open(undefined, linked)
+  await at.session.watch!('club', ['dev'])
+  at.tell({ reason: 'coverage', notLive: [] })
+  await at.offers()
+  let gone: object | null = null
+  answers((method, input) => {
+    if (method === 'groups.private.status') return gone
+    if (method === 'groups.private.send') return gone = { intent: { kind: 'send', input }, conversationId: 'c1', receipt: { ...dev, clientMessageId: 'op', messageId: 'm', sequence: '2' } }
+  })
+  const send = () => at.session.request('groups.private.send', { ...club, conversationId: 'c1', clientMessageId: 'op', text: 'Hi', mentions: [], audienceVersion: 1 })
+  expect(await send()).toMatchObject({ messageId: 'm' })
+  // Retry: known now, and does not go a second time.
+  expect(await send()).toMatchObject({ messageId: 'm' })
+  expect(plugin.asked.filter(method => method === 'groups.private.send')).toHaveLength(1)
+  plugin.watchV1 = false
 })
 
 it('sends nothing once access changed while it was being checked', async () => {

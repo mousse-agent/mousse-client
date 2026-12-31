@@ -2,13 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
+import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter, mayPost } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
+import { useGroupCard } from './GroupCard'
 import { GroupSettings, type Write } from './GroupSettings'
+import { CardOf } from './GroupWho'
+import { canWritePrivately } from './PrivateBox'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
@@ -16,8 +19,8 @@ import { codeOf, isRefusal, whyFailed } from './problems'
 import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
-/** `botId`: with Group info, the bot whose sheet opens over it. */
-export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string; botId?: string }
+/** `botId`: with Group info, the bot whose sheet opens over it. `person`: with a channel, whom to write to privately at once. */
+export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string; botId?: string; person?: string }
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
@@ -268,6 +271,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     void submit()
   }
 
+  const { cardOf, card } = useGroupCard({ directory, group: data?.group, message: (memberId, features) => {
+    const { group, channel } = data!
+    return channel && memberId !== group.myMemberId && canWritePrivately(features) && mayPost(group, channel) ? () => show({ groupId, channelId, person: memberId }) : undefined
+  } })
   const title = target.create ? 'Create channel' : channelId
     ? editing ? 'Manage access' : 'Channel info'
     : editing ? 'Manage Group' : 'Group info'
@@ -358,10 +365,11 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
           <fieldset className="mg-stack" key={String(editing)}>
-            {contents(data)}
+            <CardOf.Provider value={cardOf}>{contents(data)}</CardOf.Provider>
             {(editing || target.create) && lock(<Button variant="ghost" onClick={back}>Cancel</Button>)}
           </fieldset>
         )}
+        {card}
       </div>
     </Sheet>
   )
