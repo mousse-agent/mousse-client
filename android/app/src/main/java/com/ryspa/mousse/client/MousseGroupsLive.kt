@@ -4,6 +4,7 @@ import com.getcapacitor.JSObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
+import org.json.JSONObject
 import org.json.JSONException
 
 /** What a live watch tells of a Group, as JSON (`GroupsEvents` of the Rust library). */
@@ -38,6 +39,10 @@ internal fun groupsChannels(given: JSONArray?): List<String>? {
     val ids = (0 until (given?.length() ?: 0)).map { given?.opt(it) as? String }
     return ids.filterNotNull().filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() && it.size == ids.size }
 }
+
+/** The channels whose messages the page keeps, each with the last place it has: empty where it has none. */
+internal fun groupsPlaces(given: JSONObject?): Map<String, String> =
+    given?.keys()?.asSequence()?.associateWith { given.opt(it) as? String ?: "" }.orEmpty()
 
 /**
  * The live side of the open profile: its watches, and what they go by (the app in front, the network). None of it waits
@@ -85,18 +90,19 @@ internal class MousseGroupsLive {
     fun networkChanged() = lane.execute { tell { it.networkChanged() } }
 
     /** [done] gets null, or why not. */
-    fun watch(page: MousseGroupsEvents, sessionId: String?, groupId: String?, channelIds: List<String>?, done: (String?) -> Unit) =
-        ask(page, sessionId, done) { open ->
-            if (groupId.isNullOrEmpty() || channelIds.isNullOrEmpty()) throw MousseGroupsFailure("invalid_request")
-            // A watch that goes on does not say again that it is up, and a new page has to hear it.
-            val other = watched[groupId]
-            if (other != null && other !== page) {
-                watched.remove(groupId)
-                open.unwatch(groupId)
-            }
-            open.watch(groupId, channelIds)
-            watched[groupId] = page
+    fun watch(
+        page: MousseGroupsEvents, sessionId: String?, groupId: String?, channelIds: List<String>?, places: Map<String, String>, done: (String?) -> Unit,
+    ) = ask(page, sessionId, done) { open ->
+        if (groupId.isNullOrEmpty() || channelIds.isNullOrEmpty()) throw MousseGroupsFailure("invalid_request")
+        // A watch that goes on does not say again that it is up, and a new page has to hear it.
+        val other = watched[groupId]
+        if (other != null && other !== page) {
+            watched.remove(groupId)
+            open.unwatch(groupId)
         }
+        open.watch(groupId, channelIds, places)
+        watched[groupId] = page
+    }
 
     fun unwatch(page: MousseGroupsEvents, sessionId: String?, groupId: String?, done: (String?) -> Unit) =
         ask(page, sessionId, done) { open ->

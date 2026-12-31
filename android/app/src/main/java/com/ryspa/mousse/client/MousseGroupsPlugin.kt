@@ -32,8 +32,11 @@ internal interface MousseGroupsBackend {
     fun permissionMethods(): List<String> = emptyList()
     /** [events] hears of every watched Group from now on. This and the calls below never wait for a running [request]. */
     fun listen(events: MousseGroupsEvents)
-    /** Watches these channels until [unwatch]; called again, it only changes them. Throws [MousseGroupsFailure]. */
-    fun watch(groupId: String, channelIds: List<String>)
+    /**
+     * Watches these channels until [unwatch]; called again, it only changes them. [places]: the channels whose messages
+     * the page keeps, each with the last place it has, empty for none. Throws [MousseGroupsFailure].
+     */
+    fun watch(groupId: String, channelIds: List<String>, places: Map<String, String>)
     fun unwatch(groupId: String)
     /** Whether the app is in front. Not, until told: a watch is up only while it is. */
     fun setForeground(open: Boolean)
@@ -337,8 +340,9 @@ class MousseGroupsPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun watch(call: PluginCall) =
-        live.watch(page, call.getString("sessionId"), call.getString("groupId"), groupsChannels(call.getArray("channelIds"))) { settle(call, it) }
+    fun watch(call: PluginCall) = live.watch(
+        page, call.getString("sessionId"), call.getString("groupId"), groupsChannels(call.getArray("channelIds")), groupsPlaces(call.getObject("places")),
+    ) { settle(call, it) }
 
     @PluginMethod
     fun unwatch(call: PluginCall) = live.unwatch(page, call.getString("sessionId"), call.getString("groupId")) { settle(call, it) }

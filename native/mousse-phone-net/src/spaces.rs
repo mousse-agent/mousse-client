@@ -176,8 +176,8 @@ pub struct PhoneSpacesProfile {
     busy: Mutex<()>,
     /// The Groups the app watches, until it says otherwise or shuts down.
     watches: Mutex<HashMap<String, Watched>>,
-    /// What the app has read, as on a hosted session.
-    opened: Mutex<HashMap<(String, String), u64>>,
+    /// The revision of each Group that the app has read, as on a hosted session.
+    revisions: Mutex<HashMap<String, u64>>,
     /// Never sent: no Plus tells of a change on a private server.
     word: tokio::sync::watch::Sender<()>,
     /// Lives as long as the profile.
@@ -250,16 +250,17 @@ pub(crate) const LONG_NAMES: &str = "groups.names";
 
 /// What this build can do with a message besides reading and sending it, named to the app too: an app newer than its
 /// native part then offers nothing that would only fail. Whether a Group's server takes them is for the server to say.
-pub(crate) const MESSAGE_METHODS: [&str; 5] = [
-    REACTIONS,
+pub(crate) const MESSAGE_METHODS: [&str; 9] = [
+    "groups.messages.get",
+    "groups.messages.read",
+    "groups.messages.edit",
+    "groups.messages.remove",
+    "groups.messages.answer",
     "groups.react",
     "groups.files.begin",
     "groups.files.part",
     "groups.files.read",
 ];
-
-/// The embedded client reads reactions, and its watch takes `reactions: true`. An older one refuses the whole watch.
-pub(crate) const REACTIONS: &str = "groups.reactions";
 
 /// Whether `groups.names {"long":true}` was answered in this process. It
 /// cannot be undone, so once is enough.
@@ -299,11 +300,6 @@ fn abilities_for(capabilities: &[&str]) -> &'static [&'static str] {
     } else {
         &[]
     }
-}
-
-/// Whether a watch asks to hear of reactions: only of a client that lists `groups.reactions`.
-pub(crate) fn opts_reactions(capabilities: &[&str]) -> bool {
-    capabilities.contains(&REACTIONS)
 }
 
 /// Whether a watch asks for `uncapped`: only of a client that lists `groups.uncapped`.
@@ -417,7 +413,7 @@ impl PhoneSpacesProfile {
             profile: Arc::new(Turns::new(Some(profile))),
             busy: Mutex::new(()),
             watches: Mutex::new(HashMap::new()),
-            opened: Mutex::new(HashMap::new()),
+            revisions: Mutex::new(HashMap::new()),
             word: tokio::sync::watch::Sender::new(()),
             alive: tokio::sync::watch::Sender::new(()),
             open: tokio::sync::watch::Sender::new(false),
@@ -495,13 +491,8 @@ impl PhoneSpacesProfile {
                 let mut profile = self.profile.lock().await;
                 let answer = ask(&mut profile, op, &input_json).await;
                 // Under the profile lock, so a watch starts either before this was read or from it on.
-                let method = match op {
-                    Operation::Open => "groups.open",
-                    Operation::Info => "groups.info",
-                    _ => "",
-                };
-                if let Ok(answer) = &answer {
-                    note_opened(&self.opened, method, answer);
+                if let (Operation::Info, Ok(answer)) = (op, &answer) {
+                    note_revision(&self.revisions, answer);
                 }
                 answer
             };
@@ -556,9 +547,16 @@ impl PhoneSpacesProfile {
     /// `shutdown`, while the app is in front and whatever becomes of the
     /// connection, as `PhoneNetEngine::hosted_watch` does on a hosted session:
     /// the same `groups.changed` events go to this profile's listener (see
-    /// `live.rs`). Returns at once, never behind a request; called again, it
+    /// `live.rs`). `places` names the channels whose messages the app keeps,
+    /// each with the last place it has, empty for none: their events go on
+    /// from there. Returns at once, never behind a request; called again, it
     /// only changes the channels.
-    pub fn watch(&self, group_id: String, channel_ids: Vec<String>) -> Result<(), SpacesError> {
+    pub fn watch(
+        &self,
+        group_id: String,
+        channel_ids: Vec<String>,
+        places: HashMap<String, String>,
+    ) -> Result<(), SpacesError> {
         if group_id.is_empty() || channel_ids.is_empty() || channel_ids.iter().any(String::is_empty)
         {
             return Err(failure("invalid_request"));
@@ -569,22 +567,23 @@ impl PhoneSpacesProfile {
         if self.closed.load(Ordering::SeqCst) {
             return Err(failure("closed"));
         }
+        let shown = live::Shown { channels: channel_ids, places };
         if let Some(watched) = watches.get(&group_id) {
-            watched.channels.send_replace(channel_ids);
+            watched.shown.send_replace(shown);
             return Ok(());
         }
-        let channels = tokio::sync::watch::Sender::new(channel_ids);
+        let shown = tokio::sync::watch::Sender::new(shown);
         let signals = live::Signals {
             open: self.open.subscribe(),
             network: self.network.subscribe(),
             session: self.alive.subscribe(),
             word: self.word.subscribe(),
-            channels: channels.subscribe(),
+            shown: shown.subscribe(),
         };
         let up = live::Up::default();
         let watch = keep_private(self.me.clone(), group_id.clone(), up.clone(), signals);
         let task = runtime.spawn(watch);
-        watches.insert(group_id, Watched { channels, task, up });
+        watches.insert(group_id, Watched { shown, task, up });
         Ok(())
     }
 
@@ -636,11 +635,7 @@ fn keep_private(
             async move {
                 let phone = phone.ok_or_else(|| failure("closed"))?;
                 let mut slot = phone.profile.lock().await;
-                let opened = |channel: &str| {
-                    let opened = phone.opened.lock().ok()?;
-                    opened.get(&(group.clone(), channel.to_owned())).copied()
-                };
-                live::after_opened(&mut input, opened(""), opened);
+                live::after_read(&mut input, read_revision(&phone.revisions, &group));
                 let profile = slot.as_mut().ok_or_else(|| failure("closed"))?;
                 let (ack, watch, owed) = profile.start_watch(&input.to_string()).await?;
                 Ok((input, ack, watch, settle(phone.profile.clone(), owed)))
@@ -657,17 +652,21 @@ fn keep_private(
 }
 
 /// Do what a watch that began still owes its Group, once the app asks nothing
-/// for a moment: tell the Group what this phone takes past the old caps, and
+/// for a moment: remove again what a server that was restored from a copy
+/// brought back, tell the Group what this phone takes past the old caps, and
 /// read what all of the owner's devices take, which is told as `uncapped`.
 /// Approval cards are left to the owner's computer, which runs the bots.
 fn settle<T: AsProfile + Send + 'static>(turns: Arc<Turns<T>>, owed: Vec<Owed>) -> Work<'static, Option<serde_json::Value>> {
     Box::pin(async move {
-        let abilities = owed.into_iter().find(|owed| matches!(owed, Owed::Abilities { .. }))?;
-        let work = turns.quiet(|slot| {
-            let abilities = abilities.clone();
-            Box::pin(async move { slot.as_profile()?.settle(&abilities).await })
-        });
-        work.await
+        let mut said = None;
+        for owed in owed.into_iter().filter(|owed| !matches!(owed, Owed::Cards { .. })) {
+            let work = turns.quiet(|slot| {
+                let owed = owed.clone();
+                Box::pin(async move { slot.as_profile()?.settle(&owed).await })
+            });
+            said = work.await.or(said);
+        }
+        said
     })
 }
 
@@ -706,21 +705,16 @@ fn watch_allows(watches: &Mutex<HashMap<String, Watched>>, operation: &str, inpu
     watches.get(group).is_some_and(|watched| watched.up.is_up())
 }
 
-/// The app has read this answer: a page of a channel, or a Group.
-fn note_opened(
-    opened: &Mutex<HashMap<(String, String), u64>>,
-    method: &str,
-    answer: &serde_json::Value,
-) {
-    let text = |key: &str| answer[key].as_str().unwrap_or_default();
-    let (channel, at) = match method {
-        "groups.open" => (text("channelId"), text("head")),
-        "groups.info" => ("", text("revision")),
-        _ => return,
-    };
-    if let (Ok(at), Ok(mut opened)) = (at.parse(), opened.lock()) {
-        opened.insert((text("groupId").into(), channel.into()), at);
+/// The app has read this Group.
+fn note_revision(revisions: &Mutex<HashMap<String, u64>>, group: &serde_json::Value) {
+    let text = |key: &str| group[key].as_str().unwrap_or_default();
+    if let (Ok(at), Ok(mut revisions)) = (text("revision").parse(), revisions.lock()) {
+        revisions.insert(text("groupId").into(), at);
     }
+}
+
+fn read_revision(revisions: &Mutex<HashMap<String, u64>>, group: &str) -> Option<u64> {
+    revisions.lock().ok()?.get(group).copied()
 }
 
 /// What the app may ask of a profile. Never the owner's own requests, its
@@ -743,7 +737,11 @@ fn offered(op: Operation) -> bool {
             | Operation::Open
             | Operation::History
             | Operation::Send
-            | Operation::Reactions
+            | Operation::MessagesGet
+            | Operation::MessagesRead
+            | Operation::MessagesEdit
+            | Operation::MessagesRemove
+            | Operation::MessagesAnswer
             | Operation::React
             | Operation::FilesBegin
             | Operation::FilesPart
@@ -802,7 +800,8 @@ fn bounded(op: Operation) -> bool {
             | Operation::RightsRead
             | Operation::ReceiptsList
             | Operation::Open
-            | Operation::Reactions
+            | Operation::MessagesGet
+            | Operation::MessagesRead
             | Operation::FilesRead
             | Operation::PrivateChannels
             | Operation::PrivateList
@@ -849,10 +848,9 @@ pub(crate) struct Hosted {
     profile: Arc<Turns<Profile>>,
     /// As in [`PhoneSpacesProfile`].
     connections: Connections,
-    watches: Mutex<std::collections::HashMap<String, Watched>>,
-    /// What the app has read: the newest message of each channel, by Group
-    /// and channel, and the revision of each Group, under an empty channel.
-    opened: Mutex<std::collections::HashMap<(String, String), u64>>,
+    watches: Mutex<HashMap<String, Watched>>,
+    /// The revision of each Group that the app has read.
+    revisions: Mutex<HashMap<String, u64>>,
     discovery: Discovery,
     /// Dropped with the session, which ends its stream.
     alive: tokio::sync::watch::Sender<()>,
@@ -860,7 +858,7 @@ pub(crate) struct Hosted {
 
 /// A Group the app watches, until it says otherwise or the session ends.
 struct Watched {
-    channels: tokio::sync::watch::Sender<Vec<String>>,
+    shown: tokio::sync::watch::Sender<live::Shown>,
     task: tokio::task::JoinHandle<()>,
     up: live::Up,
 }
@@ -882,10 +880,6 @@ impl Hosted {
         if let Ok(mut map) = self.watches.lock() {
             map.clear();
         }
-    }
-
-    fn note_opened(&self, method: &str, answer: &serde_json::Value) {
-        note_opened(&self.opened, method, answer);
     }
 
     fn is_current(&self, engine: &PhoneNetEngine) -> bool {
@@ -1626,8 +1620,8 @@ impl PhoneNetEngine {
                 root,
                 session: crate::attempt_id(),
                 generation,
-                watches: Mutex::new(std::collections::HashMap::new()),
-                opened: Mutex::new(std::collections::HashMap::new()),
+                watches: Mutex::new(HashMap::new()),
+                revisions: Mutex::new(HashMap::new()),
                 discovery,
                 alive: tokio::sync::watch::Sender::new(()),
             });
@@ -1701,13 +1695,15 @@ impl PhoneNetEngine {
 
     /// Watch these channels of a Group until `hosted_unwatch`, wherever the
     /// app is and whatever becomes of the connection. Returns at once; called
-    /// again, it only changes the channels. See `live.rs` for what it tells.
+    /// again, it only changes the channels. `places` as in
+    /// `PhoneSpacesProfile::watch`. See `live.rs` for what it tells.
     /// `groups.private.*` operations of the Group work only while it is up.
     pub fn hosted_watch(
         &self,
         session_id: String,
         group_id: String,
         channel_ids: Vec<String>,
+        places: HashMap<String, String>,
     ) -> Result<String, SpacesError> {
         let hosted = self.hosted_snapshot(&session_id)?;
         if channel_ids.is_empty() || channel_ids.iter().any(String::is_empty) {
@@ -1715,21 +1711,22 @@ impl PhoneNetEngine {
         }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
         let mut watches = hosted.watches.lock().map_err(|_| failure("unavailable"))?;
+        let shown = live::Shown { channels: channel_ids, places };
         if let Some(watched) = watches.get(&group_id) {
-            watched.channels.send_replace(channel_ids);
+            watched.shown.send_replace(shown);
             return Ok("{}".into());
         }
-        let channels = tokio::sync::watch::Sender::new(channel_ids);
+        let shown = tokio::sync::watch::Sender::new(shown);
         let signals = live::Signals {
             open: self.app_foreground.subscribe(),
             network: self.network_changes.subscribe(),
             session: hosted.alive.subscribe(),
             word: hosted.discovery.word.subscribe(),
-            channels: channels.subscribe(),
+            shown: shown.subscribe(),
         };
         let up = live::Up::default();
         let task = runtime.spawn(self.keep_watch(&hosted, group_id.clone(), up.clone(), signals));
-        watches.insert(group_id, Watched { channels, task, up });
+        watches.insert(group_id, Watched { shown, task, up });
         Ok("{}".into())
     }
 
@@ -1767,11 +1764,11 @@ impl PhoneNetEngine {
         if is_hosted_read(method) {
             return Box::pin(within(READ_LIMIT, request));
         }
-        if method != "groups.open" {
+        if !matches!(method, "groups.open" | "groups.messages.read") {
             return Box::pin(request);
         }
-        // To open a channel marks its messages as read, up to the newest at
-        // that time. One that still waits when the person leaves is given up.
+        // Both mark messages as read. One that still waits when the person
+        // leaves is given up.
         let front = self.app_foreground.subscribe();
         Box::pin(within(READ_LIMIT, while_in_front(front, request)))
     }
@@ -1803,11 +1800,7 @@ impl PhoneNetEngine {
                 async move {
                     let hosted = hosted.ok_or_else(|| failure("closed"))?;
                     let mut profile = hosted.profile.lock().await;
-                    let opened = |channel: &str| {
-                        let opened = hosted.opened.lock().ok()?;
-                        opened.get(&(group.clone(), channel.to_owned())).copied()
-                    };
-                    live::after_opened(&mut input, opened(""), opened);
+                    live::after_read(&mut input, read_revision(&hosted.revisions, &group));
                     let (ack, watch, owed) = profile.start_watch(&input.to_string()).await?;
                     Ok((input, ack, watch, settle(hosted.profile.clone(), owed)))
                 }
@@ -1844,7 +1837,7 @@ fn hosted_offered(method: &str) -> bool {
 }
 
 /// The reads on a hosted session that the app waits for no longer than any
-/// read. A channel opened and older pages have their own rules.
+/// read. What marks a channel as read and older pages have their own rules.
 fn is_hosted_read(method: &str) -> bool {
     matches!(
         method,
@@ -1856,7 +1849,7 @@ fn is_hosted_read(method: &str) -> bool {
             | "groups.private.status"
             | "groups.requests.list"
             | "groups.approvals.list"
-            | "groups.reactions"
+            | "groups.messages.get"
             | "groups.files.read"
     )
 }
@@ -1887,7 +1880,9 @@ fn ask_as<'a>(
             .await?;
         // Under the profile lock, so a watch starts either before this was
         // read or from it on.
-        hosted.note_opened(method, &answer);
+        if method == "groups.info" {
+            note_revision(&hosted.revisions, &answer);
+        }
         Ok(answer)
     })
 }
