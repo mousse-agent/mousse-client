@@ -182,8 +182,13 @@ describe('replying to selected text in a thread', () => {
     const quotes = [{ text: 'Done.', sourceId: 'i3', place: 'whole' as const }, { text: 'clean', sourceId: 'i3', place: { part: 0, start: 20, end: 25, before: 'is ', after: ', so' } }]
     saveDraftQuotes('d', [...quotes, { text: 'typed', sourceId: 'i3', place: { part: 0, start: 9 } as never }])
     // A broken place is dropped, not guessed at.
-    expect(loadDraftQuotes('d')).toEqual([...quotes, { text: 'typed', sourceId: 'i3' }])
-    expect(quoteSourcesOf(loadDraftQuotes('d'))).toEqual([{ quote: 0, messageId: 'i3' }, { quote: 1, messageId: 'i3', ...quotes[1]!.place as object }])
+    const place = { part: 0, start: 20, end: 25 }
+    expect(localStorage.getItem('mousse.composer.quotes.d')).not.toMatch(/before|after/)
+    expect(loadDraftQuotes('d')).toEqual([quotes[0], { ...quotes[1], place }, { text: 'typed', sourceId: 'i3' }])
+    expect(quoteSourcesOf(loadDraftQuotes('d'))).toEqual([{ quote: 0, messageId: 'i3' }, { quote: 1, messageId: 'i3', ...place }])
+    localStorage.setItem('mousse.composer.quotes.d', JSON.stringify(quotes))
+    expect(loadDraftQuotes('d')[1]?.place).toEqual(place)
+    expect(localStorage.getItem('mousse.composer.quotes.d')).not.toMatch(/before|after/)
     // A quote put back by its words alone (a message moved back for editing) has no place.
     registerQuote(quotes[1]!)
     expect(quoteSourcesOf(quotesOfMessage('> clean\n\nwhy?').quotes)).toEqual([])

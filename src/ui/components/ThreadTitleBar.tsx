@@ -5,7 +5,7 @@ import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { useTopRoom } from '../hooks/useTopRoom'
 import { describeChoice, type ChoiceView } from '../lib/modelChoice'
 import { ContextRing, ContextSheet, ModelSheet, SelectionMark, SheetOption, isPlanless, reasoningLevelLabel, PERMISSION_META } from './ComposerSheets'
-import { AlertTriangle, ChevronDown, CircleAlert, Pencil, ShieldCheck, ShieldOff, SignalFull, SignalLow, SignalMedium, SignalNone, Wand2 } from './icons'
+import { AlertTriangle, ChevronDown, CircleAlert, Copy, Pencil, ShieldCheck, ShieldOff, SignalFull, SignalLow, SignalMedium, SignalNone, Wand2 } from './icons'
 import { Sheet } from './Sheet'
 import { Spinner } from './primitives'
 
@@ -132,9 +132,10 @@ export type ForkInMode = (mode: PermissionMode, clientRequestId: string, model?:
  * it (after a spinner while a reply runs, or the Needs you or Failed mark), then the thread settings button and the screen's own actions. The button is the
  * model's provider mark, with a shield at its corner for Full access, the one mode that acts without asking. It opens
  * the Thread sheet (ThreadSettings.kt): Model and Access rows, each showing its value. Model opens the model
- * sheet, whose Reasoning row sets the effort; Access forks the thread in another mode, or picks a fork's until its first message. On a wide screen the context ring sits beside the button.
+ * sheet, whose Reasoning row sets the effort; Access forks the thread in another mode, or picks a fork's until its first message. Copy reference copies the thread's link.
+ * On a wide screen the context ring sits beside the button.
  */
-export function ThreadTitleBar({ header, scroller, settings, onFork, usage, state, wide }: { header: ThreadHeader; scroller: RefObject<HTMLElement>; settings: ThreadSettings; onFork: ForkInMode; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
+export function ThreadTitleBar({ header, scroller, settings, onFork, onCopyReference, usage, state, wide }: { header: ThreadHeader; scroller: RefObject<HTMLElement>; settings: ThreadSettings; onFork: ForkInMode; onCopyReference(): void; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
   const close = () => setOpen(undefined)
   const { options, choice, access } = settings
@@ -199,6 +200,10 @@ export function ThreadTitleBar({ header, scroller, settings, onFork, usage, stat
             <div className="m-thread-settings">
               <SettingRow label="Model" value={modelName} icon={<SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />} onClick={() => setOpen('model')} />
               <SettingRow label="Access" value={accessName} detail={missingMode} icon={<AccessIcon mode={access} />} warning={full} disabled={!accessModes.length} onClick={() => setOpen('access')} />
+              <button type="button" className="m-setting-row" onClick={() => { close(); onCopyReference() }}>
+                <span className="m-setting-row__icon" aria-hidden="true"><Copy size={24} /></span>
+                <span className="m-setting-row__label">Copy reference</span>
+              </button>
               {settings.error && <p className="m-settings__note m-settings__note--error" role="alert">{settings.error}</p>}
             </div>
           </Sheet>

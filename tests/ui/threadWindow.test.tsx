@@ -271,6 +271,112 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect(shows('a60')).toBe(true)
   })
 
+  /** A run of twelve messages in the turn of question 60: the prompt's, or one that a result woke. While it is at work only its first message names it. */
+  const run = (name: string, from: number, live = false): ChatItem[] => [
+    name === 'a' ? { ...turn(60)[0]!, turnId: name } : { id: `n${name}`, role: 'user', kind: 'message', text: '<mousse_notice kind="subagent_result">done</mousse_notice>', createdAt: from, status: 'done', turnId: name, notice: { subagent: [{ delegationId: name, childThreadId: name, title: 'Review', runStatus: 'completed', fullyShown: true }] } },
+    ...Array.from({ length: 12 }, (_, n): ChatItem => ({ id: `${name}${n}`, role: 'assistant', kind: 'message', text: `${name}${n}`, createdAt: from + 1 + n, status: 'done', ...(live ? {} : { turnId: name }) })),
+  ]
+  const at = (runId: string, turnStartedAt: number) => ({ phase: 'thinking' as const, runId, turnStartedAt })
+
+  it('leaves open the run the reader is in as it ends, and neither what the turn said before it nor what it says next', async () => {
+    const { rowTop, browser, scrollTo, scroller, show } = await open()
+    await show([...held, ...run('a', 700)])
+    expect(shows('a5')).toBe(false)
+    await show([...held, ...run('a', 700), ...run('b', 800, true)], at('b', 800))
+    expect(shows('a5')).toBe(false)
+    await scrollTo(scroller().scrollHeight - VIEW - 400)
+    const reading = rowTop('b6')
+    browser.holds = false
+    await show([...held, ...run('a', 700), ...run('b', 800)])
+    expect(rowTop('b6')).toBe(reading)
+    expect([shows('a5'), shows('b0')]).toEqual([false, true])
+    // It is woken again, and once more, below what the reader reads.
+    for (const [index, name] of ['c', 'd', 'e', 'f', 'g', 'h'].entries()) {
+      const before = ['c', 'd', 'e', 'f', 'g', 'h'].slice(0, index).flatMap((earlier, n) => run(earlier, 900 + n * 100))
+      const from = 900 + index * 100
+      await show([...held, ...run('a', 700), ...run('b', 800), ...before, ...run(name, from, true)], at(name, from))
+      expect(shows(`${name}0`)).toBe(true)
+      await show([...held, ...run('a', 700), ...run('b', 800), ...before, ...run(name, from)])
+      expect(rowTop('b6')).toBe(reading)
+      expect([shows('a5'), shows('b0'), shows(`${name}0`), shows(`${name}11`)]).toEqual([false, true, false, true])
+    }
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect([shows('b0'), shows('b11'), shows('h11')]).toEqual([false, false, true])
+  })
+
+  it('leaves an answer in full under its reader when the next one comes, and makes it a row once they go to the latest', async () => {
+    const { rowTop, browser, scrollTo, scroller, show } = await open()
+    const long = (id: string, runId: string, createdAt: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text: 'What was found, and what was done about it since.\n'.repeat(9), createdAt, status: 'done', turnId: runId })
+    const woken = run('c', 900)[0]!
+    const first = [...held, { ...turn(60)[0]!, turnId: 'a' }, long('a-says', 'a', 701), run('b', 800)[0]!, long('b-says', 'b', 801)]
+    const titles = () => host!.querySelectorAll('[data-testid="older-answer"]').length
+    browser.sizes.set('b-says', 1200)
+    await show(first)
+    expect([shows('a-says'), shows('b-says'), titles()]).toEqual([false, true, 1])
+    await show([...first, woken], at('c', 900))
+    await scrollTo(scroller().scrollHeight - VIEW - 700)
+    const reading = rowTop('b-says')
+    browser.holds = false
+    await show([...first, woken, long('c-says', 'c', 901)])
+    expect(rowTop('b-says')).toBe(reading)
+    expect([shows('b-says'), shows('c-says'), titles()]).toEqual([true, true, 1])
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect([shows('b-says'), shows('c-says'), titles()]).toEqual([false, true, 2])
+    // One who follows the end has the newest answer in full, and the one before it as a row, at once.
+    const again = run('d', 1000)[0]!
+    await show([...first, woken, long('c-says', 'c', 901), again], at('d', 1000))
+    await show([...first, woken, long('c-says', 'c', 901), again, long('d-says', 'd', 1001)])
+    expect([shows('c-says'), shows('d-says'), titles()]).toEqual([false, true, 3])
+  })
+
+  const answer = (name: string, n: number): ChatItem => ({ id: `${name}-says`, role: 'assistant', kind: 'message', text: `This is answer ${name}.\n\n${'What was found, and what was done about it since.\n\n'.repeat(5)}`, createdAt: 700 + n * 100 + 50, status: 'done', turnId: name })
+  const answers = (names: string) => [...names].flatMap((name, n) => [run(name, 700 + n * 100)[0]!, answer(name, n)])
+  const older = () => [...host!.querySelectorAll('[data-testid="older-answer"]')].map((row) => row.textContent)
+
+  it('leaves the row of an answer under its reader when the next one makes it one of the oldest', async () => {
+    const { browser, scrollTo, scroller, show } = await open()
+    const four = [...held, ...answers('abcd')]
+    await show([...four, run('e', 1100)[0]!], at('e', 1100))
+    expect(older()).toEqual(['This is answer a', 'This is answer b', 'This is answer c'])
+    browser.sizes.set('d-says', 1200)
+    await scrollTo(scroller().scrollHeight - VIEW - 700)
+    browser.holds = false
+    await show([...held, ...answers('abcde')])
+    expect(older()).toEqual(['This is answer a', 'This is answer b', 'This is answer c'])
+    expect(shows('d-says')).toBe(true)
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect(older()).toEqual(['This is answer b', 'This is answer c', 'This is answer d'])
+    expect(shows('d-says')).toBe(false)
+  })
+
+  it('makes what it left open under the reader a row at the latest, also when the prompt came since', async () => {
+    const { browser, scrollTo, scroller, show } = await open()
+    const note: ChatItem = { id: 'local-earlier', role: 'system', text: 'Earlier messages', createdAt: 1, status: 'done' }
+    const partial = (names: string) => [note, ...answers(names).slice(1)]
+    await show([...partial('ab'), run('c', 900)[0]!], at('c', 900))
+    browser.sizes.set('b-says', 1200)
+    await scrollTo(scroller().scrollHeight - VIEW - 700)
+    browser.holds = false
+    await show(partial('abc'))
+    expect([shows('b-says'), older()]).toEqual([true, ['This is answer a']])
+    await show([...held, ...answers('abc')])
+    expect([shows('b-says'), older()]).toEqual([true, ['This is answer a']])
+    await act(async () => fireEvent.click(host!.querySelector('.m-tl-jump')!))
+    expect([shows('b-says'), older()]).toEqual([false, ['This is answer a', 'This is answer b']])
+  })
+
+  it('reads on for a reader at the top while what comes is all behind the line of a finished turn', async () => {
+    const { scrollTo, show, deliver } = await open()
+    const note: ChatItem = { id: 'local-earlier', role: 'system', text: 'Earlier messages', createdAt: 1, status: 'done' }
+    const earlier = { earlier: { count: 100, loadable: true } }
+    const long = run('a', 700).slice(1)
+    await show([note, ...long, ...Array.from({ length: 10 }, (_, n) => turn(80 + n)).flat()], earlier)
+    await scrollTo(0)
+    expect(host!.querySelector('.m-loading')).not.toBeNull()
+    await act(async () => deliver())
+    expect(shows('a5')).toBe(false)
+  })
+
   it('folds the work of a turn that ends while the view follows the end, or while the reader is in another turn', async () => {
     const { scrollTo, show } = await open()
     const running = (n: number): ChatItem[] => [turn(n)[0]!, { id: `w${n}`, role: 'assistant', kind: 'message', text: 'Step', createdAt: n * 10 + 1, status: 'done' }]

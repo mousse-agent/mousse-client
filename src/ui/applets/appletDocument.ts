@@ -36,6 +36,15 @@ export function appletDocument(source: AppletSource, state?: unknown, appearance
  // The browser itself tells the app with each event whether the person just pressed in here; the count tells one press from the next.
  const toHost='userActivation' in MessageEvent.prototype?{targetOrigin:'*',includeUserActivation:true}:'*';let press=0;
  for(const type of ['pointerdown','keydown'])addEventListener(type,event=>{if(event.isTrusted&&!event.repeat)press++},true);
+ // A finger pulling the page down scrolls the conversation, whose own listeners never see it. On screen: the frame moves along with it.
+ let pull,told=0;const passive={capture:true,passive:true};
+ addEventListener('touchstart',event=>{const touch=event.touches[0];pull=event.touches.length===1?{x:touch.screenX,top:touch.screenY,down:false}:undefined},passive);
+ for(const type of ['touchmove','touchend','touchcancel'])addEventListener(type,event=>{
+  if(!pull)return;const touch=event.touches[0];
+  if(touch){pull.top=Math.min(pull.top,touch.screenY);const down=touch.screenY-pull.top;pull.down=down>8&&down>Math.abs(touch.screenX-pull.x)}
+  if(pull.down&&(!touch||Date.now()-told>=100)){told=Date.now();send('pulled',null)}
+  if(!touch)pull=undefined;
+ },passive);
  const appearanceTokens=${json(APPLET_APPEARANCE_TOKENS)},defaultAppearance=${json(DEFAULT_APPLET_APPEARANCE)};let currentAppearance;
  const applyAppearance=value=>{
   if(!value||typeof value!=='object'||!['dark','light'].includes(value.colorScheme)||typeof value.theme!=='string'||!/^[a-z0-9-]{1,40}$/.test(value.theme)||typeof value.reducedMotion!=='boolean')return false;

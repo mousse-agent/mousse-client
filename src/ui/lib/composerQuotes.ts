@@ -96,6 +96,11 @@ export function expandQuotes(quotes: readonly ComposerQuote[], typed: string): s
   return parts.join('\n\n')
 }
 
+/** A draft its screen keeps as one text: its quotes, then the words just as they are typed. `quotesOfMessage` takes it apart. */
+export function draftWithQuotes(quotes: readonly ComposerQuote[], typed: string): string {
+  return quotes.length ? `${expandQuotes(quotes, '')}\n\n${typed.trimStart()}` : typed
+}
+
 /** Where the quotes of a message sent now are from, for its agent (`SentQuoteSource`): the known ones only, never a guess. */
 export function quoteSourcesOf(quotes: readonly ComposerQuote[]): Array<SentQuoteSource | SentReplySource> {
   return quotes.flatMap(({ sourceId, place }, quote) => {
@@ -213,10 +218,17 @@ export function quotesOfMessage(text: string): { quotes: ComposerQuote[]; text: 
   return { quotes, text: rest.map((segment) => segment.text).join('') }
 }
 
+// Persist the place, never adjacent words. Remove those words from preview drafts on first read too.
+const draftField = (field: string, value: unknown) => field === 'before' || field === 'after' ? undefined : value
+
 /** The quotes of an unsent draft, kept per draft key beside its text. */
 export function loadDraftQuotes(key: string): ComposerQuote[] {
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(DRAFT_KEY + key) ?? '[]') as unknown
+    const raw = globalThis.localStorage?.getItem(DRAFT_KEY + key) ?? '[]'
+    const saved = JSON.parse(raw, draftField) as unknown
+    if (/"(?:before|after)":/.test(raw)) {
+      try { globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(saved)) } catch { /* The draft is still readable when storage is full. */ }
+    }
     if (!Array.isArray(saved)) return []
     return saved.flatMap((entry) => {
       const { text, sourceId, place } = (entry ?? {}) as Partial<ComposerQuote>
@@ -233,7 +245,7 @@ export function loadDraftQuotes(key: string): ComposerQuote[] {
 export function saveDraftQuotes(key: string, quotes: readonly ComposerQuote[], origin?: string): void {
   if (quotes.length && origin && !ensureDraftOrigin(key, origin)) return
   try {
-    if (quotes.length) globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(quotes))
+    if (quotes.length) globalThis.localStorage?.setItem(DRAFT_KEY + key, JSON.stringify(quotes, draftField))
     else globalThis.localStorage?.removeItem(DRAFT_KEY + key)
   } catch {
     // Storage unavailable: the quotes stay until the composer closes.

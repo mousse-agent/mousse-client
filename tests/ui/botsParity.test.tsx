@@ -1432,7 +1432,7 @@ describe('BotChat keyboard selection', () => {
       question: { questionId: 'q1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: false, status: 'open' },
     })
     const { container } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages: [asking] })) })} />)
-    await screen.findByRole('button', { name: 'Flat A' })
+    await screen.findAllByRole('button', { name: 'Flat A' })
     const article = container.querySelector<HTMLElement>('article[data-message-id="q-msg"]')!
     fireEvent.click(within(article).getByRole('button', { name: 'Select message' }), { detail: 0 })
     expect(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByText('1 selected')).toBeInTheDocument()

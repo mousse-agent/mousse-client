@@ -56,12 +56,15 @@ import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_I
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { foldItems, toChatItem } from '../../connection/timelineItems'
+import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
+import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
 import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
+import { FakeGitHub } from './fakeGitHub'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground, type FakeBlocker } from './fakeBackground'
@@ -86,6 +89,8 @@ export interface FakeConnectionOptions {
   now?: number
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
   uploadMs?: number
+  /** How long the phone reads them before they go up, in ms (default 0), as it does a large video. */
+  prepareMs?: number
   /**
    * The computer keeps each message sent to a bot, but its answer never comes back: each send runs out of time after
    * 30 seconds, as from a computer too busy to answer.
@@ -371,6 +376,7 @@ export class FakeSession implements ComputerSession {
   readonly files: FakeFiles
   /** The threads' changes, pull request and browser. */
   readonly panels: FakeThreadPanels
+  readonly github: FakeGitHub
   /** The projects' quick actions: the phone app's project has one of each kind. */
   readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
@@ -417,6 +423,7 @@ export class FakeSession implements ComputerSession {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId), (threadId) => this.background.blockers(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
+    this.github = new FakeGitHub(opts.latencyMs)
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     if (opts.manyThreads && nodeId === 'node-studio') this.background.addLongListWork()
@@ -567,8 +574,24 @@ export class FakeSession implements ComputerSession {
     }
   }
 
+  /** A message's pictures and files going up, reported by its key too, as the real session does (`RealComputerSession.chatExtras`). */
+  private async upload(options?: SendOptions): Promise<void> {
+    if ((!options?.images?.length && !options?.files?.length) || (!this.opts.uploadMs && !this.opts.prepareMs)) return
+    const key = options.clientRequestId
+    if (key) reportUpload(key, 0, 100)
+    try {
+      await sleep(this.opts.prepareMs)
+      await fakeUpload(this.opts.uploadMs, (sent, total) => {
+        if (key) reportUpload(key, sent, total)
+        options.onProgress?.(sent, total)
+      })
+    } finally {
+      if (key) endUpload(key)
+    }
+  }
+
   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {
-    if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
+    await this.upload(options)
     await sleep(this.opts.sendMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     if (options?.permissionMode) {
@@ -603,14 +626,16 @@ export class FakeSession implements ComputerSession {
   }
 
   /** The computer's turn for a message it took: the message shows, then the reply streams. */
-  private beginTurn(threadId: string, text: string, options: SendOptions | undefined, runId: string): void {
+  private beginTurn(threadId: string, content: string, options: SendOptions | undefined, runId: string): void {
     // The person's turn lets go what a Stop held: it goes after this reply.
     const held = this.queues.get(threadId)
     if (held?.some((item) => item.heldAfterStop)) this.queues.set(threadId, held.map(({ heldAfterStop: _held, ...item }) => item))
     const now = Date.now()
     const list = this.itemsFor(threadId)
-    // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
-    const files = (options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))
+    // As the session shows it: pictures beside the text, and other files by the attached-files line, which a message
+    // from the queue already has.
+    const { text, files: named } = withoutAttachedFiles(content)
+    const files = [...named, ...(options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))]
     const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
@@ -794,6 +819,7 @@ export class FakeSession implements ComputerSession {
   }
 
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<string> {
+    await this.upload(options)
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
@@ -1111,6 +1137,7 @@ export class FakeMousseConnection implements MousseConnection {
       latencyMs: options.latencyMs ?? 250,
       sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
+      prepareMs: options.prepareMs ?? 0,
       startMs: options.startMs ?? 0,
       steerReadMs: options.steerReadMs ?? 2_000,
       steerWaitsFor: options.steerWaitsFor ?? '',

@@ -1,13 +1,15 @@
 // Message selection, as the mobile app's (ChatMessageActions MessageSelection and MessageSelectionBar): a long press
 // selects a message and taps add or remove more; a bar over the top then offers Reply and Select text (one message),
-// Copy and Share (the selected messages, oldest first). A tap on the words of the one selected message opens them for
+// Copy and Share (the selected messages, oldest first). In a Group a pill over the message comes first
+// (HeldMessageActions). A tap on the words of the one selected message opens them for
 // picking too, from the word tapped; Back leaves either step. A swipe to the left replies to a message (as Telegram's); a
 // swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
 // one message's words for picking with the phone's own handles, and the bar beside the selection (SelectionActions)
 // replies with them, reads them aloud or copies them.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Copy, Lock, Reply, SelectMessage, Share, TextSelect, Users, X } from './icons'
+import { Copy, Lock, MoreHorizontal, Reply, SelectMessage, Share, TextSelect, Users, X, type IconComponent } from './icons'
+import { Sheet } from './Sheet'
 import { COMPOSER_QUOTE_EVENT } from '../lib/composerQuotes'
 import { joinMessages, shareText } from '../lib/messageShare'
 import { showToast } from '../toast/toastStore'
@@ -15,6 +17,7 @@ import { copyText } from '../timeline/actions'
 import { ReadAloudButton } from '../speech/readAloud'
 import { picksText } from '../lib/textPicking'
 import { keepTouch, ownsSidewaysDrag } from '../lib/touches'
+import '../theme/quotes.css'
 import '../theme/selection.css'
 import { preselectWithHandles, wordAt, type Point } from '../lib/preselect'
 import { useBackLayer } from '../state/backLayers'
@@ -392,11 +395,40 @@ export interface MessageSelectionBarProps {
   readAloud?: (message: SelectedMessage) => { speechKey: string; text: string } | undefined
 }
 
+type MessageAction = { label: string; icon: IconComponent; run(): void; disabled?: boolean } | { speech: { speechKey: string; text: string } }
+
+/** What can be done with the selected messages, in order: Reply (one), Copy, Share, Read aloud and Select text (one). */
+function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud }: MessageSelectionBarProps): MessageAction[] {
+  const one = picked.length === 1 ? picked[0] : undefined
+  const words = joinMessages(picked.map((message) => message.text))
+  const speech = one && readAloud?.(one)
+  const then = (act: () => void) => () => { act(); selection.clear() }
+  return [
+    ...(one && onReply ? [{ label: 'Reply', icon: Reply, run: then(() => onReply(one)) }] : []),
+    ...(one && onAskPrivately ? [{ label: 'Ask privately', icon: Lock, run: then(() => onAskPrivately(one)) }] : []),
+    ...(onBring && picked.length > 0 ? [{ label: 'Bring to the channel', icon: Users, run: then(() => onBring(picked.map(({ id }) => id))) }] : []),
+    {
+      label: 'Copy', icon: Copy, disabled: !words,
+      run: then(() => void copyText(words).then((ok) => showToast(ok ? { key: 'copy', message: picked.length === 1 ? 'Message copied' : 'Messages copied' } : { key: 'copy', tone: 'error', message: 'Could not copy' }))),
+    },
+    {
+      label: 'Share', icon: Share, disabled: !words,
+      run: then(() => void shareText(words).then((outcome) => {
+        if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
+        else if (outcome === 'failed') showToast({ key: 'share', tone: 'error', message: 'Could not share' })
+      })),
+    },
+    ...(speech ? [{ speech }] : []),
+    ...(one && one.text.trim() && (canPickText?.(one.id) ?? true) ? [{ label: 'Select text', icon: TextSelect, run: () => selection.pickText(one.id) }] : []),
+  ]
+}
+
 /**
- * The bar over the top while messages are selected: close and how many, then Reply (one), Copy, Share and Select text
- * (one). While one message's words are open for picking it reads "Select text" with Done.
+ * The bar over the top while messages are selected: close and how many, then what can be done with them. While one
+ * message's words are open for picking it reads "Select text" with Done.
  */
-export function MessageSelectionBar({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud }: MessageSelectionBarProps) {
+export function MessageSelectionBar(props: MessageSelectionBarProps) {
+  const { selection } = props
   if (!selection.selecting && !selection.textOf) return null
   if (!selection.selecting) {
     return createPortal(
@@ -408,10 +440,7 @@ export function MessageSelectionBar({ selection, picked, onReply, onAskPrivately
       document.body,
     )
   }
-  const one = picked.length === 1 ? picked[0] : undefined
-  const words = joinMessages(picked.map((message) => message.text))
   const count = selection.ids.size
-  const speech = one && readAloud?.(one)
   return createPortal(
     <div className="m-selection-bar" role="toolbar" aria-label="Selected messages">
       <button type="button" className="m-selection-bar__button" aria-label="Cancel selection" onClick={selection.clear}>
@@ -422,65 +451,134 @@ export function MessageSelectionBar({ selection, picked, onReply, onAskPrivately
         <span className="m-selection-bar__words">{count === 1 ? '1 selected' : `${count} selected`}</span>
         <span className="m-selection-bar__count" aria-hidden="true">{count}</span>
       </span>
-      {one && onReply && (
-        <button
-          type="button"
-          className="m-selection-bar__button"
-          aria-label="Reply"
-          onClick={() => {
-            onReply(one)
-            selection.clear()
-          }}
-        >
-          <Reply size={18} aria-hidden />
+      {messageActions(props).map((action) => 'speech' in action ? (
+        <ReadAloudButton key="speech" {...action.speech} className="m-selection-bar__button" iconSize={18} onToggle={selection.clear} />
+      ) : (
+        <button key={action.label} type="button" className="m-selection-bar__button" aria-label={action.label} disabled={action.disabled} onClick={action.run}>
+          <action.icon size={18} aria-hidden />
         </button>
-      )}
-      {one && onAskPrivately && (
-        <button type="button" className="m-selection-bar__button" aria-label="Ask privately" onClick={() => { onAskPrivately(one); selection.clear() }}>
-          <Lock size={18} aria-hidden />
-        </button>
-      )}
-      {onBring && picked.length > 0 && (
-        <button type="button" className="m-selection-bar__button" aria-label="Bring to the channel" onClick={() => { onBring(picked.map(({ id }) => id)); selection.clear() }}>
-          <Users size={18} aria-hidden />
-        </button>
-      )}
-      <button
-        type="button"
-        className="m-selection-bar__button"
-        aria-label="Copy"
-        disabled={!words}
-        onClick={() => {
-          void copyText(words).then((ok) => showToast(ok ? { key: 'copy', message: picked.length === 1 ? 'Message copied' : 'Messages copied' } : { key: 'copy', tone: 'error', message: 'Could not copy' }))
-          selection.clear()
-        }}
-      >
-        <Copy size={18} aria-hidden />
-      </button>
-      <button
-        type="button"
-        className="m-selection-bar__button"
-        aria-label="Share"
-        disabled={!words}
-        onClick={() => {
-          void shareText(words).then((outcome) => {
-            if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
-            else if (outcome === 'failed') showToast({ key: 'share', tone: 'error', message: 'Could not share' })
-          })
-          selection.clear()
-        }}
-      >
-        <Share size={18} aria-hidden />
-      </button>
-      {speech && (
-        <ReadAloudButton speechKey={speech.speechKey} text={speech.text} className="m-selection-bar__button" iconSize={18} onToggle={selection.clear} />
-      )}
-      {one && one.text.trim() && (canPickText?.(one.id) ?? true) && (
-        <button type="button" className="m-selection-bar__button" aria-label="Select text" onClick={() => selection.pickText(one.id)}>
-          <TextSelect size={18} aria-hidden />
-        </button>
-      )}
+      ))}
     </div>,
     document.body,
+  )
+}
+
+/** What the pill over a held message has, the first three there are: what people do most. */
+const QUICK = ['Reply', 'Copy', 'Share', 'Select text']
+/** The pill's size: four 48 buttons with 4 around them, and how far it keeps from the message and the edges. */
+const PILL = { width: 4 * 48 + 2 * 4, height: 48 + 2 * 4, gap: 8 }
+
+/** Where the pill goes: over the message, under it when there is no room, else at the top of what shows. */
+export function placePill(row: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'width'>, view: { top: number; bottom: number }): { left: number; top: number } {
+  const left = Math.max(PILL.gap, row.left + (row.width - PILL.width) / 2)
+  const over = row.top - PILL.gap - PILL.height
+  const under = row.bottom + PILL.gap
+  return { left, top: over >= view.top ? over : under + PILL.height <= view.bottom ? under : view.top + PILL.gap }
+}
+
+/** Icons over the held message, in the conversation `within`: the common actions, and More for all of them. */
+function HeldMessagePill({ selection, actions, within, onMore }: { selection: MessageSelection; actions: readonly MessageAction[]; within: RefObject<HTMLElement>; onMore(): void }) {
+  const [spot, setSpot] = useState<{ left: number; top: number }>()
+  const pill = useRef<HTMLDivElement>(null)
+  const { clear } = selection
+  // A tap anywhere else, or a scroll, lets go of the message.
+  useEffect(() => {
+    // The press that held the message is still down as this opens: only one that begins here counts.
+    let pressed = false
+    const elsewhere = (event: Event) => !pill.current?.contains(event.target as Node)
+    const onDown = () => { pressed = true }
+    const onClick = (event: MouseEvent) => {
+      const stale = !pressed && event.detail > 0
+      if (!stale && !elsewhere(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!stale) clear()
+    }
+    const onMove = (event: Event) => { if (pressed && elsewhere(event)) clear() }
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('touchmove', onMove, { capture: true, passive: true })
+    document.addEventListener('wheel', clear, { capture: true, passive: true })
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('touchmove', onMove, true)
+      document.removeEventListener('wheel', clear, true)
+    }
+  }, [clear, selection.ids])
+  useLayoutEffect(() => {
+    const place = () => {
+      const row = within.current?.querySelector('.m-msg-selectable.is-selected')
+      if (!row) return
+      const box = within.current!.getBoundingClientRect(), screen = window.visualViewport
+      setSpot(placePill(row.getBoundingClientRect(), { top: box.top, bottom: Math.min(box.bottom, screen ? screen.offsetTop + screen.height : window.innerHeight) }))
+    }
+    place()
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    window.visualViewport?.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+      window.visualViewport?.removeEventListener('resize', place)
+    }
+  }, [within, selection.ids])
+  // A keyboard or screen reader goes on in the pill, and back to the message after it. Someone writing keeps the keyboard.
+  useLayoutEffect(() => {
+    const before = document.activeElement
+    if (before instanceof HTMLTextAreaElement) return undefined
+    pill.current?.querySelector('button')?.focus({ preventScroll: true })
+    return () => { if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true }) }
+  }, [])
+  const button = (label: string, Icon: IconComponent, run: () => void, disabled?: boolean) => (
+    <button key={label} type="button" className="m-selection-actions__button" aria-label={label} disabled={disabled} onClick={run}><Icon size={22} strokeWidth={1.75} aria-hidden /></button>
+  )
+  return createPortal(
+    <div ref={pill} className="m-selection-actions m-held-pill" role="toolbar" aria-label="Message actions" style={spot} onPointerDown={(event) => event.preventDefault()}>
+      {actions.map((action) => 'label' in action && button(action.label, action.icon, action.run, action.disabled))}
+      {button('More', MoreHorizontal, onMore)}
+    </div>,
+    document.body,
+  )
+}
+
+/**
+ * What a held message offers: a pill of icons over it, whose More opens all of them by name in a sheet at the foot of the
+ * screen, where the thumb is. Select more there goes on to the bar.
+ */
+export function HeldMessageActions({ within, ...props }: MessageSelectionBarProps & { within: RefObject<HTMLElement> }) {
+  const { selection, picked } = props
+  const [step, setStep] = useState<'pill' | 'sheet' | 'bar'>('pill')
+  useEffect(() => { if (!selection.selecting) setStep('pill') }, [selection.selecting])
+  // Holding another message moves the pill there.
+  const { ids, toggle } = selection
+  useLayoutEffect(() => { if (step === 'pill' && ids.size > 1) toggle([...ids][0]!) }, [step, ids, toggle])
+  const one = selection.ids.size === 1 && picked.length === 1
+  const open = one && step === 'sheet'
+  // What it shows stays while it slides away.
+  const held = useRef(props)
+  if (open) held.current = props
+  const option = (label: string, Icon: IconComponent, run: () => void, disabled?: boolean) => (
+    <button key={label} type="button" className="m-option" disabled={disabled} onClick={run}>
+      <span className="m-option__leading"><Icon size={20} aria-hidden /></span>
+      <span className="m-option__body"><span className="m-option__title">{label}</span></span>
+    </button>
+  )
+  return (
+    <>
+      {one && step === 'pill' && (
+        <HeldMessagePill selection={selection} within={within} onMore={() => setStep('sheet')}
+          actions={messageActions(props).filter((action) => 'label' in action && QUICK.includes(action.label)).slice(0, 3)} />
+      )}
+      <Sheet open={open} title={<span className="m-held-message">{held.current.picked[0]?.text.trim().slice(0, 200)}</span>} onClose={selection.clear} swipeToClose>
+        <div className="m-options">
+          {messageActions(held.current).map((action) => 'speech' in action
+            ? <ReadAloudButton key="speech" {...action.speech} option onToggle={selection.clear} />
+            : option(action.label, action.icon, action.run, action.disabled))}
+          {option('Select more', SelectMessage, () => setStep('bar'))}
+        </div>
+      </Sheet>
+      {(!one || step === 'bar') && <MessageSelectionBar {...props} />}
+    </>
   )
 }

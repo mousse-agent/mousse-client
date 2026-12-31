@@ -1,6 +1,6 @@
 import { nativeMousseNet } from '../../net/engine/plugin'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request } from './contract'
+import { GROUP_PERMISSION_METHODS, mayTakeAccess, operationId, type Availability, type Changed, type GroupAudience, type GroupPermissionCalls, type GroupPermissionMethod, type GroupsSource, type Input, type Limits, type Method, type Reply, type Request, type Uncapped } from './contract'
 import { confirming, needsConsent } from './consent'
 import { checkedAnswer } from './permissionAnswers'
 import { isPrivateCall, PRIVATE_NATIVE, privateClient, privatelyOffered } from './privateClient'
@@ -9,6 +9,8 @@ import type { CreationResult, GroupCreateRequest, ServerCandidate, Usage } from 
 const permissionMethods = new Set<string>(GROUP_PERMISSION_METHODS)
 /** Named by a build whose client lifts its own caps toward a Group's server that takes more (both of `Limits`). */
 const LIMITS = 'groups.limits'
+/** This phone declared long names: its names have no length limit of their own. */
+const LONG_NAMES = 'groups.names'
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -69,8 +71,13 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
   const has = new Set(Array.isArray(built) ? built.filter((method): method is GroupPermissionMethod => permissionMethods.has(method)) : [])
   const said = new Map<string, { at: number; methods: ReadonlySet<string> }>()
   const offered = (groupId: string) => { const now = said.get(groupId); return now?.at === standing.at(groupId) ? now.methods : undefined }
-  /** The latest time each Group was asked. An answer that a later one overtook offers nothing, and takes nothing back. */
+  /** The latest time each Group was asked. A failed answer that a later ask overtook takes nothing back. */
   const latest = new Map<string, number>()
+  /**
+   * The latest ask whose answer came. Several screens ask at once: each answer that comes first holds, as the one the
+   * screens were given, and one that comes after a later ask's answer offers no more than that answer did.
+   */
+  const answered = new Map<string, number>()
   async function features(groupId: string) {
     const channels = audienceV1 === true ? ['groups.audience' as const] : []
     // Without this call, the client has nothing to say of any other.
@@ -82,14 +89,22 @@ function phoneRequests(send: <T>(method: string, input: object) => Promise<T>, {
     try {
       asked = checkedAnswer('groups.features', { groupId }, await send('groups.features', { groupId })).methods
     } catch (reason) {
-      if (latest.get(groupId) === turn) said.delete(groupId)
+      // The newest failed: an older answer that comes after it restores nothing.
+      if (latest.get(groupId) === turn) { said.delete(groupId); answered.set(groupId, turn) }
       throw reason
     }
     // What it offered before is no word of what it offers now.
     if (standing.at(groupId) !== at) throw { code: 'stale_revision' }
     const works = privatelyOffered(asked, names, standing.watched(groupId))
-    const methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
-    if (latest.get(groupId) === turn) said.set(groupId, { at, methods: new Set(methods) })
+    let methods = asked.filter(method => has.has(method) && method !== 'groups.features' && works(method))
+    if (turn > (answered.get(groupId) ?? 0)) {
+      answered.set(groupId, turn)
+      said.set(groupId, { at, methods: new Set(methods) })
+    } else {
+      const now = offered(groupId)
+      if (!now) throw { code: 'stale_revision' }
+      methods = [...now] as GroupPermissionMethod[]
+    }
     return [...new Set([...channels, ...methods])]
   }
   return async <M extends Method>(method: M, input: Input<M>): Promise<Reply<M>> => {
@@ -165,13 +180,18 @@ function liveWatches() {
   const asked = new Set<string>(), up = new Map<string, string | undefined>(), epochs = new Map<string, number>()
   // What the watch of each Group, up now, said its server takes past the old caps.
   const lifted = new Map<string, Partial<Limits>>()
+  // What the watch of each Group, up now, said the owner's devices all take past the old caps.
+  const owned = new Map<string, Partial<Uncapped>>()
   let signIns = 0
   const bump = (groupId: string) => epochs.set(groupId, (epochs.get(groupId) ?? 0) + 1)
   let current = '', hasPrivate = false
   let tell: ((event: Changed) => void) | undefined
-  /** What works there is asked anew, now that private conversations may, or may no longer. */
-  const changed = (groupId: string) => { bump(groupId); if (hasPrivate) tell?.({ groupId, reason: 'permissions', what: 'private' }) }
-  const clear = () => { asked.clear(); up.clear(); lifted.clear(); signIns++ }
+  /**
+   * What works there is asked anew, now that private conversations may, or may no longer. A build without them offers
+   * the same whether the watch is up or not, and nobody would ask it anew: what it offered still holds.
+   */
+  const changed = (groupId: string) => { if (hasPrivate) { bump(groupId); tell?.({ groupId, reason: 'permissions', what: 'private' }) } }
+  const clear = () => { asked.clear(); up.clear(); lifted.clear(); owned.clear(); signIns++ }
   return {
     clear,
     /** What a session needs of it. An older session has no watch that is up. */
@@ -185,11 +205,16 @@ function liveWatches() {
       return {
         standing,
         session: {
+          longNames: names.includes(LONG_NAMES),
           listsPrivate: (groupId: string) => watched(groupId) && PRIVATE_NATIVE.every(method => names.includes(method)),
           limits: (groupId: string): Limits => {
             const said = watched(groupId) ? lifted.get(groupId) : undefined
             const lifts = (key: keyof Limits) => said?.[key] === true && names.includes(LIMITS)
             return { unbounded: lifts('unbounded'), longBody: lifts('longBody') }
+          },
+          uncapped: (groupId: string): Uncapped => {
+            const said = watched(groupId) ? owned.get(groupId) : undefined
+            return { approvals: said?.approvals === true, botText: said?.botText === true }
           },
           watch: (groupId: string, channelIds: string[]) => inOrder(async () => {
             // After the page was loaded anew the engine may still keep the watch of the page before, and says nothing of
@@ -202,6 +227,7 @@ function liveWatches() {
             if (current === sessionId) {
               asked.delete(groupId)
               lifted.delete(groupId)
+              owned.delete(groupId)
               if (up.delete(groupId)) changed(groupId)
             }
             await calls.unwatch(groupId)
@@ -221,10 +247,17 @@ function liveWatches() {
           if (reason === 'ended' && !(watchId && now && watchId !== now)) up.delete(groupId)
           const began = (reason === 'coverage' || reason === 'resumed') && asked.has(groupId) && !up.has(groupId)
           if (began || ((reason === 'coverage' || reason === 'resumed') && up.has(groupId))) up.set(groupId, watchId)
-          // Each watch says it anew, and its server during it. A watch that ended said nothing of the next.
-          if (!up.has(groupId)) lifted.delete(groupId)
-          else if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '') && event.limits && typeof event.limits === 'object') {
-            lifted.set(groupId, { unbounded: event.limits.unbounded === true, longBody: event.limits.longBody === true })
+          // Each watch says it anew, and its server during it. A watch that ended said nothing of the next, and a word
+          // with no values takes back what was lifted: a `true` from before never lets a send past an old cap.
+          if (!up.has(groupId)) { lifted.delete(groupId); owned.delete(groupId) } else {
+            if (['coverage', 'resumed', 'capabilities'].includes(reason ?? '')) {
+              const said = event.limits && typeof event.limits === 'object' ? event.limits : {}
+              lifted.set(groupId, { unbounded: said.unbounded === true, longBody: said.longBody === true })
+            }
+            if (['coverage', 'resumed', 'uncapped'].includes(reason ?? '')) {
+              const said = event.uncapped && typeof event.uncapped === 'object' ? event.uncapped : {}
+              owned.set(groupId, { approvals: said.approvals === true, botText: said.botText === true })
+            }
           }
           change(event)
           if (began) changed(groupId)

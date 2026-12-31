@@ -90,6 +90,15 @@ it('follows the server during a watch, and goes back to the old caps when it doe
   tell('club', { reason: 'resumed', limits: all })
   tell('club', { reason: 'coverage', notLive: [], limits: { longBody: false } })
   expect(limits()).toEqual(none)
+  // A word with no values at all takes back a `true` from before, until the watch says it again.
+  tell('club', { reason: 'capabilities', limits: all })
+  tell('club', { reason: 'capabilities' })
+  expect(limits()).toEqual(none)
+  tell('club', { reason: 'coverage', notLive: [], limits: all })
+  tell('club', { reason: 'coverage', notLive: [] })
+  expect(limits()).toEqual(none)
+  tell('club', { reason: 'capabilities', limits: 'yes' })
+  expect(limits()).toEqual(none)
 })
 
 it('is of one Group: another keeps its caps, and one closed or of another sign-in has none to lift', async () => {
@@ -122,4 +131,42 @@ it('checks 16 KiB only where the Group keeps that cap', () => {
   expect([messageText(long), messageText(long, true)]).toEqual([false, true])
   // What can never be sent stays so.
   expect([messageText('   ', true), messageText('\uD800', true)]).toEqual([false, false])
+})
+
+// What every device of the owner takes (mousse-spaces#155): only while the watch, up now, says so, and kept apart from
+// what the server takes.
+it('lifts a personal bot’s text and approvals only while the watch, up now, says every device of the owner takes it', async () => {
+  const { session, tell } = await open()
+  const uncapped = (groupId = 'club') => session.uncapped!(groupId)
+  const closed = { approvals: false, botText: false }, lifted = { approvals: true, botText: true }
+  await session.watch!('club', ['dev'])
+  expect(uncapped()).toEqual(closed)
+  tell('club', { reason: 'coverage', notLive: [], uncapped: { botText: true, approvals: 'yes' } })
+  expect(uncapped()).toEqual({ approvals: false, botText: true })
+  // A word of the server's caps says nothing of the owner's devices, nor the other way round.
+  tell('club', { reason: 'capabilities', limits: all })
+  expect(uncapped()).toEqual({ approvals: false, botText: true })
+  tell('club', { reason: 'uncapped', uncapped: lifted })
+  expect(uncapped()).toEqual(lifted)
+  expect(session.limits!('club')).toEqual(all)
+  // A downgrade, and one with no values: the old caps at once.
+  tell('club', { reason: 'uncapped', uncapped: { approvals: true } })
+  expect(uncapped()).toEqual({ approvals: true, botText: false })
+  tell('club', { reason: 'uncapped' })
+  expect(uncapped()).toEqual(closed)
+  // Gone with the watch, also when it is said during none, and taken again only from the one that comes back.
+  tell('club', { reason: 'uncapped', uncapped: lifted })
+  tell('club', { reason: 'ended', error: 'unavailable' })
+  expect(uncapped()).toEqual(closed)
+  tell('club', { reason: 'uncapped', uncapped: lifted })
+  expect(uncapped()).toEqual(closed)
+  tell('club', { reason: 'resumed' })
+  expect(uncapped()).toEqual(closed)
+  tell('club', { reason: 'ended', error: 'restarting' })
+  tell('club', { reason: 'resumed', uncapped: lifted })
+  expect(uncapped()).toEqual(lifted)
+  // Not for another Group, and not once the app stops watching it.
+  expect(uncapped('other')).toEqual(closed)
+  await session.unwatch!('club')
+  expect(uncapped()).toEqual(closed)
 })

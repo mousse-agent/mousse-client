@@ -6,6 +6,7 @@ import { secretPlaceOf, SessionSecretRequests } from './secretRequests'
 import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
+import { SessionGitHub } from './github'
 import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
@@ -73,6 +74,8 @@ import { stagedFileOf, stagedFilesJsonOf } from '../net/engine/stagedFiles'
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
 /** Errors within this window after sending are thrown to the caller; later ones land in the chat. */
 const SEND_EARLY_WINDOW_MS = 1_500
+/** Longer than the computer gives a compaction: it answers `threads.compact` once that ended. */
+const COMPACT_DEADLINE_MS = 15 * 60 * 1000
 /** How long the phone waits to learn whether a Stop the computer did not confirm left the turn running. */
 export const STOP_CHECK_DEADLINE_MS = 10_000
 
@@ -361,6 +364,7 @@ export class RealComputerSession implements ComputerSession {
   readonly terminals?: ThreadTerminals
   readonly files?: ThreadFiles
   readonly panels?: SessionThreadPanels
+  readonly github?: SessionGitHub
   readonly quickActions?: QuickActionsApi
   readonly usageLimits?: UsageLimitsApi
   readonly linkPreviews?: LinkPreviewsApi
@@ -422,6 +426,7 @@ export class RealComputerSession implements ComputerSession {
       this.terminals = new SessionTerminals(this.leaf, this.views)
       this.files = new SessionFiles(this.leaf)
       this.panels = new SessionThreadPanels(this.leaf)
+      this.github = new SessionGitHub(this.leaf)
       // The phone method's reply may come in pages, put together here.
       this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
       this.usageLimits = new SessionUsageLimits(
@@ -598,7 +603,7 @@ export class RealComputerSession implements ComputerSession {
       throw error
     }
     const expect = options.permissionMode ? { expect: { permissionMode: options.permissionMode } } : {}
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content: withQuoteNote(content, options.quoteNote), ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content: await this.threadContent(content, options.quoteNote), ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
     let early = true
     const settled = call.then(
       (value) => {
@@ -858,7 +863,7 @@ export class RealComputerSession implements ComputerSession {
     const quoteNote = sameQuotes(current.content, text) ? current.quoteNote : undefined
     if (!this.queueEditRefused) {
       try {
-        const value = await this.leaf.rpc('queue.edit', { threadId, itemId, content: withQuoteNote(text, quoteNote), ...(revision ? { expectedRevision: revision } : {}) }, { idem: crypto.randomUUID() })
+        const value = await this.leaf.rpc('queue.edit', { threadId, itemId, content: await this.threadContent(text, quoteNote), ...(revision ? { expectedRevision: revision } : {}) }, { idem: crypto.randomUUID() })
         refusal(value)
         return { item: (isObject(value) ? queuedMessage(value.item) : undefined) ?? { ...current, content: text } }
       } catch (error) {
@@ -1016,7 +1021,7 @@ export class RealComputerSession implements ComputerSession {
     checkCancelled(signal)
     let value: unknown
     try {
-      value = await this.leaf.rpc('queue.enqueue', { threadId, content: withQuoteNote(content, options.quoteNote), ...extras }, { idem, signal })
+      value = await this.leaf.rpc('queue.enqueue', { threadId, content: await this.threadContent(content, options.quoteNote), ...extras }, { idem, signal })
     } catch (error) {
       if (signal?.aborted || this.withdrawThreadOnSendRefusal(threadId, error)) throw error
       throw options.files?.length ? sendFailure(error) : error
@@ -1099,6 +1104,13 @@ export class RealComputerSession implements ComputerSession {
     return extras
   }
 
+  async compact(threadId: string, focus?: string): Promise<void> {
+    // Only some agents can (Claude Code, Codex), and the computer's refusal for another doesn't say so.
+    const usage = await this.leaf.rpc('orchestrator.contextUsage', { threadId }).catch(() => undefined)
+    if (isObject(usage) && usage.canCompact === false) throw new NetError('unsupported', 'This thread’s agent can’t compact its context.')
+    refusal(await this.leaf.rpc('threads.compact', { threadId, ...(focus ? { focus } : {}) }, { idem: crypto.randomUUID(), deadlineMs: COMPACT_DEADLINE_MS }))
+  }
+
   /**
    * Whether the computer takes `spoken` on `method`: a routed link whose computer offers the call at SPOKEN_SINCE or
    * later. Never on a v1 link, whose computer's version the phone cannot read, nor when net.info cannot be read.
@@ -1107,6 +1119,13 @@ export class RealComputerSession implements ComputerSession {
     if (!this.leaf.routedVersion) return false
     const version = await this.leaf.routedVersion(method).catch(() => 0)
     return version >= SPOKEN_SINCE[method]
+  }
+
+  /** queue.edit v3 keeps notes off older queue screens and out of the search index. */
+  private async threadContent(content: string, note?: string): Promise<string> {
+    if (!note || !this.leaf.routedVersion) return content
+    const version = await this.leaf.routedVersion('queue.edit').catch(() => 0)
+    return version >= 3 ? withQuoteNote(content, note) : content
   }
 
   /** An older computer has no row for the call (nor has a v1 link): it is never asked, so nothing is refused. */

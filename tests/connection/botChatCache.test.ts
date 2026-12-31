@@ -81,6 +81,13 @@ describe('saved bot chats', () => {
     expect(savedChat({ messages: [msg(1)], hasMore: false }, undefined, 7)).toEqual({ messages: [msg(1)], hasMore: false, savedAt: 7 })
   })
 
+  it('keeps only the quote location in the offline copy', () => {
+    const place = { quote: 0, messageId: 'm1', part: 0, start: 4, end: 9 }
+    const message = { ...msg(2), quotes: [{ ...place, before: 'Q7x ', after: ' private' }] }
+    expect(savedChat({ messages: [message], hasMore: false }, undefined).messages[0]?.quotes).toEqual([place])
+    expect(message.quotes[0]?.before).toBe('Q7x ')
+  })
+
   it('adds the newest page, or starts again past a gap', () => {
     expect(withLatestPage(undefined, [msg(4), msg(5)])).toEqual({ messages: [msg(4), msg(5)], hasMore: true })
     expect(withLatestPage({ messages: [msg(3), msg(4)], hasMore: false }, [msg(4, 'edited'), msg(5)])).toEqual({ messages: [msg(3), msg(4, 'edited'), msg(5)], hasMore: false })

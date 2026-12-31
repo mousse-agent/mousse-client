@@ -7,7 +7,7 @@ import { LinkDownError } from '../../connection/types'
 import { quoteSourcesNote } from '../../connection/quoteSources'
 import { waitsInLine, type ComputerStore, type ThreadSendWay } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
-import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
+import { fileRefusalOf, isUncertainSend, sendFailure, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
 import { sendOutgoing, setThreadRows, settleOutgoing, threadRows } from '../lib/outgoingMessages'
 import { pictureTiles } from '../lib/startThread'
@@ -157,6 +157,31 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     }
   }
 
+  // What the thread shows now, for a `/compact` that fails after a while; none once this box is gone.
+  const shownItems = useRef<ThreadState['items']>()
+  useEffect(() => {
+    shownItems.current = thread.items
+    return () => { shownItems.current = undefined }
+  }, [thread.items])
+  const compact = async (focus: string): Promise<boolean> => {
+    const before = new Set(thread.items.map((item) => item.id))
+    const last = thread.items.at(-1)?.id
+    setError(undefined)
+    onSend?.()
+    try {
+      if (!connected) throw new LinkDownError()
+      await session.compact?.(threadId, focus)
+      return true
+    } catch (cause) {
+      // It ran: its row says how it ended. With the box gone nobody saw a row, so only a refusal is sure.
+      // Older messages read meanwhile come before the last one there was: a compaction among them is not this one.
+      const items = shownItems.current
+      if (items ? items.slice(items.findIndex((item) => item.id === last) + 1).some((item) => item.compactionManual && !before.has(item.id)) : isUncertainSend(sendFailure(cause))) return true
+      setError(plainErrorMessage(cause))
+      return false
+    }
+  }
+
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
   // A message with attachments on its way goes once the thread shows the computer's copy.
@@ -232,7 +257,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         await inLine(text, { ...sendOptions, clientRequestId: key }, steerRun ? { steer: steerRun } : 'queue')
         const current = queueView.current
         if (current.scope === scope && current.session !== session) current.queue.refresh()
-      }, { handled, key, images: sent.images })
+      }, { handled, key, images: sent.images, tiles })
       return result(queued)
     }
     if (!attached) {
@@ -385,6 +410,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         onSteer={(text, { quotes } = {}) => steerNow(text, noted(quotes))}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
+        onCompact={session.compact && compact}
         onDraftLength={draftLength}
         keyHint={keyHint}
         oneRow

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
+import { PULLED_EVENT } from '../../src/ui/lib/touches'
+import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadView } from '../../src/ui/screens/ThreadView'
 import { SavedThreadPreview } from '../../src/ui/screens/SavedThreadPreview'
@@ -30,10 +32,11 @@ function layout(scroller: HTMLElement, height: number) {
 
 /** jsdom has no ResizeObserver: this one records what is observed, and `resized` says when a size changed. */
 function observeSizes() {
-  const observers: Array<{ callback: () => void; targets: Element[] }> = []
+  type Changed = (changes: Array<{ target: Element }>) => void
+  const observers: Array<{ callback: Changed; targets: Element[] }> = []
   vi.stubGlobal('ResizeObserver', class {
-    private readonly entry: { callback: () => void; targets: Element[] }
-    constructor(callback: () => void) {
+    private readonly entry: { callback: Changed; targets: Element[] }
+    constructor(callback: Changed) {
       this.entry = { callback, targets: [] }
       observers.push(this.entry)
     }
@@ -42,7 +45,7 @@ function observeSizes() {
     disconnect() { this.entry.targets = [] }
   })
   // What `target` is in grows with it.
-  return (target: Element) => { for (const observer of observers) if (observer.targets.some((observed) => observed.contains(target))) observer.callback() }
+  return (target: Element) => { for (const observer of observers) if (observer.targets.some((observed) => observed.contains(target))) observer.callback([{ target }]) }
 }
 
 async function open(options: { tickMs?: number } = {}) {
@@ -112,6 +115,75 @@ describe('following the end of a thread', () => {
     view.height += 200
     resized(transcript)
     expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('stays while something at the end is unfolded, and follows the end again once it is folded', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    const reading = scroller.scrollTop
+    act(() => { transcript.dispatchEvent(new CustomEvent(FOLD_OPEN_EVENT, { bubbles: true })) })
+    view.height = 3216
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(reading)
+    expect(jumpShown()).toBe(true)
+    view.height = 3000
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(reading)
+    expect(jumpShown()).toBe(false)
+    view.height = 3400
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('leaves a reader who scrolls up with the finger on an applet, and only when that moved the view', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    act(() => resized(transcript))
+    const pulled = () => act(() => { transcript.dispatchEvent(new CustomEvent(PULLED_EVENT, { bubbles: true })) })
+    // The applet took the drag itself (a map, a slider), while the conversation grew below.
+    view.height = 3100
+    pulled()
+    expect(jumpShown()).toBe(false)
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(end())
+    scroller.scrollTop = end() - 40
+    pulled()
+    expect(jumpShown()).toBe(true)
+    const reading = scroller.scrollTop
+    view.height = 3400
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(reading)
+  })
+
+  it('does not follow the end again when the keyboard closes on a reader who moved up after an unfold', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    act(() => { transcript.dispatchEvent(new CustomEvent(FOLD_OPEN_EVENT, { bubbles: true })) })
+    view.height = 3216
+    act(() => resized(transcript))
+    const taller = () => {
+      const reading = view.top
+      // The view grows until the end is in it.
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: view.height - reading })
+      act(() => resized(scroller))
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+      expect(jumpShown()).toBe(true)
+      view.height += 300
+      act(() => resized(transcript))
+      expect(scroller.scrollTop).toBe(reading)
+    }
+    taller()
+    // Go to latest was the reader's choice: what was unfolded before no longer counts.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to latest' }))
+    expect(jumpShown()).toBe(false)
+    dragConversation(scroller, 50)
+    expect(jumpShown()).toBe(true)
+    taller()
   })
 
   it('leaves a reader who moves up though what is under the finger is redrawn as the reply streams', async () => {
@@ -287,7 +359,8 @@ describe('a saved copy shown while the computer connects', () => {
 })
 
 describe('older messages put in front of the reader', () => {
-  const item = (n: number): ChatItem => ({ id: `m${n}`, role: 'assistant', text: `Reply ${n}`, createdAt: n, kind: 'message', status: 'done' })
+  // Each shows a picture: one that does not would be behind the line of its turn, whose prompt is further up.
+  const item = (n: number): ChatItem => ({ id: `m${n}`, role: 'assistant', text: `Reply ${n}\n\n![Screen](https://example.com/${n}.png)`, createdAt: n, kind: 'message', status: 'done' })
   let root: Root | undefined
   let host: HTMLElement | undefined
   const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }

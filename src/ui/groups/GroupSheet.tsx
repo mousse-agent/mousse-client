@@ -9,9 +9,9 @@ import { LeaveGroup } from './LeaveGroup'
 import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
 import { GroupSettings, type Write } from './GroupSettings'
-import { Roster, roster, Switch, totals } from './Roster'
+import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
-import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
+import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
 import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
@@ -126,6 +126,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
     } else if (code === 'stale_revision') reloadNow.current(undefined, 'This Group changed. Review the updated list before saving again.')
     else if (code === 'name_unavailable') setError('Choose a different name.')
+    else if (code === 'invalid_name') setError(NAME_REFUSED)
     else setError('Could not complete that change. Check your connection and try again.')
   }
 
@@ -282,7 +283,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     }
     if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
       return lock(
-        <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
+        <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} longNames={directory.session.longNames} save={draft => write(edit => channel
           ? send('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
           : create({ ...edit, ...draft }))} />,
       )
@@ -297,7 +298,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     return (
       <>
         {lock(<div className="mg-hero">
-          <span className="mg-symbol" aria-hidden="true">{limited ? <Lock /> : '#'}</span>
+          {channel ? <span className="mg-symbol" aria-hidden="true">{limited ? <Lock /> : '#'}</span> : <Portrait name={group.name} />}
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
           {channel?.isGeneral && <p>Everyone in this Group</p>}
@@ -316,7 +317,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <YourDevices profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
         {!channel && !editing && <RolesAndBots directory={directory} group={group} first={target.botId} />}
-        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
+        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} longNames={directory.session.longNames} /> : (
           <>
             <div className="mg-card">
               <Switch label="Mute notifications" disabled={!writable} checked={channel.muted}

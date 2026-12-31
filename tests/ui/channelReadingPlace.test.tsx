@@ -198,6 +198,7 @@ it('keeps what is selected, by a long press or for its words, until the person l
   expect(rows()[17]!.dataset.messageId).toBe('id18')
   expect(rows()[17]!.className).toMatch(/selected/)
   const before = place(18)
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
   fireEvent.click(screen.getByRole('button', { name: /select text/i }))
   await waitFor(() => expect(String(getSelection())).toBe('m18'))
   await first.answer(older(18, 59))

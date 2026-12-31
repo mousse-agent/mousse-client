@@ -44,6 +44,8 @@ struct Node {
     private: bool,
     /// What the server's watch says in `limits`, if anything.
     limits: Option<Value>,
+    /// What the server's watch says in `uncapped`, if anything.
+    uncapped: Option<Value>,
 }
 
 impl Node {
@@ -70,6 +72,10 @@ impl Node {
             return Err(failure("pass_required"));
         }
         assert_eq!((&input["groupId"], &input["readSync"]), (&json!(GROUP), &json!(true)));
+        // Every watch opts in to `limits`: the pinned client takes it.
+        assert_eq!(input["limits"], json!(true));
+        // And to `uncapped`, for what the owner's devices all take.
+        assert_eq!(input["uncapped"], json!(true));
         let known = |key: &str, id: &str| -> Option<u64> { input[key][id].as_str()?.parse().ok() };
         if input["revision"].as_str().is_some_and(|r| r.parse::<u64>().unwrap() > self.revision) {
             return Err(failure("reset_required"));
@@ -101,6 +107,9 @@ impl Node {
         }
         if let Some(limits) = &self.limits {
             ack["limits"] = limits.clone();
+        }
+        if let Some(uncapped) = &self.uncapped {
+            ack["uncapped"] = uncapped.clone();
         }
         Ok(ack)
     }
@@ -277,6 +286,17 @@ impl Phone {
         *told = others;
         let on = |event: &Value, key: &str| event["limits"][key] == json!(true);
         let of = |event: &Value| (event["reason"].as_str().unwrap().to_owned(), on(event, "unbounded"), on(event, "longBody"));
+        said.iter().map(of).collect()
+    }
+
+    /// What the app was told of `uncapped` since the last look: the reason, `approvals` and `botText`. Leaves the rest.
+    fn uncapped(&self) -> Vec<(String, bool, bool)> {
+        let mut told = self.told.lock().unwrap();
+        let says = |event: &Value| event.get("uncapped").is_some();
+        let (said, others): (Vec<_>, _) = std::mem::take(&mut *told).into_iter().partition(says);
+        *told = others;
+        let on = |event: &Value, key: &str| event["uncapped"][key] == json!(true);
+        let of = |event: &Value| (event["reason"].as_str().unwrap().to_owned(), on(event, "approvals"), on(event, "botText"));
         said.iter().map(of).collect()
     }
 
@@ -820,6 +840,14 @@ async fn the_app_hears_what_the_server_takes_past_the_old_caps() {
     phone.node().push(capabilities(json!({})));
     settle().await;
     assert_eq!(phone.limits(), said(&[("capabilities", false, false)]));
+    // The shape the client sends, with no `limits` at all: a `true` from before is taken back too.
+    phone.node().push(capabilities(json!({"unbounded": true})));
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("capabilities", true, false)]));
+    phone.node().push(json!({"ev": "groups.changed", "groupId": GROUP, "reason": "capabilities"}));
+    settle().await;
+    assert_eq!(phone.limits(), said(&[("capabilities", false, false)]));
+    assert_eq!(phone.connections(), 1);
     phone.node().limits = Some(json!({"unbounded": true}));
     phone.network.send_modify(|_| {});
     settle().await;
@@ -841,5 +869,63 @@ async fn the_app_hears_what_the_server_takes_past_the_old_caps() {
     let told = phone.limits();
     assert_eq!(told.first(), Some(&("resumed".to_owned(), true, true)));
     assert!(told.iter().all(|(_, wide, long)| *wide && *long));
+    assert_eq!(phone.connections(), 1);
+}
+
+/// The app lifts a personal bot's about and skills caps, and the approval caps, only while the watch, up now, says
+/// every device of the owner takes more. From the answer, during a watch, after a downgrade, with no values and after
+/// the watch ended: a `true` from before never stays.
+#[tokio::test(start_paused = true)]
+async fn the_app_hears_what_the_owners_devices_all_take_and_never_keeps_a_stale_lift() {
+    let said = |rows: &[(&str, bool, bool)]| -> Vec<(String, bool, bool)> {
+        rows.iter().map(|(reason, approvals, bot)| ((*reason).to_owned(), *approvals, *bot)).collect()
+    };
+    // From the first answer.
+    let phone = Phone::start(5, |node| node.uncapped = Some(json!({"approvals": false, "botText": true}))).await;
+    assert_eq!(phone.uncapped(), said(&[("coverage", false, true)]));
+    // The same again without a word: nothing.
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.uncapped(), []);
+
+    // During a watch: told once, and the watch goes on. A word that is not `true` is no word.
+    let changed = |uncapped: Value| json!({"ev": "groups.changed", "groupId": GROUP, "reason": "uncapped", "uncapped": uncapped});
+    phone.node().push(changed(json!({"approvals": true, "botText": true})));
+    phone.node().push(changed(json!({"approvals": true, "botText": true})));
+    settle().await;
+    assert_eq!(phone.uncapped(), said(&[("uncapped", true, true)]));
+    assert_eq!((phone.told(), phone.connections()), (Vec::<String>::new(), 1));
+    // A device of the owner that does not take it: a downgrade, told at once.
+    phone.node().push(changed(json!({"approvals": true, "botText": "yes"})));
+    settle().await;
+    assert_eq!(phone.uncapped(), said(&[("uncapped", true, false)]));
+    // One with no values takes back what was lifted.
+    phone.node().push(json!({"ev": "groups.changed", "groupId": GROUP, "reason": "uncapped"}));
+    settle().await;
+    assert_eq!(phone.uncapped(), said(&[("uncapped", false, false)]));
+    assert_eq!(phone.connections(), 1);
+
+    // A new answer without the word, as from an older server: the lift is not kept.
+    phone.node().uncapped = Some(json!({"approvals": true, "botText": true}));
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.uncapped(), said(&[("coverage", true, true)]));
+    phone.node().uncapped = None;
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.uncapped(), said(&[("coverage", false, false)]));
+
+    // A watch that ended and comes back says it again, as the app forgot it at the end.
+    phone.node().uncapped = Some(json!({"approvals": true, "botText": true}));
+    phone.node().refuses = Some("access_denied");
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!(phone.told(), ["ended access_denied"]);
+    phone.node().refuses = None;
+    phone.word.send_modify(|_| {});
+    settle().await;
+    let told = phone.uncapped();
+    assert_eq!(told.first(), Some(&("resumed".to_owned(), true, true)));
+    assert!(told.iter().all(|(_, approvals, bot)| *approvals && *bot));
     assert_eq!(phone.connections(), 1);
 }

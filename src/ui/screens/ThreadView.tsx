@@ -6,6 +6,7 @@ import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendM
 import type { OutboxItem } from '../../connection/outbox'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
+import { copyReferences } from '../lib/threadReference'
 import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useHeldFor } from '../hooks/useHeldFor'
@@ -329,11 +330,12 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     readBefore.current = oldest
     void loadEarlier()
   }, [loadEarlier, earlierLoadable, thread.loadingEarlier, oldest])
-  // A thread shorter than the screen has nothing to scroll: read on until it fills the screen or nothing is left.
+  // A thread shorter than the screen has nothing to scroll: read on until it fills the screen or nothing is left. So
+  // does a reader at the top: what came may all be behind a finished turn's line, which moves nothing.
   useEffect(() => {
     const element = scroller.current
-    if (element && element.scrollHeight <= element.clientHeight) readEarlier()
-  }, [thread.items, readEarlier])
+    if (element && (element.scrollHeight <= element.clientHeight || (!following.current && element.scrollTop <= 200))) readEarlier()
+  }, [thread.items, readEarlier, following])
 
   // Another thread: its own rows set where new replies start, never the last thread's.
   const opened = useRef(threadId)
@@ -465,7 +467,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <LinkPreviewsContext.Provider value={session?.linkPreviews}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
-      {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
+      {header && <ThreadTitleBar header={header} scroller={scroller} settings={settings} onFork={fork} onCopyReference={() => void copyReferences([{ nodeId: session.nodeId, threadId }])} usage={usage} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"

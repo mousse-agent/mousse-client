@@ -42,10 +42,13 @@ const UNSENDABLE = /[\u0000\p{Cs}]/gu
 /** What is written, without what can't be sent: a NUL, or half of a character. The field shows it so, too. */
 export const cleanAbout = (text: string) => text.replace(UNSENDABLE, '')
 const aboutOf = (about: string, personal: boolean) => (personal ? about.trim() : about)
-/** Why what the bot helps with can't be sent as it is on screen. */
-export function aboutTrouble(about: string, personal: boolean): string | undefined {
+/**
+ * Why what the bot helps with can't be sent as it is on screen. `uncapped`: every device of the owner takes a personal
+ * bot's longer text (`botText`), asked anew at each save. Only then does the length of a personal bot's go unchecked.
+ */
+export function aboutTrouble(about: string, personal: boolean, uncapped = false): string | undefined {
   const sent = aboutOf(about, personal)
-  if (sent.length > ABOUT_MAX) return `This text is too long. Use at most ${ABOUT_MAX.toLocaleString('en-US')} characters.`
+  if (sent.length > ABOUT_MAX && !(personal && uncapped)) return `This text is too long. Use at most ${ABOUT_MAX.toLocaleString('en-US')} characters.`
   return cleanAbout(sent) === sent ? undefined : 'This text has a character that can’t be sent. Write it again.'
 }
 
@@ -54,8 +57,9 @@ export function aboutTrouble(about: string, personal: boolean): string | undefin
  * Taking away is never held back, whatever else in the sheet doesn't work now. `said`: the sheet as it was read, for a
  * bot that is here already.
  */
-export function unfinished({ skills, abilities }: Form, said?: Form): string | undefined {
-  if (skills.filter(skill => skill.on).length > CHOSEN_MAX) return `Choose at most ${CHOSEN_MAX} skills.`
+export function unfinished({ skills, abilities }: Form, said?: Form, uncapped = false): string | undefined {
+  // `uncapped`: a personal bot whose owner's devices all take more skills. What a calendar covers keeps its cap.
+  if (!uncapped && skills.filter(skill => skill.on).length > CHOSEN_MAX) return `Choose at most ${CHOSEN_MAX} skills.`
   const much = abilities.find(({ scope }) => (scope?.filter(one => one.on).length ?? 0) > CHOSEN_MAX)
   if (much) return `Choose at most ${CHOSEN_MAX} things that “${much.name}” covers.`
   const empty = abilities.find(({ abilityId, to, scope }) => {

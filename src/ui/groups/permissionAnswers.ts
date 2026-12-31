@@ -1,6 +1,6 @@
 import { isAudience } from './audience'
 import { isMessage } from './contract'
-import type { ApprovalCard, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupRequest, PendingAgreement } from './groupPermissions'
+import type { AbilityRight, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupRequest, PendingAgreement } from './groupPermissions'
 
 /**
  * What the phone's client answers to a permission call, checked field by field before a screen sees any of it. One that
@@ -46,12 +46,12 @@ const holder: Check = value => shape({ kind: one('everyone') })(value) || shape(
 const holders = list(holder)
 const choice = each('id', { id, name: id, on: flag })
 /** What an ability covers, with the tool behind it where there is one: exactly that tool is what a yes is given to. */
-const resource = each('id', { id, name: id, on: flag, tool: maybe(shape({ name: id, account: maybe(text), digest: id, changed: maybe(value => value === true) })) })
+const resource = each('id', { id, name: id, on: flag, tool: maybe(shape({ name: text, account: maybe(text), digest: id, changed: maybe(value => value === true) })) })
 const provider: Fields = { toolId: id, name: id, state: one('ready', 'needs_sign_in', 'unreachable', 'no_calendar'), account: maybe(text) }
 const roles = shape({ groupId: id, version: count, canEdit: flag, roles: each('roleId', { roleId: id, name: id, memberIds: list(id) }) })
 const agreement: Fields = { agreementId: id, kind: one('joined_role', 'new_group_owner'), memberId: id, roleId: maybe(id), abilityIds: list(id) }
 const rightsBase: Fields = {
-  groupId: id, personal: flag, set: maybe(flag), holdersOnly: maybe(flag), about: text, skills: choice, privateAnswers: maybe(holders), groupOwner: id, canEdit: flag, agreements: each('agreementId', agreement),
+  groupId: id, personal: flag, set: maybe(flag), holdersOnly: maybe(flag), unnamed: maybe(flag), about: text, skills: choice, privateAnswers: maybe(holders), groupOwner: id, canEdit: flag, agreements: each('agreementId', agreement),
   abilities: each('abilityId', {
     abilityId: id, name: id, about: text, kind: one('answer', 'read', 'act'), version: count, to: holders,
     scope: maybe(resource), fields: maybe(shape({ input: list(text), output: list(text) })), alone: maybe(flag), paused: maybe(one('changed')),
@@ -181,6 +181,64 @@ export function groupBotRights(raw: unknown): unknown {
     abilities: raw.abilities.map(ability => (record(ability) && ability.abilityId === 'answer' ? { ...ANSWER, ...ability } : ability)) }
 }
 
+/** A personal bot's rights as its owner's client reads them: without the names, which only its computer has (`labelled`). */
+export type Unnamed = { unnamed?: true }
+
+/**
+ * The owner's own client gives a personal bot's sealed rights by ID alone: names and descriptions of skills, calendars
+ * and abilities are the computer's own. Each is shown by its ID until that computer names it. A calendar keeps the
+ * tool it was allowed with, so a save says yes to that same one. One allowed without a tool, or a tool for nothing it
+ * covers, is no answer, as on the computer.
+ */
+export function personalBotRights(raw: unknown): unknown {
+  if (!record(raw) || raw.personal !== true || !Array.isArray(raw.abilities) || !Array.isArray(raw.skills)) return raw
+  if (!raw.abilities.some(ability => record(ability) && !('name' in ability))) return raw
+  const abilities = raw.abilities.map(ability => {
+    if (!record(ability) || 'name' in ability) return ability
+    const { tools, scope, ...rest } = ability
+    const pins = new Map<unknown, unknown>()
+    for (const tool of Array.isArray(tools) ? tools : []) if (record(tool) && id(tool.id) && !pins.has(tool.id)) pins.set(tool.id, tool.digest)
+    if (tools !== undefined && (!Array.isArray(tools) || pins.size !== tools.length)) return ability
+    if (scope === undefined) return pins.size ? ability : { ...rest, name: rest.abilityId, about: '' }
+    if (!Array.isArray(scope)) return ability
+    const items = scope.map(item => {
+      if (!record(item) || (item.on === true && !pins.has(item.id))) return undefined
+      const digest = pins.get(item.id)
+      pins.delete(item.id)
+      return { id: item.id, name: item.id, on: item.on, ...(digest === undefined ? {} : { tool: { name: '', digest } }) }
+    })
+    if (items.includes(undefined) || pins.size) return ability
+    return { ...rest, name: rest.abilityId, about: '', scope: items }
+  })
+  return { ...raw, unnamed: true, abilities,
+    skills: raw.skills.map(skill => (record(skill) && !('name' in skill) ? { ...skill, name: skill.id } : skill)) }
+}
+
+/** What the computer a personal bot is on calls what the client gave by ID: only where every one of them agrees. */
+export function labelled<F extends { skills: BotRights['skills']; abilities: AbilityRight[] }>(form: F, templates: readonly Pick<BotRights, 'skills' | 'abilities'>[]): F & { nameless: boolean } {
+  let nameless = false
+  const agreed = <T, V>(found: (T | undefined)[], value: (one: T) => V): V | undefined => {
+    const all = found.filter((one): one is T => one !== undefined).map(one => JSON.stringify(value(one)))
+    if (all.length && all.every(one => one === all[0])) return JSON.parse(all[0]!) as V
+    nameless = true
+    return undefined
+  }
+  const skills = form.skills.map(skill => ({ ...skill, ...agreed(templates.map(one => one.skills.find(other => other.id === skill.id)), one => ({ name: one.name })) }))
+  const abilities = form.abilities.map(ability => {
+    const found = templates.map(one => one.abilities.find(other => other.abilityId === ability.abilityId))
+    const words = agreed(found, ({ name, about, fields }) => ({ name, about, ...(fields ? { fields } : {}) }))
+    const scope = ability.scope?.map(item => {
+      const named = agreed(found.map(one => one?.scope?.find(other => other.id === item.id)), one => ({ name: one.name, tool: one.tool }))
+      if (!named) return item
+      // The tool's own words only for the very one it was allowed with.
+      const same = item.tool && named.tool?.digest === item.tool.digest
+      return { ...item, name: named.name, ...(same ? { tool: { ...item.tool!, name: named.tool!.name, ...(named.tool!.account ? { account: named.tool!.account } : {}) } } : {}) }
+    })
+    return { ...ability, ...words, ...(scope ? { scope } : {}) }
+  })
+  return { ...form, skills, abilities, nameless }
+}
+
 /**
  * A bot whose rights nobody saved in this Group can be used by nobody, in every Group alike. A list that its computer kept
  * from before gives nothing, whoever sends it along: who may change the rights starts from nobody, and nobody else is
@@ -202,7 +260,7 @@ function same(input: Record<string, unknown>, answer: Record<string, unknown>): 
 }
 
 export function checkedAnswer<M extends GroupPermissionMethod>(method: M, input: GroupPermissionCalls[M][0], raw: unknown): GroupPermissionCalls[M][1] {
-  const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' || method === 'groups.rights.agree' ? unsetIsNobody(groupBotRights(raw)) : raw)
+  const answer = versions(method === 'groups.rights.read' || method === 'groups.rights.save' || method === 'groups.rights.agree' ? unsetIsNobody(personalBotRights(groupBotRights(raw))) : raw)
   // A changed answer makes a new card, with an ID of its own.
   const { approvalId, ...rest } = input as Record<string, unknown>
   const asked = approvalId === undefined || method === 'groups.approvals.revise' ? rest : { ...rest, approvalId }

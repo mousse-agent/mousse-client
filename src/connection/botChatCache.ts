@@ -94,7 +94,9 @@ export function withLatestPage(held: { messages: readonly BotChatMessage[]; hasM
 export function savedChat(chat: { messages: readonly BotChatMessage[]; hasMore: boolean }, lastAt: string | undefined, now = Date.now()): CachedBotChat {
   const cut = chat.messages.length > BOT_CHAT_CACHE_MESSAGES
   return {
-    messages: cut ? chat.messages.slice(-BOT_CHAT_CACHE_MESSAGES) : [...chat.messages],
+    // Like a saved draft, the offline copy needs the location alone.
+    messages: (cut ? chat.messages.slice(-BOT_CHAT_CACHE_MESSAGES) : chat.messages).map((message) =>
+      message.quotes ? { ...message, quotes: message.quotes.map(({ before, after, ...place }) => place) } : message),
     hasMore: cut || chat.hasMore,
     ...(lastAt ? { lastAt } : {}),
     savedAt: now,

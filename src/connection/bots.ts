@@ -170,6 +170,8 @@ export interface BotChatQuestion {
   choices: BotQuestionChoice[]
   other: boolean
   status: BotQuestionStatus
+  /** Its own words; absent on an older computer, whose message's text says it. */
+  words?: string
   answer?: string
   answeredWith?: 'choice' | 'text'
   by?: 'chat' | 'default'
@@ -511,6 +513,17 @@ export interface BotChatMessage {
   kind: BotMessageKind
   systemLine?: true
   systemTitle?: string
+  /** The agent thread that sent the bot this message. */
+  fromThread?: { threadId: string; title?: string }
+  /** What a schedule or a reminder the owner set brought: they asked for it, so it is never a quiet line (`aside`). */
+  scheduled?: true
+  /** The bot said it of its own accord, not to its owner's message: with words alone, the chat shows it as a quiet line. */
+  aside?: true
+  /**
+   * It asks something of the bot's own accord and is not in the chat yet: only the list above the message box has it
+   * (`BotChatPage.open`), until it is brought up (`bringUp`) or its question closes.
+   */
+  waiting?: true
   /** A quiet line for secrets the owner shared with `/secform`: the chat shows the form's chip (`bots.secrets.list`). */
   secretShare?: { shareId: string }
   text: string
@@ -634,6 +647,8 @@ export interface ListBot {
 export interface BotChatPage {
   messages: BotChatMessage[]
   live?: { activationId: string; chip?: BotChip; status?: string }
+  /** With the newest page: every message that waits on the owner, however old. Absent on an older computer. */
+  open?: BotChatMessage[]
 }
 
 export interface BotPermissionItem {
@@ -910,6 +925,11 @@ export interface ComputerBots {
   stop(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
+  /**
+   * Something the bot kept for its owner (`BotChatMessage.waiting`) comes into the chat: the one they picked, or, without
+   * `messageId`, at most one as they come to the chat. The message, where it is in the chat now.
+   */
+  bringUp?(botId: string, messageId?: string): Promise<BotChatMessage | undefined>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   answerAction?(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now', names?: { botName?: string; serverName?: string }): Promise<BotActionRefusal | null>
   // What only a person answers for a bot (issue #81): each call to a person-only row carries `window: 'person'`.
@@ -1500,6 +1520,7 @@ function parseQuestion(value: unknown): BotChatQuestion | undefined {
     questionId: value.questionId as string,
     choices,
     other: value.other === true,
+    ...(str(value.words) ? { words: value.words as string } : {}),
     status: QUESTION_STATUSES.has(value.status as BotQuestionStatus) ? (value.status as BotQuestionStatus) : 'open',
     ...(str(value.answer) ? { answer: value.answer as string } : {}),
     ...(value.answeredWith === 'choice' || value.answeredWith === 'text' ? { answeredWith: value.answeredWith } : {}),
@@ -1673,6 +1694,10 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     kind: MESSAGE_KINDS.has(value.kind as BotMessageKind) ? (value.kind as BotMessageKind) : 'text',
     ...(value.systemLine === true ? { systemLine: true as const } : {}),
     ...(str(value.systemTitle) ? { systemTitle: value.systemTitle as string } : {}),
+    ...(isObject(value.fromThread) && str(value.fromThread.threadId) ? { fromThread: { threadId: value.fromThread.threadId as string, ...(str(value.fromThread.title) ? { title: value.fromThread.title as string } : {}) } } : {}),
+    ...(value.scheduled === true ? { scheduled: true as const } : {}),
+    ...(value.aside === true ? { aside: true as const } : {}),
+    ...(value.waiting === true ? { waiting: true as const } : {}),
     ...(isObject(value.secretShare) && str(value.secretShare.shareId) ? { secretShare: { shareId: value.secretShare.shareId as string } } : {}),
     ...wordsOf(value),
     chips: listOf(value.chips, parseChip),
@@ -1833,6 +1858,7 @@ export function parseChatPage(value: unknown): BotChatPage | undefined {
   return {
     messages: listOf(value.messages, parseBotMessage).sort((a, b) => a.seq - b.seq),
     ...(live ? { live: { activationId: live.activationId as string, ...(chip ? { chip } : {}), ...(status ? { status } : {}) } } : {}),
+    ...(Array.isArray(value.open) ? { open: listOf(value.open, parseBotMessage) } : {}),
   }
 }
 
@@ -2778,6 +2804,11 @@ export class SessionBots implements ComputerBots {
 
   async markRead(botId: string, seq: number): Promise<void> {
     await this.call('bots.chat.markRead', { botId, seq }, true)
+  }
+
+  async bringUp(botId: string, messageId?: string): Promise<BotChatMessage | undefined> {
+    const value = await this.call('bots.chat.bringUp', { botId, ...(messageId ? { messageId } : {}) }, false)
+    return isObject(value) ? parseBotMessage(value.message) : undefined
   }
 
   async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage> {

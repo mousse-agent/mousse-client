@@ -1652,18 +1652,104 @@ fn a_local_profile_opens_with_no_server_and_reopens() {
 fn the_app_is_told_of_lifted_caps_only_when_the_embedded_client_says_so() {
     let permission = ["groups.features", "groups.audience"];
     assert_eq!(
-        built_names(&permission, &["groups.list", "groups.reply.parts"]),
+        built_names(&permission, &["groups.list", "groups.reply.parts"], false),
         ["groups.features", "groups.audience"]
     );
     assert_eq!(
-        built_names(&permission, &["groups.list", LIMITS]),
+        built_names(&permission, &["groups.list", LIMITS], false),
         ["groups.features", "groups.audience", "groups.limits"]
     );
     // Names of an earlier draft count for nothing.
     assert_eq!(
-        built_names(&permission, &["groups.unbounded", "groups.long-body"]),
+        built_names(&permission, &["groups.unbounded", "groups.long-body"], false),
         ["groups.features", "groups.audience"]
     );
     // The client pinned now lifts its caps toward a server that echoes them: the app is told, once.
     assert_eq!(permission_methods().iter().filter(|name| *name == LIMITS).count(), 1);
+}
+
+/// Every open declares all three abilities, and the pinned client knows all three: one it dropped would hold its caps
+/// for good. The declaration lives in memory only, so a profile opened again declares it again.
+#[test]
+fn every_open_declares_what_this_build_takes_past_the_old_caps() {
+    let root = Root::new();
+    for _ in 0..2 {
+        let mut profile = Profile::open_hosted(&root.0, PROFILE).unwrap();
+        assert_eq!(declare_abilities(&mut profile), ["approvals-uncapped", "bot-text-uncapped", "receipts-uncapped"]);
+        drop(profile);
+    }
+}
+
+/// Only a client that lists `groups.abilities` is declared to, and only one that lists `groups.uncapped` is asked for
+/// `uncapped` in a watch: an older one refuses the field. The pinned client lists both. No sealed ability, ever.
+#[test]
+fn abilities_and_the_uncapped_watch_go_only_to_a_client_that_takes_them() {
+    assert!(abilities_for(&["groups.limits", "groups.names"]).is_empty());
+    assert_eq!(abilities_for(&["groups.limits", DECLARES]), ABILITIES);
+    assert!(!opts_uncapped(&["groups.limits", DECLARES]));
+    assert!(opts_uncapped(&[UNCAPPED]));
+    assert_eq!(abilities_for(&mousse_spaces_client::CAPABILITIES), ABILITIES);
+    assert!(opts_uncapped(&mousse_spaces_client::CAPABILITIES));
+    assert!(ABILITIES.iter().all(|name| !name.starts_with("sealed-")));
+}
+
+#[test]
+fn the_app_is_told_of_long_names_only_once_this_process_holds_them() {
+    let permission = ["groups.features"];
+    let built = [LIMITS, LONG_NAMES];
+    assert_eq!(built_names(&permission, &built, false), ["groups.features", LIMITS]);
+    assert_eq!(built_names(&permission, &built, true), ["groups.features", LIMITS, LONG_NAMES]);
+    // A client that cannot declare them is never said to.
+    assert_eq!(built_names(&permission, &[LIMITS], true), ["groups.features", LIMITS]);
+}
+
+fn sent_long_names(
+    held: &AtomicBool,
+    count: &std::sync::atomic::AtomicUsize,
+    answer: Result<serde_json::Value, SpacesError>,
+) {
+    let runtime = crate::pairing::runtime().unwrap();
+    runtime.block_on(opt_in_long_names(held, || async {
+        count.fetch_add(1, Ordering::SeqCst);
+        answer
+    }));
+}
+
+#[test]
+fn long_names_are_asked_for_once_answered_and_again_after_a_failure() {
+    let held = AtomicBool::new(false);
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    // Refused, or an answer that is not the opt-in: not held, so the next open asks again.
+    sent_long_names(&held, &count, Err(failure("unavailable")));
+    assert!(!held.load(Ordering::SeqCst));
+    sent_long_names(&held, &count, Ok(serde_json::json!({"long": false})));
+    assert!(!held.load(Ordering::SeqCst));
+    sent_long_names(&held, &count, Ok(serde_json::json!({"long": true})));
+    assert!(held.load(Ordering::SeqCst));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    // Held: never sent again.
+    sent_long_names(&held, &count, Ok(serde_json::json!({"long": true})));
+    sent_long_names(&held, &count, Err(failure("unavailable")));
+    assert!(held.load(Ordering::SeqCst));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_profile_opts_this_process_in_to_long_names_and_opening_again_changes_nothing() {
+    let root = Root::new();
+    let path = root.0.to_string_lossy().into_owned();
+    let open = || PhoneSpacesProfile::local(path.clone(), vec![9; 16], Box::new(Key::new()));
+    for _ in 0..2 {
+        let profile = open().unwrap();
+        let methods = profile.permission_methods();
+        assert_eq!(methods.iter().filter(|name| *name == LONG_NAMES).count(), 1);
+        assert!(LONG_NAMES_HELD.load(Ordering::SeqCst));
+        // Still offered nothing new, and the profile works on.
+        assert_eq!(
+            profile.request(LONG_NAMES.into(), r#"{"long":true}"#.into(), 0),
+            Err(failure("unsupported"))
+        );
+        assert!(profile.request("groups.list".into(), "{}".into(), 0).is_ok());
+        profile.shutdown().unwrap();
+    }
 }

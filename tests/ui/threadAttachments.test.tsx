@@ -3,11 +3,21 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { NetError } from '../../src/net/errors'
+import { endUpload, reportUpload, resetUploads } from '../../src/connection/uploadProgress'
 import type { SendOptions } from '../../src/connection/types'
 import { resetPictures } from '../../src/ui/timeline/pictureStore'
-import { sendFailure, type ThreadFilesSupport } from '../../src/connection/threadFiles'
+import { sendFailure, type SendReceipt, type ThreadFilesSupport } from '../../src/connection/threadFiles'
+import { videoPreviewOf } from '../../src/ui/lib/videoPreview'
+import { resetSentAttachments } from '../../src/ui/lib/sentAttachments'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+
+// No video decoder here: a test that needs a video's frame gives it.
+vi.mock('../../src/ui/lib/videoPreview', async (load) => {
+  const real = await load<typeof import('../../src/ui/lib/videoPreview')>()
+  return { ...real, videoPreviewOf: vi.fn(real.videoPreviewOf) }
+})
+const FRAME = 'data:image/jpeg;base64,FRAME'
 
 beforeEach(() => installMatchMedia())
 afterEach(() => {
@@ -15,6 +25,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   resetSendingDrafts()
   resetPictures()
+  resetUploads()
+  resetSentAttachments()
 })
 
 const MB = 1024 * 1024
@@ -333,6 +345,106 @@ describe('a thread’s attachments', () => {
     expect(within(queue).getByRole('img', { name: 'shot.png' })).toBeInTheDocument()
   })
 
+  it.each([['queue', 'Queue message'], ['steer', 'Steer message']] as const)('sent during a reply (%s), a video shows at once with how far it is, also after the thread was left, until the computer has it', async (way, button) => {
+    const { session, leave, returnToThread } = await open('t-voices', { tickMs: 1500, steerReadMs: 300 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying(way))
+    const up = deferred<void>()
+    let key = ''
+    const real = session().enqueue.bind(session())
+    vi.spyOn(session(), 'enqueue').mockImplementation(async (threadId, text, options) => { key = options!.clientRequestId!; await up.promise; return real(threadId, text, options) })
+    pick(mp4())
+    await screen.findByRole('group', { name: 'clip.mp4, video' })
+    type('Look at this')
+    fireEvent.click(screen.getByRole('button', { name: button }))
+
+    await waitFor(() => expect(key).not.toBe(''))
+    const row = () => screen.getByTestId('outgoing-message')
+    expect(row()).toHaveTextContent('Look at this')
+    expect(row().querySelectorAll('.m-tile--video')).toHaveLength(1)
+    expect(screen.getAllByText('Look at this')).toHaveLength(1)
+    // The phone reads the file first, then its bytes go up.
+    act(() => reportUpload(key, 0, 100))
+    expect(row()).toHaveTextContent('Preparing…')
+    act(() => reportUpload(key, 60, 100))
+    expect(row()).toHaveTextContent('60%')
+    expect(row()).not.toHaveTextContent('Preparing…')
+
+    await leave()
+    await returnToThread()
+    await waitFor(() => expect(row()).toHaveTextContent('60%'))
+    expect(row().querySelectorAll('.m-tile--video')).toHaveLength(1)
+    act(() => reportUpload(key, 100, 100))
+    // All of it is there; the computer's answer is still on its way.
+    act(() => endUpload(key))
+    expect(row()).toHaveTextContent('100%')
+
+    await act(async () => up.resolve())
+    await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
+    if (way === 'queue') await within(await screen.findByRole('region', { name: 'Queued messages' })).findByText('Look at this')
+    else await waitFor(() => expect(session().sent.some((entry) => entry.kind === 'steer' && entry.text.startsWith('Look at this'))).toBe(true))
+  })
+
+  it('keeps a queued video’s first frame while it waits, also when the queue has it before the computer answers, and after the thread was left', async () => {
+    vi.mocked(videoPreviewOf).mockResolvedValueOnce({ poster: FRAME, durationMs: 4_000 })
+    const { session, leave, returnToThread } = await open('t-voices', { tickMs: 1500 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    const answer = deferred<void>()
+    const real = session().enqueue.bind(session())
+    vi.spyOn(session(), 'enqueue').mockImplementation(async (threadId, text, options) => {
+      const receipts: SendReceipt[] = []
+      const id = await real(threadId, text, { ...options, accepted: (receipt) => receipts.push(receipt) })
+      await answer.promise
+      for (const receipt of receipts) options!.accepted!(receipt)
+      return id
+    })
+    pick(mp4())
+    await screen.findByRole('group', { name: 'clip.mp4, video, 0:04' })
+    type('Look at this')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+
+    const queued = () => within(screen.getByRole('region', { name: 'Queued messages' })).getByRole('group', { name: 'clip.mp4, video, 0:04' })
+    // The queue has it; the answer that says where its files went is still on its way.
+    await screen.findByRole('button', { name: 'Remove queued message' })
+    expect(screen.queryByTestId('outgoing-message')).toBeNull()
+    expect(queued().querySelector('img')).toHaveAttribute('src', FRAME)
+    await act(async () => answer.resolve())
+    expect(queued().querySelector('img')).toHaveAttribute('src', FRAME)
+
+    await leave()
+    await returnToThread()
+    await waitFor(() => expect(queued().querySelector('img')).toHaveAttribute('src', FRAME))
+  })
+
+  it('shows a clock on a picture that waits behind a message still going up, in the order they were sent', async () => {
+    const { session } = await open('t-voices', { tickMs: 1500 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    let key = ''
+    vi.spyOn(session(), 'enqueue').mockImplementation((_threadId, _text, options) => { key = options!.clientRequestId!; return new Promise(() => undefined) })
+    pick(mp4())
+    await screen.findByRole('group', { name: 'clip.mp4, video' })
+    type('First')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(key).not.toBe(''))
+    act(() => reportUpload(key, 40, 100))
+    pick(png())
+    await screen.findByRole('button', { name: 'Remove shot.png' })
+    type('Second')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(screen.getAllByTestId('outgoing-message')).toHaveLength(2))
+    const [first, second] = screen.getAllByTestId('outgoing-message')
+    expect(first).toHaveTextContent('40%')
+    expect(second).toHaveTextContent('Second')
+    expect(within(second!).getByRole('img', { name: 'Waiting to send shot.png' })).toBeInTheDocument()
+    expect(within(second!).queryByRole('progressbar')).toBeNull()
+  })
+
   it('shows a picture queued under a running reply once, with the picture, while the computer still answers', async () => {
     const { session } = await open('t-voices', { tickMs: 200 })
     type('Long job')
@@ -424,8 +536,8 @@ describe('a thread’s attachments', () => {
     type('Read this after')
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
-    // The files show as a count beside the words, never as the line that names them.
-    expect(await within(queue).findByLabelText('1 file')).toBeInTheDocument()
+    // The file shows as its tile over the words, never as the line that names it.
+    expect(await within(queue).findByRole('group', { name: /^Q4 report\.pdf/ })).toBeInTheDocument()
     expect(queue).not.toHaveTextContent('[Attached files')
     fireEvent.click(await within(queue).findByRole('button', { name: 'Edit queued message' }))
     const editor = within(queue).getByLabelText('Edit queued message')

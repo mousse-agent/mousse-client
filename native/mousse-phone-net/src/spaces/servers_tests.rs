@@ -777,3 +777,37 @@ fn a_watch_never_waits_for_a_request_and_tells_nothing_after_shutdown() {
         Err(failure("closed"))
     );
 }
+
+/// The app's Groups listener: what each `coverage` said in `uncapped`.
+struct Uncapped(Arc<Mutex<Vec<Value>>>);
+
+impl GroupsEvents for Uncapped {
+    fn groups_changed(&self, event_json: String) {
+        let event: Value = serde_json::from_str(&event_json).unwrap();
+        if event["reason"] == "coverage" {
+            self.0.lock().unwrap().push(event["uncapped"].clone());
+        }
+    }
+}
+
+/// A phone that opens its profile declares what it takes past the old caps before it watches, so its own Group's
+/// watch says every device of the owner (this one) takes it. The declaration is in memory only: a profile opened
+/// again declares it again.
+#[test]
+fn every_open_declares_before_the_watch_so_the_owners_only_device_lifts_both() {
+    let runtime = Runtime::new().unwrap();
+    let a = Private::start(&runtime, 12, 22, "Atlas");
+    let root = Folder::new();
+    for _ in 0..2 {
+        let phone = open(&root, a.server(), vec![], &[&a]).unwrap();
+        let atlas = named(&listed(&phone), "Atlas");
+        let said = Arc::new(Mutex::new(Vec::new()));
+        phone.set_groups_listener(Box::new(Uncapped(said.clone())));
+        phone.set_foreground(true);
+        phone.watch(atlas, vec![a.general.clone()]).unwrap();
+        until(|| !said.lock().unwrap().is_empty());
+        let first = said.lock().unwrap()[0].clone();
+        assert_eq!(first, json!({"approvals": true, "botText": true}));
+        phone.shutdown().unwrap();
+    }
+}

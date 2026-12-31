@@ -10,7 +10,7 @@ export interface PictureSize {
 }
 
 /** A picture up to this tall is an icon or a badge: it stays in its line of words. */
-const IN_LINE_HEIGHT = 48
+export const IN_LINE_HEIGHT = 48
 
 /**
  * The box of a picture of `size`: a line of its own in the picture's shape, or a place in the line for a tiny one.
@@ -28,7 +28,7 @@ export function pictureFrame(size?: PictureSize): { className: string; style?: C
 const shownSizes = new BoundedCache<string, PictureSize>(500, 200_000, (key) => key.length)
 
 /** Addresses that usually are a badge or an icon: the computer says no size for a picture from the web. */
-const LIKELY_IN_LINE = /\.svg\b|badge|shields\.io|favicon|\bicons?\b/i
+export const LIKELY_IN_LINE = /\.svg\b|badge|shields\.io|favicon|\bicons?\b/i
 
 /**
  * The box of a thread's picture, which keeps its place while it is read, once shown and when it can't be. Its shape is

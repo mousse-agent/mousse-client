@@ -340,8 +340,8 @@ export class FakeBots implements ComputerBots {
 
   async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
     const entry = this.find(botId)
-    const before = entry.messages.filter((message) => page.beforeSeq === undefined || message.seq < page.beforeSeq)
-    return { messages: before.slice(-(page.limit ?? 50)), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity, ...(entry.bot.status ? { status: entry.bot.status } : {}) } } : {}) }
+    const before = entry.messages.filter((message) => !message.waiting && (page.beforeSeq === undefined || message.seq < page.beforeSeq))
+    return { messages: before.slice(-(page.limit ?? 50)), open: entry.messages.filter((message) => message.question?.status === 'open'), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity, ...(entry.bot.status ? { status: entry.bot.status } : {}) } } : {}) }
   }
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = [], options: BotSendOptions = {}): Promise<BotChatMessage> {
@@ -412,6 +412,24 @@ export class FakeBots implements ComputerBots {
     if (!entry.bot.unread) return
     entry.bot = { ...entry.bot, unread: 0 }
     this.changed()
+  }
+
+  /** Every call to bring something up, for tests: the picked message's id, or none for an owner who came to the chat. */
+  readonly broughtUp: Array<string | undefined> = []
+
+  async bringUp(botId: string, messageId?: string): Promise<BotChatMessage | undefined> {
+    this.broughtUp.push(messageId)
+    return this.up(this.find(botId), messageId)
+  }
+
+  private up(entry: FakeBot, messageId?: string): BotChatMessage | undefined {
+    const row = entry.messages.filter((message) => message.waiting && (messageId === undefined || message.id === messageId)).at(-1)
+    if (!row) return undefined
+    const { waiting: _waiting, ...rest } = row
+    const up = { ...rest, seq: ++this.seq, at: new Date().toISOString() }
+    entry.messages = [...entry.messages.filter((message) => message.id !== row.id), up]
+    this.changed()
+    return up
   }
 
   async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage> {
@@ -620,6 +638,9 @@ export class FakeBots implements ComputerBots {
 
   async answerQuestion(botId: string, questionId: string, choice: string, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
     const entry = this.find(botId)
+    // An answer to one that is not in the chat yet brings it up first.
+    const kept = entry.messages.find((message) => message.waiting && message.question?.questionId === questionId)
+    if (kept) this.up(entry, kept.id)
     const index = entry.messages.findIndex((message) => message.question?.questionId === questionId)
     if (index < 0) throw new Error('This question is gone.')
     const q = entry.messages[index]!.question!

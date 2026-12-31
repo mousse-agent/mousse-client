@@ -736,6 +736,34 @@ describe('composer controls', () => {
     session.close()
   })
 
+  it('compacts until the computer says it ended, and says why the computer refused one', async () => {
+    const { session, remote } = setup()
+    const started = session.compact('t1', 'the test names')
+    await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: true })
+    const call = await remote.answer('threads.compact', { outcome: 'native' })
+    await expect(started).resolves.toBeUndefined()
+    expect(call.params).toEqual({ threadId: 't1', focus: 'the test names' })
+    const refused = session.compact('t1')
+    const said = expect(refused).rejects.toThrow('Wait for the turn to finish before compacting.')
+    await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: true })
+    const again = await remote.next()
+    expect(again.params).toEqual({ threadId: 't1' })
+    await remote.send({ t: 'rpc.result', id: again.id, error: { code: 'thread_busy', message: 'Wait for the turn to finish before compacting.' } })
+    await said
+    // One that comes late is said too: the computer had no room for the request at first.
+    const late = expect(session.compact('t1')).rejects.toThrow('Wait for the turn to finish before compacting.')
+    await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: true })
+    const slow = await remote.next()
+    await new Promise((resolve) => setTimeout(resolve, 1_700))
+    await remote.send({ t: 'rpc.result', id: slow.id, error: { code: 'thread_busy', message: 'Wait for the turn to finish before compacting.' } })
+    await late
+    const unable = expect(session.compact('t1')).rejects.toThrow('This thread’s agent can’t compact its context.')
+    await remote.answer('orchestrator.contextUsage', { percent: 5, used: 1, limit: 20, canCompact: false })
+    await unable
+    expect(remote.asked()).toBe(false)
+    session.close()
+  })
+
   it('counts a steer as delivered when the computer started the queued message before the promote reached it', async () => {
     const { session, remote } = setup()
     // The answer lists the queue: the message is gone from it, so it already started.
@@ -819,12 +847,27 @@ describe('composer controls', () => {
     session.close()
   })
 
+  it('sends only the visible text to computers that cannot hide notes in queues and search', async () => {
+    const { session, remote } = setup()
+    const words = '> retry\n\nwhy?'
+    const quoteNote = quoteSourcesNote(['retry'], [{ quote: 0, messageId: 'm7' }])
+    const sending = session.send('t1', words, { quoteNote })
+    await remote.answer('net.info', { routed: { 'queue.edit': 2 } })
+    expect((await remote.answer('orchestrator.send', { runId: 'r1' })).params).toMatchObject({ content: words })
+    await sending
+    const queued = session.enqueue('t1', words, { quoteNote })
+    expect((await remote.answer('queue.enqueue', { item: { id: 'q1' } })).params).toMatchObject({ content: words })
+    await queued
+    session.close()
+  })
+
   it('tells the agent where the quotes are from after the words, and shows and edits the words alone', async () => {
     const { session, remote } = setup()
     const quoteNote = quoteSourcesNote(['retry the build'], [{ quote: 0, messageId: 'm7', part: 0, start: 4, end: 19, before: 'Now ', after: '' }])
     const words = '> retry the build\n\nwhy?'
     const pending = (id: string, content: string) => ({ id, content, enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending' })
     const queueing = session.enqueue('t1', words, { quoteNote })
+    await remote.answer('net.info', { routed: { 'queue.edit': 3 } })
     expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toMatchObject({ content: `${words}\n\n${quoteNote}` })
     await queueing
     const listing = session.listQueue('t1')
