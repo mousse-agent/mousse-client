@@ -32,6 +32,7 @@ function setup(methods: string[] | { code: string } = ['groups.audience'], watch
     if (method === 'groups.features') return Array.isArray(methods) ? Promise.resolve({ methods }) : Promise.reject(methods)
     if (method === 'groups.info') return Promise.resolve(info)
     if (method === 'groups.channels.info') return Promise.resolve(channel)
+    if (method === 'groups.channels.mute') return Promise.resolve({ groupId: 'g1', channelId: 'd', revision: '2' })
     return Promise.resolve({ groupId: 'g1', channelId: 'd', head: '0', messages: [] })
   }) as unknown as Session['request']
   const directory = (more: object = {}): Directory => ({
@@ -165,6 +166,19 @@ describe('who can read a channel', () => {
     await flush()
     await act(async () => asked[0]!.resolve(audience()))
     expect(screen.getByText(/you and Sam/)).toBeTruthy()
+  })
+
+  it('names nobody once a change saved here makes the details on screen older, while the list is not read again', async () => {
+    const { asked } = setup()
+    await flush()
+    await act(async () => asked[0]!.resolve(audience()))
+    expect(screen.getByText(/you and Sam/)).toBeTruthy()
+    // Saved as revision 2. The list is never read again here, as when that read hangs or fails.
+    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' })) })
+    await flush()
+    expect(screen.queryByText(/you and Sam/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Can read/ })).toBeNull()
+    expect(asked).toHaveLength(1)
   })
 
   it('keeps the names while the live watch comes up, and does not ask for them again', async () => {
