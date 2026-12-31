@@ -1753,3 +1753,19 @@ fn a_profile_opts_this_process_in_to_long_names_and_opening_again_changes_nothin
         profile.shutdown().unwrap();
     }
 }
+
+#[test]
+fn a_request_in_the_speed_log_ends_answered_or_with_its_failure() {
+    let open = asking("groups.open");
+    asked(&open, &Ok::<(), SpacesError>(()));
+    let info = asking("groups.channels.info");
+    asked(&info, &Err::<(), _>(failure("timeout")));
+    let rows = crate::perf::perf_spans();
+    let row = |id| rows.iter().find(|row| row.id == id).unwrap();
+    let marks = |id| row(id).marks.iter().map(|mark| mark.name.as_str()).collect::<Vec<_>>();
+    assert_eq!((row(open.id()).action.as_str(), row(open.id()).key.as_str()), ("groups", "open"));
+    assert_eq!(marks(open.id()), ["answered"]);
+    assert_eq!(row(info.id()).key, "channels.info");
+    assert_eq!(marks(info.id()), ["failed"]);
+    assert_eq!(row(info.id()).note.as_deref(), Some("timeout"));
+}
