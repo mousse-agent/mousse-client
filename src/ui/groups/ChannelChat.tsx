@@ -323,14 +323,14 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
 }
 
 // Channel history and composer.
-export function ChannelChat({ group, channel, request, reacts = false, takesFiles = false, hear, recount, writable, takes = writable, away = false, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
+export function ChannelChat({ group, channel, request, reacts = false, takesFiles = false, hear, recount, writable, takes = writable, quiet = false, privacy, door, holding, longBody, unbounded, placeholder = `Message #${channel.name}` }: {
   group: GroupInfo; channel: ChannelInfo; request: Request; /** This phone can read and give reactions. */ reacts?: boolean; /** The Group takes files, and this phone can send them. */ takesFiles?: boolean; hear?: Directory['hear']; recount?: Directory['recount']; placeholder?: string
   /** Its server was asked, and what is written here may go now. */
   writable: boolean
   /** What is written here is taken, and goes once it may. */
   takes?: boolean
-  /** It is said already that nothing answers now. */
-  away?: boolean
+  /** Nothing answers now, and it is said already. */
+  quiet?: boolean
   /** Whether the Group takes messages over 16 KiB now (`Limits.longBody`). Asked at each send: a watch may say otherwise since. */
   longBody?(): boolean
   /** Whether the Group takes more than 32 mentions in a message now (`Limits.unbounded`). Asked at each send too. */
@@ -1109,7 +1109,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
     <SpeechProvider speech={refusedNow ? undefined : speech} scope={`group:${slot}`}>
     <MessageSelectionContext.Provider value={selectionContext}>
       <div className="mg-chat__timeline" ref={timeline}>
-        {loadFailed && !(away && messages) && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
+        {loadFailed && !(quiet && messages) && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
         {earlierLine}
         {/* What was written here shows, with Retry and Remove, also while the history could not be read. */}

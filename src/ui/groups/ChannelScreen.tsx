@@ -12,8 +12,8 @@ import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
-const NO_ACCESS = 'You no longer have access to this channel.'
 const NOT_LOADED = 'Could not load this channel.'
+const NO_ACCESS = 'You no longer have access to this channel.'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -254,12 +254,12 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const takes = !!data && data.group.myMemberId === place?.myMemberId
   // Only nobody answers, and what was read before is there: one line says it.
   const quiet = !!data && !!error && (unreachable ? isSilence(unreachable) : failed === NOT_LOADED)
+  const again = () => { setAttempt(n => n + 1); reload(target) }
   const features = useFeatures(directory, groupId, true)
   // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
   const takesFiles = useRef(FILE_METHODS.every(features.had))
   if (features.known) takesFiles.current = FILE_METHODS.every(features.has)
   const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
-  const again = () => { setAttempt(n => n + 1); reload(target) }
   const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId })
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
@@ -282,7 +282,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} reacts={directory.session.reactions} takesFiles={takesFiles.current} hear={directory.hear}
-            recount={directory.recount} writable={confirmed} takes={takes} away={quiet} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
+            recount={directory.recount} writable={confirmed} takes={takes} quiet={quiet} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
             longBody={() => directory.session.limits?.(data.group.groupId).longBody === true}
             unbounded={() => directory.session.limits?.(data.group.groupId).unbounded === true} />,
         )}
