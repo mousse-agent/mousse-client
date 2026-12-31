@@ -7,6 +7,7 @@ import { Capacitor } from '@capacitor/core'
 import { closeOpenedFile, useOpenedFile, type OpenedFile, type ReadyFile } from '../lib/openedFile'
 import { useFileViewPrefs } from '../lib/fileViewPrefs'
 import { pauseOtherMedia } from '../lib/playOne'
+import { pictureActions } from '../lib/pictureActions'
 import { fileSizeText, openReplyFile, shareReplyFile, shownAddress } from '../lib/replyFiles'
 import { Picture, TextLines, useBlobUrl, ViewPills } from '../screens/FilesPanel'
 import { useBackLayer } from '../state/backLayers'
@@ -35,9 +36,9 @@ export function FileViewerHost() {
   const { route } = useRouter()
   useEffect(() => closeOpenedFile, [route])
   if (!opened) return null
-  const { name, file, kind } = opened
+  const { name, file, kind, channel } = opened
   const src = shownAddress(file)
-  if (kind === 'image') return <ImageLightbox src={src} name={name} onClose={closeOpenedFile} />
+  if (kind === 'image') return <ImageLightbox src={src} name={name} onClose={closeOpenedFile} {...(channel === undefined ? {} : { actions: pictureActions(async () => ({ name, file })) })} />
   if (kind === 'video') return <VideoViewer src={src} name={name} from="" failureLine={() => ''} onElsewhere={elsewhere(name, file)} onClose={closeOpenedFile} />
   return <FileViewer key={src} opened={opened} />
 }

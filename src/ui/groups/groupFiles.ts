@@ -1,9 +1,10 @@
 // The files of channel messages. The server keeps them and checks each piece it gives: pictures are read as they come
 // near the screen, one at a time, and any other file when it is tapped. Pictures stay in memory only, for as long as the
 // messages may be read.
-import { base64ToBytes } from '../../connection/speech'
+import { base64ToBytes, bytesToBase64 } from '../../connection/speech'
+import { blobBytes } from '../../net/engine/stagedFiles'
 import { holdFileUrl, releaseFileUrl } from '../lib/fileUrls'
-import { closeFileOf } from '../lib/openedFile'
+import { closeFileOf, type ReadyFile } from '../lib/openedFile'
 import { dropReplyFiles, fetchReplyFile, shareReplyFile, type ReplyFileReader } from '../lib/replyFiles'
 import type { FileInfo, Message, MessageFile, Request } from './contract'
 import { codeOf } from './problems'
@@ -144,9 +145,19 @@ export function keepSent({ groupId, channelId, messageId }: Omit<FileAt, 'file'>
 
 // ---- Other files ----
 
+/** How much of a picture that is here is handed over at a time. */
+const HANDED_BYTES = 1024 * 1024
 /** Reads a file for the phone's own store of opened files (`replyFiles.ts`), and names what went wrong as it does. */
 export const readerOf = (request: Request, at: FileAt): ReplyFileReader => async (sink, signal) => {
-  const size = Number(at.file.size), mimeType = 'application/octet-stream'
+  // A picture is of its own type, whatever it is called.
+  const size = Number(at.file.size), mimeType = isPicture(at.file) ? at.file.type.toLowerCase() : 'application/octet-stream'
+  const { blob } = pictures.get(fileKey(at)) ?? {}
+  for (let offset = 0; blob && offset < blob.size; offset += HANDED_BYTES) {
+    const bytes = await blobBytes(blob.slice(offset, offset + HANDED_BYTES))
+    if (signal.aborted) throw { code: 'cancelled' }
+    await sink({ offset, size: blob.size, data: bytesToBase64(bytes), bytes: bytes.length, mimeType })
+  }
+  if (blob) return { size: blob.size, mimeType }
   try {
     await read(request, at, () => !signal.aborted, ({ offset, data, bytes }) => sink({ offset, size, data, bytes: bytes.length, mimeType }))
   } catch (reason) {
@@ -156,12 +167,18 @@ export const readerOf = (request: Request, at: FileAt): ReplyFileReader => async
   return { size, mimeType }
 }
 
-/** Offers a file with the phone's share sheet, which can save it too. */
-export async function shareFile(request: Request, at: FileAt): Promise<void> {
+/** Brings a file onto the phone, for another app or the person's own pictures. Nothing when that was stopped. */
+export async function handedFile(request: Request, at: FileAt): Promise<{ name: string; file: ReadyFile } | undefined> {
   const { name, size } = at.file
   const end = await fetchReplyFile(fileKey(at), { name, size: Number(size) }, readerOf(request, at))
-  if (end.step === 'ready') await shareReplyFile(name, end)
-  else if (end.step === 'failed' && end.reason !== 'cancelled') throw { code: 'unavailable' }
+  if (end.step === 'ready') return { name, file: end }
+  if (end.step === 'failed' && end.reason !== 'cancelled') throw { code: 'unavailable' }
+  return undefined
+}
+/** Offers a file with the phone's share sheet, which can save it too. */
+export async function shareFile(request: Request, at: FileAt): Promise<void> {
+  const it = await handedFile(request, at)
+  if (it) await shareReplyFile(it.name, it.file)
 }
 
 /** Access to these channels (`groupId/channelId`) was lost, or the person signed out: nobody sees their files now. */

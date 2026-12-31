@@ -287,6 +287,8 @@ channels never wait for a whole file.
 - `fallback` marks the line a message has for an app that shows no files. The
   chat leaves it out.
 - The box offers files only where `groups.features` names all three calls.
+- A picture over the whole screen has Save and Share. Save puts it in `Pictures/Mousse` (`MousseFilesPlugin`), where
+  the phone's gallery shows it. Android before version 10 and an iPhone save it from the share sheet.
 - Pictures stay in memory, and go with the access to their channel, as do an
   opened file and what was picked for the channel.
 

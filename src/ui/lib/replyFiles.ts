@@ -337,6 +337,8 @@ export function shownAddress(state: Extract<ReplyFileLoad, { step: 'ready' }>): 
 
 interface MousseFilesPlugin {
   open(options: { uri: string; mimeType: string }): Promise<void>
+  /** Android: among the phone's pictures, under another name when this one is taken. */
+  savePicture(options: { uri: string; name: string; mimeType: string }): Promise<void>
 }
 const MousseFiles = registerPlugin<MousseFilesPlugin>('MousseFiles')
 
@@ -353,6 +355,27 @@ export async function shareReplyFile(name: string, state: Extract<ReplyFileLoad,
     return
   }
   if (state.url) download(name, state.url)
+}
+
+/** Whether a picture can be saved here: an iPhone's share sheet has Save Image, and nothing else puts one in Photos. */
+export const savesPictures = (): boolean => Capacitor.getPlatform() !== 'ios'
+
+/**
+ * Puts a fetched picture among the phone's own, where the gallery shows it, and answers whether it did. Where Android
+ * does not take it (before version 10) the share sheet offers it instead. A browser downloads it.
+ */
+export async function savePicture(name: string, state: Extract<ReplyFileLoad, { step: 'ready' }>): Promise<boolean> {
+  if (!state.uri) {
+    if (state.url) download(name, state.url)
+    return false
+  }
+  try {
+    await MousseFiles.savePicture({ uri: state.uri, name: savedName(name), mimeType: state.mimeType })
+    return true
+  } catch {
+    await shareReplyFile(name, state)
+    return false
+  }
 }
 
 function download(name: string, url: string): void {

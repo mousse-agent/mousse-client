@@ -7,10 +7,11 @@ import { Download, RefreshCw, X } from '../components/icons'
 import { Spinner } from '../components/primitives'
 import { UploadMark } from '../components/UploadMark'
 import { showFileHere } from '../lib/openedFile'
+import { pictureActions } from '../lib/pictureActions'
 import { fetchReplyFile, fileSizeText, mayFetchAgain, openReplyFile, stopReplyFile, useReplyFile, type ReplyFileFailure, type ReplyFileLoad } from '../lib/replyFiles'
 import { ImageGalleryContext, ImageLightbox } from '../timeline/ImageLightbox'
 import type { Message, Request } from './contract'
-import { fileKey, filesOf, isPicture, mayComeLater, pictureOf, readAgain, readerOf, SHOWN_BY_ITSELF, subscribePictures, wantPicture, type FileAt } from './groupFiles'
+import { fileKey, filesOf, handedFile, isPicture, mayComeLater, pictureOf, readAgain, readerOf, SHOWN_BY_ITSELF, subscribePictures, wantPicture, type FileAt } from './groupFiles'
 import { goOn, mayGoOn, percentOf, removeFile, stepOf, subscribeUploads, type Upload } from './groupUploads'
 
 /** What the files of a chat's messages need of it. */
@@ -181,6 +182,11 @@ export function MessageFiles({ message, files }: { message: Message; files: RowF
     const src = pictureOf(fileKey(at))?.url
     return src ? [{ src, name: at.file.name }] : []
   }) : []), [open, all])
+  const { request } = files
+  const actions = useMemo(() => pictureActions(async ({ src }) => {
+    const at = all.find(one => pictureOf(fileKey(one))?.url === src)
+    return at && handedFile(request, at)
+  }), [all, request])
   if (!all.length) return null
   return (
     <>
@@ -190,7 +196,7 @@ export function MessageFiles({ message, files }: { message: Message; files: RowF
           if (url) setOpen({ key, name: at.file.name, url })
         }} />}
         line={at => <FileLine key={at.file.index} at={at} files={files} />} />
-      {open && <ImageGalleryContext.Provider value={gallery}><ImageLightbox src={open.url} name={open.name} onClose={() => setOpen(undefined)} /></ImageGalleryContext.Provider>}
+      {open && <ImageGalleryContext.Provider value={gallery}><ImageLightbox src={open.url} name={open.name} actions={actions} onClose={() => setOpen(undefined)} /></ImageGalleryContext.Provider>}
     </>
   )
 }
