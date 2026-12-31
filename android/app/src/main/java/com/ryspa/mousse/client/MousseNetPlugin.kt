@@ -127,14 +127,14 @@ class MousseNetPlugin : Plugin() {
         if (method == "onForeground" || method == "onBackground") {
             // In order with the Activity's own lifecycle calls (MousseNetEngine.lifecycle).
             MousseNetEngine.lifecycle(engine, method) { result ->
-                result.fold({ json -> settle(call, json) }, { error -> fail(call, method, error) })
+                result.fold({ json -> call.answer(json) }, { error -> fail(call, method, error) })
             }
             return
         }
         MousseNetEngine.scope.launch {
             try {
                 val json = if (method == "start") MousseNetEngine.start(context) else engine.call(method, call.data)
-                settle(call, json)
+                call.answer(json)
             } catch (error: CancellationException) {
                 call.reject("cancelled", "cancelled")
                 throw error
@@ -142,10 +142,6 @@ class MousseNetPlugin : Plugin() {
                 fail(call, method, error)
             }
         }
-    }
-
-    private fun settle(call: PluginCall, json: String?) {
-        if (json == null) call.resolve() else call.resolve(JSObject(json))
     }
 
     private fun fail(call: PluginCall, method: String, error: Throwable) {

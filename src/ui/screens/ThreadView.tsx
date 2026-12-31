@@ -29,6 +29,7 @@ import { QueuedMessages } from '../components/QueuedMessages'
 import { OutboxText, OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
 import { markNewThread } from '../../perf/newThread'
 import { PausedRunNotice } from '../components/PausedRunNotice'
+import { SetupFailureNotice } from '../components/SetupFailureNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -171,6 +172,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
   }, [thread.replying, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
+  const setupFailure = header?.setupFailure
   // While a compaction the person started runs it holds the queue; Send now on the first message skips it. One the agent
   // makes inside its turn holds nothing: the queue waits for the turn, as ever (the desktop's `compactionRunning`).
   const compacting = !offline && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming' && item.compactionManual)
@@ -517,6 +519,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               windowRef={turnWindow}
               away={away}
               loadingEarlier={thread.loadingEarlier}
+              {...(header?.status?.state === 'failed' ? { failure: header.status.error ?? '' } : {})}
+              failureShown={!!setupFailure && !setupFailure.passed}
             />
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
@@ -524,6 +528,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           {!accessLost && (thread.replying || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
+          )}
+          {!accessLost && !thread.loading && (
+            <SetupFailureNotice failure={thread.replying ? undefined : setupFailure} threadId={threadId} computerName={computerName} {...(writes && thread.retrySetup ? { onRetry: thread.retrySetup } : {})} />
           )}
           {!accessLost && !thread.loading && (
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>

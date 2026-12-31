@@ -53,7 +53,7 @@ it('keeps the choices, the answer and what the bot said became of it', async () 
   expect(within(row('a1')!).getByText('Jo')).toBeInTheDocument()
   expect(within(row('a1')!).getByRole('button', { name: 'Replying to: Which colour? Show the quoted message' })).toBeInTheDocument()
   expect(row('a1')!.querySelector('.mg-msg__text')).toHaveTextContent('Red')
-  expect(within(row('a1')!).getByText('@Notes')).toBeInTheDocument()
+  expect(within(row('a1')!).getByText('Notes')).toHaveClass('mg-tag__name')
 })
 
 it('replies to a question as words that name no bot', async () => {

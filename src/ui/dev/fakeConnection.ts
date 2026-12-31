@@ -169,7 +169,8 @@ function initialThreads(): ThreadSummary[] {
     { id: SHOWCASE_THREAD_ID, projectId: 'p-mousse', title: 'Timeline showcase', updatedAt: BASE_TIME - 80 * 3_600_000 },
     { id: SHOWCASE_LIVE_THREAD_ID, projectId: 'p-mousse', title: 'Live turn showcase', updatedAt: BASE_TIME - 81 * 3_600_000 },
     { id: LIMIT_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit pause', updatedAt: BASE_TIME - 82 * 3_600_000 },
-    { id: LIMIT_OLD_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit from an older computer', updatedAt: BASE_TIME - 83 * 3_600_000 }
+    { id: LIMIT_OLD_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit from an older computer', updatedAt: BASE_TIME - 83 * 3_600_000 },
+    { id: BLOCKED_THREAD_ID, projectId: 'p-site', title: 'Rebuild the recipe page', updatedAt: BASE_TIME - 84 * 3_600_000 }
   ]
 }
 
@@ -204,6 +205,31 @@ function initialChats(): ListChat[] {
 /** A thread whose run a usage limit paused, and one where an older computer logged each refused retry as an error. */
 const LIMIT_THREAD_ID = 't-limit'
 const LIMIT_OLD_THREAD_ID = 't-limit-old'
+/** A thread a restart cut off, whose folder has not answered since: nothing sent to it starts until its second Retry. */
+const BLOCKED_THREAD_ID = 't-blocked'
+const BLOCKED_REASON = "The folder /Volumes/work/site on Studio Mac isn't answering. macOS may be waiting for someone to answer a permission window on that computer's screen: answer it, then try again."
+
+function blockedItems(): ChatItem[] {
+  const at = BASE_TIME - 84 * 3_600_000
+  const run = { turnId: 'run-blocked' }
+  const said = (id: string, text: string, after: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text, createdAt: at + after * 1000, status: 'done', ...run })
+  const steer = (id: string, text: string, after: number): ChatItem => ({ id, role: 'user', kind: 'message', text, createdAt: at + after * 1000, status: 'done', steered: true, ...run })
+  const command = (id: string, line: string, after: number, failed = false): ChatItem => ({
+    id, role: 'tool', kind: 'tool', text: '', createdAt: at + after * 1000, status: failed ? 'error' : 'done', ...run,
+    tool: { name: 'Bash', title: 'Run', summary: '', details: [], input: { command: line }, output: { stdout: failed ? 'Timed out' : 'ok', exitCode: failed ? 1 : 0 } },
+  })
+  return [
+    { id: 'blocked-u1', role: 'user', kind: 'message', text: 'Rebuild the recipe page from scratch. Take the time you need.', createdAt: at, status: 'done', ...run },
+    said('blocked-a1', 'I will look at the current page first, then build the new one.', 20),
+    command('blocked-t1', 'npm run dev', 30),
+    steer('blocked-u2', 'Large photos, please.', 60),
+    steer('blocked-u3', 'And it must work on a small phone.', 75),
+    command('blocked-t2', 'npm run screenshots', 90, true),
+    said('blocked-a2', 'The screenshots timed out, so I will try them one by one.', 100),
+    command('blocked-t3', 'npm run screenshots -- --one', 110),
+    { id: 'blocked-end', role: 'system', kind: 'message', text: 'Turn interrupted by a Mousse restart.', createdAt: at + 130_000, status: 'done', turnEnd: { cause: 'daemon_restart' }, ...run },
+  ]
+}
 
 function limitItems(threadId: string): ChatItem[] {
   const at = BASE_TIME - 82 * 3_600_000
@@ -221,6 +247,7 @@ function limitItems(threadId: string): ChatItem[] {
 
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === LIMIT_THREAD_ID || threadId === LIMIT_OLD_THREAD_ID) return limitItems(threadId)
+  if (threadId === BLOCKED_THREAD_ID) return blockedItems()
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
   if (threadId === AGENT_THREAD_ID) return agentThreadItems(BASE_TIME)
@@ -451,6 +478,7 @@ export class FakeSession implements ComputerSession {
       if (this.isActive(thread.id)) status[thread.id] = { state: 'processing', since: thread.updatedAt }
       else if (this.waiting.has(thread.id)) status[thread.id] = { state: 'awaiting_input', since: thread.updatedAt }
       else if (this.done.has(thread.id)) status[thread.id] = { state: 'completed' }
+      else if (thread.id === BLOCKED_THREAD_ID && this.blocked) status[thread.id] = { state: 'failed', error: BLOCKED_REASON }
     }
     const chats = this.chats.map((chat) => chat.threadId && this.isActive(chat.threadId)
       ? { ...chat, run: { id: `run-${chat.id}`, state: 'running', startedAt: Date.now() } }
@@ -469,7 +497,8 @@ export class FakeSession implements ComputerSession {
         started: !this.unstarted.has(thread.id),
         ...this.threadMenu.expiryOf(thread.id),
         ...this.threadMenu.muteHideOf(thread.id),
-        ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
+        ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {}),
+        ...(thread.id === BLOCKED_THREAD_ID && this.blocked ? { setupFailure: { reason: BLOCKED_REASON, at: this.blocked.at, retryable: true } } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
         ? [{ id: 't-redesign-side', title: 'Try a bottom tab bar', projectId: 'p-client', createdAt: BASE_TIME - 9 * 60_000, updatedAt: BASE_TIME - 9 * 60_000, order: this.threads.length, pinned: false, settled: false, started: true, sideChat: true, sideOf: 't-redesign' }]
@@ -602,6 +631,12 @@ export class FakeSession implements ComputerSession {
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
     const runId = `run-${this.nextId++}`
+    if (threadId === BLOCKED_THREAD_ID && this.blocked) {
+      this.blocked.kept.push(text)
+      options?.accepted?.({ runId })
+      this.tryBlocked(runId)
+      return
+    }
     // Like the computer, a new thread's first turn is set up first (its worktree made): the message is taken at once,
     // and shows, with the reply, only once that is done. Its step shows after a moment.
     if (this.unset.delete(threadId)) {
@@ -983,7 +1018,38 @@ export class FakeSession implements ComputerSession {
     if (threadId === LIMIT_THREAD_ID && !this.limitResumed) {
       return { questions: [], phase: 'paused', pause: { runId: 'run-limit', until: Date.now() + 2 * 3_600_000, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } }
     }
+    if (threadId === BLOCKED_THREAD_ID && this.blocked && !runId) return { questions: [], phase: 'failed', turnError: BLOCKED_REASON, failedRunId: this.blocked.runId }
     return { questions: this.questions.get(threadId) ?? [], ...run }
+  }
+
+  /** What the demo thread whose folder does not answer keeps for Retry, and its last failed run; gone once it started. */
+  private blocked?: { at: string; runId: string; kept: string[]; retries: number } = { at: new Date(BASE_TIME - 83 * 3_600_000).toISOString(), runId: 'run-blocked-again', kept: ['Go on.'], retries: 0 }
+
+  /** Like the computer: the run is set up, and fails a moment later without a row in the thread. */
+  private tryBlocked(runId: string): void {
+    const { blocked } = this
+    if (!blocked) return
+    this.settingUp.set(BLOCKED_THREAD_ID, { runId, setup: 'folder' })
+    this.emit(BLOCKED_THREAD_ID)
+    this.emitLists()
+    setTimeout(() => {
+      this.settingUp.delete(BLOCKED_THREAD_ID)
+      this.blocked = { ...blocked, runId, at: new Date().toISOString() }
+      this.emit(BLOCKED_THREAD_ID)
+      this.emitLists()
+    }, this.opts.latencyMs * 4)
+  }
+
+  /** The demo folder answers from the second Retry on. */
+  async retrySetup(threadId: string): Promise<void> {
+    await sleep(this.opts.latencyMs)
+    const { blocked } = this
+    if (threadId !== BLOCKED_THREAD_ID || !blocked) throw new Error('This was already sent again.')
+    const runId = `run-${this.nextId++}`
+    blocked.retries += 1
+    if (blocked.retries < 2) return this.tryBlocked(runId)
+    this.blocked = undefined
+    this.beginTurn(threadId, blocked.kept.join('\n\n'), undefined, runId)
   }
 
   /** The demo usage-limit pause was ended by Try now or Cancel. */

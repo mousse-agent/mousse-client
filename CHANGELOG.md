@@ -6,8 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When the agent can't start, the thread now says why and has a Retry button that sends your message again.
+- A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
+- In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
@@ -16,12 +19,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Save or share a picture you opened in a Group, with the buttons under it.
 - Groups answer much faster: channels open sooner, messages go out sooner, and Send works sooner when you come back.
 - Who can read a Group channel, and the plus for files, show much sooner after you open it.
+- Private messages in a Group go out from the phone. Each one used to say that it may not have been sent.
 - Writing privately in a Group no longer says it can't check who may read it before it has asked.
 - Messages in a Group show when they were sent, with a line for each day.
 - Share on a message in a Group gives its photos and files together with its words.
 - Links to your computer's threads open again when you're signed in with your account, not "Other computer".
 - In voice chat, a reply that a noise paused plays on by itself 10 seconds later, from where it stopped.
 - In voice chat, a noise written down as a sound, or an "mm-hmm", no longer stops a reply or goes as a message.
+- Group info opens faster. It no longer waits for live updates to connect first.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
 - Voice chat makes no waiting sound when it is turned off on your computer, once the computer is updated.
