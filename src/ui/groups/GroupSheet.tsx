@@ -15,6 +15,7 @@ import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo,
 import { codeOf, isRefusal, whyFailed } from './problems'
 import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
+import { beginGroupsOpen, markGroupsOpen } from '../../perf/groupsOpen'
 
 /** `botId`: with Group info, the bot whose sheet opens over it. */
 export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string; botId?: string }
@@ -108,6 +109,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     live.current = true
     return () => { live.current = false }
   }, [])
+  // For the speed log: when live details and the watch came, since this page opened.
+  useLayoutEffect(() => beginGroupsOpen('info', groupId), [groupId])
   // Not away from what the person is writing: the notice is an alert, and is heard all the same.
   useEffect(() => { if (error && !typing(document.activeElement)) errorBox.current?.focus() }, [error])
 
@@ -154,7 +157,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   useEffect(() => {
     // The general channel first: an older server watches only the first few.
     const ids = channelIds.split(',').sort((a, b) => Number(b === general) - Number(a === general))
-    if (watching) void watch?.(summary.groupId, ids).catch(() => {})
+    if (!watching) return
+    markGroupsOpen('info', summary.groupId, 'watch')
+    void watch?.(summary.groupId, ids).catch(() => {})
   }, [directory.sessionVersion, summary.groupId, watching, channelIds, general])
   const stopWatch = useRef(unwatch)
   stopWatch.current = unwatch
@@ -197,6 +202,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     void details(request, summary, target, forget).then(result => {
       if (target.channelId && current()) channelAnswered(target.groupId, target.channelId, read)
       if (!active || !current()) return
+      markGroupsOpen('info', groupId, 'details')
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)
     }, reason => {

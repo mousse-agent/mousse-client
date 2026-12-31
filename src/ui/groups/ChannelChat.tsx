@@ -20,6 +20,7 @@ import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
 import type { Directory } from './useGroups'
+import { markGroupsOpen } from '../../perf/groupsOpen'
 import { useKeptPlace } from './useKeptPlace'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, storedMessages, toldGroupAnswered, type StoredMessages } from '../../connection/groupsCache'
 
@@ -357,6 +358,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
   // as messages keep coming.
   const ownReads = useRef(0)
   const shown = useRef(0)
+  // For the speed log: saved messages drawn before the first live page.
+  useEffect(() => { if (messages?.length && !shown.current) markGroupsOpen('chat', channelId, 'saved') }, [messages, channelId])
   // Reads begun before the channel was lost from elsewhere: their answers show nothing.
   const cut = useRef(0)
   const [, lostTick] = useState(0)
@@ -587,6 +590,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable, 
       // Checked before it counts as an answer: a page that is not one is a failed read.
       if (page.groupId !== groupId || page.channelId !== channelId
         || !Array.isArray(page.messages) || !page.messages.every(isMessage)) throw new Error()
+      markGroupsOpen('chat', channelId, 'messages')
       // The chat's first answer: nothing of the conversation is being read yet, only what was saved.
       const first = shown.current === 0
       shown.current = read

@@ -399,7 +399,8 @@ fn a_request_takes_little_of_the_stack_of_the_thread_that_asks() {
     let phone = Phone::start();
     let hosted = phone.engine.hosted_snapshot(&phone.session).unwrap();
     for method in ["groups.open", "groups.history", "groups.list"] {
-        let size = std::mem::size_of_val(&*phone.engine.ask_hosted(&hosted, method, "{}"));
+        let span = crate::perf::Timer::start("groups", method);
+        let size = std::mem::size_of_val(&*phone.engine.ask_hosted(&hosted, method, "{}", &span));
         assert!(size < 4096, "{method}: {size}");
     }
 }

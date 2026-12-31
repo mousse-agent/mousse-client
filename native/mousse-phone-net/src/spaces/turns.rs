@@ -1,4 +1,5 @@
 //! One request at a time on a profile. Older pages of a channel give way to every other request, also once they run.
+use crate::perf;
 use tokio::sync::{watch, Mutex, MutexGuard};
 
 pub(crate) struct Turns<T> {
@@ -40,6 +41,14 @@ impl<T> Turns<T> {
         self.slot.lock().await
     }
 
+    /// [`Turns::lock`] for a request in the speed log: `span` is marked `turn` once it comes, so the wait behind
+    /// other requests shows apart from the request itself.
+    pub(crate) async fn lock_for(&self, span: &perf::Timer) -> MutexGuard<'_, T> {
+        let turn = self.lock().await;
+        span.mark("turn");
+        turn
+    }
+
     /// Do `read`, which changes nothing, while no other request waits. It is dropped when one comes, and starts anew
     /// after it. None once a newer such read was asked for.
     pub(crate) async fn aside<R>(&self, mut read: impl AsyncFnMut(&mut T) -> R) -> Option<R> {
@@ -72,6 +81,7 @@ impl<T> Turns<T> {
 #[cfg(test)]
 mod tests {
     use super::Turns;
+    use crate::perf;
     use std::{cell::RefCell, time::Duration};
     use tokio::time::{sleep, timeout};
 
@@ -121,5 +131,24 @@ mod tests {
         assert!(timeout(SECOND, turns.aside(async |_: &mut ()| ())).await.is_err());
         drop(busy);
         assert_eq!(turns.aside(async |_: &mut ()| 1).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_request_behind_another_marks_its_turn_once_that_one_ends() {
+        let turns = Turns::new(());
+        let busy = turns.lock().await;
+        let span = perf::Timer::start("groups", "turn-test");
+        let waits = async {
+            let _turn = turns.lock_for(&span).await;
+        };
+        let frees = async {
+            // Real time: the span counts in real milliseconds.
+            std::thread::sleep(Duration::from_millis(200));
+            drop(busy);
+        };
+        tokio::join!(waits, frees);
+        let row = perf::perf_spans().into_iter().find(|row| row.id == span.id()).unwrap();
+        let turn = row.marks.iter().find(|mark| mark.name == "turn").unwrap();
+        assert!(turn.ms >= 200, "{turn:?}");
     }
 }

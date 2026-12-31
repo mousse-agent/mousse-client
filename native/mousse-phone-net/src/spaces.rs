@@ -1,6 +1,6 @@
 //! Native-only access to an already enrolled Spaces profile. These records
 //! come from trusted platform storage, never a WebView request.
-use crate::PhoneNetEngine;
+use crate::{perf, PhoneNetEngine};
 use mousse_spaces_client::{
     Endpoint, Enrollment, Id, Operation, PrivateServer, Profile, PublicKey, Purpose, RawSignature,
     SignerError, SpaceRecord, SpaceSigner,
@@ -443,21 +443,25 @@ impl PhoneSpacesProfile {
         let older = operation == "groups.history";
         let _busy = if older { None } else { Some(acquire(&self.busy)?) };
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
-        let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
+        let op: Operation = serde_json::from_value(serde_json::Value::String(operation.clone()))
             .map_err(|_| failure("unsupported"))?;
         if !offered(op) {
             return Err(failure("unsupported"));
         }
         let left = READ_LIMIT.saturating_sub(Duration::from_millis(waited_ms));
+        let span = asking(&operation);
         let result = if older {
-            let read = async |profile: &mut _| ask(profile, op, &input_json).await;
+            let read = async |profile: &mut _| {
+                span.mark("turn");
+                ask(profile, op, &input_json).await
+            };
             runtime.block_on(within(left, async {
                 let done = self.profile.aside(read).await;
                 done.unwrap_or_else(|| Err(failure("cancelled")))
-            }))?
+            }))
         } else {
             let request = async {
-                let mut profile = self.profile.lock().await;
+                let mut profile = self.profile.lock_for(&span).await;
                 let answer = ask(&mut profile, op, &input_json).await;
                 // Under the profile lock, so a watch starts either before this was read or from it on.
                 let method = match op {
@@ -471,13 +475,12 @@ impl PhoneSpacesProfile {
                 answer
             };
             match op {
-                op if bounded(op) => {
-                    runtime.block_on(within(left, request))?
-                }
-                _ => runtime.block_on(request)?,
+                op if bounded(op) => runtime.block_on(within(left, request)),
+                _ => runtime.block_on(request),
             }
         };
-        serde_json::to_string(&result).map_err(|_| failure("unavailable"))
+        asked(&span, &result);
+        serde_json::to_string(&result?).map_err(|_| failure("unavailable"))
     }
 
     /// Release the exclusive database and callback. Retry after any active
@@ -598,14 +601,17 @@ fn keep_private(
             let (phone, group) = (profile.upgrade(), group.clone());
             async move {
                 let phone = phone.ok_or_else(|| failure("closed"))?;
-                let mut slot = phone.profile.lock().await;
+                let span = perf::Timer::start("groups.watch", &perf::short(&group));
+                let mut slot = phone.profile.lock_for(&span).await;
                 let opened = |channel: &str| {
                     let opened = phone.opened.lock().ok()?;
                     opened.get(&(group.clone(), channel.to_owned())).copied()
                 };
                 live::after_opened(&mut input, opened(""), opened);
                 let profile = slot.as_mut().ok_or_else(|| failure("closed"))?;
-                let (ack, watch) = profile.watch(&input.to_string()).await?;
+                let started = profile.watch(&input.to_string()).await;
+                span.mark(if started.is_ok() { "started" } else { "failed" });
+                let (ack, watch) = started?;
                 Ok((input, ack, watch))
             }
         }
@@ -747,6 +753,24 @@ async fn ask(
 ) -> Result<serde_json::Value, SpacesError> {
     let profile = profile.as_mut().ok_or_else(|| failure("closed"))?;
     Ok(profile.request(op, input).await?)
+}
+
+/// A Groups request in the speed log, keyed by its method: marked `turn` once
+/// it has the profile ([`Turns::lock_for`]), then [`asked`] when it ends. Only
+/// the method and the times, never what it asks or answers.
+fn asking(method: &str) -> perf::Timer {
+    perf::Timer::start("groups", method.strip_prefix("groups.").unwrap_or(method))
+}
+
+/// The end of a request in the speed log: `answered`, or `failed` with its code.
+fn asked<T>(span: &perf::Timer, result: &Result<T, SpacesError>) {
+    match result {
+        Ok(_) => span.mark("answered"),
+        Err(SpacesError::Failed { code }) => {
+            span.mark("failed");
+            span.note(code);
+        }
+    }
 }
 
 mod follow;
@@ -1599,7 +1623,9 @@ impl PhoneNetEngine {
                 return Err(failure("closed"));
             }
         }
-        let result = runtime.block_on(self.ask_hosted(&hosted, &method, &input_json));
+        let span = asking(&method);
+        let result = runtime.block_on(self.ask_hosted(&hosted, &method, &input_json, &span));
+        asked(&span, &result);
         if !current() {
             self.drop_if_session(&hosted);
             return Err(failure("closed"));
@@ -1661,11 +1687,13 @@ impl PhoneNetEngine {
         hosted: &'a Hosted,
         method: &'a str,
         input: &'a str,
+        span: &'a perf::Timer,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, SpacesError>> + 'a>> {
         let current = move || hosted.is_current(self);
         if method == "groups.history" {
             return Box::pin(within(READ_LIMIT, async move {
                 let read = async |profile: &mut Profile| {
+                    span.mark("turn");
                     ask_as(profile, hosted, method, input, current).await
                 };
                 let done = hosted.profile.aside(read).await;
@@ -1673,7 +1701,7 @@ impl PhoneNetEngine {
             }));
         }
         let request = async move {
-            let mut profile = hosted.profile.lock().await;
+            let mut profile = hosted.profile.lock_for(span).await;
             ask_as(&mut profile, hosted, method, input, current).await
         };
         if is_hosted_read(method) {
@@ -1714,13 +1742,16 @@ impl PhoneNetEngine {
                 let (hosted, group) = (current(), group.clone());
                 async move {
                     let hosted = hosted.ok_or_else(|| failure("closed"))?;
-                    let mut profile = hosted.profile.lock().await;
+                    let span = perf::Timer::start("groups.watch", &perf::short(&group));
+                    let mut profile = hosted.profile.lock_for(&span).await;
                     let opened = |channel: &str| {
                         let opened = hosted.opened.lock().ok()?;
                         opened.get(&(group.clone(), channel.to_owned())).copied()
                     };
                     live::after_opened(&mut input, opened(""), opened);
-                    let (ack, watch) = profile.watch(&input.to_string()).await?;
+                    let started = profile.watch(&input.to_string()).await;
+                    span.mark(if started.is_ok() { "started" } else { "failed" });
+                    let (ack, watch) = started?;
                     Ok((input, ack, watch))
                 }
             }

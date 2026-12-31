@@ -10,6 +10,7 @@ import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
+import { beginGroupsOpen, markGroupsOpen } from '../../perf/groupsOpen'
 import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
 const NO_ACCESS = 'You no longer have access to this channel.'
@@ -94,6 +95,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Refused for sure (no longer listed, or its Group refused or gone): nothing read before stays, nor can it be posted to,
   // also while newer reads are still on their way.
   const data = refusedHere ? undefined : loaded
+  // For the speed log: when saved details, live details and the watch came, since this chat opened.
+  useLayoutEffect(() => beginGroupsOpen('chat', channelId), [groupId, channelId])
+  useEffect(() => { if (data?.cached) markGroupsOpen('chat', channelId, 'saved') }, [data, channelId])
   const error = unreachable && !(away && back) ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
@@ -123,6 +127,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
       channelAnswered(groupId, channelId, read)
+      markGroupsOpen('chat', channelId, 'details')
       staleReads.current = 0
       settled.current = true
       setData({ ...result, check })
@@ -222,7 +227,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const watchable = !!data
   useEffect(() => {
     const ids = channelIds.split(',').sort((a, b) => Number(b === channelId) - Number(a === channelId))
-    if (watchable && channelIds) void watch?.(groupId, ids).catch(() => {})
+    if (!watchable || !channelIds) return
+    markGroupsOpen('chat', channelId, 'watch')
+    void watch?.(groupId, ids).catch(() => {})
   }, [directory.sessionVersion, groupId, channelId, watchable, channelIds])
   const late = watchable && (directory.notLive?.get(groupId) ?? []).includes(channelId)
   const stop = useRef(unwatch)

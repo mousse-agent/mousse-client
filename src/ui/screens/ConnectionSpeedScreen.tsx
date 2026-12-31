@@ -3,6 +3,7 @@ import type { EngineConnectionInfo, EnginePerfSpan, EngineReach } from '../../ne
 import type { EngineMousseConnection, JsPerfSpan } from '../../connection/engineConnection'
 import { threadOpenReport } from '../../perf/threadOpen'
 import { newThreadReport } from '../../perf/newThread'
+import { groupsOpenReport } from '../../perf/groupsOpen'
 import { errorMessage } from '../hooks/useAsync'
 import { Button, IconButton, Notice, SectionHeading, TopBar } from '../components/primitives'
 import { ChevronLeft, ChevronRight, Copy, Trash2, Zap } from '../components/icons'
@@ -71,10 +72,12 @@ export function connectionLines(info: EngineConnectionInfo | undefined): string[
 /**
  * The engine's spans for one computer. The engine keys a computer's rows by the first 8 characters of its identity
  * (`perf::short`); rows of other computers are left out, so their addresses never show under this computer's name.
+ * Groups rows (`groups`, keyed by the method, and `groups.watch`) belong to no computer and hold no address: they show
+ * under every computer.
  */
 export function spansFor(spans: EnginePerfSpan[], identity: string): EnginePerfSpan[] {
   const key = identity.slice(0, 8)
-  return spans.filter((span) => span.subject === key)
+  return spans.filter((span) => span.subject === key || span.name === 'groups' || span.name === 'groups.watch')
 }
 
 export function perfReport(engine: EnginePerfSpan[], js: JsPerfSpan[]): string {
@@ -209,7 +212,7 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
         readDirectProblem(() => directProblemOf(nextStatus, nextReaches)),
         readReport(async () => {
           const [spans, inventory] = await Promise.all([nextTimings, nextReaches])
-          const text = [perfReport(spansFor(spans.engine, identity), spans.js), ...threadOpenReport(), ...newThreadReport()].filter(Boolean).join('\n')
+          const text = [perfReport(spansFor(spans.engine, identity), spans.js), ...threadOpenReport(), ...newThreadReport(), ...groupsOpenReport()].filter(Boolean).join('\n')
           return redactConnectionDiagnostics(text, inventory)
         }),
       ])
