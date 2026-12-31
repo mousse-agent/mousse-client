@@ -16,7 +16,8 @@ import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace } from '../lib/keepInPlace'
 import { rowOf, topRow, useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
-import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
+import { BackToSpot, Timeline, type TurnWindow } from '../timeline/Timeline'
+import { JumpToLatest } from '../components/JumpToLatest'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { OfflineComputerContext, planApprovalText, type AddToDraftOptions } from '../timeline/context'
 import { ThreadComposer, type ThreadMenu } from '../components/ThreadComposer'
@@ -33,13 +34,13 @@ import { PausedRunNotice } from '../components/PausedRunNotice'
 import { SetupFailureNotice } from '../components/SetupFailureNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
-import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
-import { DismissibleNotice } from '../components/DismissibleNotice'
+import { SpeechProvider, useReadAloudRow } from '../speech/readAloud'
+import { BoxBar, failedItem, linkItem, type BoxBarItem } from '../components/BoxBar'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { bringInView, lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
-import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
+import { backgroundItem, useBackgroundJobs } from '../components/BackgroundWork'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
 import { dismissToast, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
@@ -477,6 +478,18 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   }, [toEnd])
   const onShowQuoted = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
   const goToRead = (key: string) => (thread.items.some((item) => item.id === key) ? () => onShowQuoted({ id: key, text: '' }) : undefined)
+  /** The bar above the message box; `items`: what the message box itself has to say there. */
+  const bar = (items: readonly (BoxBarItem | undefined)[]) => (
+    <ThreadBoxBar
+      items={[
+        ...items,
+        thread.error && thread.errorNeedsAction ? failedItem('error', thread.error, thread.clearError) : undefined,
+        linkItem(behind, problem, thread.retry),
+        backgroundItem({ jobs, threadId, onStop: stopBackground, ...(onOpenThread ? { onOpenThread } : {}) }),
+      ]}
+      goTo={goToRead}
+    />
+  )
   // The bar for a held message stands in the message box's place.
   const dock = useRef<HTMLDivElement>(null)
 
@@ -569,12 +582,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
         {thread.items.length > 0 && <JumpToLatest live={thread.replying && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
-        <ReadAloudBar goTo={goToRead} />
         {writes && <SelectionActions source={scroller} />}
-        {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
-        {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
-        <BackgroundRail jobs={jobs} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} menu={menu} onOpenThread={onOpenThread} />}
+        {!writes && bar([])}
+        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} menu={menu} onOpenThread={onOpenThread} bar={bar} />}
         <div ref={dock} className="m-message-dock-place" />
       </div>}
     </div>
@@ -585,4 +595,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     </ShowQuotedContext.Provider>
     </SpeechProvider>
   )
+}
+
+/** The thread's bar above its message box, with what is read aloud: its own component, so reading draws only this again. */
+function ThreadBoxBar({ items, goTo }: { items: readonly (BoxBarItem | undefined)[]; goTo(speechKey: string): (() => void) | undefined }) {
+  return <BoxBar items={[...items, useReadAloudRow(goTo)]} />
 }

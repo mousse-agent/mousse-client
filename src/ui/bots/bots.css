@@ -601,38 +601,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-sandbox-detail summary { cursor: pointer; }
 .bot-sandbox-detail__text { display: block; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-variant-ligatures: none; }
 
-/* Bot messages held past the limit between bots (BotChainHoldNotice), over the composer. */
-.bot-chain-hold {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  padding: 8px 8px 8px 12px;
-  border-radius: 12px;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
-}
-.bot-chain-hold > svg { flex: none; color: var(--status-waiting); }
-.bot-chain-hold[data-tone='error'] { color: var(--danger-text); background: var(--danger-tint); }
-.bot-chain-hold__text { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.bot-chain-hold__text > span { font-size: 12.5px; color: var(--text-secondary); }
-.bot-chain-hold[data-tone='error'] .bot-chain-hold__text > span { color: inherit; }
-.bot-chain-hold__actions { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.bot-chain-hold__actions > button {
-  min-height: 34px;
-  padding: 5px 13px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--text-primary);
-  background: var(--ui-fill);
-}
-.bot-chain-hold__actions > button.is-primary { color: var(--accent-ink); background: var(--accent-fill-light), var(--accent); }
-.bot-chain-hold__actions > button:disabled { opacity: 0.55; }
-.bot-chain-hold__actions > .bot-chain-hold__dismiss { display: grid; place-items: center; width: 34px; padding: 0; background: transparent; color: inherit; }
-
 /* Held tool action review card (#1390, #1556, #1545). */
 .bot-action-card {
   margin-top: 4px;
@@ -730,49 +698,17 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-notice-card__foot { font-size: 12px; color: var(--text-secondary); }
 .bot-notice-card__icon--sandbox { background: color-mix(in srgb, var(--status-waiting, #e5a94c) 18%, transparent); color: var(--status-waiting, #e5a94c); }
 
-/* Composer pins, jump pill, error notice. */
+/* Over the composer. */
 .bot-chat__composer { position: relative; }
-/* What the bot asked and is not answered (BotWaiting.tsx): one question and its likeliest answer, or the whole list. */
-.bot-waiting { border: 1px solid var(--ui-line-strong); border-radius: 16px; background: var(--surface-soft); overflow: hidden; }
-.bot-waiting__line { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 40px; padding: 0 12px 0 14px; font-size: 14px; font-weight: 600; color: var(--text-primary); text-align: left; }
-.bot-waiting__line > svg { color: var(--text-secondary); }
-.bot-waiting__rows { max-height: min(56vh, 480px); overflow-y: auto; border-top: 1px solid var(--ui-line-strong); }
-.bot-waiting__row { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 5px 6px 5px 14px; }
-.bot-waiting__row + .bot-waiting__row { border-top: 1px solid var(--ui-line-strong); }
-.bot-waiting__ask { flex: 1; min-width: 0; padding: 6px 0; font-size: 14px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; color: var(--text-primary); }
-.bot-waiting__answer { flex: none; max-width: 45%; min-height: 34px; padding: 6px 13px; border-radius: 11px; font-size: 13.5px; font-weight: 550; line-height: 1.25; color: var(--text-primary); background: var(--ui-fill); }
-.bot-waiting__answer:disabled { opacity: .5; }
-.bot-waiting__more { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 40px; min-height: 40px; justify-content: center; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
-
-.bot-pins { display: flex; flex-direction: column; gap: 6px; }
-.bot-pinned { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 12px 6px 11px; border-radius: 12px; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-primary); background: var(--accent-tint); }
-.bot-pinned > svg { flex: none; color: var(--accent-text); }
-.bot-pinned > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-pinned:not(:disabled):active { background: var(--accent-tint-strong); }
-.bot-pinned[data-kind='error'] { color: var(--danger-text); background: var(--danger-tint); }
-.bot-pinned[data-kind='error'] > svg { color: inherit; }
-/* Above the toasts, when they show over the composer (toast/ToastHost.tsx sets --m-toast-space to their height). */
-.bot-jump { position: absolute; z-index: 2; bottom: calc(100% + 8px + var(--m-toast-space, 0px)); transition: bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
-.bot-chat .bot-jump { color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); }
-.bot-jump > svg { color: var(--accent-text); }
-/* The checklist pill (BotTasksSheet.tsx) floats at the composer's top-right edge, beside the centered
-   jump pill, so the header stays symmetrical; it wears the header's glass (see the BotHeader section). */
-.bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 8px + var(--m-toast-space, 0px)); transition: bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1); right: 12px; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
+/* The checklist pill (BotTasksSheet.tsx) floats at the composer's top-right edge, with Go to latest beside it, so the
+   header stays symmetrical; it wears the header's glass (see the BotHeader section). */
+.bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 4px + var(--m-toast-space, 0px)); transition: bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1); right: 8px; display: inline-flex; align-items: center; gap: 4px; height: 40px; padding: 0 13px 0 11px; border-radius: 999px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
 .bot-tasks-pill > svg { color: var(--accent-text); }
 .bot-tasks-pill:active { background-color: var(--ui-pressed); }
-/* At the end of the chat the last message stays clear of the pill (36px tall, 8px above the composer);
+.bot-tasks-pill ~ .m-to-latest { right: 74px; }
+/* At the end of the chat the last message stays clear of the pill (40px tall, 4px above the composer);
    BotChat.tsx keeps a chat that was at its end pinned there when the pill appears. */
 .bot-transcript[data-tasks-pill] { padding-bottom: 64px; }
-/* Slash and mention suggestions open over the pill: hide it from sight, taps and keyboard focus meanwhile. */
-.bot-chat__composer:has(.m-command-suggestions) .bot-tasks-pill { visibility: hidden; }
-/* On a narrow phone the centered jump pill could reach the checklist pill: it moves to the left edge. */
-@media (max-width: 400px) {
-  .bot-chat__composer:has(.bot-tasks-pill) .bot-jump { left: 12px; transform: none; }
-}
-.bot-notice { display: flex; align-items: center; gap: 9px; padding: 6px 6px 6px 12px; border-radius: 12px; font-size: 13px; line-height: 1.4; color: var(--danger-text); background: var(--danger-tint); }
-.bot-notice > svg { flex: none; }
-.bot-notice > span { flex: 1; min-width: 0; }
-.bot-notice > button { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: inherit; }
 
 /* /secform (SecformCard.tsx): named secret fields, options and Save securely, above the composer. */
 .bot-secform {
@@ -1627,7 +1563,7 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-page__face { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; }
 
 @media (prefers-reduced-motion: reduce) {
-  .bot-jump, .bot-tasks-pill { transition: none; }
+  .bot-tasks-pill { transition: none; }
 }
 
 /* A message the outbox could not send (BotChat FailedSendLine): calm text, with Retry and Delete as plain links. */

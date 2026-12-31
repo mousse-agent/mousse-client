@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useSyncExternalStore, type ReactN
 import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { voiceValues } from '../lib/voicePrefs'
+import { BOX_RANK, BoxAction, BoxBar, BoxRow, type BoxBarItem } from '../components/BoxBar'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import type { ClipPlayed } from './heardReply'
@@ -631,41 +632,40 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, option = fal
 }
 
 /**
- * The mobile app's read aloud bar (ReadAloudBar): while a message is read, shows which one with
- * pause or resume and stop, above the composer. It is the only thing that shows for it, so nothing covers the words
- * being read. `goTo`: goes to the message read under this key; undefined for one that is not in this conversation, or
- * for selected words.
+ * What is read aloud, as a row of the bar above the message box (components/BoxBar.tsx), with pause or resume and stop;
+ * undefined while nothing is. It is the only thing that shows for it, so nothing covers the words being read. `goTo`:
+ * goes to the message read under this key; undefined for one that is not in this conversation, or for selected words.
  */
-export function ReadAloudBar({ goTo }: { goTo?: (speechKey: string) => (() => void) | undefined } = {}) {
+export function useReadAloudRow(goTo?: (speechKey: string) => (() => void) | undefined): BoxBarItem | undefined {
   const state = useReadAloud()
-  if (state.activeKey === null || state.status === 'idle') return null
+  if (state.activeKey === null || state.status === 'idle') return undefined
   const paused = state.status === 'paused'
   const loading = state.status === 'loading'
   const go = goTo?.(state.activeKey)
-  const said = loading ? 'Loading voice' : paused ? 'Paused' : 'Reading aloud'
-  const words = (
-    <>
-      <span className="m-read-aloud-bar__icon" aria-hidden>
-        {loading ? <Loader2 size={15} className="m-speech-spin" /> : <VolumeHigh size={15} />}
-      </span>
-      <span className="m-read-aloud-bar__text">
+  const said = loading ? 'Loading voice' : paused ? 'Reading paused' : 'Reading aloud'
+  return {
+    key: 'read-aloud',
+    rank: BOX_RANK.reading,
+    row: (
+      <BoxRow
+        label="Read aloud"
+        icon={loading ? <Loader2 size={16} className="m-speech-spin" /> : <VolumeHigh size={16} />}
+        title={said}
+        detail={state.excerpt}
+        {...(go ? { onOpen: go, openLabel: `Go to the message being read: ${state.excerpt}` } : { news: 'status' as const })}
+      >
         {/* A button's words are its name, not news: the status is said beside it. */}
-        <span className="m-read-aloud-bar__status" {...(go ? { 'aria-hidden': true } : { role: 'status' })}>{said}</span>
-        <span className="m-read-aloud-bar__excerpt">{state.excerpt}</span>
-      </span>
-    </>
-  )
-  return (
-    <div className="m-read-aloud-bar" role="region" aria-label="Read aloud">
-      {go
-        ? <><span className="m-sr-only" role="status">{said}</span><button type="button" className="m-read-aloud-bar__words" aria-label={`Go to the message being read: ${state.excerpt}`} onClick={go}>{words}</button></>
-        : <div className="m-read-aloud-bar__words">{words}</div>}
-      <button type="button" className="m-read-aloud-bar__button" aria-label={paused ? 'Resume reading' : 'Pause reading'} onClick={paused ? readAloud.resume : readAloud.pause}>
-        {paused ? <Play size={16} /> : <Pause size={16} />}
-      </button>
-      <button type="button" className="m-read-aloud-bar__button" aria-label="Stop reading" onClick={readAloud.stop}>
-        <Stop size={16} />
-      </button>
-    </div>
-  )
+        {go && <span className="m-sr-only" role="status">{said}</span>}
+        <BoxAction label={paused ? 'Resume reading' : 'Pause reading'} onClick={paused ? readAloud.resume : readAloud.pause}>
+          {paused ? <Play size={18} /> : <Pause size={18} />}
+        </BoxAction>
+        <BoxAction label="Stop reading" onClick={readAloud.stop}><Stop size={16} /></BoxAction>
+      </BoxRow>
+    ),
+  }
+}
+
+/** The bar above a message box that has nothing else to say than what is read aloud (a Group's). */
+export function ReadAloudBar({ goTo }: { goTo?: (speechKey: string) => (() => void) | undefined } = {}) {
+  return <BoxBar items={[useReadAloudRow(goTo)]} />
 }

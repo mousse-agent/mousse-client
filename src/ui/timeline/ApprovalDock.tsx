@@ -1,7 +1,8 @@
 // A request to allow something, in the message box's place at the bottom of the thread (ThreadComposer.tsx): what it
 // would run, and the choices under the thumb wherever the conversation is scrolled. The message box waits behind it.
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { MessageSquare } from '../components/icons'
+import { BOX_RANK, BoxRow, type BoxBarItem } from '../components/BoxBar'
+import { MessageSquare, Shield } from '../components/icons'
 import { ApprovalBody } from './ApprovalDetail'
 import { approvalHeading, approvalNotes, optionRefuses, readApprovalPrompt } from './approvalPrompt'
 import { Spinner } from './ToolCards'
@@ -93,14 +94,11 @@ export function ApprovalDock({ count, onWrite, draft = false, ...request }: Appr
   )
 }
 
-/** The request while the person writes: one line above the message box that brings it back. */
-export function ApprovalBar({ pending, count, onOpen }: { pending: RequestProps['pending']; count: number; onOpen(): void }) {
+/** The request while the person writes, in the bar above the message box (components/BoxBar.tsx): a tap brings it back. */
+export function approvalItem({ pending, count, onOpen }: { pending: RequestProps['pending']; count: number; onOpen(): void }): BoxBarItem {
   const title = approvalHeading(readApprovalPrompt(pending.questions[0]!.prompt).title)
-  return (
-    <button type="button" className="m-approval-bar" data-testid="approval-bar" onClick={onOpen}>
-      <span className="m-approval-bar__dot" aria-hidden />
-      <span className="m-approval-bar__text">{count > 1 ? `${count} approvals needed` : title}</span>
-      <span className="m-approval-bar__open">Review</span>
-    </button>
-  )
+  return {
+    key: 'approval', rank: BOX_RANK.approval,
+    row: <BoxRow testId="approval-bar" label="Approval" tone="warning" icon={<Shield size={16} />} title={count > 1 ? `${count} approvals needed` : title} go="Review" onOpen={onOpen} />,
+  }
 }

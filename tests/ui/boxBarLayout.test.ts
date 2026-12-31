@@ -1,0 +1,124 @@
+// The one bar above the message box in Chromium with the app's styles, holding everything a chat can put there at once:
+// closed it is one row in the box's own shape, open it lies over the conversation without moving it, every button is
+// whole, on top and big enough, and a toast lies exactly over the closed bar. Locally it runs when Playwright's
+// Chromium is installed (`npx playwright install chromium`); CI installs it.
+import { existsSync } from 'node:fs'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { chromium, type Browser, type Page } from 'playwright'
+import { createServer, type ViteDevServer } from 'vite'
+
+const ready = existsSync(chromium.executablePath()) || !!process.env.CI
+
+function measure(page: Page) {
+  return page.evaluate(() => {
+    const rect = (selector: string) => {
+      const found = document.querySelector(selector)?.getBoundingClientRect()
+      return found && { left: found.left, right: found.right, top: found.top, bottom: found.bottom, width: found.width, height: found.height }
+    }
+    const buttons = [...document.querySelectorAll<HTMLElement>('.m-box-bar button')].filter((button) => button.getClientRects().length > 0)
+    const card = document.querySelector('.m-box-bar__card')!
+    const reach = card.getBoundingClientRect()
+    return {
+      card: rect('.m-box-bar__card')!,
+      box: rect('.m-composer')!,
+      chat: rect('#chat')!,
+      arrow: rect('.m-to-latest')!,
+      toast: rect('.m-toast'),
+      radius: getComputedStyle(card).borderTopLeftRadius,
+      rows: document.querySelectorAll('.m-box-bar__row:not([hidden])').length,
+      // Whole, on top and at least 40 px tall where it takes the tap (its own box, or the room around it).
+      // A long list scrolls: each is brought into sight first, as a finger would.
+      bad: buttons.filter((button) => {
+        button.scrollIntoView({ block: 'nearest' })
+        const box = button.getBoundingClientRect()
+        const inside = box.left >= reach.left - 0.5 && box.right <= reach.right + 0.5 && box.top >= reach.top - 0.5 && box.bottom <= reach.bottom + 0.5
+        const hits = [0.25, 0.5, 0.75].flatMap((x) => [box.top + box.height / 2 - 19, box.top + box.height / 2, box.top + box.height / 2 + 19].map((y) => document.elementFromPoint(box.left + box.width * x, y)))
+        return !inside || !hits.every((hit) => !!hit && (hit === button || button.contains(hit)))
+      }).map((button) => button.getAttribute('aria-label') ?? button.textContent),
+      // Words wider than their place.
+      wide: [...document.querySelectorAll<HTMLElement>('.m-box-row__title, .m-box-row__detail, .m-box-row__action')].filter((text) => {
+        if (!text.getClientRects().length) return false
+        const words = document.createRange()
+        words.selectNodeContents(text)
+        return words.getBoundingClientRect().width > text.clientWidth + 1
+      }).map((text) => text.textContent),
+      pageScrolls: document.documentElement.scrollWidth > window.innerWidth,
+    }
+  })
+}
+
+describe.skipIf(!ready)('the bar above the message box on a phone', () => {
+  let server: ViteDevServer
+  let browser: Browser
+  beforeAll(async () => {
+    server = await createServer({ logLevel: 'error', server: { port: 0, strictPort: false } })
+    await server.listen()
+    browser = await chromium.launch()
+  }, 60_000)
+  afterAll(async () => {
+    await browser?.close()
+    await server?.close()
+  }, 60_000)
+
+  const open = async (width: number, query = '') => {
+    const page = await browser.newPage({ viewport: { width, height: 720 }, reducedMotion: 'reduce' })
+    await page.goto(new URL(`tests/fixtures/boxBar/index.html${query}`, server.resolvedUrls!.local[0]).href)
+    await page.locator('.m-box-bar__toggle').waitFor({ timeout: 60_000 })
+    await page.evaluate(() => document.fonts.ready)
+    return page
+  }
+
+  it.each([[412, ''], [360, ''], [320, ''], [360, '?light']])('at %i px%s is one row in the box’s shape, and opens over the conversation without moving it', async (width, query) => {
+    const page = await open(width, query)
+    const closed = await measure(page)
+    expect(closed.rows).toBe(1)
+    expect(closed.bad).toEqual([])
+    expect(closed.wide).toEqual([])
+    // As wide as the message box, right over it, with its corners, and one row tall.
+    expect([closed.card.left, closed.card.right]).toEqual([closed.box.left, closed.box.right])
+    expect(closed.box.top - closed.card.bottom).toBeGreaterThanOrEqual(4)
+    expect(closed.box.top - closed.card.bottom).toBeLessThanOrEqual(10)
+    expect(closed.radius).toBe('24px')
+    expect(closed.card.height).toBeLessThanOrEqual(52)
+    // The arrow is over the bar, at the box's right edge.
+    expect(closed.arrow.bottom).toBeLessThanOrEqual(closed.card.top)
+    expect(closed.card.top - closed.arrow.bottom).toBeLessThanOrEqual(14)
+    expect(closed.arrow.right).toBeLessThanOrEqual(closed.box.right)
+
+    await page.locator('.m-box-bar__toggle').click()
+    const opened = await measure(page)
+    expect(opened.rows).toBe(5)
+    expect(opened.bad).toEqual([])
+    expect(opened.wide).toEqual([])
+    expect(opened.card.bottom).toBeCloseTo(closed.card.bottom, 0)
+    expect(opened.box).toEqual(closed.box)
+    expect(opened.chat).toEqual(closed.chat)
+    expect(opened.pageScrolls).toBe(false)
+    await page.close()
+  }, 90_000)
+
+  it('shows a long error whole, at 320 px', async () => {
+    const page = await open(320, '?failed')
+    const { bad, wide } = await measure(page)
+    expect({ bad, wide }).toEqual({ bad: [], wide: [] })
+    const title = await page.locator('.m-box-row__title:visible').first().evaluate((words) => ({ whole: words.scrollHeight <= words.clientHeight + 1, lines: words.clientHeight / 18 }))
+    expect(title.whole).toBe(true)
+    expect(title.lines).toBeGreaterThan(2)
+    await page.close()
+  }, 90_000)
+
+  it.each([412, 320])('puts a toast exactly over the closed bar at %i px, so nothing piles up', async (width) => {
+    const page = await open(width, '?toast')
+    await page.locator('.m-toast').waitFor()
+    await expect.poll(async () => (await measure(page)).toast!.bottom, { timeout: 10_000 }).toBeCloseTo((await measure(page)).card.bottom, 0)
+    const { toast, card, arrow } = await measure(page)
+    expect([toast!.left, toast!.right]).toEqual([card.left, card.right])
+    expect(toast!.top).toBeLessThanOrEqual(card.top)
+    expect(card.top - toast!.top).toBeLessThanOrEqual(8)
+    expect(arrow.bottom).toBeLessThanOrEqual(toast!.top + 1)
+    expect(toast!.top - arrow.bottom).toBeLessThanOrEqual(14)
+    // Solid: nothing of the bar shows through.
+    expect(await page.locator('.m-toast').evaluate((element) => getComputedStyle(element).backgroundColor)).not.toMatch(/rgba|\/ 0?\./)
+    await page.close()
+  }, 90_000)
+})

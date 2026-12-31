@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SentTile, SteerOptions, SteerQueued } from '../../connection/types'
@@ -34,15 +34,16 @@ import { SecretSharesContext } from '../bots/SecretShareChip'
 import type { SecformField } from '../bots/secform'
 import { Composer, type ComposerKeyHint, type ComposerControls, type ComposerProps, type SendExtras, type SendResult } from './Composer'
 import { PERMISSION_META } from './ComposerSheets'
-import { Notice } from './primitives'
+import { CircleAlert, X } from './icons'
 import type { ForkInMode } from './ThreadTitleBar'
-import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
+import { ApprovalDock, approvalItem } from '../timeline/ApprovalDock'
+import { BOX_RANK, BoxAction, BoxRow, failedItem, type BoxBarItem } from './BoxBar'
 import { isApprovalRequest } from '../timeline/approvalPrompt'
 import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
 import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../speech/voiceTurn'
 
 /** A model without the thread's access: why it was refused, and one tap to a fork that runs on it. */
-function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkOnto; onFork: ForkInMode }) {
+function ForkOntoRow({ reason, onto, onFork, onDismiss }: { reason?: string; onto: ForkOnto; onFork: ForkInMode; onDismiss(): void }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string>()
   const shown = useRef(true)
@@ -64,10 +65,10 @@ function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkO
     }
   }
   return (
-    <Notice>
-      <span className="m-notice__text">{failed ?? reason}</span>
-      <button type="button" className="m-notice__action" disabled={busy} onClick={() => void fork()}>Fork in {PERMISSION_META[onto.permissionMode].label}</button>
-    </Notice>
+    <BoxRow tone="danger" icon={<CircleAlert size={16} />} title={failed ?? reason} news="alert">
+      <BoxAction disabled={busy} onClick={() => void fork()}>Fork in {PERMISSION_META[onto.permissionMode].label}</BoxAction>
+      <BoxAction label="Dismiss" onClick={onDismiss}><X size={18} aria-hidden /></BoxAction>
+    </BoxRow>
   )
 }
 
@@ -93,7 +94,7 @@ function forkFailure(cause: unknown, replying: boolean): unknown {
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false, menu, onOpenThread }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: ComposerProps['prefill']; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean; menu?: ThreadMenu; onOpenThread?(threadId: string): void }) {
+export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false, menu, onOpenThread, bar }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: ComposerProps['prefill']; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean; menu?: ThreadMenu; onOpenThread?(threadId: string): void; /** The bar above the message box, with what is said here among the rest of it. */ bar(items: (BoxBarItem | undefined)[]): ReactNode }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -508,16 +509,29 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     field()?.focus()
   }
 
+  // What a change of the settings left behind stays until it is closed, or the next one goes through.
+  const [closed, setClosed] = useState<string>()
+  if (closed !== undefined && settings.error !== closed) setClosed(undefined)
+  const refused = settings.error === closed ? undefined : settings.error
+  const forkOnto = refused === undefined && closed !== undefined ? undefined : settings.forkOnto
+  const said = error ?? (forkOnto ? undefined : refused)
+  const dismiss = () => {
+    if (error) setError(undefined)
+    else setClosed(settings.error)
+  }
+
   return (
     <div ref={place} className="m-thread__box">
-      {error || !settings.forkOnto
-        ? (error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>
-        : <ForkOntoNotice key={settings.forkOnto.clientRequestId} reason={settings.error} onto={settings.forkOnto} onFork={onFork} />}
-      {approval && (folded.bar
-        ? <ApprovalBar pending={approval} count={approvals.length} onOpen={() => setFolded({ id: approval.requestId, bar: false })} />
-        : <ApprovalDock key={approval.requestId} pending={approval} count={approvals.length} onAnswer={thread.answer} onDismiss={thread.dismiss}
+      {bar([
+        said ? failedItem('composer-error', said, dismiss)
+          : forkOnto && { key: `fork:${forkOnto.clientRequestId}`, rank: BOX_RANK.failed, row: <ForkOntoRow reason={settings.error} onto={forkOnto} onFork={onFork} onDismiss={dismiss} /> },
+        approval && folded.bar ? approvalItem({ pending: approval, count: approvals.length, onOpen: () => setFolded({ id: approval.requestId, bar: false }) }) : undefined,
+      ])}
+      {approval && !folded.bar && (
+        <ApprovalDock key={approval.requestId} pending={approval} count={approvals.length} onAnswer={thread.answer} onDismiss={thread.dismiss}
             status={thread.answerStatus[approval.requestId]} computerName={computerName} draft={drafted} {...(voice.open ? {} : { onWrite: write })}
-          />)}
+          />
+      )}
       {/* An approval in the box's place hides the form too, and what is typed in it stays. */}
       {secform && (
         <div className="m-thread__secform" hidden={away}>

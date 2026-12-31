@@ -1,5 +1,5 @@
-// What a thread runs in the background, for the fake connection: the dev preview and UI tests show the rail above the
-// composer without a desktop. It holds the desktop's own shapes (`subagents.list`, `threads.backgroundWork`) and reads
+// What a thread runs in the background, for the fake connection: the dev preview and UI tests show the row above the
+// message box without a desktop. It holds the desktop's own shapes (`subagents.list`, `threads.backgroundWork`) and reads
 // them as the real session does.
 import { NetError } from '../../net/errors'
 import { SHOWCASE_SUBAGENTS, SHOWCASE_THREAD_ID } from './timelineShowcase'
@@ -28,7 +28,7 @@ function seed(): Picture {
   }
 }
 
-/** The showcase thread's subagents, all finished (so the rail shows none): one on Codex here, one on another computer. */
+/** The showcase thread's subagents, all finished (so the bar shows none): one on Codex here, one on another computer. */
 function showcaseSeed(): Picture {
   return {
     subagents: [

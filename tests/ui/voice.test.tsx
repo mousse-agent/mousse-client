@@ -1332,11 +1332,11 @@ describe('read aloud on the phone', () => {
     const replies = (await screen.findAllByTestId('chat-item')).filter((item) => item.dataset.role === 'assistant')
     fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
 
-    const bar = await screen.findByRole('region', { name: 'Read aloud' })
+    const bar = await screen.findByRole('group', { name: 'Read aloud' })
     expect(bar).toHaveTextContent(/The working tree is clean/)
     await waitFor(() => expect(within(bar).getByRole('status')).toHaveTextContent('Reading aloud'))
     fireEvent.click(within(bar).getByRole('button', { name: 'Pause reading' }))
-    expect(within(bar).getByRole('status')).toHaveTextContent('Paused')
+    expect(within(bar).getByRole('status')).toHaveTextContent('Reading paused')
     expect(pause).toHaveBeenCalled()
     play.mockClear()
     fireEvent.click(within(bar).getByRole('button', { name: 'Resume reading' }))
@@ -1344,11 +1344,11 @@ describe('read aloud on the phone', () => {
 
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    expect(within(bar).getByRole('status')).toHaveTextContent('Paused')
+    expect(within(bar).getByRole('status')).toHaveTextContent('Reading paused')
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 
     fireEvent.click(within(bar).getByRole('button', { name: 'Stop reading' }))
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Read aloud' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Read aloud' })).not.toBeInTheDocument())
   })
 
   it('goes on reading when the app is hidden on a phone that keeps it going, controlled from the notification', async () => {

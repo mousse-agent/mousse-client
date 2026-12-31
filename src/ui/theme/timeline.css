@@ -814,7 +814,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-question__note { margin: 0; color: var(--an-foreground-muted); font-size: 13px; }
 
 /* A request to allow something, in the message box's place (ApprovalDock.tsx): the box's own raised surface. */
-.m-approval, .m-approval-bar {
+.m-approval {
   border: 0;
   background-color: var(--ui-raised);
   background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ui-glint) 30%, transparent), transparent), var(--ui-sheen);
@@ -825,7 +825,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
   color: var(--text-primary);
   animation: m-approval-in 200ms ease-out;
 }
-html[data-theme='light'] :is(.m-approval, .m-approval-bar) { box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow); }
+html[data-theme='light'] .m-approval { box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow); }
 @keyframes m-approval-in { from { transform: translateY(10px); opacity: 0; } }
 .m-approval { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 12px; border-radius: 24px; }
 .m-approval__header { display: flex; align-items: flex-start; gap: 12px; padding: 0 4px; }
@@ -849,11 +849,7 @@ html[data-theme='light'] :is(.m-approval, .m-approval-bar) { box-shadow: inset 0
 .m-approval__choice:active:not(:disabled), .m-approval__write:active { background: var(--ui-fill-strong); }
 .m-approval__choice--allow:active:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 82%, transparent); }
 .m-approval__choice:disabled { opacity: 0.55; }
-.m-approval :is(button, [tabindex]):focus-visible, .m-approval-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.m-approval-bar { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 22px; font: inherit; font-size: 14.5px; text-align: left; }
-.m-approval-bar__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--status-waiting); }
-.m-approval-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-approval-bar__open { flex: none; color: var(--accent-text); font-weight: 500; }
+.m-approval :is(button, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The person's answers, opened under their row in the agent's turn. */
 .m-tl-answers { display: flex; flex-direction: column; gap: 10px; min-width: 0; font-size: 14px; line-height: 20px; }
 .m-tl-answers p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -864,10 +860,9 @@ html[data-theme='light'] :is(.m-approval, .m-approval-bar) { box-shadow: inset 0
 .m-tl-question__notice--status { color: var(--an-foreground-muted); }
 .m-tl-question__notice--alert { color: var(--danger-text); }
 
-/* ---------- Go to latest (polish.css .chat-jump) ---------- */
+/* ---------- Back to where you were (polish.css .chat-jump) ---------- */
 /* Floats centred a few px above the composer's top edge and takes no height. A quiet pill: chevron and
-   label in the secondary text colour on a subtle fill, no border. It fades out (data-hidden) while the
-   view follows the end, so it never covers the last line there. While toasts show over the composer it
+   label in the secondary text colour on a subtle fill, no border. While toasts show over the composer it
    rises above them (toast/ToastHost.tsx sets --m-toast-space to their height). */
 .m-thread__composer { position: relative; }
 .m-tl-jump {
@@ -896,9 +891,7 @@ html[data-theme='light'] :is(.m-approval, .m-approval-bar) { box-shadow: inset 0
 }
 .m-tl-jump:active { background: var(--ui-float-fill-pressed); color: var(--text-primary); }
 .m-tl-jump:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; color: var(--text-primary); }
-.m-tl-jump[data-hidden] { opacity: 0; transform: translate(-50%, 4px); pointer-events: none; }
 .m-tl-jump__icon { flex: none; transform: rotate(90deg); }
-.m-tl-jump__live { position: absolute; top: -1px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
 @media (hover: hover) and (pointer: fine) {
   button.m-tl-row__header:hover, button.m-tl-card__header:hover, .m-tl-edits__header:hover { background: var(--ui-hover); }

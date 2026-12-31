@@ -81,9 +81,18 @@ export function useToastFloor(ref: RefObject<HTMLElement | null>, { hideWithKeyb
   }, [])
 }
 
+/** Reads the toasts' place again: what they sit on changed without changing its size (BoxBar.tsx opened or closed). */
+export function toastFloorMoved(): void {
+  if (floors.length) setFloors([...floors])
+}
+
 interface Placement {
   /** px from the layout viewport's bottom edge. */
   bottom: number
+  /** Set over a message box: they take its shape. */
+  box?: boolean
+  /** The height of the bar above the message box (BoxBar.tsx) that they lie over while they show. */
+  over?: number
   /** Set when the stack sits on a floor: its left edge and width, in px. */
   left?: number
   width?: number
@@ -91,7 +100,7 @@ interface Placement {
   room: number
 }
 
-const samePlacement = (a: Placement, b: Placement) => a.bottom === b.bottom && a.left === b.left && a.width === b.width && a.room === b.room
+const samePlacement = (a: Placement, b: Placement) => a.bottom === b.bottom && a.left === b.left && a.width === b.width && a.room === b.room && a.box === b.box && a.over === b.over
 
 const px = (value: string) => Number.parseFloat(value) || 0
 
@@ -122,9 +131,16 @@ function readPlacement(): Placement {
     const style = getComputedStyle(element)
     if (style.visibility === 'hidden') continue
     const inner = rect.width - px(style.paddingLeft) - px(style.paddingRight)
-    const width = Math.min(inner, MAX_WIDTH)
-    const edge = rect.top + px(style.paddingTop) - GAP
+    const box = element.classList.contains('m-thread__composer')
+    // The bar above the message box makes way for a toast: it lies right over it, and nothing piles up. Open, it is a
+    // list in use, and the toast goes above the box's area as anywhere else.
+    const bar = box ? element.querySelector('.m-box-bar:not([data-open])')?.getBoundingClientRect() : undefined
+    const over = bar?.height ? bar : undefined
+    const width = over ? inner : Math.min(inner, MAX_WIDTH)
+    const edge = over ? over.bottom : rect.top + px(style.paddingTop) - GAP
     return {
+      ...(box ? { box } : {}),
+      ...(over ? { over: Math.round(over.height) } : {}),
       bottom: Math.round(height - edge),
       left: Math.round(rect.left + px(style.paddingLeft) + (inner - width) / 2),
       width: Math.round(width),
@@ -475,14 +491,16 @@ export function ToastHost() {
   // Pills that float over a composer (Go to latest) rise above the stack instead of hiding under it.
   useLayoutEffect(() => {
     const root = document.documentElement
-    if (floored && stackHeight > 0) root.style.setProperty('--m-toast-space', `${Math.round(stackHeight)}px`)
+    // Over the bar above the message box, only what reaches past it takes room.
+    const space = Math.round(stackHeight - (placement.over ?? 0))
+    if (floored && space > 0) root.style.setProperty('--m-toast-space', `${space}px`)
     else root.style.removeProperty('--m-toast-space')
-  }, [floored, stackHeight])
+  }, [floored, stackHeight, placement.over])
   useEffect(() => () => { document.documentElement.style.removeProperty('--m-toast-space') }, [])
 
   if (!active || typeof document === 'undefined') return null
   const position: CSSProperties = floored
-    ? { bottom: placement.bottom, left: placement.left, width: placement.width }
+    ? { bottom: placement.bottom, left: placement.left, width: placement.width, ...(placement.over ? { '--toast-over': `${placement.over}px` } : {}) } as CSSProperties
     : ({ '--m-toaster-covered': `${placement.bottom}px` } as CSSProperties)
   return createPortal(
     <section
@@ -490,6 +508,7 @@ export function ToastHost() {
       className={`m-toaster${expanded ? ' is-open' : ''}`}
       aria-label="Notifications"
       data-floored={floored || undefined}
+      data-box={placement.box || undefined}
       style={{ height: Math.max(stackHeight, 0), ...position }}
       onPointerDown={() => setPressed(true)}
       onPointerUp={() => setPressed(false)}

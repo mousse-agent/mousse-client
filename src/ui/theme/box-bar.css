@@ -1,0 +1,151 @@
+/* The one bar above the message box (components/BoxBar.tsx), in the box's shape and on its surface. */
+.m-box-bar { position: relative; animation: m-box-bar-in 200ms cubic-bezier(.2, .8, .2, 1); }
+@keyframes m-box-bar-in { from { opacity: 0; transform: translateY(8px); } }
+.m-box-bar__card {
+  display: flex;
+  /* The first row is the lowest, by the thumb: the others open upwards. */
+  flex-direction: column-reverse;
+  overflow: hidden;
+  border-radius: 24px;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ui-glint) 30%, transparent), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  border: 1px solid var(--ui-line-strong);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.32);
+  color: var(--text-primary);
+}
+html[data-theme='light'] .m-box-bar__card { box-shadow: var(--ui-raised-shadow); }
+/* Open, it lies over the conversation from the closed bar's place up. */
+.m-box-bar[data-open] { z-index: 6; }
+.m-box-bar[data-open] > .m-box-bar__card { position: absolute; inset: auto 0 0; max-height: min(56vh, 480px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.m-box-bar[data-open] > .m-box-bar__card::-webkit-scrollbar { display: none; }
+.m-box-bar__row { flex: none; }
+.m-box-bar__row[hidden] { display: none; }
+.m-box-bar[data-open] .m-box-bar__row:not([data-lead]) { border-bottom: 1px solid var(--ui-line); animation: m-box-bar-in 200ms cubic-bezier(.2, .8, .2, 1); }
+/* The row that closes the bar stays in reach while a long list scrolls. */
+.m-box-bar[data-open] .m-box-bar__row[data-lead] { position: sticky; bottom: 0; z-index: 1; background: var(--ui-raised); }
+
+.m-box-row { --row-tone: var(--accent-text); display: flex; align-items: center; gap: 4px; min-height: 48px; padding-right: 6px; }
+.m-box-row[data-tone='warning'] { --row-tone: var(--status-waiting); }
+.m-box-row[data-tone='danger'] { --row-tone: var(--danger-text); }
+.m-box-row[data-tone='success'] { --row-tone: var(--success); }
+.m-box-row[data-tone='quiet'] { --row-tone: var(--text-secondary); }
+.m-box-row__words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 4px 6px 8px;
+  border: 0;
+  border-radius: 24px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+button.m-box-row__words:active { background: var(--ui-pressed); }
+.m-box-row__mark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--row-tone); background: color-mix(in srgb, var(--row-tone) 16%, transparent); }
+.m-box-row__mark[data-bare] { width: auto; min-width: 32px; background: none; }
+.m-box-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+/* Closed, its words take two lines at most: one of each, or two of the title alone. What failed is always whole. */
+.m-box-row__title { font-size: 14px; line-height: 18px; font-weight: 550; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.m-box-row__detail { font-size: 12.5px; line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+.m-box-row__title:has(+ .m-box-row__detail) { -webkit-line-clamp: 1; }
+.m-box-bar[data-open] .m-box-row__title { -webkit-line-clamp: 6; }
+.m-box-bar[data-open] .m-box-row__detail { -webkit-line-clamp: 3; }
+.m-box-row[data-tone='danger'] :is(.m-box-row__title, .m-box-row__detail) { display: block; }
+.m-box-row[data-tone='danger'] .m-box-row__title { font-weight: 500; }
+.m-box-row__go,
+.m-box-row__action {
+  flex: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 4px 14px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--ui-fill);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 17px;
+  font-weight: 600;
+  -webkit-tap-highlight-color: transparent;
+}
+/* An answer can be a sentence: it takes at most two fifths of the row. */
+.m-box-row__action { max-width: 40%; overflow-wrap: anywhere; }
+/* The whole height of the row takes the tap. */
+.m-box-row__action::after { content: ''; position: absolute; inset: -6px -2px; }
+.m-box-row__action.is-primary { color: var(--accent-ink); background: var(--accent-fill-light), var(--accent); }
+.m-box-row__action.is-icon { width: 40px; padding: 0; background: none; }
+.m-box-row__action:active { filter: brightness(1.15); }
+.m-box-row__action.is-icon:active { filter: none; background: var(--ui-pressed); }
+.m-box-row__action:disabled { opacity: .5; }
+.m-box-bar__toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 44px;
+  height: 48px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 24px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+.m-box-bar__toggle:active { background: var(--ui-pressed); }
+:is(.m-box-row__words, .m-box-row__action, .m-box-bar__toggle):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 380px) {
+  .m-box-row__action:not(.is-icon) { padding-inline: 11px; }
+  .m-box-bar__toggle { min-width: 40px; padding: 0 2px; }
+}
+/* The rings of background work, one behind the other when there are several. */
+.m-box-row__rings { display: inline-flex; }
+.m-box-row__rings > * + * { margin-left: -10px; }
+.m-box-row__rings > * { border-radius: 50%; background: var(--ui-raised); }
+
+/* Back to the end of the conversation: a round arrow at its right edge, over the bar. A dot on it: something new. */
+.m-to-latest {
+  position: absolute;
+  z-index: 5;
+  right: 8px;
+  bottom: calc(100% + 4px + var(--m-toast-space, 0px));
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 50%;
+  background-color: var(--ui-raised);
+  background-image: var(--ui-sheen);
+  box-shadow: var(--ui-raised-shadow);
+  color: var(--text-primary);
+  transition: opacity 160ms ease, transform 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+.m-to-latest::after { content: ''; position: absolute; inset: -5px; }
+.m-to-latest:active { background-color: var(--ui-pressed); }
+.m-to-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-to-latest[data-hidden] { opacity: 0; transform: translateY(4px); pointer-events: none; }
+.m-to-latest__dot { position: absolute; top: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--app-window-bg); }
+/* The open bar and the box's lists take its place. */
+.m-thread__composer:has(.m-box-bar[data-open], .m-command-suggestions) :is(.m-to-latest, .bot-tasks-pill, .m-tl-jump) { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .m-to-latest { transition: none; }
+}

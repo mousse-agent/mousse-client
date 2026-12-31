@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { Sheet } from '../../src/ui/components/Sheet'
-import { ToastHost, useToastFloor } from '../../src/ui/toast/ToastHost'
+import { BOX_RANK, BoxBar, BoxRow, type BoxBarItem } from '../../src/ui/components/BoxBar'
+import { ToastHost, toastFloorMoved, useToastFloor } from '../../src/ui/toast/ToastHost'
 import {
   ACTION_TOAST_MS,
   MAX_TOASTS,
@@ -395,6 +396,41 @@ describe('the toast host', () => {
     vi.restoreAllMocks()
   })
 
+  it('takes the place of the closed bar above a message box, and sits above the open one', async () => {
+    const height = window.innerHeight
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('m-thread__composer')) return DOMRect.fromRect({ x: 0, y: height - 140, width: 390, height: 140 })
+      if (this.classList.contains('m-box-bar')) return DOMRect.fromRect({ x: 8, y: height - 132, width: 374, height: 50 })
+      if (this.classList.contains('m-toast-swipe')) return DOMRect.fromRect({ x: 0, y: 0, width: 374, height: 64 })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    function Page({ items }: { items: BoxBarItem[] }) {
+      const ref = useRef<HTMLDivElement>(null)
+      useToastFloor(ref)
+      return <div ref={ref} className="m-thread__composer" style={{ padding: '8px 8px 20px' }}><BoxBar items={items} /></div>
+    }
+    const row = (key: string): BoxBarItem => ({ key, rank: BOX_RANK.work, row: <BoxRow icon={null} title={key} /> })
+    const { rerender } = render(<><Page items={[row('One'), row('Two')]} /><ToastHost /></>)
+    show({ message: 'Reacted' })
+    // On the bar's own lower edge, as wide as it; the arrow over it rises by what the toast is taller.
+    await waitFor(() => expect(region().style.bottom).toBe(`${140 - 8 - 50}px`))
+    expect(region()).toHaveAttribute('data-box')
+    expect(region().style.width).toBe('374px')
+    expect(document.documentElement.style.getPropertyValue('--m-toast-space')).toBe('14px')
+
+    // Open, the bar is a list in use: the toast goes over the box's area instead.
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
+    await waitFor(() => expect(region().style.bottom).toBe(`${140 - 8 + 8}px`))
+    expect(document.documentElement.style.getPropertyValue('--m-toast-space')).toBe('64px')
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    await waitFor(() => expect(region().style.bottom).toBe(`${140 - 8 - 50}px`))
+    // No bar: as over any floor.
+    rerender(<><Page items={[]} /><ToastHost /></>)
+    act(() => { toastFloorMoved() })
+    await waitFor(() => expect(region().style.bottom).toBe(`${140 - 8 + 8}px`))
+    vi.restoreAllMocks()
+  })
+
   it('sits on top of a sheet that asks for it while that is open, and leaves the others alone', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('m-sheet__panel') ? new DOMRect(0, window.innerHeight - 300, 400, 300) : new DOMRect(0, 0, 0, 0)
@@ -417,13 +453,12 @@ describe('the toast host', () => {
     expect(css).not.toMatch(/:focus-within[^{]*\.m-toast__close/)
   })
 
-  it('moves Go to latest and the bot chat’s pills up by the stack’s height, and respects reduced motion', () => {
-    const timeline = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8')
+  it('moves Go to latest and the bot chat’s tasks up by the stack’s height, and respects reduced motion', () => {
+    const bar = readFileSync(resolve(process.cwd(), 'src/ui/theme/box-bar.css'), 'utf8')
     const bots = readFileSync(resolve(process.cwd(), 'src/ui/bots/bots.css'), 'utf8')
     const toast = readFileSync(resolve(process.cwd(), 'src/ui/toast/toast.css'), 'utf8')
-    expect(timeline).toMatch(/\.m-tl-jump \{[^}]*bottom: calc\(100% \+ 8px \+ var\(--m-toast-space, 0px\)\)/)
-    expect(bots).toMatch(/\.bot-jump \{[^}]*bottom: calc\(100% \+ 8px \+ var\(--m-toast-space, 0px\)\)/)
-    expect(bots).toMatch(/\.bot-tasks-pill \{[^}]*bottom: calc\(100% \+ 8px \+ var\(--m-toast-space, 0px\)\)/)
+    expect(bar).toMatch(/\.m-to-latest \{[^}]*bottom: calc\(100% \+ 4px \+ var\(--m-toast-space, 0px\)\)/)
+    expect(bots).toMatch(/\.bot-tasks-pill \{[^}]*bottom: calc\(100% \+ 4px \+ var\(--m-toast-space, 0px\)\)/)
     expect(toast).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^@]*\.m-toast,[^@]*animation-duration: 0\.01s/)
     // The app's reduced motion eases every property over 1ms; the open list's sizes must not, or it opens scrolled to
     // the oldest toast.
@@ -477,13 +512,13 @@ describe('statuses that are toasts now', () => {
     session.abort = async () => { throw new Error('The computer couldn’t stop the reply.') }
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(await within(await screen.findByRole('region', { name: 'Notifications' })).findByRole('alert')).toHaveTextContent('The computer couldn’t stop the reply.')
-    expect(document.querySelector('.m-thread__composer .m-notice')).toBeNull()
+    expect(document.querySelector('.m-thread__composer [data-tone=danger]')).toBeNull()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
     session.send = async () => { throw new Error('The computer is offline.') }
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Second' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(document.querySelector('.m-thread__composer .m-notice')).toHaveTextContent('The computer is offline.'))
+    await waitFor(() => expect(document.querySelector('.m-thread__composer .m-box-row[data-tone=danger]')).toHaveTextContent('The computer is offline.'))
     expect(currentToasts().some((toast) => toast.message === 'The computer is offline.')).toBe(false)
   })
 })

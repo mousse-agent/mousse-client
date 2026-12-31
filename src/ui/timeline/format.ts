@@ -976,8 +976,8 @@ export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!
 /**
  * A notice that only reports this thread's own background work: its monitors, background commands and holds ending,
  * or the runtime's own background tasks finishing (subagentNotice.ts `isMonitorOnlyNotice`, nativeSubagents.ts
- * `readBackgroundNotice`). It is the work's own bookkeeping: a finished turn folds it with the work, and the rail above
- * the composer shows what still runs.
+ * `readBackgroundNotice`). It is the work's own bookkeeping: a finished turn folds it with the work, and the bar above
+ * the message box shows what still runs.
  */
 export function isWorkNotice(item: ChatItem): boolean {
   const notice = item.notice
