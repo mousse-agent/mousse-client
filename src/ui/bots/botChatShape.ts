@@ -105,10 +105,13 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
   return { titles: starts.map(workTitle), queued: starts.length > 0 && starts.every((chip) => chip.text === 'will start'), noted, only, details }
 }
 
-/** A bot's reply whose only content is background command (watcher) cards, which the transcript doesn't draw. */
+/**
+ * A bot's reply the transcript doesn't draw: its only content is background command (watcher) cards, or it has none, as
+ * what Retry's answer took the place of.
+ */
 export function backgroundOnly(message: BotChatMessage): boolean {
-  return message.author === 'bot' && message.kind === 'text' && Boolean(message.cards?.length) &&
-    message.cards!.every((card) => card.type === 'watcher') &&
+  return message.author === 'bot' && message.kind === 'text' &&
+    (message.cards ?? []).every((card) => card.type === 'watcher') &&
     !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.questions &&
     !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
     !message.applets?.length && !message.reminder
@@ -116,7 +119,7 @@ export function backgroundOnly(message: BotChatMessage): boolean {
 
 export type BotChatRow =
   | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[]; secretShare?: string }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; /** The owner's own message (a tapped answer). */ mine?: true; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[]; secretShare?: string }
 
 /** A line this view adds to the transcript (a command's result, an address opened); `copy`: words it offers to copy. */
 export interface BotWindowLine {
@@ -382,12 +385,12 @@ export function chatRows(all: readonly BotChatMessage[], botName: string): { row
     if (message.author === 'owner') lastOwner = message.id
     if (message.author === 'owner' && message.answers?.tapped) {
       const question = message.replyTo && !message.replyTo.gone ? message.replyTo.text : ''
-      rows.push({ kind: 'system', id: `${message.id}:answered`, at: message.at, text: tappedAnswerLine(message.text), of: message.id, ...(question ? { title: question } : {}) })
+      rows.push({ kind: 'system', id: `${message.id}:answered`, at: message.at, text: tappedAnswerLine(message.text), of: message.id, mine: true, ...(question ? { title: question } : {}) })
       continue
     }
     if (message.systemLine) {
       // A `/secform` line shows as the form's chip (`secretShare`, its share id), never as the words the bot is told.
-      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
+      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.author === 'owner' ? { mine: true } : {}), ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
       continue
     }
     // A reply that only started background commands has nothing to show: a running one is listed above the
@@ -433,6 +436,9 @@ export function liveResumeLine(messages: readonly BotChatMessage[], bot: Pick<Li
   }
   return undefined
 }
+
+/** A usage limit's line for the chat's own turn: the paused line says it while the pause holds, and then the answer comes. */
+export const chatPauseLine = ({ error }: Pick<BotChatMessage, 'error'>): boolean => error?.chat === true && error.action?.kind === 'resume'
 
 export function stepText(chip: BotChip): string {
   const text = chip.text.charAt(0).toUpperCase() + chip.text.slice(1)

@@ -43,6 +43,8 @@ export interface BotLook {
 
 export interface BotError {
   text: string
+  /** The chat's own turn met it, not work or a scheduled run. */
+  chat?: true
   action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string }
 }
 
@@ -640,6 +642,11 @@ export interface ListBot {
   homeThreadId?: string
   /** The chat turn that runs now; absent while the chat is free. `fromBot`: no person started it (a wake-up, another bot's message). */
   chat?: { activationId: string; offline?: true; fromBot?: true }
+  /**
+   * The owner's last messages got no answer (the turn failed, or they stopped it), and Retry (`ComputerBots.retry`) has
+   * the bot answer them. `messageId`: the message it stands on; absent when a stopped turn had said nothing.
+   */
+  retry?: { messageId?: string }
   work?: BotWorkItem[]
   threads?: BotLaunchedThread[]
   watchers?: BotWatcherItem[]
@@ -939,6 +946,8 @@ export interface ComputerBots {
   voiceAnswer?(botId: string, askId: string, values: VoiceValues): Promise<void>
   /** Stops the chat turn that shows, `activationId` (`ListBot.chat`). */
   stop(botId: string, activationId?: string): Promise<void>
+  /** The owner's last messages, which got no answer, are answered again (`ListBot.retry`). */
+  retry(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
   /**
@@ -1439,7 +1448,7 @@ function botError(value: unknown): BotError | undefined {
   const action = isObject(value.action) && ACTION_KINDS.has(value.action.kind as string) && str(value.action.label)
     ? { kind: value.action.kind as NonNullable<BotError['action']>['kind'], label: value.action.label as string }
     : undefined
-  return { text: value.text as string, ...(action ? { action } : {}) }
+  return { text: value.text as string, ...(value.lane === 'chat' ? { chat: true as const } : {}), ...(action ? { action } : {}) }
 }
 
 export function parseChip(value: unknown): BotChip | undefined {
@@ -1846,6 +1855,7 @@ export function parseBot(value: unknown): ListBot | undefined {
     state: BOT_STATES.has(value.state as BotState) ? (value.state as BotState) : 'idle',
     ...(value.needsOwner === true ? { needsOwner: true as const } : {}),
     stateText: typeof value.stateText === 'string' ? value.stateText : '',
+    ...(isObject(value.retry) ? { retry: str(value.retry.messageId) ? { messageId: value.retry.messageId as string } : {} } : {}),
     ...(isObject(value.browser) ? { browser: { title: str(value.browser.title) ?? '', site: str(value.browser.site) ?? '', ...(typeof value.browser.asks === 'string' ? { asks: value.browser.asks } : {}) } } : {}),
     ...(value.waiting === 'internet' ? { waiting: 'internet' as const } : {}),
     ...(error ? { error } : {}),
@@ -2814,6 +2824,10 @@ export class SessionBots implements ComputerBots {
 
   async stop(botId: string, activationId?: string): Promise<void> {
     await this.call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }, true)
+  }
+
+  async retry(botId: string): Promise<void> {
+    await this.call('bots.chat.retry', { botId }, true)
   }
 
   async stopWork(botId: string, workId: string): Promise<void> {
