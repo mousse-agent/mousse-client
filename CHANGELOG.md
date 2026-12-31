@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group channels show a Go to latest button after you scroll up. Tap it to go back to the newest messages.
 - Your own bot in a Group takes longer about text and more skills once all your devices are updated.
 - A long turn stays folded while the agent works on, and before the phone has its first message.
 - A pull request in a thread now shows as on the computer: pictures, videos, checks and their logs, files and commits.
