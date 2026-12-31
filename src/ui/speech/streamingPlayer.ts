@@ -65,6 +65,23 @@ interface Span {
   end: number
 }
 
+/** Sound held back while paused: `wait` of silence before it, from `offset` into its buffer. */
+interface Held {
+  clip: Clip
+  buffer: AudioBuffer
+  offset: number
+  wait: number
+}
+
+/** A scheduled stretch of a buffer, kept so a pause can stop it and play on from where it stopped. */
+interface Live {
+  clip: Clip
+  buffer: AudioBuffer
+  offset: number
+  span: Span
+  source: AudioBufferSourceNode
+}
+
 interface Clip {
   sound: ClipPlayed
   gapMs: number
@@ -101,7 +118,9 @@ export class StreamingClipPlayer {
   private ctx: AudioContext | null = null
   /** Where the next sound starts, in the context's time; also when the sound so far ends. */
   private cursor = 0
-  private readonly sources = new Set<AudioScheduledSourceNode>()
+  private readonly live = new Set<Live>()
+  /** What a pause took off the speaker, and what came meanwhile, in order: played on from there on resume. */
+  private held: Held[] = []
   private playingSent = false
   private playingTimer: ReturnType<typeof setTimeout> | null = null
   private finished = false
@@ -144,21 +163,62 @@ export class StreamingClipPlayer {
     this.checkDone()
   }
 
+  /**
+   * Holds the sound where it is. The output is never suspended (an output put to sleep can lose the start of what plays
+   * when it wakes): what is scheduled is stopped, and kept to play on from the same sample.
+   */
   pause(): void {
     if (this.stopped || this.paused) return
     this.paused = true
-    void this.ctx?.suspend().catch(() => undefined)
+    if (this.playingTimer) clearTimeout(this.playingTimer)
+    this.playingTimer = null
     this.elementClip?.element?.audio.pause()
+    const ctx = this.ctx
+    if (!ctx) return
+    const now = ctx.currentTime
+    let before = now
+    for (const live of [...this.live].sort((a, b) => a.span.start - b.span.start)) {
+      live.source.onended = null
+      try { live.source.stop() } catch { /* not started yet */ }
+      this.live.delete(live)
+      const { span } = live
+      const ends = span.end
+      if (ends <= now) continue
+      if (span.start < now) {
+        // Begun: what played stays counted, the rest plays on from here.
+        const played = now - span.start
+        span.end = now
+        this.held.push({ clip: live.clip, buffer: live.buffer, offset: live.offset + played, wait: 0 })
+      } else {
+        live.clip.spans.splice(live.clip.spans.indexOf(span), 1)
+        this.held.push({ clip: live.clip, buffer: live.buffer, offset: live.offset, wait: Math.max(0, span.start - before) })
+      }
+      // The silence before the next one counts from where this one would have ended.
+      before = Math.max(before, ends)
+    }
+    this.cursor = now
   }
 
   resume(): void {
     if (this.stopped || !this.paused) return
     this.paused = false
-    void this.ctx?.resume().catch(() => undefined)
     const audio = this.elementClip?.element?.audio
     if (audio) void audio.play().catch((error: unknown) => this.fail(error))
+    const held = this.held
+    this.held = []
+    if (held.length) {
+      const ctx = this.context()
+      let cursor = ctx.currentTime + LEAD_S
+      for (const { clip, buffer, offset, wait } of held) {
+        const start = cursor + wait
+        this.play(clip, buffer, offset, start)
+        cursor = start + buffer.duration - offset
+      }
+      this.cursor = cursor
+    }
     this.advance()
     if (this.playingSent) this.events.playing()
+    this.checkDone()
   }
 
   stop(): void {
@@ -166,11 +226,12 @@ export class StreamingClipPlayer {
     this.measure()
     this.stopped = true
     if (this.playingTimer) clearTimeout(this.playingTimer)
-    for (const source of this.sources) {
+    for (const { source } of this.live) {
       source.onended = null
       try { source.stop() } catch { /* not started yet */ }
     }
-    this.sources.clear()
+    this.live.clear()
+    this.held = []
     this.releaseElement()
     this.letGo()
   }
@@ -179,9 +240,7 @@ export class StreamingClipPlayer {
   private letGo(): void {
     const ctx = this.ctx
     this.ctx = null
-    if (!ctx) return
-    if (!this.audio.keep) void ctx.close().catch(() => undefined)
-    else if (this.paused) void ctx.resume().catch(() => undefined)
+    if (ctx && !this.audio.keep) void ctx.close().catch(() => undefined)
   }
 
   /** How much of each clip has played, in the order they came; it stays readable after `stop`. */
@@ -204,10 +263,9 @@ export class StreamingClipPlayer {
         continue
       }
       if (now === undefined || clip.spans.length === 0) continue
-      const total = clip.spans.reduce((sum, span) => sum + (span.end - span.start), 0)
       const heard = clip.spans.reduce((sum, span) => sum + Math.max(0, Math.min(now, span.end) - span.start), 0)
       clip.sound.seconds = clip.seconds
-      if (total > 0) clip.sound.share = Math.max(clip.sound.share, Math.min(1, heard / total))
+      if (clip.seconds > 0) clip.sound.share = Math.max(clip.sound.share, Math.min(1, heard / clip.seconds))
     }
   }
 
@@ -215,8 +273,7 @@ export class StreamingClipPlayer {
     if (!this.ctx) {
       this.ctx = this.audio.context()
       this.cursor = this.ctx.currentTime
-      if (this.paused) void this.ctx.suspend().catch(() => undefined)
-      else if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined)
+      if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined)
     }
     return this.ctx
   }
@@ -309,24 +366,35 @@ export class StreamingClipPlayer {
 
   /** Plays `buffer` as the next sound of `clip`, after the clip's pause when it is the clip's first sound. */
   private schedule(clip: Clip, buffer: AudioBuffer): void {
+    const first = clip.seconds === 0
+    clip.seconds += buffer.duration
+    const gap = first ? clip.gapMs / 1000 : 0
+    if (this.paused) {
+      this.held.push({ clip, buffer, offset: 0, wait: gap })
+      return
+    }
+    const ctx = this.context()
+    // A pause before a clip counts from when the sound before it ended; a piece that came late starts as soon as it can.
+    this.play(clip, buffer, 0, Math.max(this.cursor + gap, ctx.currentTime + LEAD_S))
+  }
+
+  /** Starts `buffer` from `offset` at `start`, on the context's clock. */
+  private play(clip: Clip, buffer: AudioBuffer, offset: number, start: number): void {
     const ctx = this.context()
     const now = ctx.currentTime
-    const first = clip.spans.length === 0
-    // A pause before a clip counts from when the sound before it ended; a piece that came late starts as soon as it can.
-    const start = Math.max(first ? this.cursor + clip.gapMs / 1000 : this.cursor, now + LEAD_S)
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.connect(ctx.destination)
+    const span = { start, end: start + buffer.duration - offset }
+    const live: Live = { clip, buffer, offset, span, source }
     source.onended = () => {
-      this.sources.delete(source)
+      this.live.delete(live)
       this.checkDone()
     }
-    this.sources.add(source)
-    source.start(start)
-    const end = start + buffer.duration
-    clip.spans.push({ start, end })
-    clip.seconds += buffer.duration
-    this.cursor = end
+    this.live.add(live)
+    source.start(start, offset)
+    clip.spans.push(span)
+    this.cursor = span.end
     if (!this.playingSent) {
       this.playingSent = true
       // Told when the sound begins, as an audio element tells it.
@@ -387,8 +455,8 @@ export class StreamingClipPlayer {
 
   private checkDone(): void {
     if (this.stopped || this.paused || !this.finished || this.open) return
-    if (this.head < this.clips.length || this.sources.size > 0 || this.elementClip) return
-    for (const clip of this.clips) clip.sound.share = clip.spans.length || clip.sound.share ? 1 : clip.sound.share
+    if (this.head < this.clips.length || this.live.size > 0 || this.held.length > 0 || this.elementClip) return
+    for (const clip of this.clips) if (clip.spans.length) clip.sound.share = 1
     this.stopped = true
     this.letGo()
     this.events.done()
@@ -438,8 +506,12 @@ export function webAudio(): PlayerAudio {
  */
 export function voiceOutput(): PlayerAudio & { warm(): void; close(): void } {
   let ctx: AudioContext | null = null
+  let awake: AudioBufferSourceNode | null = null
   const open = () => {
-    if (!ctx || ctx.state === 'closed') ctx = newContext()
+    if (!ctx || ctx.state === 'closed') {
+      ctx = newContext()
+      awake = keepAwake(ctx)
+    }
     if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
     return ctx
   }
@@ -451,8 +523,31 @@ export function voiceOutput(): PlayerAudio & { warm(): void; close(): void } {
     close: () => {
       const closing = ctx
       ctx = null
+      try { awake?.stop() } catch { /* never started */ }
+      awake = null
       void closing?.close().catch(() => undefined)
     },
+  }
+}
+
+/**
+ * A sound too quiet to hear (one step of 16-bit audio, about -90 dB), looped on `ctx`: an output that goes to sleep on
+ * silence stays awake, so the start of a reply is not lost while it wakes up.
+ */
+export function keepAwake(ctx: AudioContext): AudioBufferSourceNode | null {
+  try {
+    const frames = Math.max(1, Math.round(ctx.sampleRate / 10))
+    const buffer = ctx.createBuffer(1, frames, ctx.sampleRate)
+    const data = buffer.getChannelData(0)
+    for (let i = 0; i < frames; i++) data[i] = (i % 2 ? 1 : -1) / 32768
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.loop = true
+    source.connect(ctx.destination)
+    source.start()
+    return source
+  } catch {
+    return null
   }
 }
 

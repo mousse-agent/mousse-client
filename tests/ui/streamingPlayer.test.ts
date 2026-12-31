@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { StreamingClipPlayer, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
+import { StreamingClipPlayer, keepAwake, wavFormat, type PlayerAudio } from '../../src/ui/speech/streamingPlayer'
 import type { SpeechClipPart } from '../../src/connection/speech'
 
 const RATE = 24_000
@@ -25,7 +25,7 @@ function parts(index: number, bytes: Uint8Array, size: number, mimeType = 'audio
   return out
 }
 
-interface Scheduled { start: number; duration: number; samples: Float32Array; stopped: boolean; end(): void }
+interface Scheduled { start: number; offset: number; duration: number; samples: Float32Array; stopped: boolean; end(): void }
 
 function fakeAudio() {
   const scheduled: Scheduled[] = []
@@ -46,8 +46,9 @@ function fakeAudio() {
         buffer: null as AudioBuffer | null,
         onended: null as (() => void) | null,
         connect: () => undefined,
-        start(at: number) {
-          const entry: Scheduled = { start: at, duration: source.buffer!.duration, samples: source.buffer!.getChannelData(0), stopped: false, end: () => source.onended?.() }
+        loop: false,
+        start(at = 0, offset = 0) {
+          const entry: Scheduled = { start: at, offset, duration: source.buffer!.duration - offset, samples: source.buffer!.getChannelData(0), stopped: false, end: () => source.onended?.() }
           scheduled.push(entry)
           ;(source as unknown as { entry: Scheduled }).entry = entry
         },
@@ -137,25 +138,51 @@ describe('the streaming player', () => {
     expect(ctx.scheduled[2]!.start).toBeGreaterThanOrEqual(5)
   })
 
-  it('holds where it is on pause, plays what came meanwhile once and in order on resume, and nothing after stop', async () => {
+  it('holds where it is on pause without putting the output to sleep, plays on from the same sample, and nothing after stop', async () => {
     const ctx = player()
     const clip = parts(0, wav(RATE * 2), 30 * 1024)
     ctx.player.pushPart(clip[0]!)
+    ctx.player.pushPart(clip[1]!)
+    const [first, second] = ctx.scheduled
+    // 0.2 s into the first piece.
+    ctx.ctx.currentTime = first!.start + 0.2
     ctx.player.pause()
-    expect(ctx.ctx.suspend).toHaveBeenCalled()
-    for (const part of clip.slice(1)) ctx.player.pushPart(part)
-    const scheduled = ctx.scheduled.length
-    expect(scheduled).toBe(clip.length)
+    expect(ctx.ctx.suspend).not.toHaveBeenCalled()
+    expect(first!.stopped && second!.stopped).toBe(true)
+    // Pieces that come while paused wait.
+    for (const part of clip.slice(2)) ctx.player.pushPart(part)
+    expect(ctx.scheduled).toHaveLength(2)
+    ctx.ctx.currentTime = 30
     ctx.player.resume()
-    expect(ctx.ctx.resume).toHaveBeenCalled()
-    expect(ctx.scheduled.length).toBe(scheduled)
+    const resumed = ctx.scheduled.slice(2)
+    // The first piece from where it stopped, the second whole, then each that came meanwhile, once, back to back.
+    expect(resumed.map((entry) => entry.offset)).toEqual([expect.closeTo(0.2, 9), ...Array(clip.length - 1).fill(0)])
+    expect(resumed[0]!.start).toBeGreaterThanOrEqual(30)
+    for (let i = 1; i < resumed.length; i++) expect(resumed[i]!.start).toBeCloseTo(resumed[i - 1]!.start + resumed[i - 1]!.duration, 9)
+    // What played before the pause stays counted.
+    ctx.ctx.currentTime = resumed[0]!.start
+    const seconds = ctx.player.played()[0]!.seconds!
+    expect(ctx.player.played()[0]!.share).toBeCloseTo(0.2 / seconds, 5)
     ctx.player.stop()
     expect(ctx.scheduled.every((entry) => entry.stopped)).toBe(true)
+    const count = ctx.scheduled.length
     ctx.player.pushPart(parts(1, wav(100), 1e9)[0]!)
     ctx.player.push({ index: 2, bytes: wav(100), mimeType: 'audio/wav', rate: 1 })
-    expect(ctx.scheduled.length).toBe(scheduled)
+    expect(ctx.scheduled.length).toBe(count)
     await flush()
     expect(ctx.events.done).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pause before the first sound: the first piece plays from its start, after its pause, on resume', () => {
+    const ctx = player()
+    ctx.player.pause()
+    ctx.player.pushPart(parts(0, wav(RATE / 2), 1e9)[0]!, 450)
+    expect(ctx.scheduled).toHaveLength(0)
+    ctx.ctx.currentTime = 4
+    ctx.player.resume()
+    expect(ctx.scheduled).toHaveLength(1)
+    expect(ctx.scheduled[0]!.offset).toBe(0)
+    expect(ctx.scheduled[0]!.start).toBeCloseTo(4 + 0.03 + 0.45, 9)
   })
 
   it('tells how much of each clip came out of the speaker, also after stop', () => {
@@ -234,6 +261,16 @@ describe('the streaming player', () => {
     expect(ctx.events.playing).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the output awake with a sound too quiet to hear, looped', () => {
+    const fake = fakeAudio()
+    const ctx = Object.assign(fake.ctx, { sampleRate: 48_000 }) as unknown as AudioContext
+    const source = keepAwake(ctx) as unknown as { loop: boolean }
+    expect(source.loop).toBe(true)
+    const samples = fake.scheduled[0]!.samples
+    expect(samples.length).toBe(4800)
+    expect(samples.every((value) => value !== 0 && Math.abs(value) <= 1 / 32768)).toBe(true)
+  })
+
   it('leaves voice chat\'s output open for the next turn, and wakes it if a turn left it held', async () => {
     const fake = fakeAudio()
     const first = player(fake, true)
@@ -241,11 +278,12 @@ describe('the streaming player', () => {
     first.player.pause()
     first.player.stop()
     expect(fake.ctx.close).not.toHaveBeenCalled()
-    expect(fake.ctx.resume).toHaveBeenCalled()
+    expect(fake.ctx.suspend).not.toHaveBeenCalled()
+    // The phone suspended it meanwhile: the next turn wakes it.
     fake.ctx.state = 'suspended'
     const next = player(fake, true)
     next.player.push({ index: 0, bytes: wav(RATE), mimeType: 'audio/wav', rate: 1 })
-    expect(fake.ctx.resume).toHaveBeenCalledTimes(2)
+    expect(fake.ctx.resume).toHaveBeenCalledTimes(1)
     next.player.end()
     fake.advance(10)
     expect(next.events.done).toHaveBeenCalled()
