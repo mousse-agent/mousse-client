@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedDetails, chatKey, detailsKey, groupsCache, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedDetails, cachedMessages, chatKey, detailsKey, groupsCache, savedChat, type GroupsCacheScope } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
@@ -64,6 +64,23 @@ it('shows saved history while the details never come, and does not let the perso
   expect(screen.queryByText('Loading…')).toBeNull()
   typed()
   expect(send().disabled).toBe(true)
+})
+
+it('shows messages saved without a time, and gives them theirs with the first page, as the same messages', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope, [message(1), message(2), message(3)])
+  screenFor(request)
+  const [second, third] = [screen.getByText('m2'), screen.getByText('m3')]
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect(document.querySelector('time')).toBeNull()
+  const committed = Date.now() - 60_000
+  const page = [2, 3].map(n => ({ ...message(n), created: committed - 5_000, committed }))
+  await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '3', messages: page }))
+  expect(screen.getAllByText('m2')).toEqual([second])
+  expect(screen.getAllByText('m3')).toEqual([third])
+  expect(document.querySelector('time')).toHaveAttribute('datetime', new Date(committed).toISOString())
+  // One the page does not have is read again above them, with its time.
+  expect(cachedMessages(scope.peek(chat))).toEqual(page)
 })
 
 it('reads saved details back from disk after a restart', async () => {

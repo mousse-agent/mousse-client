@@ -99,7 +99,7 @@ type Methods = GroupPermissionCalls & {
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, Page]
   // Up to 12 messages just below `before`, oldest first. Read marks do not move.
   'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, Omit<Page, 'maxRead'>]
-  'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string; committed?: number }]
+  'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string; created?: number; committed?: number }]
   // Up to `REACTION_IDS` messages, each once. One left out of the answer is gone.
   'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: Reactions[] }]
   // Sets this person's one reaction to a message, or takes it away. The same again changes nothing, from any device.
@@ -122,8 +122,8 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
 
 // `botId` and `mentions` come only with `includeMeta`: the bot that wrote a message, and the bots it names.
 // `fallback`: it was written without words, and `text` only tells an app that shows no files that it has some.
-// `committed`: when the server took it (Unix ms).
-export type Message = { messageId: string; sequence: string; memberId: string; text: string; committed?: number; botId?: string; mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean }
+// `created`: when it was written, by its writer's clock. `committed`: when the server took it (both Unix ms).
+export type Message = { messageId: string; sequence: string; memberId: string; text: string; created?: number; committed?: number; botId?: string; mentions?: string[]; mark?: GroupMessageMark; files?: MessageFile[]; fallback?: boolean }
 // `floor`: retention removed every message up to it. `clientMessageId`: the client matched the message to its own record
 // of that send, one of those asked about. It is an answer to the chat that asked, and is not kept.
 export type Page = Channel & { head: string; floor?: string; maxRead?: string; messages: (Message & { clientMessageId?: string })[] }

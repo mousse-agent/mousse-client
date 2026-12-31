@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { ChevronRight, Eye, Lock } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import type { GroupAudience } from './groupPermissions'
@@ -10,6 +10,11 @@ import type { Directory } from './useGroups'
 /** `checked`: when this was read, for a Group that does not tell this phone of changes at once. */
 export type Shown = { audience?: GroupAudience; loading: boolean; checked?: string; again?(): void }
 
+const watchNetwork = (changed: () => void) => {
+  for (const event of ['online', 'offline']) window.addEventListener(event, changed)
+  return () => { for (const event of ['online', 'offline']) window.removeEventListener(event, changed) }
+}
+
 /**
  * Who can read a conversation, as the Group itself confirms it for the list on screen. `undefined` where it cannot say
  * it at all: then nothing about readers shows. Saved, late, failed or incomplete answers name nobody.
@@ -17,6 +22,7 @@ export type Shown = { audience?: GroupAudience; loading: boolean; checked?: stri
 export function useReaders(directory: Directory, features: Features, place: { groupId: string; channelId: string; conversationId?: string } | undefined, me: string): Shown | undefined {
   const own = features.has('groups.audience') && !!place && settled(directory, place.groupId)
   const told = !!directory.session.watch
+  const online = useSyncExternalStore(watchNetwork, () => navigator.onLine)
   const read = useRead(directory, own ? JSON.stringify(place) : undefined, async () => {
     const answer: unknown = await directory.session.request('groups.audience', place!)
     if (!isAudience(answer) || answer.unconfirmed) throw { code: 'cannot_check' }
@@ -26,9 +32,10 @@ export function useReaders(directory: Directory, features: Features, place: { gr
   // Which reader is this person: the phone's own client names everybody alike.
   const answer = read.value?.answer
   const audience = answer && { ...answer, readers: answer.readers.map(reader => (reader.memberId === me ? { ...reader, why: 'you' as const } : reader)) }
-  // Until it was asked, and could not be answered, it is still being checked: it has to wait for the list and for what
-  // works here, and for its turn.
-  return { audience, loading: !read.failed, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
+  // Not asked yet is still being checked: it waits for the list, for what works here, and for its turn. It can't be
+  // checked once the answer failed, or while the phone is offline or could not read the list.
+  const cannot = !!read.failed || directory.status === 'failed' || !online
+  return { audience, loading: !cannot, ...(told ? {} : { checked: read.value?.at, again: () => void read.again() }) }
 }
 
 /** The line over a conversation that names who can read it, and opens the whole list. */
