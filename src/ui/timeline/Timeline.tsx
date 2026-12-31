@@ -186,15 +186,19 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
       <References references={references} />
       {reply && <ReplyChip text={reply.quote} messageId={item.id} className="m-tl-user__reply" />}
       {(hasText || attached) && (
-        <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
-          {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
+        <div className="m-tl-user__message">
+          {/* What was sent with it, as one row of tiles that scrolls sideways, then the words in their bubble. */}
           {attached && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
-          {link.card}
-          {hasText && link.words && (
-            <div className="m-tl-user__text" data-words="0">
-              <FoldedText text={link.words} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
-                <WithSentQuotes text={link.words} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
-              </FoldedText>
+          {hasText && (
+            <div className="m-tl-user__bubble">
+              {link.card}
+              {link.words && (
+                <div className="m-tl-user__text" data-words="0">
+                  <FoldedText text={link.words} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
+                    <WithSentQuotes text={link.words} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
+                  </FoldedText>
+                </div>
+              )}
             </div>
           )}
         </div>

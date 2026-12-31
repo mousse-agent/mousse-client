@@ -7,7 +7,6 @@ import { details, RANK, type Target } from './GroupSheet'
 import { FILE_METHODS, type ChannelInfo, type GroupInfo, type GroupSummary } from './contract'
 import { isRefusal, isSilence, needsUpdate, whyFailed } from './problems'
 import { useFeatures } from './permissionCalls'
-import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
@@ -260,13 +259,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
   const takesFiles = useRef(FILE_METHODS.every(features.had))
   if (features.known) takesFiles.current = FILE_METHODS.every(features.has)
-  const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
   const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId, person: target.person })
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} people={data?.group} cardOf={hidden.cardOf} onBack={() => show()}
       actions={<>{hidden.action}<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton></>}>
       <div className="mg-sheet mg-chat">
-        {data?.channel && readers && <ReadersLine shown={readers} place={summary.name} />}
         {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
             notice or Try again over it. A failure for now keeps its notice and Try again. That an update is missing is
             said by the chat. */}

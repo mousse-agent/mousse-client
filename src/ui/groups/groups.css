@@ -347,6 +347,8 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 }
 .mg-readers > svg { flex: none; }
 .mg-readers__words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* In a channel's info, the same line as a row of its own card. */
+.mg-card > .mg-readers { margin: 0; padding: 12px; border-bottom: 0; font-size: 14px; line-height: 20px; }
 .mg-list { list-style: none; margin: 0; padding: 0; }
 .mg-name small.mg-plain { text-transform: none; }
 
