@@ -1143,8 +1143,9 @@ export class VoiceModeController {
     const player = turn.player ?? this.replyPlayer(turn)
     turn.inFlight = true
     const { signal } = turn.controller
-    // A player that plays a clip as it arrives gets its pieces; the clip itself is then only counted.
-    const streamed = new Set<number>()
+    // A player that plays a clip as it arrives gets its pieces; the clip is counted from its first piece, so one cut off
+    // before its last piece still counts for what was heard of it.
+    const streamed = new Map<number, { at: number; bytes: number }>()
     const toPlayer = (give: (gapMs: number) => void) => {
       // The person may be about to speak: it is not started over their first word.
       if ((!turn.sounding || turn.played) && this.mic?.maybeSpeech) this.hold()
@@ -1159,15 +1160,26 @@ export class VoiceModeController {
       ...(pushPart ? {
         onClipPart: (part: SpeechClipPart) => {
           if (this.turn !== turn) return
-          if (streamed.has(part.index)) return pushPart(part)
-          streamed.add(part.index)
+          const counted = streamed.get(part.index)
+          if (counted) {
+            counted.bytes += part.bytes.length
+            return pushPart(part)
+          }
+          const entry = { at: turn.clips++, bytes: part.bytes.length }
+          streamed.set(part.index, entry)
+          piece.clips.push(entry)
           toPlayer((gapMs) => pushPart(part, gapMs))
         },
       } : {}),
       onClip: (clip) => {
         if (this.turn !== turn) return
+        const counted = streamed.get(clip.index)
+        if (counted) {
+          counted.bytes = clip.bytes.length
+          return
+        }
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
-        if (!streamed.has(clip.index)) toPlayer((gapMs) => player.push(clip, gapMs))
+        toPlayer((gapMs) => player.push(clip, gapMs))
       },
       signal,
     }).then(

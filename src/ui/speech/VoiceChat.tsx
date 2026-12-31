@@ -51,7 +51,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
       ? new VoiceModeController({
           speech,
           openMic: (events) => openVoiceMic(speech, events),
-          createPlayer: (events) => (output ? new StreamingClipPlayer(events, output) : new ClipPlayer(events)),
+          createPlayer: (events) => (output?.usable() ? new StreamingClipPlayer(events, output) : new ClipPlayer(events)),
         })
       : null,
     [speech, output],

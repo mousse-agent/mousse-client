@@ -775,12 +775,17 @@ describe('voice chat', () => {
     /** Each read gives its clips in pieces, then each whole clip, as the computer's speech does. */
     const start = async (options: Parameters<typeof setup>[0] = {}) => {
       const ctx = setup({ streaming: true, settleMs: 60_000, ...options })
-      const reads: Array<{ text: string; give(clips: number, pieces: number): void; finish(): void }> = []
+      const reads: Array<{ text: string; give(clips: number, pieces: number, size?: number): void; finish(): void }> = []
       ctx.speech.speak = vi.fn((text: string, options: { onClip: (clip: SpeechClip) => void; onClipPart?: (part: SpeechClipPart) => void; signal?: AbortSignal }) => new Promise<void>((resolve) => {
         reads.push({
           text,
-          give: (clips, pieces) => {
+          // `pieces` 0: one piece of each clip comes, and never the rest.
+          give: (clips, pieces, size = 10) => {
             for (let index = 0; index < clips; index++) {
+              if (pieces === 0) {
+                options.onClipPart?.({ index, bytes: new Uint8Array(size), last: false, mimeType: 'audio/wav', rate: 1 })
+                continue
+              }
               for (let at = 0; at < pieces; at++) options.onClipPart?.({ index, bytes: new Uint8Array(10), last: at === pieces - 1, mimeType: 'audio/wav', rate: 1 })
               options.onClip({ index, bytes: new Uint8Array(10 * pieces), mimeType: 'audio/wav', rate: 1 })
             }
@@ -811,6 +816,20 @@ describe('voice chat', () => {
       ctx.reads[1]!.give(1, 2)
       expect(player(ctx).parts.slice(6)).toEqual([{ index: 0, last: false, gapMs: PAUSE_MS.sentence }, { index: 0, last: true }])
       ctx.voice.exit()
+    })
+
+    it('counts a clip cut off before its last piece came in what was heard of the reply', async () => {
+      const ctx = await start({ lasting: true })
+      const notes: HeardPart[][] = []
+      ctx.change({ noteHeard: async (parts) => { notes.push([...parts]) } })
+      ctx.reply('r1', 'One two three four. Five six', true)
+      await vi.waitFor(() => expect(ctx.reads).toHaveLength(1))
+      // The first piece of the clip only, 1.5 s of sound: the rest never comes.
+      ctx.reads[0]!.give(1, 0, 1500)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      player(ctx).heard = [0.5]
+      ctx.voice.interrupt()
+      expect(notes).toEqual([[{ cut: 'One two three four.', more: true }]])
     })
 
     it('gives the player nothing of a turn that was stopped, even when its pieces come late', async () => {
