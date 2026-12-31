@@ -1,13 +1,13 @@
 // Messages on their way into channels. One shows in the chat as soon as it is written, and the box is free for the next.
 // Those of a channel go one at a time, in the order they were written, so words after a picture wait for it: the same as
 // the desktop's outbox. What is here outlives the app (`unsentStore.ts`).
-import type { NetworkSignals } from '../../connection/networkSignals'
+import { onBack, type NetworkSignals } from '../../connection/networkSignals'
 import { holdUpload } from '../../connection/uploadKeepAlive'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import type { Message, Request, Send } from './contract'
 import { keepSent } from './groupFiles'
 import { arrived, bytesOf, letGoOfFiles, stopFiles, subscribeUploads, type Upload } from './groupUploads'
-import { codeOf, noLongerRead } from './problems'
+import { codeOf, isSilence, noLongerRead } from './problems'
 
 /** A message written here that its channel does not show yet. Tried again or given up, it is an object of its own. */
 export type Unsent = {
@@ -42,8 +42,6 @@ const SILENT_FILE_MS = 20_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
 /** What may pass by itself. */
 const PASSING = new Set(['unknown', 'offline', 'disconnected', 'timeout', 'busy', 'rate_limited', 'unavailable', 'uncertain', 'storage_unavailable', 'pass_required', 'pass_expired', 'pass_invalid'])
-/** No answer. */
-const SILENT = new Set(['offline', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
 /** No answer, or one that says nothing: the message may have arrived. */
 const UNCLEAR = new Set(['unknown', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
 /** The server let go of a file since: a day passed, or another message took it. */
@@ -122,12 +120,7 @@ export function createGroupOutbox(port: {
   function listen() {
     if (listens) return
     listens = true
-    let online = navigator.onLine
-    port.signals.onChange(returned => {
-      const before = online
-      online = navigator.onLine
-      // Android tells of every change in how strong the network is, too: every few seconds, with nothing back.
-      if (!returned && (before || !online)) return
+    onBack(port.signals, () => {
       back = Date.now()
       wake()
     })
@@ -221,7 +214,7 @@ export function createGroupOutbox(port: {
           }
           if (noLongerRead(code)) port.refused(slot)
           if (!PASSING.has(code) || !port.allowed(slot)) return fail(slot, one)
-          if (SILENT.has(code) !== unheard) {
+          if (isSilence(code) !== unheard) {
             unheard = !unheard
             since = Date.now()
           }

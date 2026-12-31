@@ -1024,5 +1024,6 @@ async fn what_the_owners_devices_all_take_may_come_after_the_watch_began() {
     assert_eq!(phone.node().settled, settled);
     phone.open.send_replace(true);
     sleep(LONG).await;
-    assert_eq!((phone.node().settled, phone.connections()), (settled + 1, 1));
+    assert_eq!(phone.node().settled, settled + 1);
+    assert_eq!(phone.connections(), 1);
 }

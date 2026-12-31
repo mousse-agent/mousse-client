@@ -5,7 +5,7 @@ import { ChannelPage } from './ChannelPage'
 import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter, useDraftHandover } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import { FILE_METHODS, type ChannelInfo, type GroupInfo, type GroupSummary } from './contract'
-import { isRefusal, whyFailed } from './problems'
+import { isRefusal, isSilence, whyFailed } from './problems'
 import { useFeatures } from './permissionCalls'
 import { ReadersLine, useReaders } from './Readers'
 import { useChannelPrivacy } from './ChannelPrivacy'
@@ -13,6 +13,7 @@ import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, chatKey, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, isOfGroup, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
 const NO_ACCESS = 'You no longer have access to this channel.'
+const NOT_LOADED = 'Could not load this channel.'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -152,7 +153,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       } else if (code === 'stale_revision') {
         // Read again with the newer list. Should that list be no newer, the person can still try again.
         setError('This channel changed.')
-      } else setError('Could not load this channel.')
+      } else setError(NOT_LOADED)
     })
     return () => { active = false }
     // New unread counts change nothing here.
@@ -249,11 +250,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     && data.group.revision === place?.revision && data.group.myMemberId === place.myMemberId
   // Said only of what is confirmed now: saved, late or out of reach, nobody knows who can read it.
   const confirmed = directory.status === 'ready' && !data?.cached && upToDate
+  // Words are taken on what the phone read last, as the same member: they wait until it is confirmed (`goOnAs`).
+  const takes = !!data && data.group.myMemberId === place?.myMemberId
+  // Only nobody answers, and what was read before is there: one line says it.
+  const quiet = !!data && !!error && (unreachable ? isSilence(unreachable) : failed === NOT_LOADED)
   const features = useFeatures(directory, groupId, true)
   // What it last said, while it is asked again and when the chat is opened again: the plus does not come and go.
   const takesFiles = useRef(FILE_METHODS.every(features.had))
   if (features.known) takesFiles.current = FILE_METHODS.every(features.has)
   const readers = useReaders(directory, features, confirmed ? { groupId, channelId } : undefined, summary.myMemberId)
+  const again = () => { setAttempt(n => n + 1); reload(target) }
   const hidden = useChannelPrivacy({ directory, features, group: data?.group, channel: data?.channel, writable: confirmed, first: target.conversationId })
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
@@ -263,10 +269,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
         {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
             notice or Try again over it. A failure for now keeps its notice and Try again. */}
-        {error && !(kept && !data && refusalShown) && (
+        {quiet && <p className="mg-earlier" role="status">No connection to {summary.name} · <button type="button" onClick={again}>Try again</button></p>}
+        {error && !quiet && !(kept && !data && refusalShown) && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
-            <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>
+            <Button onClick={again}>Try again</Button>
           </div>
         )}
         {!data && !error && !kept && <p role="status">Loading…</p>}
@@ -275,7 +282,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {data?.channel && hidden.under(
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} reacts={directory.session.reactions} takesFiles={takesFiles.current} hear={directory.hear}
-            recount={directory.recount} writable={confirmed} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
+            recount={directory.recount} writable={confirmed} takes={takes} away={quiet} privacy={hidden.privacy} door={hidden.door} holding={hidden.holding}
             longBody={() => directory.session.limits?.(data.group.groupId).longBody === true}
             unbounded={() => directory.session.limits?.(data.group.groupId).unbounded === true} />,
         )}

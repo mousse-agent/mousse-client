@@ -69,6 +69,7 @@ function world() {
     }
     const found = state.groups.find(({ groupId }) => groupId === input.groupId)
     if (!found) throw { code: 'access_denied' }
+    if (found.unreachable) throw { code: found.unreachable }
     if (method === 'groups.info') return structuredClone(found)
     const channel = found.channels.find(({ channelId }) => channelId === input.channelId)
     if (!channel) throw { code: 'not_found' }
@@ -455,6 +456,94 @@ describe('sent only where it was written', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
+  it('goes from a channel opened and written in without a connection since the app started, once there is one', async () => {
+    phone.saved = new Map()
+    const first = await start()
+    await first.open()
+    await first.send('Before')
+    // No network, and the app starts: the Group gives no answer, and what the phone has of it stays.
+    server.state.groups[0]!.unreachable = 'unavailable'
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const app = await start()
+    expect(app.screen.getByRole('button', { name: /Atlas, not reachable right now: No answer/ })).toBeVisible()
+    expect(app.screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const asked = server.sends.length
+    await app.open()
+    expect(app.rows()).toEqual(['Before'])
+    // One line says it, and words are taken. Files wait for the server to say that it takes them.
+    expect(app.screen.getAllByRole('status').map(one => one.textContent)).toContain('No connection to Atlas · Try again')
+    expect(app.screen.queryByText(/can’t be opened|Could not load/)).toBeNull()
+    const plus = () => app.screen.queryByRole('button', { name: 'Attach' })
+    expect(plus()).toBeNull()
+    await app.send('Written in a tunnel')
+    expect(app.rows()).toEqual(['Before', 'Written in a tunnel'])
+    await app.act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    const waits = () => app.screen.queryByText(/Waiting for a connection/)
+    expect(waits()).toHaveTextContent('Waiting for a connection · Remove')
+    expect(kept()).toHaveLength(1)
+    expect(server.sends).toHaveLength(asked)
+    // The network is back: the Group is asked at once, not only after the next look for what waits.
+    delete server.state.groups[0]!.unreachable
+    online.mockReturnValue(true)
+    await app.act(async () => { window.dispatchEvent(new Event('online')) })
+    await app.settle()
+    await app.settle()
+    expect(server.state.taken.map(({ text }) => text)).toEqual(['Before', 'Written in a tunnel'])
+    expect(waits()).toBeNull()
+    expect(app.screen.queryByText(/No connection/)).toBeNull()
+    expect(plus()).toBeVisible()
+    expect(kept()).toHaveLength(0)
+  })
+
+  it('lets go of one that waits for a connection, for good', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const app = await start()
+    await app.open()
+    server.next['groups.send'] = [never]
+    await app.send('Never mind')
+    expect(app.screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+    await app.act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await app.press('Remove')
+    expect(app.rows()).toEqual([])
+    expect(kept()).toHaveLength(0)
+    const sent = server.sends.length
+    await start()
+    expect(server.sends).toHaveLength(sent)
+  })
+
+  it('asks a Group again with the network, also when nothing waits to go', async () => {
+    server.state.groups[0]!.unreachable = 'unavailable'
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true), signal = async (now: boolean) => {
+      online.mockReturnValue(now)
+      await app.act(async () => { window.dispatchEvent(new Event(now ? 'online' : 'offline')) })
+      await app.settle()
+    }
+    const app = await start(), away = () => app.screen.queryByRole('button', { name: /Atlas, not reachable right now/ })
+    expect(away()).toBeVisible()
+    delete server.state.groups[0]!.unreachable
+    // It is about the network's return, not each word about how strong it is.
+    await signal(true)
+    await signal(false)
+    expect(away()).toBeVisible()
+    await signal(true)
+    expect(away()).toBeNull()
+    expect(app.screen.getByLabelText('Open #general')).toBeVisible()
+    // With an answer from every Group nothing is read again.
+    const list = vi.fn(fails('offline'))
+    server.next['groups.list'] = [list]
+    await signal(false)
+    await signal(true)
+    expect(list).not.toHaveBeenCalled()
+    // A list that failed altogether is.
+    server.next['groups.list'] = [fails('offline')]
+    await app.listAgain()
+    server.next['groups.list'] = [list]
+    await signal(false)
+    await signal(true)
+    expect(list).toHaveBeenCalledOnce()
+  })
+
   it.each(['before', 'after'])('has its Group and channels saved through starts without a connection, the first list there %s what was saved', async first => {
     phone.saved = new Map()
     await leave(['Later'])
@@ -502,6 +591,7 @@ describe('sent only where it was written', () => {
     const again = await start()
     expect(server.sends).toEqual([])
     await again.open()
-    expect(again.screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+    // It says why. To try again would change nothing, so its words are there to copy.
+    expect(again.screen.getByRole('alert')).toHaveTextContent('May not have been sent: Notes is no longer in #general · Copy · Remove')
   })
 })
