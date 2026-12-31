@@ -20,7 +20,7 @@ mkdirSync(out, { recursive: true })
 const log = (...args) => console.log(`[${name}/${mode}]`, ...args)
 const phone = new Phone({ out, log })
 const noFocus = focusArg === 'noFocus'
-const query = `signedIn&screen=thread:node-studio:t-scratch&tickMs=50&speakDelayMs=300&voiceProbe&link=${mode === 'interact' ? 8 : link}${noFocus ? '&noFocus' : ''}`
+const query = `signedIn&screen=thread:node-studio:t-scratch&tickMs=50&speakDelayMs=300&voiceProbe&link=${mode === 'interact' ? 8 : link}${noFocus ? '&noFocus' : ''}${process.env.CLOCK_MOVES ? '&clockMoves' : ''}`
 const emu = (...args) => promisify(execFile)('adb', ['emu', ...args], { timeout: 20_000 }).then(({ stdout }) => stdout.trim(), (error) => `failed: ${error.message}`)
 const notes = []
 
