@@ -146,10 +146,11 @@ export interface ComputerSpeech {
   /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
   startRecording(mimeType: string, onWords: (words: SentWords) => void, options?: RecordingOptions): SpeechRecording
   /**
-   * Speech another computer serves for the thread's: the thread's computer's waiting sound switch (`processingCues`),
-   * asked of it apart. Absent, or undefined, when this is the thread's computer's own speech or there is none.
+   * The thread's computer's waiting sound switch (`processingCues`), asked of it apart, when `readAloud` (options this
+   * speech gave) came from another computer. Absent, or undefined, when `readAloud`'s own switch is the thread's
+   * computer's, or there is no thread's computer.
    */
-  threadProcessingCues?(): Promise<boolean | undefined> | undefined
+  threadProcessingCues?(readAloud: SpeechOptions): Promise<boolean | undefined> | undefined
   /** What the computer lets whoever holds this phone do now (the last known while offline); absent when it is not known. */
   whose?(): Access | undefined
   /**
