@@ -6,6 +6,7 @@ import {
   type LocalModelState,
   type SpeechChoice,
   type SpeechConfig,
+  type SpeechConnection,
   type SpeakOptions,
   type SpeechKind,
   type SpeechLocalModel,
@@ -16,6 +17,7 @@ import {
   type RecordingOptions,
   type SpeechSelection,
 } from '../../connection/speech'
+import { SPEECH_PROVIDERS } from '../settings/speechProviders'
 
 const PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
   dictation: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }],
@@ -51,6 +53,12 @@ const VOICES: Record<string, string[]> = {
   'kokoro-82m': ['af_heart', 'af_bella', 'af_nicole', 'af_kore', 'am_michael', 'am_puck', 'bf_emma', 'bm_george'],
   'supertonic-3': ['F1', 'F2', 'M1', 'M2'],
   'gpt-4o-mini-tts': ['alloy', 'ash', 'coral', 'sage'],
+}
+/** What a key brings, for the demo and tests: the models of a few providers. */
+const KEY_MODELS: Record<string, Partial<Record<SpeechKind, string[]>>> = {
+  'speech-openai': { dictation: ['GPT-4o Transcribe', 'Whisper 1'] },
+  'speech-elevenlabs': { dictation: ['Scribe v2'], readAloud: ['Eleven v3', 'Eleven Flash v2.5'] },
+  'speech-deepgram': { dictation: ['Nova 3'], readAloud: ['Aura 2'] },
 }
 /** Models told which language to listen for. */
 const TAKES_LANGUAGE = /^(whisper|cohere|tinyasr)/
@@ -106,6 +114,10 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly voices: Record<string, string> = {}
   speed = 1
   language = 'auto'
+  /** The online providers it has; an older computer has no `connections` (tests set it undefined). */
+  online: SpeechConnection[] = []
+  /** Each key given to it, for tests: the provider, and whether it replaced one. */
+  readonly keys: Array<{ providerId: string; key: string | null; replace: boolean }> = []
   /** Downloads running, by model id, and what stops each. */
   private readonly downloads = new Map<string, AbortController>()
 
@@ -122,6 +134,7 @@ export class FakeComputerSpeech implements ComputerSpeech {
     for (const id of ['moonshine-base', 'parakeet-unified-en-0.6b', 'kokoro-82m']) this.states[id] = { status: 'downloaded' }
     this.selections.dictation = { source: 'local', modelId: 'parakeet-unified-en-0.6b', label: 'Parakeet Unified English' }
     this.selections.readAloud = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' }
+    this.online = [{ id: 'speech-groq', label: 'Groq', use: 'both', own: true }]
   }
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
@@ -199,6 +212,34 @@ export class FakeComputerSpeech implements ComputerSpeech {
     if (speed !== undefined) this.speed = speed
     if (voice) this.voices[voice.selection.modelId] = voice.voice
     if (language !== undefined) this.language = language
+  }
+
+  async connections(): Promise<SpeechConnection[]> {
+    await wait(this.delayMs)
+    return [...this.online]
+  }
+
+  async setKey(providerId: string, apiKey: string | null, replace: boolean): Promise<void> {
+    await wait(this.set ? 700 : this.delayMs)
+    this.keys.push({ providerId, key: apiKey, replace })
+    const provider = SPEECH_PROVIDERS.find(({ id }) => id === providerId)
+    if (!provider) throw new SpeechError('invalid', 'Unknown speech provider')
+    const has = this.online.some(({ id }) => id === providerId)
+    if (apiKey === null) {
+      this.online = this.online.filter(({ id }) => id !== providerId)
+      for (const kind of ['dictation', 'readAloud'] as const) {
+        this.providers[kind] = this.providers[kind].filter((model) => model.providerId !== providerId)
+        if (this.selections[kind]?.providerId === providerId) this.selections[kind] = null
+      }
+      return
+    }
+    if (has !== replace) throw new SpeechError('invalid', has ? 'Already connected. Replace its key in Settings, Speech.' : 'This provider was disconnected. Connect it again.')
+    if (has) return
+    this.online = [...this.online, { ...provider, own: true }]
+    for (const kind of ['dictation', 'readAloud'] as const) {
+      const models = (KEY_MODELS[providerId]?.[kind] ?? []).map((label) => ({ providerId, providerLabel: provider.label, modelId: label.toLowerCase().replace(/ /g, '-'), label }))
+      this.providers[kind] = [...this.providers[kind], ...models]
+    }
   }
 
   startRecording(_mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {

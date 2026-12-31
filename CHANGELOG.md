@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
 - Download, pick and delete a computer's voice models from your phone, and set its voice, speed and language.
+- Add an API key for online voice models from your phone, in Settings, Voice. The key goes to your computer only.
 - Hold a message in a thread or a bot's chat and everything you can do with it comes up at the bottom, by your thumb.
 - While a bot's reply is read aloud, nothing covers its words. Tap the bar above the message box to go to that reply.
 - React to a bot's message with any emoji. If your thumb slips, tap Undo.

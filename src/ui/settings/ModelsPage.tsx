@@ -3,12 +3,14 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { LocalModelState, SpeechChoice, SpeechKind, SpeechLocalModel, SpeechOptions } from '../../connection/speech'
 import { ConnectionNotice } from '../components/ConnectionNotice'
-import { Check, Download, Globe, Monitor, Trash2, X } from '../components/icons'
+import { Check, Download, Globe, Monitor, Plus, Trash2, X } from '../components/icons'
 import { SearchField, Spinner } from '../components/primitives'
 import { hasProviderMark, ProviderIcon } from '../components/providerIcons'
 import { formatModelSize } from '../speech/SpeechModelSheet'
+import { KeySheet } from './OnlineProviders'
 import { SettingsPage } from './parts'
 import { modelLanguages } from './speechNames'
+import { connectable } from './speechProviders'
 import { isSelected, type SpeechSetup } from './speechSetup'
 import { useSpeechComputers } from './VoicePage'
 import { useSpeechSetup } from './useSpeechSetup'
@@ -68,6 +70,7 @@ function Models({ nodeId, name, kind }: { nodeId: string; name: string; kind: Sp
   const [picked, setPicked] = useState<string>()
   const [sort, setSort] = useState<{ by: SortBy; down: boolean }>()
   const [sure, setSure] = useState<string>()
+  const [adding, setAdding] = useState(false)
   // A tap anywhere else takes the question back.
   useEffect(() => {
     if (!sure) return undefined
@@ -90,6 +93,7 @@ function Models({ nodeId, name, kind }: { nodeId: string; name: string; kind: Sp
   const source = picked && (picked === HERE || online.some(([id]) => id === picked)) ? picked : rows.find((row) => row.used)?.source ?? HERE
   const words = find.trim().toLowerCase()
   const list = sortRows(words ? rows.filter((row) => `${row.name} ${row.sourceName ?? ''}`.toLowerCase().includes(words)) : rows.filter((row) => row.source === source), sort)
+  const canAdd = !!view.connections && connectable(view.connections, kind).length > 0
   const hasSizes = list.some((row) => row.local)
   const provider = !words && source !== HERE ? online.find(([id]) => id === source)?.[1] : undefined
   const head = (by: SortBy, text: string, end = false) => (
@@ -106,14 +110,18 @@ function Models({ nodeId, name, kind }: { nodeId: string; name: string; kind: Sp
     <>
       <ConnectionNotice name={name} view={link} onRetry={retry} />
       {rows.length > 8 && <SearchField value={find} onChange={setFind} placeholder="Search models" />}
-      {online.length > 0 && (
-        <div className="s-chips" role="radiogroup" aria-label="Where it runs">
+      {(online.length > 0 || canAdd) && (
+        <div className="s-chips">
+          <div className="s-chips__set" role="radiogroup" aria-label="Where it runs">
           <SourceChip name={name} icon={<Monitor size={16} />} count={rows.filter((row) => row.source === HERE).length} on={!words && source === HERE} onClick={() => { setFind(''); setPicked(HERE) }} />
           {online.map(([id, label]) => (
             <SourceChip key={id} name={label} icon={hasProviderMark(id) ? <ProviderIcon providerId={id} size={16} /> : <Globe size={16} />} count={rows.filter((row) => row.source === id).length} on={!words && source === id} onClick={() => { setFind(''); setPicked(id) }} />
           ))}
+          </div>
+          {canAdd && <button type="button" className="m-chip s-chip--add" aria-label="Add API key" onClick={() => setAdding(true)}><Plus size={15} />Key</button>}
         </div>
       )}
+      {canAdd && <KeySheet open={adding} setup={setup} computerName={name} providers={connectable(view.connections!, kind)} onClose={() => setAdding(false)} onSaved={(id) => { setFind(''); setPicked(id) }} />}
       {provider && <p className="s-note"><Globe size={15} />{kind === 'dictation' ? 'Your voice goes to' : 'Replies go to'} {provider}{RESELLERS.has(source) ? ' and the model’s maker' : ''}</p>}
       <section aria-label="Models">
         <div className="s-models__head">{head('name', 'Model')}{hasSizes ? head('language', 'Lang', true) : <span />}{hasSizes ? head('size', 'Size', true) : <span />}<span /></div>
