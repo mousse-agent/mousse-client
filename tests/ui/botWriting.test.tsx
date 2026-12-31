@@ -88,6 +88,16 @@ describe('what the bot is writing', () => {
     expect(wordsFirst()).toBe(true)
   })
 
+  it('comes after an ask of the bot\'s answered meanwhile, where it is posted', () => {
+    const { writes, posts } = open()
+    const askFirst = () => Boolean(screen.getByText('You let Pip read your calendar').compareDocumentPosition(screen.getByText('Day one: the park.')) & Node.DOCUMENT_POSITION_FOLLOWING)
+    writes('t1', 'Day one: the park.', 21)
+    posts(said(3, 'bot', 'Pip wants to read your calendar.', { kind: 'notice', at: at(25), ask: { askId: 'k1', title: 'read your calendar', note: 'To plan around it.', status: 'allowed' } }))
+    expect(askFirst()).toBe(true)
+    posts(said(4, 'bot', 'Day one: the park.', { activationId: 'a1', streamedAs: 't1' }))
+    expect(askFirst()).toBe(true)
+  })
+
   it.each([
     ['who scrolled up before it began', true],
     ['who read it as it was written', false],

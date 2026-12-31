@@ -48,7 +48,7 @@ export function withWriting(rows: BotChatRow[], writing: readonly BotLine[], quo
   for (const { id, text, answers, turn, at } of writing) {
     const words = showChatOnly(text, { live: true })
     if (!words.trim()) continue
-    const next = at === undefined ? -1 : shown.findIndex((row) => (row.kind === 'system' ? row.of !== undefined && row.at > at : row.message.author === 'owner' && row.message.at > at))
+    const next = at === undefined ? -1 : shown.findIndex((row) => (row.kind === 'system' ? row.mine && row.at > at : row.message.author === 'owner' && row.message.at > at))
     const index = next < 0 ? shown.length : next
     const before = shown.slice(0, index).flatMap((row) => (row.kind === 'message' ? [row.message] : []))
     const answered = answers === undefined ? undefined : before.find((message) => message.id === answers)
