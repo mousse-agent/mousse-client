@@ -403,7 +403,7 @@ it('takes the next messages, with files too, while a picture still goes up, and 
 it('goes on with the next message when an upload fails, which stays above it with Retry and Remove', async () => {
   open()
   await screen.findByText('Hello')
-  server.refuse('groups.files.part', 'offline')
+  server.refuse('groups.files.part', 'busy')
   const answer = server.holdBack('groups.files.begin')
   await pick(photo())
   write('The boats')
@@ -443,7 +443,7 @@ it('sends a message whose file failed again with one tap, under the same ID', as
   await screen.findByText('Hello')
   await pick(photo())
   await up()
-  server.refuse('groups.send', 'timeout')
+  server.refuse('groups.send', 'unknown')
   write('Have a look')
   await send()
   expect(within(last()).getByRole('alert')).toHaveTextContent('May not have been sent')

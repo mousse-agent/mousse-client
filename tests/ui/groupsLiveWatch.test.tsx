@@ -339,3 +339,22 @@ describe('a removal of this person or this device, heard by the Group page itsel
     expect(screen.queryByText(refusal, { exact: false })).toBeNull()
   })
 })
+
+it('draws again once it is known what the devices of an owner take, and reads nothing for it', async () => {
+  let notify!: (event: Changed) => void, botText = false
+  const request = vi.fn().mockResolvedValue({ groups: [atlas()] })
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: 's', writable: true, request: request as Request, uncapped: () => ({ approvals: false, botText }) }),
+    listen: async change => { notify = change; return () => {} },
+  }
+  const { result } = renderHook(() => {
+    const directory = useGroups(true, source)
+    return { status: directory?.status, botText: directory?.session.uncapped?.('atlas').botText }
+  })
+  await waitFor(() => expect(result.current).toEqual({ status: 'ready', botText: false }))
+  const asked = request.mock.calls.length
+  botText = true
+  await act(async () => notify({ groupId: 'atlas', reason: 'uncapped' }))
+  expect(result.current.botText).toBe(true)
+  expect(request).toHaveBeenCalledTimes(asked)
+})

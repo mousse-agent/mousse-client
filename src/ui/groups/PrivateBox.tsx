@@ -217,7 +217,9 @@ export function usePrivateBox(privacy: Privacy | undefined, { group, channel, sl
       )}
     </>
   )
-  return { offered, locked: !!lock, toggle, bar: lock || sending ? bar : null, send, ask: (under: string, memberIds: string[] = []) => close({ under, memberIds }) }
+  return { offered, locked: !!lock, toggle, bar: lock || sending ? bar : null, send, ask: (under: string, memberIds: string[] = []) => close({ under, memberIds }),
+    // Words that were begun privately go on, with this person too: the line over the box names every reader.
+    message: (memberId: string) => { const before = text.trim() ? lock : undefined; close({ ...before, memberIds: [...new Set([...(before?.memberIds ?? []), memberId])], botIds: before?.botIds ?? [] }) } }
 }
 
 /** A refusal here is of the message or conversation, and says no more than that it is not there. */
