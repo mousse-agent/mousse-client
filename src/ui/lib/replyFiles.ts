@@ -9,6 +9,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import { NetError } from '../../net/errors'
 import type { HandedFilePiece, HandedFileRef } from '../../connection/handedFiles'
+import { shareText } from './messageShare'
 import { adoptMediaFile, cachedMedia, dropMedia, keepMedia, mediaCachePath, onMediaDropped } from './mediaCache'
 
 /** Why a file could not be fetched. */
@@ -249,9 +250,9 @@ export interface ReplyFileCache {
 /**
  * Fetches the file of `key` with `read`, keeping its progress; a file already fetched or being fetched is left as it
  * is. With `cache`, a file kept on this phone opens from there without reading it, and a file read whole is kept there.
- * Answers the state it ends in.
+ * `beside`: the keys of files that stay too, as they are used together. Answers the state it ends in.
  */
-export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'name' | 'size'>, read: ReplyFileReader, cache?: ReplyFileCache): Promise<ReplyFileLoad> {
+export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'name' | 'size'>, read: ReplyFileReader, cache?: ReplyFileCache, beside: ReadonlySet<string> = new Set()): Promise<ReplyFileLoad> {
   const now = replyFileState(key)
   if (now.step === 'reading' || now.step === 'ready') return now
   const controller = new AbortController()
@@ -262,7 +263,7 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
   const path = cache ? mediaCachePath(cache.key, file.name) : `${REPLY_FILES_CACHE}/${folderOf(key)}/${savedName(file.name)}`
   const chunks: Uint8Array[] = []
   // An .apk is large, and the cache holds one file at a time.
-  const others = (other: string) => other !== key
+  const others = (other: string) => other !== key && !beside.has(other)
   try {
     if (native) await letGoOf(others)
     else letGoOfUrls(others)
@@ -355,6 +356,21 @@ export async function shareReplyFile(name: string, state: Extract<ReplyFileLoad,
     return
   }
   if (state.url) download(name, state.url)
+}
+
+/** Offers fetched files with the system share sheet, together with words when there are some. */
+export async function shareReplyFiles(files: readonly { name: string; file: Extract<ReplyFileLoad, { step: 'ready' }> }[], text?: string): Promise<void> {
+  const uris = files.flatMap(({ file }) => (file.uri ? [file.uri] : []))
+  if (!uris.length) {
+    for (const { name, file } of files) await shareReplyFile(name, file)
+    if (text) await shareText(text)
+    return
+  }
+  try {
+    await Share.share({ ...(files.length === 1 ? { title: files[0]!.name } : {}), ...(text ? { text } : {}), files: uris })
+  } catch (error) {
+    if (!cancelledShare(error)) throw error
+  }
 }
 
 /** Whether a picture can be saved here: an iPhone's share sheet has Save Image, and nothing else puts one in Photos. */

@@ -5,7 +5,7 @@ import { base64ToBytes, bytesToBase64 } from '../../connection/speech'
 import { blobBytes } from '../../net/engine/stagedFiles'
 import { holdFileUrl, releaseFileUrl } from '../lib/fileUrls'
 import { closeFileOf, type ReadyFile } from '../lib/openedFile'
-import { dropReplyFiles, fetchReplyFile, shareReplyFile, type ReplyFileReader } from '../lib/replyFiles'
+import { dropReplyFiles, fetchReplyFile, shareReplyFiles, type ReplyFileReader } from '../lib/replyFiles'
 import type { FileInfo, Message, MessageFile, Request } from './contract'
 import { codeOf } from './problems'
 
@@ -168,17 +168,22 @@ export const readerOf = (request: Request, at: FileAt): ReplyFileReader => async
 }
 
 /** Brings a file onto the phone, for another app or the person's own pictures. Nothing when that was stopped. */
-export async function handedFile(request: Request, at: FileAt): Promise<{ name: string; file: ReadyFile } | undefined> {
+export async function handedFile(request: Request, at: FileAt, beside?: ReadonlySet<string>): Promise<{ name: string; file: ReadyFile } | undefined> {
   const { name, size } = at.file
-  const end = await fetchReplyFile(fileKey(at), { name, size: Number(size) }, readerOf(request, at))
+  const end = await fetchReplyFile(fileKey(at), { name, size: Number(size) }, readerOf(request, at), undefined, beside)
   if (end.step === 'ready') return { name, file: end }
   if (end.step === 'failed' && end.reason !== 'cancelled') throw { code: 'unavailable' }
   return undefined
 }
-/** Offers a file with the phone's share sheet, which can save it too. */
-export async function shareFile(request: Request, at: FileAt): Promise<void> {
-  const it = await handedFile(request, at)
-  if (it) await shareReplyFile(it.name, it.file)
+/** Offers files with the phone's share sheet, with the words of their messages. All of them or, once one is stopped, none. */
+export async function shareFiles(request: Request, all: readonly FileAt[], words: string): Promise<void> {
+  const together = new Set(all.map(fileKey)), ready: { name: string; file: ReadyFile }[] = []
+  for (const at of all) {
+    const it = await handedFile(request, at, together)
+    if (!it) return
+    ready.push(it)
+  }
+  await shareReplyFiles(ready, words)
 }
 
 /** Access to these channels (`groupId/channelId`) was lost, or the person signed out: nobody sees their files now. */

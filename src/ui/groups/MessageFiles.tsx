@@ -89,6 +89,8 @@ function Picture({ at, alone, files, onOpen }: { at: FileAt; alone: boolean; fil
   const [asked, setAsked] = useState(false)
   const [undrawn, setUndrawn] = useState(false)
   const { url, failed } = useSyncExternalStore(subscribePictures, () => pictureOf(key)) ?? {}
+  // Read to be shared.
+  const handed = useReplyFile(key).step === 'reading'
   const latest = useRef({ at, request })
   latest.current = { at, request }
   const large = Number(file.size) > SHOWN_BY_ITSELF && !asked && !url
@@ -104,7 +106,7 @@ function Picture({ at, alone, files, onOpen }: { at: FileAt; alone: boolean; fil
   return (
     <div ref={box} className="mg-picture__box" role="group" aria-label={file.name}>
       <Frame name={file.name} url={url} known={file.sha256} alone={alone} place={files} onUndrawn={() => { hold(); setUndrawn(true) }} {...(url ? { onOpen } : {})}>
-        {!url && (large ? <button type="button" className="mg-picture__ask" onClick={() => setAsked(true)}>Show picture · {fileSizeText(Number(file.size))}</button>
+        {!url && (handed ? <Spinner label={`Loading ${file.name}`} /> : large ? <button type="button" className="mg-picture__ask" onClick={() => setAsked(true)}>Show picture · {fileSizeText(Number(file.size))}</button>
           : later ? <button type="button" className="mg-picture__ask" onClick={again}>Couldn’t load it. Try again</button>
           : failed ? <span className="mg-picture__ask">{wordsFor(failed)}</span>
           : wanted && <Spinner label={`Loading ${file.name}`} />)}

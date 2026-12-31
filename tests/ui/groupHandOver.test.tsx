@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Capacitor } from '@capacitor/core'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { bytesToBase64 } from '../../src/connection/speech'
+import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { FILE_PIECE, type Message, type Request } from '../../src/ui/groups/contract'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
@@ -150,4 +151,70 @@ it('has only Share on an iPhone, whose sheet saves it', async () => {
   // Closing the sheet is no failure.
   expect(screen.queryByText('Could not share')).toBeNull()
   expect(viewer).toBeInTheDocument()
+})
+
+const NOTES = [{ name: 'Prices.pdf', type: 'application/pdf', bytes: PRICES }, { name: 'boats.png', type: 'image/png', bytes: BOATS }]
+function hold(element: Element) {
+  vi.useFakeTimers()
+  fireEvent.touchStart(element, { touches: [{ identifier: 0, clientX: 80, clientY: 80 }] })
+  act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+  fireEvent.touchEnd(element, { touches: [], changedTouches: [{ identifier: 0 }] })
+  vi.useRealTimers()
+}
+const row = (id: string) => document.querySelector(`[data-message-id="${id}"]`)!
+/** What the share sheet was given: words, and each file's bytes. */
+const given = () => phone.shared.map(({ text: words, files }) => ({ words, files: files?.map(file => phone.disk.get(file)) }))
+
+it('shares a message’s words together with all its files', async () => {
+  await open([{ text: 'The prices, and the boats', files: NOTES }])
+  await screen.findByText('The prices, and the boats')
+  hold(row('m1'))
+  await press('Share')
+  await waitFor(() => expect(given()).toEqual([{ words: 'The prices, and the boats', files: [text(PRICES), text(BOATS)] }]))
+  expect(phone.shared[0]!.files!.map(file => file.split('/').at(-1))).toEqual(['Prices.pdf', 'boats.png'])
+})
+
+it('shares only the files of a message without words, however many', async () => {
+  await open([{ text: '', files: NOTES }, { text: '', files: [NOTES[0]!] }])
+  await screen.findByLabelText('Open boats.png')
+  hold(row('m1'))
+  await press('Share')
+  await waitFor(() => expect(given()).toEqual([{ words: undefined, files: [text(PRICES), text(BOATS)] }]))
+  hold(row('m2'))
+  await press('Share')
+  await waitFor(() => expect(given().at(-1)).toEqual({ words: undefined, files: [text(PRICES)] }))
+})
+
+it('shares several messages with the files of each, in their order', async () => {
+  await open([{ text: 'First', files: [NOTES[1]!] }, { text: '', files: [NOTES[0]!] }, { text: 'Last' }])
+  await screen.findByText('First')
+  hold(row('m1'))
+  await press('More')
+  await press('Select more')
+  for (const id of ['m3', 'm2']) fireEvent.click(row(id), { detail: 1 })
+  await press('Share')
+  await waitFor(() => expect(given()).toEqual([{ words: 'First\n\nLast', files: [text(BOATS), text(PRICES)] }]))
+})
+
+it('shares only words with no files picked', async () => {
+  const share = vi.fn(async () => {})
+  Object.defineProperty(navigator, 'share', { configurable: true, value: share })
+  try {
+    await open([{ text: 'First', files: [NOTES[1]!] }, { text: 'Last' }])
+    await screen.findByText('Last')
+    hold(row('m2'))
+    await press('Share')
+    await waitFor(() => expect(share).toHaveBeenCalledWith({ text: 'Last' }))
+    expect(phone.shared).toEqual([])
+  } finally { delete (navigator as { share?: unknown }).share }
+})
+
+it('says that it could not share when a file no longer comes, and shares nothing', async () => {
+  refusing.set('Prices.pdf', 'gone')
+  await open([{ text: 'The prices, and the boats', files: NOTES }])
+  await screen.findByText('The prices, and the boats')
+  hold(row('m1'))
+  await press('Share')
+  expect(await screen.findByText('Could not share')).toBeInTheDocument()
+  expect(phone.shared).toEqual([])
 })

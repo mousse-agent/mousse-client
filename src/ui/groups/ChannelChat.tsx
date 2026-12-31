@@ -19,7 +19,7 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { codeOf, noLongerRead as refused, UNSEEN } from './problems'
 import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, givenBy, isRun, joinHistory, READ_MS, standing, type Given, type History } from './history'
-import { dropFiles, filesAlone, filesOf, shareFile } from './groupFiles'
+import { dropFiles, filesAlone, filesOf, shareFiles } from './groupFiles'
 import { createGroupOutbox, type Delivered } from './groupOutbox'
 import { dropReactions, reactionsOf } from './groupReactions'
 import { addFiles, boxFiles, dropUploads, letGoOfFiles, linkOf, linkUploads, mayGoOn, subscribeUploads, takeFiles } from './groupUploads'
@@ -998,11 +998,13 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
   const selectionContext = useMemo(() => ({ selection, eligible, ...(replyable ? { reply: replyTo } : {}) }), [selection, eligible, replyable, replyTo])
   const picked = useMemo<SelectedMessage[]>(
     () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => {
-      const messageId = m.messageId, names = filesAlone(m), [file, another] = filesOf(m)
-      return names && file ? { id: messageId, text: names, wordless: another ? {} : { share: () => shareFile(request, { groupId, channelId, messageId, file }) } } : { id: messageId, text: m.text }
+      const names = filesAlone(m)
+      return { id: m.messageId, text: names || m.text, wordless: !!names, files: filesOf(m).length > 0 }
     }) : []),
-    [messages, selection, request, groupId, channelId],
+    [messages, selection],
   )
+  const sharePicked = useCallback((ids: string[], words: string) => shareFiles(request, (messages ?? []).filter(m => ids.includes(m.messageId))
+    .flatMap(m => filesOf(m).map(file => ({ groupId, channelId, messageId: m.messageId, file }))), words), [messages, request, groupId, channelId])
   const readAloud = useCallback((one: SelectedMessage) => {
     const message = messages?.find(m => m.messageId === one.id)
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim() || filesAlone(message)) return undefined
@@ -1108,7 +1110,7 @@ export function ChannelChat({ group, channel, request, reacts = false, takesFile
           />
         </div>
       )}
-      <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud}
+      <HeldMessageActions within={timeline} selection={selection} picked={picked} readAloud={readAloud} shareFiles={sharePicked}
         canPickText={id => !picked.some(one => one.id === id && one.wordless)}
         {...(reactions?.react ? { reactions: { mine: reactions.mine, react: reactions.react } } : {})}
         {...(replyable ? { onReply: (message: SelectedMessage) => replyTo(message.id) } : {})}

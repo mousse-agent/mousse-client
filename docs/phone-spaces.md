@@ -289,6 +289,7 @@ channels never wait for a whole file.
 - The box offers files only where `groups.features` names all three calls.
 - A picture over the whole screen has Save and Share. Save puts it in `Pictures/Mousse` (`MousseFilesPlugin`), where
   the phone's gallery shows it. Android before version 10 and an iPhone save it from the share sheet.
+- Share on messages gives the share sheet all their files and their words together, or nothing when one can't be read.
 - Pictures stay in memory, and go with the access to their channel, as do an
   opened file and what was picked for the channel.
 

@@ -380,8 +380,10 @@ export function SwipeReplyMark() {
 export interface SelectedMessage {
   id: string
   text: string
-  /** It is files without words: `text` names them. Share gives the file itself, and isn't there for several. */
-  wordless?: { share?(): Promise<void> }
+  /** It is files without words: `text` names them. */
+  wordless?: boolean
+  /** It has files, which Share gives together with the words. */
+  files?: boolean
 }
 
 export interface MessageSelectionBarProps {
@@ -394,6 +396,8 @@ export interface MessageSelectionBarProps {
   onAskPrivately?: (message: SelectedMessage) => void
   /** Brings the messages picked to more people than read them now (a Group's private conversation). */
   onBring?: (ids: string[]) => void
+  /** Shares the messages picked with their files; `words`: what they say. For messages that have some. */
+  shareFiles?: (ids: string[], words: string) => Promise<void>
   /** Whether a message's words can be opened for picking now (its row is shown, not folded away). */
   canPickText?: (id: string) => boolean
   /** The read aloud key and words of one message that can be read aloud (a bot's reply); undefined: no Read aloud. */
@@ -403,13 +407,12 @@ export interface MessageSelectionBarProps {
 type MessageAction = { label: string; icon: IconComponent; run(): void; disabled?: boolean } | { speech: { speechKey: string; text: string } }
 
 /** What can be done with the selected messages, in order: Reply (one), Copy, Share, Read aloud and Select text (one). */
-function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud }: MessageSelectionBarProps): MessageAction[] {
+function messageActions({ selection, picked, onReply, onAskPrivately, onBring, canPickText, readAloud, shareFiles }: MessageSelectionBarProps): MessageAction[] {
   const one = picked.length === 1 ? picked[0] : undefined
   const words = joinMessages(picked.map((message) => message.text))
   const speech = one && readAloud?.(one)
   const then = (act: () => void) => () => { act(); selection.clear() }
   const notShared = () => showToast({ key: 'share', tone: 'error', message: 'Could not share' })
-  const file = one?.wordless
   return [
     ...(one && onReply ? [{ label: 'Reply', icon: Reply, run: then(() => onReply(one)) }] : []),
     ...(one && onAskPrivately ? [{ label: 'Ask privately', icon: Lock, run: then(() => onAskPrivately(one)) }] : []),
@@ -418,13 +421,15 @@ function messageActions({ selection, picked, onReply, onAskPrivately, onBring, c
       label: 'Copy', icon: Copy, disabled: !words,
       run: then(() => void copyText(words).then((ok) => showToast(ok ? { key: 'copy', message: picked.length === 1 ? 'Message copied' : 'Messages copied' } : { key: 'copy', tone: 'error', message: 'Could not copy' }))),
     },
-    ...(file && !file.share ? [] : [{
+    {
       label: 'Share', icon: Share, disabled: !words,
-      run: then(() => void (file?.share ? file.share().catch(notShared) : shareText(words).then((outcome) => {
-        if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
-        else if (outcome === 'failed') notShared()
-      }))),
-    }]),
+      run: then(() => void (shareFiles && picked.some((message) => message.files)
+        ? shareFiles(picked.map(({ id }) => id), joinMessages(picked.map((message) => (message.wordless ? '' : message.text)))).catch(notShared)
+        : shareText(words).then((outcome) => {
+          if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
+          else if (outcome === 'failed') notShared()
+        }))),
+    },
     ...(speech ? [{ speech }] : []),
     ...(one && one.text.trim() && (canPickText?.(one.id) ?? true) ? [{ label: 'Select text', icon: TextSelect, run: () => selection.pickText(one.id) }] : []),
   ]
