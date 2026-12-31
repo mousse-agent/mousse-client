@@ -1469,6 +1469,62 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
+    it('makes no waiting sound when the computer\'s switch is off, and says so', async () => {
+      const ctx = setup()
+      ctx.speech.processingCues = false
+      const answers: unknown[] = []
+      ctx.change({ voiceAnswer: async (askId, values) => { answers.push([askId, values]) } })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.voice.get().phase).toBe('thinking')
+      expect(ctx.mic.waiting).toBe(false)
+      expect(ctx.mic.waits).toBe(0)
+      await ctx.voice.takeAsk({ askId: 'a1' })
+      expect(answers).toEqual([['a1', { speed: 1, processingCues: false, endOfTurnMs: 800 }]])
+      ctx.voice.exit()
+    })
+
+    it('makes the waiting sound when the person asks for it by voice, whatever the computer\'s switch says', async () => {
+      const ctx = setup()
+      ctx.speech.processingCues = false
+      ctx.change({ voiceAnswer: async () => undefined })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(false)
+      await ctx.voice.takeAsk({ askId: 'a1', set: { processingCues: true } })
+      expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+    })
+
+    it('follows the computer\'s switch as it is when each voice chat starts, not an answer from an earlier one', async () => {
+      const ctx = setup()
+      const options = ctx.speech.options.bind(ctx.speech)
+      const held: Array<() => void> = []
+      // The first voice chat's answers say the switch is off, and come only after it was closed and another opened.
+      ctx.speech.processingCues = false
+      ctx.speech.options = (kind) => {
+        const value = options(kind)
+        return new Promise((resolve) => { held.push(() => resolve(value)) })
+      }
+      const first = ctx.voice.start()
+      await waitFor(() => expect(held).toHaveLength(2))
+      ctx.voice.exit()
+      ctx.speech.options = options
+      ctx.speech.processingCues = true
+      await ctx.voice.start()
+      for (const answer of held) answer()
+      await first
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(true)
+      ctx.voice.exit()
+      // Switched off on the computer meanwhile: the next voice chat is quiet.
+      ctx.speech.processingCues = false
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      expect(ctx.mic.waiting).toBe(false)
+      ctx.voice.exit()
+    })
+
     it('closes once the reply is spoken, and hears nothing more until then', async () => {
       const ctx = await asked({ lasting: true })
       await speakTurn(ctx)

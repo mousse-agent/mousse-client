@@ -378,6 +378,8 @@ export class VoiceModeController {
   private speaking: Said | null = null
   /** What they said and is not sent yet, in order. */
   private unsent: Said[] = []
+  /** Whether this voice chat's computer makes the waiting sound (its Settings switch); unknown from an older one. */
+  private computerCues: boolean | undefined
   /** Stops the waiting sound, while there is one. */
   private quietWait: (() => void) | null = null
   /** The first use's model download on the computer, while voice chat starts. */
@@ -453,7 +455,7 @@ export class VoiceModeController {
     const { phase, chooser } = this.state
     const ready = this.turn !== null && this.turn.clips > 0 && !this.turn.held
     const waits = (phase === 'transcribing' || phase === 'thinking') && !ready && !chooser && !this.conversation?.waiting &&
-      !this.endAfterReply && (voiceValues().processingCues ?? true)
+      !this.endAfterReply && this.processingCues
     if (waits) this.quietWait ??= this.mic?.waitingSound() ?? null
     else {
       this.quietWait?.()
@@ -461,7 +463,12 @@ export class VoiceModeController {
     }
   }
 
-  /** A reply is being made or spoken, and does not wait for the person. */
+  /** The waiting sound: as the person asked by voice on this phone, else as on the computer, else on. */
+  private get processingCues(): boolean {
+    return voiceValues().processingCues ?? this.computerCues ?? true
+  }
+
+    /** A reply is being made or spoken, and does not wait for the person. */
   private get replying(): boolean {
     const { phase, chooser } = this.state
     return phase === 'speaking' || (phase === 'thinking' && !chooser && !this.conversation?.waiting)
@@ -494,11 +501,13 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    this.computerCues = undefined
     // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
     this.prepareRefused = false
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
+      this.computerCues = readAloud.processingCues
       // As on the desktop, a provider's voice waits for whole sentences, so it keeps its tone across them.
       this.openingEarly = readAloud.selection?.source !== 'provider'
       // The computer loads its models while the phone gets ready, so the first turn does not wait for them. After the
@@ -613,8 +622,8 @@ export class VoiceModeController {
       this.fillWait()
     }
     if (end) this.requestEnd()
-    const { speed, processingCues = true, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
-    await conversation.voiceAnswer(askId, { speed: speed ?? (await this.deps.speech.options('readAloud')).speed ?? 1, processingCues, endOfTurnMs })
+    const { speed, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
+    await conversation.voiceAnswer(askId, { speed: speed ?? (await this.deps.speech.options('readAloud')).speed ?? 1, processingCues: this.processingCues, endOfTurnMs })
   }
 
   /** Voice chat ends once the reply is spoken. What the person is saying now still goes, and is answered first. */
