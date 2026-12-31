@@ -63,9 +63,17 @@ jobs:
               echo "$which Android job: $android"
               [[ "$android" == *success* ]] || { echo "the Android job of run $RUN_ID did not pass"; exit 1; }
               if [ "$event" = pull_request ]; then
-                git -c credential.helper= fetch -q --depth=2 origin "$HEAD_SHA" "+refs/pull/$PR/merge:refs/remotes/origin/pr-merge"
-                test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "origin/pr-merge^{tree}")" || { echo "the merge commit's tree is not the head's"; exit 1; }
-                echo "$which: merge commit $(git rev-parse origin/pr-merge) has the head's tree"
+                # The merge commit that run's Android job checked out, read from its own checkout log: refs/pull/N/merge
+                # moves on when main does, so it may no longer be the commit the APK was built from.
+                job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("Android"; "i")) | .id][0]')
+                curl -sfL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" -o "$RUNNER_TEMP/android-$which.log"
+                grep -m1 'HEAD is now at' "$RUNNER_TEMP/android-$which.log" | sed 's/^[^ ]* //'
+                merge=$(grep -m1 -oE "origin \+[0-9a-f]{40}:refs/remotes/pull/$PR/merge" "$RUNNER_TEMP/android-$which.log" | grep -oE '[0-9a-f]{40}')
+                test -n "$merge" || { echo "no merge commit in the Android job's checkout log"; exit 1; }
+                git -c credential.helper= fetch -q --depth=1 origin "$HEAD_SHA" "$merge"
+                test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$(git rev-parse "$merge^{tree}")" || { echo "merge commit $merge's tree is not the head's"; exit 1; }
+                echo "$which: the APK's merge commit $merge has the head's tree"
+                echo "AFTER_MERGE=$merge" >> "$GITHUB_ENV"
               fi
               upper=$(echo "$which" | tr a-z A-Z)
               { echo "${upper}_SHA=$HEAD_SHA"; echo "${upper}_RUN=$RUN_ID"; echo "PR=$PR"; } >> "$GITHUB_ENV"
@@ -161,7 +169,7 @@ jobs:
       - name: GIFs of Group info opening, from the frames taken
         if: always()
         run: |
-          cd "$RUNNER_TEMP/phone"
+          cd "$RUNNER_TEMP/phone" 2> /dev/null || { echo "no phone folder"; exit 0; }
           for which in before after; do
             [ -d "frames-$which" ] || { echo "no frames for $which"; continue; }
             # Each frame shown for as long as it was on screen (its time in frames-$which/list.txt), scaled to 360 wide.
