@@ -78,6 +78,8 @@ const group = { name: GROUP }
 let owner
 const ownerFolder = join(out, 'mina')
 const openOwner = async () => {
+  // #564: one owner client at a time on its folder (a second is refused with storage_unavailable).
+  await stopOwner()
   owner = new NativeClient({ binary: resolve(clientBinary), folder: ownerFolder })
   await owner.ready
   const { groups = [] } = await owner.request('groups.list', {})
