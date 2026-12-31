@@ -43,7 +43,15 @@ await phone.look('the probe is on in the page', 90_000, async () => {
   } catch { page.close(); page = await phone.page(); return false }
 }, 2000)
 
-const button = await phone.look('the Voice chat button', 60_000, () => phone.find('Voice chat'))
+// A system dialog over the app (a launcher frozen at boot) is dealt with first, and again while the button is looked for.
+notes.push({ systemDialogs: await phone.clearSystemDialogs() })
+const button = await phone.look('the Voice chat button', 90_000, async () => {
+  const found = await phone.find('Voice chat')
+  if (found) return found
+  const dealt = await phone.clearSystemDialogs()
+  if (dealt.length) notes.push({ systemDialogs: dealt })
+  return undefined
+}, 1500)
 const css = await probe(`(() => { const r = document.querySelector('[aria-label="Voice chat"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, dpr: devicePixelRatio } })()`)
 const toScreen = (x, y) => ({ x: Math.round(button.x + (x - css.x) * css.dpr), y: Math.round(button.y + (y - css.y) * css.dpr) })
 async function tapLabel(label) {

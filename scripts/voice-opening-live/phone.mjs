@@ -66,12 +66,45 @@ export class Phone {
 
   /** What is on screen. `uiautomator` waits for the screen to be idle, so it gets longer, and one more try. */
   async screen() {
-    try {
-      await this.shell('uiautomator dump /sdcard/report-ui.xml > /dev/null', { timeout: 45_000 })
-    } catch {
-      await this.shell('uiautomator dump /sdcard/report-ui.xml > /dev/null', { timeout: 45_000 })
+    // `uiautomator` may find no window while an app starts, and then writes no file: three tries, each from an empty
+    // file, before it fails and says what uiautomator said (as ci/groups-own-bot-live's driver does).
+    let said = ''
+    for (let i = 0; i < 3; i++) {
+      await this.shell('rm -f /sdcard/report-ui.xml').catch(() => {})
+      said = await this.shell('uiautomator dump /sdcard/report-ui.xml 2>&1', { timeout: 45_000 }).catch((error) => String(error.message))
+      const xml = await this.shell('cat /sdcard/report-ui.xml 2>/dev/null; true')
+      if (xml.includes('<hierarchy')) return nodesOf(xml)
+      await sleep(1000)
     }
-    return nodesOf(await this.shell('cat /sdcard/report-ui.xml'))
+    throw new Error(`the screen could not be read: ${said.trim().slice(0, 200)}`)
+  }
+
+  /**
+   * A system app's "isn't responding" dialog on a freshly booted emulator (Pixel Launcher, System UI), as a person would
+   * deal with it: Wait three times, then Close app; still there after six tries, only the Pixel Launcher is stopped and
+   * the app brought to the front again. The app's own dialog, or any other app's, fails: it is a hang, or not known to
+   * be harmless. As ci/groups-own-bot-live's driver does. Returns the dialogs it dealt with.
+   */
+  async clearSystemDialogs() {
+    const dealt = []
+    for (let i = 0; i < 20; i++) {
+      const nodes = await this.screen().catch(() => [])
+      const dialog = nodes.find((node) => /isn.t responding$/.test(node.name))
+      if (!dialog) return dealt
+      if (/Mousse/i.test(dialog.name)) throw new Error(`the app hangs: "${dialog.name}"`)
+      if (!/^(Pixel Launcher|System UI) isn.t responding$/.test(dialog.name)) throw new Error(`an app not known to be harmless hangs: "${dialog.name}"`)
+      const press = nodes.find((node) => node.name === (i < 3 ? 'Wait' : 'Close app') && node.enabled)
+        ?? nodes.find((node) => (node.name === 'Close app' || node.name === 'Wait') && node.enabled)
+      dealt.push(`${dialog.name}: ${press?.name ?? 'no button'}`)
+      this.log(`system dialog "${dialog.name}": ${press?.name ?? 'no button to press'}`)
+      if (press) await this.shell(`input tap ${press.x} ${press.y}`)
+      if (i >= 6 && /^Pixel Launcher /.test(dialog.name)) {
+        await this.shell('am force-stop com.google.android.apps.nexuslauncher').catch(() => {})
+        await this.shell(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1 > /dev/null`).catch(() => {})
+      }
+      await sleep(2000)
+    }
+    throw new Error('a system "isn\'t responding" dialog stayed after 20 tries')
   }
 
   /** A picture of the screen, and the screen's contents beside it as text. */
@@ -87,7 +120,9 @@ export class Phone {
   /** The last enabled node named `name` (exactly, or matching a RegExp). */
   async find(name) {
     const matches = (node) => (name instanceof RegExp ? name.test(node.name) : node.name === name)
-    return (await this.screen()).findLast((node) => node.enabled && matches(node))
+    // A screen that still could not be read is "not there yet": the wait around this decides when to give up.
+    const nodes = await this.screen().catch((error) => { this.log(error.message); return [] })
+    return nodes.findLast((node) => node.enabled && matches(node))
   }
 
   async tap(name, ms = 20_000) {
