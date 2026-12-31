@@ -1,4 +1,4 @@
-// The selection bars in Chromium, with the app's styles. Messages: at phone width, beside all six actions (one message;
+// The selection bars in Chromium, with the app's styles. A Group's messages: at phone width, beside all six actions (one message;
 // three for several), the count is never cut to "1 sel…". Threads: all five actions fit in the bar. Locally it runs when Playwright's Chromium is installed (`npx playwright install chromium`); CI installs it.
 import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'

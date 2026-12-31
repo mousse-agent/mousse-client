@@ -104,6 +104,23 @@ describe('message selection', () => {
     expect(screen.getByText('1 selected')).toBeInTheDocument()
   })
 
+  it('the click of the lifted finger does nothing to what the bar moved under it, and the next tap counts', () => {
+    vi.useFakeTimers()
+    renderThread()
+    const target = row('a1').querySelector('.m-tl-assistant__text')!
+    fireEvent.touchStart(target, { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    fireEvent.touchEnd(target, { touches: [], changedTouches: [{ identifier: 0 }] })
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Copy' }), { detail: 1 })
+    expect(written).toEqual([])
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(row('a1')).toHaveClass('is-selected')
+    fireEvent.touchStart(row('u2'), { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
+    fireEvent.touchEnd(row('u2'), { touches: [], changedTouches: [{ identifier: 0 }] })
+    fireEvent.click(row('u2'), { detail: 1 })
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+  })
+
   it('a press that moves is a scroll, not a selection', () => {
     vi.useFakeTimers()
     renderThread()

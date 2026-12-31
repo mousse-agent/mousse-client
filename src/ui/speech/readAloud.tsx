@@ -581,7 +581,7 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
  * paused. Uses the computer's voice; with none, a tap says so. `toolbar` styles it as
  * one of the timeline's message actions.
  */
-export function ReadAloudButton({ speechKey, text, toolbar = false, option = false, className, iconSize, onToggle }: {
+export function ReadAloudButton({ speechKey, text, toolbar = false, option = false, className, iconSize, caption = false, onToggle }: {
   speechKey: string
   text: string
   toolbar?: boolean
@@ -590,6 +590,8 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, option = fal
   /** Styles it as another row's action (a bot reply's tools, the selection bar) instead. */
   className?: string
   iconSize?: number
+  /** A word or two under the icon (the bar in the message box's place). */
+  caption?: boolean
   /** Called after the tap started or stopped reading, as the selection bar closes. */
   onToggle?: () => void
 }) {
@@ -619,6 +621,7 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, option = fal
       }}
     >
       {option ? <><span className="m-option__leading">{icon}</span><span className="m-option__body"><span className="m-option__title">{label}</span></span></> : icon}
+      {caption && <span>{active ? 'Stop' : label}</span>}
       {hint && !active && <span className="m-sr-only" role="status">{hint}</span>}
     </button>
   )
@@ -628,22 +631,34 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, option = fal
 
 /**
  * The mobile app's read aloud bar (ReadAloudBar): while a message is read, shows which one with
- * pause or resume and stop, above the composer.
+ * pause or resume and stop, above the composer. It is the only thing that shows for it, so nothing covers the words
+ * being read. `goTo`: goes to the message read under this key; undefined for one that is not in this conversation, or
+ * for selected words.
  */
-export function ReadAloudBar() {
+export function ReadAloudBar({ goTo }: { goTo?: (speechKey: string) => (() => void) | undefined } = {}) {
   const state = useReadAloud()
   if (state.activeKey === null || state.status === 'idle') return null
   const paused = state.status === 'paused'
   const loading = state.status === 'loading'
-  return (
-    <div className="m-read-aloud-bar" role="region" aria-label="Read aloud">
+  const go = goTo?.(state.activeKey)
+  const said = loading ? 'Loading voice' : paused ? 'Paused' : 'Reading aloud'
+  const words = (
+    <>
       <span className="m-read-aloud-bar__icon" aria-hidden>
         {loading ? <Loader2 size={15} className="m-speech-spin" /> : <VolumeHigh size={15} />}
       </span>
       <span className="m-read-aloud-bar__text">
-        <span className="m-read-aloud-bar__status" role="status">{loading ? 'Loading voice' : paused ? 'Paused' : 'Reading aloud'}</span>
+        {/* A button's words are its name, not news: the status is said beside it. */}
+        <span className="m-read-aloud-bar__status" {...(go ? { 'aria-hidden': true } : { role: 'status' })}>{said}</span>
         <span className="m-read-aloud-bar__excerpt">{state.excerpt}</span>
       </span>
+    </>
+  )
+  return (
+    <div className="m-read-aloud-bar" role="region" aria-label="Read aloud">
+      {go
+        ? <><span className="m-sr-only" role="status">{said}</span><button type="button" className="m-read-aloud-bar__words" aria-label={`Go to the message being read: ${state.excerpt}`} onClick={go}>{words}</button></>
+        : <div className="m-read-aloud-bar__words">{words}</div>}
       <button type="button" className="m-read-aloud-bar__button" aria-label={paused ? 'Resume reading' : 'Pause reading'} onClick={paused ? readAloud.resume : readAloud.pause}>
         {paused ? <Play size={16} /> : <Pause size={16} />}
       </button>
