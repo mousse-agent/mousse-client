@@ -74,12 +74,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
             do {
                 let json = try await MousseNetHost.shared.call(method, options)
                 if Task.isCancelled { throw CancellationError() }
-                if let json, let data = json.data(using: .utf8),
-                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    call.resolve(object)
-                } else {
-                    call.resolve()
-                }
+                if let json, let object = try mousseAnswer(json) { call.resolve(object) } else { call.resolve() }
             } catch is CancellationError {
                 call.reject("cancelled", "cancelled")
             } catch {
