@@ -15,6 +15,10 @@ export function isRefusal(code: string): boolean {
   return code === 'access_denied' || code === 'not_found'
 }
 
+/** Nobody answered. That says nothing of access, nor of what was asked. */
+const SILENCE = new Set(['offline', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
+export const isSilence = (code: string) => SILENCE.has(code)
+
 /** The person may no longer read the channel, also as they are signed out. */
 export const noLongerRead = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
 

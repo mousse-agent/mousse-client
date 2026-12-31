@@ -87,6 +87,20 @@ export type ThreadHide =
   | { mode: 'until_reply' }
   | { mode: 'forever' }
 
+/** Why a thread's agent could not start on what it was last sent (the desktop's `Thread.setupFailure`): its folder could not be used. */
+export interface ThreadSetupFailure {
+  /** One plain line, as the computer words it. */
+  reason: string
+  /** What Git or the system said. */
+  detail?: string
+  /** When it failed (ISO time): a new failure has a new one. */
+  at: string
+  /** The computer kept what was sent: Retry sends it again. */
+  retryable: boolean
+  /** A later message did start: only the earlier one, still kept, did not. */
+  passed?: true
+}
+
 export interface ListThread {
   id: string
   title: string
@@ -129,6 +143,8 @@ export interface ListThread {
   automationManager?: boolean
   /** How many secret requests are still open, including one the agent stopped waiting for; absent when none. */
   openSecretRequests?: number
+  /** Why its agent could not start on what it was last sent; absent once it did. */
+  setupFailure?: ThreadSetupFailure
   /** Pinned, archived or renamed on this phone, and its computer does not have that yet (`threadChanges.ts`). */
   unsent?: true
 }
@@ -338,7 +354,7 @@ export interface TurnEnd {
  * A step of a turn's setup that can take a while, before the agent starts (the desktop's TurnSetupStep): checking the
  * thread's worktree, making it, making it again from its snapshot, or recording its files before the turn.
  */
-export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
+export type TurnSetupStep = 'folder' | 'check' | 'worktree' | 'restore' | 'snapshot'
 
 /** The desktop's turn phase (shared/types.ts TurnPhase). */
 export type TurnPhase =
@@ -482,6 +498,8 @@ export interface ThreadDisplayState {
   turnStartedAt?: number
   /** The turn's error, when the phase is `failed`. */
   turnError?: string
+  /** The run that failed, when the phase is `failed`. */
+  failedRunId?: string
   /** The running turn's run, as the computer names it (`turn.state`'s `turnId`), while one runs. */
   runId?: string
   /**
@@ -853,6 +871,8 @@ export interface ComputerSession {
   resumePausedRun?(threadId: string, runId: string): Promise<void>
   /** Ends a usage-limit pause without continuing: the run is cancelled and the thread's held messages go on. */
   cancelPausedRun?(threadId: string, runId: string): Promise<void>
+  /** Sends what the computer kept when the thread's agent could not start (`ListThread.setupFailure`) again, once. */
+  retrySetup?(threadId: string): Promise<void>
   isTurnActive(threadId: string): Promise<boolean>
   /**
    * Follows the computer's projects, threads, chats and bots. Calls `lists` with the current lists right away when

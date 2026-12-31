@@ -2,7 +2,7 @@
 //! come from trusted platform storage, never a WebView request.
 use crate::PhoneNetEngine;
 use mousse_spaces_client::{
-    Connections, Endpoint, Enrollment, Id, Operation, PrivateServer, Profile, PublicKey, Purpose,
+    Connections, Endpoint, Enrollment, Id, Operation, Owed, PrivateServer, Profile, PublicKey, Purpose,
     RawSignature, SignerError, SpaceRecord, SpaceSigner,
 };
 use std::{
@@ -16,7 +16,7 @@ use std::{
     },
     time::Duration,
 };
-use turns::Turns;
+use turns::{Turns, Work};
 
 #[derive(uniffi::Record)]
 pub struct SpacesEnrollment {
@@ -171,7 +171,7 @@ fn private_server(
 pub struct PhoneSpacesProfile {
     /// This profile, for the watches it starts.
     me: Weak<Self>,
-    profile: Turns<Option<Profile>>,
+    profile: Arc<Turns<Option<Profile>>>,
     /// Held by the one request other than for older pages.
     busy: Mutex<()>,
     /// The Groups the app watches, until it says otherwise or shuts down.
@@ -414,7 +414,7 @@ impl PhoneSpacesProfile {
         connections.keep(false);
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
-            profile: Turns::new(Some(profile)),
+            profile: Arc::new(Turns::new(Some(profile))),
             busy: Mutex::new(()),
             watches: Mutex::new(HashMap::new()),
             opened: Mutex::new(HashMap::new()),
@@ -642,8 +642,8 @@ fn keep_private(
                 };
                 live::after_opened(&mut input, opened(""), opened);
                 let profile = slot.as_mut().ok_or_else(|| failure("closed"))?;
-                let (ack, watch) = profile.watch(&input.to_string()).await?;
-                Ok((input, ack, watch))
+                let (ack, watch, owed) = profile.start_watch(&input.to_string()).await?;
+                Ok((input, ack, watch, settle(phone.profile.clone(), owed)))
             }
         }
     };
@@ -654,6 +654,38 @@ fn keep_private(
         }
     };
     live::keep(group, up, signals, start, renew, tell)
+}
+
+/// Do what a watch that began still owes its Group, once the app asks nothing
+/// for a moment: tell the Group what this phone takes past the old caps, and
+/// read what all of the owner's devices take, which is told as `uncapped`.
+/// Approval cards are left to the owner's computer, which runs the bots.
+fn settle<T: AsProfile + Send + 'static>(turns: Arc<Turns<T>>, owed: Vec<Owed>) -> Work<'static, Option<serde_json::Value>> {
+    Box::pin(async move {
+        let abilities = owed.into_iter().find(|owed| matches!(owed, Owed::Abilities { .. }))?;
+        let work = turns.quiet(|slot| {
+            let abilities = abilities.clone();
+            Box::pin(async move { slot.as_profile()?.settle(&abilities).await })
+        });
+        work.await
+    })
+}
+
+/// A profile, or the place of one that may have been given up.
+trait AsProfile {
+    fn as_profile(&mut self) -> Option<&mut Profile>;
+}
+
+impl AsProfile for Profile {
+    fn as_profile(&mut self) -> Option<&mut Profile> {
+        Some(self)
+    }
+}
+
+impl AsProfile for Option<Profile> {
+    fn as_profile(&mut self) -> Option<&mut Profile> {
+        self.as_mut()
+    }
 }
 
 /// Whether `operation` may run now: a `groups.private.*` one only while the
@@ -1776,8 +1808,8 @@ impl PhoneNetEngine {
                         opened.get(&(group.clone(), channel.to_owned())).copied()
                     };
                     live::after_opened(&mut input, opened(""), opened);
-                    let (ack, watch) = profile.watch(&input.to_string()).await?;
-                    Ok((input, ack, watch))
+                    let (ack, watch, owed) = profile.start_watch(&input.to_string()).await?;
+                    Ok((input, ack, watch, settle(hosted.profile.clone(), owed)))
                 }
             }
         };

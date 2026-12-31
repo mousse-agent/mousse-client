@@ -992,6 +992,9 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-paused__detail { color: var(--text-secondary); overflow-wrap: anywhere; }
 .m-paused__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .m-paused__error { color: var(--danger); }
+.m-paused--failed { border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.m-paused--failed > .m-paused__title > svg { flex: none; color: var(--danger); }
+.m-paused__said { white-space: pre-wrap; user-select: text; }
 
 /* A secret request (SecretRequestCard): a slim row in the chat, a sheet to answer, then one quiet line. */
 .m-secret-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; border: 1px solid var(--an-tool-border-color); border-radius: var(--ui-card-radius); background: var(--ui-raised); color: var(--text-primary); font: inherit; text-align: left; }

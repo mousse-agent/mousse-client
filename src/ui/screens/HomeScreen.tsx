@@ -738,7 +738,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, notice: connectionNotice, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, notice: connectionNotice, ...(runStatus ? { status: runStatus } : {}), ...(thread?.setupFailure ? { setupFailure: thread.setupFailure } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (saved?.length) {
