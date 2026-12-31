@@ -22,7 +22,7 @@ concurrency:
 env:
   RUST_VERSION: 1.99.0
   BEFORE_SHA: 7bfbe743d13353b978b3b84452c4a1b8b3adcc34
-  AFTER_SHA: 4735e9b4f014fd92273c656a69dd78c07de12af2
+  AFTER_SHA: 7ab689bf1b74d9d09c1599ee9a90333a057ffad1
   AVD: voice
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
 
@@ -248,11 +248,12 @@ jobs:
           install() { timeout 60 adb uninstall com.ryspa.mousse.client > /dev/null 2>&1 || true; timeout 120 adb install -r "$RUNNER_TEMP/apks/$1.apk" > /dev/null; }
           d=scripts/voice-opening-live/drive2.mjs
           if [ "${{ matrix.part }}" = onset ]; then
-            for link in 2 8; do
-              install before; node $d "$RUNNER_TEMP/out" "before-$link" onset $link || echo "before-$link failed"
-              install after; node $d "$RUNNER_TEMP/out" "after-$link" onset $link || echo "after-$link failed"
-              node $d "$RUNNER_TEMP/out" "after-nofocus-$link" onset $link noFocus || echo "after-nofocus-$link failed"
-            done
+            # The audio clock fix: the sessions where the draft's first pieces started in the past (8 and 2 Mbit/s),
+            # with more turns, and the base at 8 Mbit/s again on this emulator.
+            install before; REPS=3 node $d "$RUNNER_TEMP/out" "before-8" onset 8 || echo "before-8 failed"
+            install after
+            REPS=5 node $d "$RUNNER_TEMP/out" "after-8" onset 8 || echo "after-8 failed"
+            REPS=5 node $d "$RUNNER_TEMP/out" "after-2" onset 2 || echo "after-2 failed"
           else
             for build in before after; do
               install $build; node $d "$RUNNER_TEMP/out" "$build" interact || echo "$build interact failed"
