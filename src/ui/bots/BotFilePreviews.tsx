@@ -9,7 +9,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import type { FileStart } from '../../connection/fileStart'
 import { attachmentIconOf, durationText } from '../components/AttachmentTile'
-import { Copy, Download, ExternalLink, Image as ImageIcon, Pause, Play, Share } from '../components/icons'
+import { Copy, Download, ExternalLink, Globe, Image as ImageIcon, Pause, Play, Share } from '../components/icons'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { Sheet } from '../components/Sheet'
 import { UploadMark } from '../components/UploadMark'
@@ -215,7 +215,7 @@ async function openDiskFile(name: string, ready: Extract<ReplyFileLoad, { step: 
 // ---- Long-press menu ----
 
 export interface FileAction {
-  id: 'open' | 'share' | 'copy-image' | 'save-frame'
+  id: 'open' | 'share' | 'copy-image' | 'save-frame' | 'browser'
   title: string
   detail?: string
   run(): Promise<void> | void
@@ -226,6 +226,7 @@ const ICONS: Record<FileAction['id'], ReactNode> = {
   share: Capacitor.isNativePlatform() ? <Share size={18} aria-hidden="true" /> : <Download size={18} aria-hidden="true" />,
   'copy-image': <Copy size={18} aria-hidden="true" />,
   'save-frame': <ImageIcon size={18} aria-hidden="true" />,
+  browser: <Globe size={18} aria-hidden="true" />,
 }
 
 /** A failed menu action says why, briefly. */

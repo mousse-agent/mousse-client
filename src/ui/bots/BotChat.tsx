@@ -96,7 +96,7 @@ import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
 import { forgetSentBotFiles, keepSentBotFiles } from './saveBotFile'
-import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLinkOpen, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
+import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLinkOpen, BotLocalImages, BotOtherFiles, BotWebPictures, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
 import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
@@ -645,6 +645,8 @@ const Message = memo(function Message({
   const hasSteps = steps.length > 0 || !!commands?.length
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
+  // What the bot itself says: a reply or a report.
+  const ownWords = !from && message.author === 'bot' && (message.kind === 'text' || message.kind === 'run_report')
   const speechText = message.systemLine ? '' : botSpeechText(row)
   const copySource = from ? from.message : cards ? row.text : message.text
   const faceLook = sender?.look ?? DEFAULT_BOT_LOOK
@@ -703,7 +705,7 @@ const Message = memo(function Message({
           <p className="bot-question-settled" role="note">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p>
         ) : (
           words && (
-            <BotImageMessage.Provider value={message}>
+            <BotImageMessage.Provider value={message}><BotWebPictures.Provider value={writing ? '' : ownWords ? message.id : undefined}>
               {/* Another bot's message is already folded in its run, behind one line: it opens whole. */}
               {from
                 ? <Markdown text={words} className="bot-msg__text" />
@@ -712,7 +714,7 @@ const Message = memo(function Message({
                     <Markdown text={words} className="bot-msg__text" streaming={writing} />
                   </FoldedText>
                 )}
-            </BotImageMessage.Provider>
+            </BotWebPictures.Provider></BotImageMessage.Provider>
           )
         )}
         {cards && (

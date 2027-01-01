@@ -4,11 +4,14 @@
 // (`bots.chat.attachment`); a computer without that method shows the file's name instead, and a file
 // that can't be read shows its name in the box. A picture a reply names by its full path in the bot's
 // files folder is read from there the same way (`bots.chat.file`); a path anywhere else shows its name.
-// A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
-// tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { botFileRef, isBotsUnsupported, type BotAttachmentImage, type BotChatFile, type BotChatMessage, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
+// A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A picture from the web in a bot's reply or card is read by
+// its computer (`bots.chat.webPicture`), never by this phone: loading it here would tell its website who read the chat
+// and when. Any other web address, and one from a computer without that method, is a link that opens in the browser.
+// SVG never shows.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type SyntheticEvent } from 'react'
+import { botFileRef, isBotsUnsupported, WebPictureError, type BotAttachmentImage, type BotChatFile, type BotChatMessage, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
+import { webImageAddress } from '../../connection/webImageAddress'
 import { isLinkDown } from '../../connection/types'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
@@ -16,7 +19,7 @@ import { openLink } from '../timeline/actions'
 import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBotFile, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, viewBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
-import { pictureFrame } from '../timeline/pictureFrame'
+import { LIKELY_IN_LINE, pictureFrame, useShownFrame } from '../timeline/pictureFrame'
 import { PICTURE_RETRIES, RETRY_DELAYS_MS } from '../timeline/pictureStore'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
@@ -266,21 +269,23 @@ export async function scaledThumbnail(blob: Blob, edge = THUMB_EDGE, still = fal
 
 /** Pictures read and scaled at once, at most: a long chat opened at once does not decode every picture together. */
 const MAX_READS = 3
-let reading = 0
-const waiting: Array<() => void> = []
+interface Lane { reading: number; waiting: Array<() => void> }
+const filesLane: Lane = { reading: 0, waiting: [] }
+/** Pictures from the web have turns of their own, so a slow website holds up no picture of the computer's. */
+const webLane: Lane = { reading: 0, waiting: [] }
 
 /** A queued read whose thumbnails all left the screen (or the chat) before its turn: it never starts. */
 const CANCELLED = new Error('cancelled')
 
-async function oneAtATime<T>(work: () => Promise<T>, wanted: () => boolean): Promise<T> {
-  if (reading >= MAX_READS) await new Promise<void>((resolve) => waiting.push(resolve))
-  reading++
+async function oneAtATime<T>(lane: Lane, work: () => Promise<T>, wanted: () => boolean): Promise<T> {
+  if (lane.reading >= MAX_READS) await new Promise<void>((resolve) => lane.waiting.push(resolve))
+  lane.reading++
   try {
     if (!wanted()) throw CANCELLED
     return await work()
   } finally {
-    reading--
-    waiting.shift()?.()
+    lane.reading--
+    lane.waiting.shift()?.()
   }
 }
 
@@ -304,7 +309,7 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
   let notRead = true
   const read = (async () => {
     try {
-      const shown = await oneAtATime(async () => {
+      const shown = await oneAtATime(key.startsWith(WEB_KEY) ? webLane : filesLane, async () => {
         const image = await readPicture()
         notRead = false
         const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
@@ -336,7 +341,7 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
       // Read but not drawn: left so.
       else if (notRead) {
         loading.delete(key)
-        if (attempt < PICTURE_RETRIES && !isTooLarge(error) && !isLinkDown(error))
+        if (attempt < PICTURE_RETRIES && !isTooLarge(error) && !(error instanceof WebPictureError) && !isLinkDown(error))
           setTimeout(() => { if (mounted.has(key)) void loadFileImage(key, readPicture, unsupported, attempt + 1) }, RETRY_DELAYS_MS[attempt])
       }
       remember(key, { failed: true })
@@ -425,8 +430,10 @@ export function resetBotFileImages(): void {
   loading.clear()
   mounted.clear()
   unobservedLeft = UNOBSERVED_NEAR
-  reading = 0
-  waiting.length = 0
+  for (const lane of [filesLane, webLane]) {
+    lane.reading = 0
+    lane.waiting.length = 0
+  }
   keptBytes = 0
   sentVideos.clear()
   justSent.clear()
@@ -486,9 +493,21 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
   return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} onUnreadable={unreadable} onDrawn={drawn} />
 }
 
+/** A picture from the web as a link, which opens in the browser. */
+function WebPictureLink({ href, name }: { href: string; name: string }) {
+  return (
+    <a className="bot-image-link" href={href} onClick={(event) => { event.preventDefault(); openLink(href) }}>
+      <ImageIcon size={13} aria-hidden /><span>{name}</span>
+    </a>
+  )
+}
+
 /** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
-function Thumb({ url, readFull, fullKey, name, failed, className, style, rootRef, animated, still }: {
+function Thumb({ url, readFull, fullKey, name, failed, className, style, rootRef, animated, still, href, onLoad }: {
   url?: string
+  /** Its address, for one from the web: when it can't be shown, its box opens that in the browser. */
+  href?: string
+  onLoad?: (event: SyntheticEvent<HTMLImageElement>) => void
   /** How the full-size picture is read for the viewer, and the key it is kept under. */
   readFull?: FullRead
   fullKey?: string
@@ -512,6 +531,13 @@ function Thumb({ url, readFull, fullKey, name, failed, className, style, rootRef
   const classes = `bot-image${className ? ` ${className}` : ''}`
   if (!url || broken) {
     const gone = failed || broken
+    if (gone && href) {
+      return (
+        <a ref={rootRef} className={`${classes} is-empty is-failed`} style={style} href={href} aria-label={`${label ?? 'Image'} (can't be shown here). Open in browser`} onClick={(event) => { event.preventDefault(); openLink(href) }}>
+          <ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span><span className="bot-image__open">Open in browser</span>
+        </a>
+      )
+    }
     return (
       <span ref={rootRef} className={`${classes} is-empty${gone ? ' is-failed' : ''}`} style={style} role={gone ? 'img' : undefined} aria-label={gone ? `${label ?? 'Image'} (can't be shown)` : undefined}>
         {gone && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span></>}
@@ -521,7 +547,7 @@ function Thumb({ url, readFull, fullKey, name, failed, className, style, rootRef
   return (
     <>
       <button ref={setRoot} type="button" className={`${classes}${animated ? ' is-animated' : ''}`} style={style} aria-label={label ? `${still ? 'Play' : 'Open'} image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
-        {(!animated || onScreen) && <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />}
+        {(!animated || onScreen) && <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onLoad={onLoad} onError={() => setBroken(true)} />}
         {still && <span className="bot-media__play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.52.85l11.2-7.2a1 1 0 0 0 0-1.7L8.52 3.95A1 1 0 0 0 7 4.8z" fill="currentColor" /></svg></span>}
       </button>
       {open && (readFull && fullKey !== undefined
@@ -535,8 +561,11 @@ function Thumb({ url, readFull, fullKey, name, failed, className, style, rootRef
  * A thumbnail of a picture read from the computer (`read`, kept under `cacheKey`) once it is near the screen. `pill`:
  * the computer can't send this kind of picture, so its name shows instead.
  */
-function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, style, pill, unsupported, hold }: {
+function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, style, pill, unsupported, hold, href, onLoad }: {
   cacheKey: string
+  /** Its address, for one from the web: a computer that can't send it leaves it a link. */
+  href?: string
+  onLoad?: (event: SyntheticEvent<HTMLImageElement>) => void
   /** How it is read whole to view large, when that differs from `read` (which may hand over a smaller drawing). */
   readFull?: PictureRead
   /** Not read yet, though near: what the picture is (its key) is still being learned. */
@@ -557,6 +586,8 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, style
     const full = await (readWhole ?? read)(onProgress)
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
   }, [read, readWhole])
+  // A badge in a line of words takes the room of its name when it can't be shown, as a link's.
+  if (href && (pill?.() || (image?.failed && className?.includes('is-in-line')))) return <WebPictureLink href={href} name={name} />
   if (pill?.()) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
   if (!near && !image?.url && typeof IntersectionObserver === 'undefined') {
     return (
@@ -565,7 +596,7 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, style
       </button>
     )
   }
-  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} fullKey={cacheKey} name={name} failed={image?.failed} className={className} style={style} animated={image?.animated} still={image?.still} />
+  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} fullKey={cacheKey} name={name} failed={image?.failed} className={className} style={style} animated={image?.animated} still={image?.still} href={href} onLoad={onLoad} />
 }
 
 /** Attached pictures (`mediaKey`) the computer refused as too large to hand over as the message's file. */
@@ -713,6 +744,42 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
   )
 }
 
+/** Starts the key of a picture from the web: never a number either. */
+const WEB_KEY = 'web\n'
+/** Computers without `bots.chat.webPicture`: a picture from the web stays a link there, without asking again. */
+const noWebPictures = new WeakSet<ComputerBots>()
+
+/**
+ * A picture from the web that message `messageId` of the bot shows, read by the bot's computer (`webPicture`): in the
+ * words, or as a tile of a card's pictures (`className`). One that can't be read keeps its box, which opens its address.
+ */
+function WebThumb({ bots, botId, messageId, address, name, className }: { bots: ComputerBots & { webPicture: NonNullable<ComputerBots['webPicture']> }; botId: string; messageId: string; address: string; name: string; className?: string }) {
+  const shownIn = useContext(BotImageMessage)
+  const key = `${WEB_KEY}${computerId(bots)}\n${botId}\n${messageId}\n${address}`
+  // The shape its message gives, kept while it is drawn. Without one: a likely badge in its line, a fixed box otherwise.
+  const [sized] = useState(() => { const size = shownIn?.pictures?.[address]; return size && pictureFrame(size) })
+  const { onLoad, ...shownFrame } = useShownFrame(key, { src: address })
+  const frame = className ? {} : sized ?? shownFrame
+  const edge = className ? THUMB_EDGE : INLINE_EDGE
+  const reader = useCallback((width?: number): PictureRead => async (onProgress) => {
+    const file = await bots.webPicture(botId, messageId, address, { ...(width ? { width } : { first: true }), ...(onProgress ? { onProgress } : {}) })
+    return { mimeType: file.mime, bytes: file.bytes, edge, ...(file.drawn ? { drawn: true } : {}) }
+  }, [bots, botId, messageId, address, edge])
+  const actions = useMemo(() => [
+    ...pictureActions(name, async () => {
+      const picture = await reader()()
+      return { mime: picture.mimeType, bytes: picture.bytes }
+    }),
+    { id: 'browser' as const, title: 'Open in browser', detail: new URL(address).hostname, run: () => void openLink(address) },
+  ], [name, reader, address])
+  const [thumb, full] = useMemo(() => [reader(edge), reader()], [reader, edge])
+  return (
+    <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
+      <ReadThumb cacheKey={key} read={thumb} readFull={full} name={name} href={address} pill={() => noWebPictures.has(bots)} unsupported={() => noWebPictures.add(bots)} {...frame} {...(className || sized ? {} : { onLoad })} />
+    </FileHold>
+  )
+}
+
 /** A folder picture's thumbnail key. The first part is never a number, so these keys never meet an attached image's. */
 const folderThumbKey = (bots: ComputerBots, botId: string, messageId: string, path: string, version?: string): string =>
   `file\n${computerId(bots)}\n${botId}\n${messageId}\n${path}${version ? `\n${version}` : ''}`
@@ -798,7 +865,8 @@ function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: C
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */
 export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, messageId, clientRequestId }: {
   files?: BotChatFile[]
-  indexedFiles?: ReadonlyArray<{ name: string; index: number; path?: string }>
+  /** A card's pictures: each by its place among the message's files, or its address on the web. */
+  indexedFiles?: ReadonlyArray<{ name: string; index?: number; path?: string; web?: string }>
   skipIndices?: ReadonlySet<number>
   bots: ComputerBots
   botId: string
@@ -809,18 +877,23 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
   // The index is the file's place among all of the message's files, as the computer counts them. Pictures and videos
   // share the boxes, in the message's order, as they showed while they went up (`BotLocalImages`).
   const pills = noAttachments.has(bots)
-  const media = indexedFiles
-    ? indexedFiles.map((entry) => ({ file: { name: entry.name, image: true as const, ...(entry.path ? { path: entry.path } : {}) } as BotChatFile, index: entry.index }))
+  const media: Array<{ file: BotChatFile; index: number; web?: string }> = indexedFiles
+    ? indexedFiles.map((entry) => ({ file: { name: entry.name, image: true as const, ...(entry.path ? { path: entry.path } : {}) } as BotChatFile, index: entry.index ?? -1, ...(entry.web ? { web: entry.web } : {}) }))
     : (files ?? []).flatMap((file, index) => (isMediaAttachment(file) && !skipIndices?.has(index) ? [{ file, index }] : []))
   // A computer that can't send pictures shows them by name; videos keep their box, as nothing is read for them.
-  const boxed = pills ? media.filter((entry) => isVideoAttachment(entry.file)) : media
-  const named = pills ? media.filter((entry) => !isVideoAttachment(entry.file)) : []
+  const boxed = pills ? media.filter((entry) => entry.web || isVideoAttachment(entry.file)) : media
+  const named = pills ? media.filter((entry) => !entry.web && !isVideoAttachment(entry.file)) : []
   if (!media.length) return null
   return (
     <>
       {!!boxed.length && (
         <div className="bot-images" data-count={Math.min(boxed.length, 4)}>
-          {boxed.map(({ file, index }) => {
+          {boxed.map(({ file, index, web }, at) => {
+            if (web) {
+              return bots.webPicture
+                ? <WebThumb key={`${at}:${web}`} bots={bots as ComputerBots & { webPicture: NonNullable<ComputerBots['webPicture']> }} botId={botId} messageId={messageId} address={web} name={file.name} className="bot-media-slot" />
+                : <WebPictureLink key={`${at}:${web}`} href={web} name={file.name} />
+            }
             const anchor = file.path ? fileAnchor(messageId, file.path) : undefined
             return isVideoAttachment(file)
               ? <VideoThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} {...(clientRequestId ? { clientRequestId } : {})} index={index} file={file} anchor={anchor} />
@@ -1120,28 +1193,36 @@ export function BotOtherFiles({ files, images, bots, botId, message }: { files: 
 
 /**
  * An image in a message's text: a `data:` picture as a thumbnail, a picture in the bot's files folder read from its
- * computer (when `bots` can read that folder), a web image as a link to open in the browser, anything else its name.
+ * computer (when `bots` can read that folder), a picture from the web the same way in the bot's own posted words
+ * (`BotWebPictures`) and a link to open in the browser elsewhere, anything else its name.
  */
 export function BotMarkdownImage({ src, alt, bots, botId }: { src: string; alt?: string; bots?: ComputerBots; botId?: string }) {
   const source = botImageSource(src, bots?.file ? botId : undefined)
+  const messageId = useContext(BotWebPictures)
   if (source.kind === 'data') return <Thumb url={source.url} name={alt} {...pictureFrame()} />
   if (source.kind === 'file' && bots?.file && botId) {
     const name = alt?.trim() || source.ref.split('/').pop() || 'Image'
     return <FolderThumb key={source.ref} bots={bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }} botId={botId} fileRef={source.ref} name={name} />
   }
   if (source.kind === 'link') {
-    const label = alt?.trim() || new URL(source.url).hostname
-    return (
-      <a className="bot-image-link" href={source.url} onClick={(event) => { event.preventDefault(); openLink(source.url) }}>
-        <ImageIcon size={13} aria-hidden /><span>{label}</span>
-      </a>
-    )
+    const name = alt?.trim() || new URL(source.url).hostname
+    const address = messageId === undefined || !bots?.webPicture ? null : webImageAddress(source.url)
+    if (!address || !botId) return <WebPictureLink href={source.url} name={name} />
+    // Still being written: its box waits for the posted message, which is what its computer hands a picture over for.
+    if (!messageId) return <Thumb name={name} {...(LIKELY_IN_LINE.test(address) ? { className: 'm-md-picture is-in-line' } : pictureFrame())} />
+    return <WebThumb key={address} bots={bots as ComputerBots & { webPicture: NonNullable<ComputerBots['webPicture']> }} botId={botId} messageId={messageId} address={address} name={name} />
   }
   return <span className="bot-image-link is-blocked" title="This image can't be shown here"><ImageIcon size={13} aria-hidden /><span>{alt?.trim() || 'Image'}</span></span>
 }
 
 /** The message whose words are drawn inside it: a picture from the files folder is kept per message, in the size it says. */
 export const BotImageMessage = createContext<Pick<BotChatMessage, 'id' | 'pictures'> | undefined>(undefined)
+
+/**
+ * The posted message of the bot whose own words are drawn inside it: its computer hands over the pictures from the web
+ * they show. Empty while they are still being written; undefined for anyone else's words, where one stays a link.
+ */
+export const BotWebPictures = createContext<string | undefined>(undefined)
 
 /** The renderer to put in `MarkdownImageRenderer` for the chat of `botId`, whose files folder `bots` reads. */
 export function useBotImageRenderer(bots: ComputerBots, botId: string) {

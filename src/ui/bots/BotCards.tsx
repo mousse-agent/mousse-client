@@ -18,6 +18,7 @@ import { offerStateText, sandboxTitle } from './botChatShape'
 import { BOT_SANDBOX_WAITING, botSandboxCardPolicy, botSandboxReasonText } from './botSandbox'
 import { loadSandbox, useBotSandbox } from './botSandboxStore'
 import { BotSandboxActions } from './BotSandboxSettings'
+import { BotHtmlCard } from './BotHtmlCard'
 import { BotImageFiles } from './BotImages'
 import { isRowCard } from './reminderRows'
 
@@ -102,22 +103,22 @@ function ProgressCard({ card }: { card: BotProgressCard }) {
 }
 
 function GalleryCard({ card, bots, botId, messageId }: { card: BotRemoteGalleryCard; bots: ComputerBots; botId: string; messageId: string }) {
-  const withIndex = card.files.filter((file): file is { name: string; caption?: string; index: number; path?: string } => file.index !== undefined)
-  const withoutIndex = card.files.filter((file) => file.index === undefined)
+  const shown = card.files.filter((file) => file.index !== undefined || file.web)
+  const named = card.files.filter((file) => file.index === undefined && !file.web)
   return (
     <section className="bot-card bot-gallery" aria-label={card.title ?? 'Pictures'}>
       {card.title && <p className="bot-card-title">{card.title}</p>}
-      {withIndex.length > 0 && (
+      {shown.length > 0 && (
         <BotImageFiles
           bots={bots}
           botId={botId}
           messageId={messageId}
-          indexedFiles={withIndex.map((file) => ({ name: file.caption ?? file.name, index: file.index, ...(file.path ? { path: file.path } : {}) }))}
+          indexedFiles={shown.map((file) => ({ name: file.caption ?? file.name, ...(file.web ? { web: file.web } : { index: file.index }), ...(file.path ? { path: file.path } : {}) }))}
         />
       )}
-      {withoutIndex.length > 0 && (
+      {named.length > 0 && (
         <div className="bot-you-files">
-          {withoutIndex.map((file, index) => (
+          {named.map((file, index) => (
             <span key={index} className="bot-file-pill"><Paperclip size={12} aria-hidden />{file.caption ?? file.name}</span>
           ))}
         </div>
@@ -220,6 +221,7 @@ export function BotCards({ cards, bots, botId, messageId }: {
         if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
         if (card.type === 'progress') return <ProgressCard key={index} card={card} />
         if (card.type === 'gallery') return <GalleryCard key={index} card={card} bots={bots} botId={botId} messageId={messageId} />
+        if (card.type === 'html') return <BotHtmlCard key={index} card={card} bots={bots} botId={botId} messageId={messageId} place={index} />
         if (card.type === 'offer') return <OfferCard key={index} card={card} />
         if (card.type === 'sandbox') return <SandboxCard key={index} card={card} bots={bots} botId={botId} cardKey={`${messageId}:${index}`} />
         return null

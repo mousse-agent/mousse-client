@@ -25,6 +25,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=bot:node-studio:bot-inbox
  *   &reminderDemo  (its chat ends with replies that set and changed reminders; =80 puts that many more above them)
  *   &stepsDemo  (its chat ends with replies that show their steps, settings it changed and a finished command; =80 as above)
+ *   &picturesDemo  (its chat ends with pictures from the web and cards of the bot's own HTML; =40 as above)
  *   &botSendMs=3000  (the computer takes that long to answer a message to a bot, to see it on its way)
  *   &botSendDownMs=75000  (for that long after the first message to a bot the computer can't be reached, to see Not sent and Retry)
  *   &offlineAfterMs=8000  (Studio Mac goes offline that long after the start: the phone says so once its quiet tries end)
