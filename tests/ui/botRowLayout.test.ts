@@ -208,22 +208,28 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     }, { shots: [withFaces, without], scale: 2, frame })
     await page.close()
     expect(faces).toHaveLength(40)
-    return { cut, faces }
+    // The ear a tilted mouse swings out to the left, which went past the face's own square and was cut there.
+    return { cut, faces, tilted: faces.filter((face) => /^mouse (paused|stuck) /.test(face.face)) }
   }
 
   it('shows the whole head in the glass of the chat header in every state, and the glass cuts the body inside its rim', async () => {
-    const { cut, faces } = await framed('header', '.bot-header__glass')
+    const { cut, faces, tilted } = await framed('header', '.bot-header__glass')
     expect(cut).toEqual([])
+    // The face is 60 px.
+    expect(tilted).toHaveLength(8)
+    expect(tilted.filter((face) => face.left <= 31)).toEqual([])
     // The glass is 76 px with a 1 px rim. The ears keep off it, and the body goes on down to it.
     expect(faces.filter((face) => face.head > 36 || face.head < 25)).toEqual([])
     expect(faces.filter((face) => face.body > 37.8 || face.body < 36)).toEqual([])
   }, 90_000)
 
   it('shows the whole head at the top of the bot’s own page in every state, in the same 48 px, and ends the body at the face’s foot', async () => {
-    const { cut, faces } = await framed('page', '.bot-page__face')
+    const { cut, faces, tilted } = await framed('page', '.bot-page__face')
     expect(cut).toEqual([])
     expect(faces.filter((face) => Math.max(face.left, face.top, face.right) > 24 || face.head < 16)).toEqual([])
-    // The face is 40 px in the middle of its 48 px, so its foot is 20 px under the middle.
+    // The face is 40 px in the middle of its 48 px: its side is 20 px from the middle, and its foot 20 px under it.
+    expect(tilted).toHaveLength(8)
+    expect(tilted.filter((face) => face.left <= 20.5)).toEqual([])
     expect(faces.filter((face) => Math.abs(face.foot - 20) > 0.6)).toEqual([])
   }, 90_000)
 })
