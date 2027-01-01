@@ -718,6 +718,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-tasks-pill:active { background-color: var(--ui-pressed); }
 .bot-tasks-pill ~ :is(.m-to-latest, .m-box-bubble[data-side='right']) { right: 74px; }
 .bot-tasks-pill[data-wide] ~ :is(.m-to-latest, .m-box-bubble[data-side='right']) { right: 84px; }
+/* It grows in its place there: coming from the side, it would come over the pill. */
+.bot-tasks-pill ~ .m-box-bubble[data-side='right'] { --m-bubble-from: 0px; }
 /* At the end of the chat the last message stays clear of the pill (40px tall, 4px above the composer);
    BotChat.tsx keeps a chat that was at its end pinned there when the pill appears. */
 .bot-transcript[data-tasks-pill] { padding-bottom: 64px; }

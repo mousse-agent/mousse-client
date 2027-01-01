@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { BackgroundJob } from '../../src/connection/backgroundWork'
 import { backgroundItem } from '../../src/ui/components/BackgroundWork'
-import { BOX_RANK, BoxBar, BoxRow, type BoxBarItem } from '../../src/ui/components/BoxBar'
+import { BOX_RANK, BoxBar, BoxRow, BubbleRoom, type BoxBarItem } from '../../src/ui/components/BoxBar'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { swipedAside } from '../../src/ui/hooks/useSwipeAside'
 import { putWorkAside, resetWorkBubbleForTests } from '../../src/ui/lib/workBubble'
@@ -202,6 +202,37 @@ describe('the bubble', () => {
     fireEvent.click(bubble()!)
     expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument()
     expect(row()).toBeVisible()
+  })
+
+  it.each(['a swipe', 'its button'])('closes the open list when %s puts the row aside there, so the bubble is seen', (by) => {
+    const reading: BoxBarItem = { key: 'reading', rank: BOX_RANK.reading, row: <BoxRow icon={null} title="Reading aloud" /> }
+    render(<div className="m-thread__composer"><BoxBar items={[backgroundItem({ jobs: [job('npm test')], threadId: 't' }), question, reading]} /></div>)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
+    if (by === 'a swipe') swipe(across(-120))
+    else {
+      const button = screen.getByRole('button', { name: 'Shrink to a bubble' })
+      button.focus()
+      fireEvent.click(button)
+      expect(bubble()).toHaveFocus()
+    }
+    expect(bubble()).toBeInTheDocument()
+    // The open list lies over the bubble (box-bar.css hides it then).
+    expect(document.querySelector('.m-box-bar[data-open]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show 1 more' })).toBeInTheDocument()
+  })
+
+  it('takes its room in the conversation along when the message box goes', () => {
+    putWorkAside()
+    const conversation = { current: document.createElement('div') }
+    const land = vi.fn()
+    const { rerender, unmount } = render(<BubbleRoom on conversation={conversation} land={land} />)
+    expect(conversation.current).toHaveAttribute('data-work-bubble')
+    rerender(<BubbleRoom on={false} conversation={conversation} land={land} />)
+    expect(conversation.current).not.toHaveAttribute('data-work-bubble')
+    rerender(<BubbleRoom on conversation={conversation} land={land} />)
+    expect(conversation.current).toHaveAttribute('data-work-bubble')
+    unmount()
+    expect(conversation.current).not.toHaveAttribute('data-work-bubble')
   })
 
   it('is not drawn again while nothing in it changes: no clock runs for it, only a slow one for a wait', () => {

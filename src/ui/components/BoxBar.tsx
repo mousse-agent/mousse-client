@@ -8,7 +8,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { flushSync } from 'react-dom'
 import '../theme/box-bar.css'
 import { useSwipeAside } from '../hooks/useSwipeAside'
-import { putWorkAside, showWorkRow, useWorkBubble } from '../lib/workBubble'
+import { putWorkAside, showWorkRow, useWorkBubble, type BubbleSide } from '../lib/workBubble'
 import { useBackLayer } from '../state/backLayers'
 import { toastFloorMoved } from '../toast/ToastHost'
 import { ChevronDown, ChevronUp, CircleAlert, Loader2, WifiOff, X } from './icons'
@@ -99,7 +99,12 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
   // Toasts lie over the closed bar and above the open one, however tall it is.
   const listed = expanded ? rows.map((item) => item.key).join('\n') : ''
   useLayoutEffect(() => { toastFloorMoved() }, [listed])
-  const swipe = useSwipeAside(rows.some((item) => item.bubble) ? rows.map((item) => item.key).join('\n') : '', swiped, putWorkAside)
+  // The open list hides the bubble: it closes, so what was put aside is seen where it went.
+  const shrink = (to?: BubbleSide) => {
+    setOpen(false)
+    putWorkAside(to)
+  }
+  const swipe = useSwipeAside(rows.some((item) => item.bubble) ? rows.map((item) => item.key).join('\n') : '', swiped, shrink)
   const bubble = away?.bubble && (
     // A tap leaves the focus where it is, so a keyboard that is up stays up.
     <button type="button" className="m-box-bubble" data-side={side} aria-label={`Show ${away.bubble.label}`} onPointerDown={(event) => event.preventDefault()}
@@ -147,7 +152,7 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
               {...(item.bubble ? { 'data-swipe': '', 'data-no-page-swipe': '', ...swipe } : {})}>
               <RowContext.Provider value={{ whole: expanded || !canOpen, close, ...(leads ? { toggle } : {}) }}>{item.row}</RowContext.Provider>
               {/* The swipe, for a keyboard or a screen reader. */}
-              {item.bubble && <button type="button" className="m-box-bar__aside" onClick={({ currentTarget }) => swap(currentTarget, () => putWorkAside(), '.m-box-bubble')}>Shrink to a bubble</button>}
+              {item.bubble && <button type="button" className="m-box-bar__aside" onClick={({ currentTarget }) => swap(currentTarget, () => shrink(), '.m-box-bubble')}>Shrink to a bubble</button>}
             </div>
           )
         })}
@@ -164,8 +169,11 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
 export function BubbleRoom({ on, conversation, land }: { on: boolean; conversation: RefObject<HTMLElement>; land(): void }) {
   const shown = useWorkBubble().aside && on
   useLayoutEffect(() => {
-    conversation.current?.toggleAttribute('data-work-bubble', shown)
+    const view = conversation.current
+    view?.toggleAttribute('data-work-bubble', shown)
     land()
+    // The message box can go and leave the conversation (access lost): its room goes too.
+    return () => view?.removeAttribute('data-work-bubble')
   }, [shown, conversation, land])
   return null
 }

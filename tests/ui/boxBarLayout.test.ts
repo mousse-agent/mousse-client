@@ -203,6 +203,22 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     // From its first frame on, Go to latest is not under it.
     const first = await page.evaluate(() => ['.m-box-bubble', '.m-to-latest'].map((name) => document.querySelector(name)!.getBoundingClientRect()).map(({ left, right }) => ({ left, right })))
     expect(first[0]!.right <= first[1]!.left || first[0]!.left >= first[1]!.right).toBe(true)
+    // Nor is anything else, all the way in: what is drawn moves inside its button.
+    const clear = await page.evaluate(() => {
+      const coming = document.getAnimations().find((each) => (each as CSSAnimation).animationName === 'm-box-bubble-in')
+      if (!coming) return 'not coming'
+      coming.pause()
+      const drawn = [...document.querySelectorAll('.m-box-bubble__face, .m-box-bubble__count')]
+      const others = [...document.querySelectorAll('.m-to-latest, .bot-tasks-pill')].map((each) => each.getBoundingClientRect())
+      let over = 0
+      for (let at = 0; at < 220; at += 10) {
+        coming.currentTime = at
+        for (const { left, right } of drawn.map((each) => each.getBoundingClientRect())) if (others.some((other) => right > other.left && left < other.right)) over += 1
+      }
+      coming.play()
+      return over
+    })
+    expect(clear).toBe(0)
     await settled(page)
     expect(await page.locator('.m-box-bar').count()).toBe(0)
     const places = await floating(page)
