@@ -10,7 +10,7 @@ import type { LinkedPullRequest } from '../state/router'
 
 type Shown = { host: string; nameWithOwner: string; number: number }
 
-export function PullRequestRows({ entries, shown, onPick }: { entries: readonly ThreadPullRequest[]; shown?: Shown; onPick(picked: LinkedPullRequest): void }) {
+export function PullRequestRows({ entries, shown, onPick }: { entries: readonly ThreadPullRequest[]; shown?: Shown; onPick(picked: LinkedPullRequest, current: boolean): void }) {
   return (
     <div className="m-list m-gh-menu m-gh-pulls">
       {byRepository(entries).map(({ repository, entries: group }) => (
@@ -25,7 +25,7 @@ export function PullRequestRows({ entries, shown, onPick }: { entries: readonly 
               <ListRow
                 key={entry.url} leading={<Icon size={20} className="m-gh-pulls__icon" data-tone={badge?.tone} aria-hidden="true" />} title={entry.title ?? `Pull request #${entry.number}`}
                 detail={<>#{entry.number}{label && ` · ${label}`}{checks && <> · <span data-tone={checks.tone}>{checks.words}</span></>}</>}
-                trailing={current ? <Check size={18} aria-label="On screen" /> : undefined} onClick={() => onPick(identityOf(entry))}
+                trailing={current ? <Check size={18} aria-label="On screen" /> : undefined} onClick={() => onPick(identityOf(entry), current)}
               />
             )
           })}
@@ -49,7 +49,7 @@ export function ThreadPullRequests({ entries, shown, onOpen }: { entries: readon
         <ChevronRight size={16} aria-hidden="true" />
       </button>
       <Sheet open={open} title={`${title} in this thread`} onClose={() => setOpen(false)} swipeToClose>
-        <PullRequestRows entries={entries} shown={shown} onPick={(picked) => { setOpen(false); if (picked.number !== shown.number || picked.nameWithOwner.toLowerCase() !== shown.nameWithOwner.toLowerCase()) onOpen(picked) }} />
+        <PullRequestRows entries={entries} shown={shown} onPick={(picked, current) => { setOpen(false); if (!current) onOpen(picked) }} />
       </Sheet>
     </>
   )

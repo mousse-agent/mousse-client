@@ -209,7 +209,6 @@ const pull = (): PullRequestDetail => ({
   imageProxies: { 'https://github.com/user-attachments/assets/7d1f0a4c-7c2e-4a53-9a43-3f1f0f0a1c11': 'https://private-user-images.githubusercontent.com/1/swipe.webm' },
 })
 
-/** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
 /** The pull requests of the demo threads, as their rows list them. */
 export function fakeThreadPullRequests(threadId: string): ThreadPullRequest[] | undefined {
   const entry = (number: number, title: string, state: ThreadPullRequest['state'], failed = 0, pending = 0, over: Partial<ThreadPullRequest> = {}): ThreadPullRequest => ({
@@ -224,6 +223,19 @@ export function fakeThreadPullRequests(threadId: string): ThreadPullRequest[] | 
   }
 }
 
+/** The page of one that a demo thread lists: short, and written by the viewer. */
+function listedPage({ number, url, nameWithOwner, title = '', state = 'open', isDraft, checkCounts }: ThreadPullRequest): PullRequestDetail {
+  const counts = checkCounts!
+  const checks = ['typecheck', 'test', 'build', 'rules'].map((name, index) => check(name, index < counts.failed ? 'failing' : index < counts.failed + counts.pending ? 'pending' : 'passing'))
+  return {
+    ...pull(), identity: { host: HOST, nameWithOwner, number }, number, title, url, state, isDraft: isDraft === true, body: `${title}, and nothing else.`, headRefName: `change-${number}`, headRepository: nameWithOwner, baseRepository: nameWithOwner,
+    checks: counts.failed ? 'failing' : counts.pending ? 'pending' : 'passing', checkCounts: countsOf(checks), checkRuns: checks, author: VIEWER, reviewDecision: null, reviews: [], reviewRequests: [], assignees: [], labels: [], comments: [], closingIssues: [],
+    additions: 31, deletions: 3, changedFiles: 3, commitCount: 1, createdAt: ago(2 * DAY), updatedAt: ago(DAY), ...(state === 'merged' ? { mergedAt: ago(DAY) } : {}), ...(state === 'open' ? {} : { mergeState: 'unknown' as const }),
+    activity: { viewer: VIEWER, canWrite: true, behind: 0, waitingRuns: [], photos: {}, bots: [], events: [], eventsTruncated: false, threads: {}, reactions: {} },
+  }
+}
+
+/** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
 const linked = (): PullRequestDetail => {
   const url = `https://${HOST}/mousse-agent/mousse/pull/2931`
   const checks = [check('typecheck', 'passing'), check('test', 'passing')]
@@ -274,6 +286,8 @@ export class FakeGitHub implements GitHubApi {
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string; change?: PullRequestChange }> = []
   private readonly pages: GitHubPage[] = [demoFlag('prReady') ? ready(pull()) : demoFlag('prBig') ? big(pull()) : pull(), linked(), issue()]
+  /** The other ones the threads' rows list, by their thread. */
+  private readonly listed = new Map(['t-redesign', 't-relay', 't-voices', 't-landing'].map((id) => [id, fakeThreadPullRequests(id)!.filter(({ number }) => number !== 412 && number !== 2931).map(listedPage)]))
   private sent = 0
   /** The pull requests the other threads opened (fakeThreadGit.ts). */
   private readonly opened = new Map<string, PullRequestDetail>()
@@ -306,10 +320,15 @@ export class FakeGitHub implements GitHubApi {
 
   /** As the thread's computer: only what the thread links, or its own repository has. */
   private page(threadId: string, { host, nameWithOwner, number }: GitHubTarget): GitHubPage {
-    const pages = threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))
+    const pages = [...(threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))), ...(this.listed.get(threadId) ?? [])]
     const page = host === HOST ? pages.find((entry) => entry.number === number && entry.identity.nameWithOwner === nameWithOwner.toLowerCase()) : undefined
     if (!page) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
     return page
+  }
+
+  private put(threadId: string, page: GitHubPage, next: GitHubPage): void {
+    for (const pages of [this.pages, this.listed.get(threadId) ?? []] as GitHubPage[][]) if (pages.includes(page)) pages[pages.indexOf(page)] = next
+    if (this.opened.get(threadId) === page) this.opened.set(threadId, next as PullRequestDetail)
   }
 
   find(threadId: string): Promise<GitPullRequestLookup> {
@@ -350,7 +369,7 @@ export class FakeGitHub implements GitHubApi {
           activity: { ...next.activity!, threads: { ...next.activity!.threads, ...Object.fromEntries(comments.map((entry) => [entry.id, thread(entry.id, { reviewId: id })])) } },
         }
       }
-      this.pages[this.pages.indexOf(page)] = next
+      this.put(threadId, page, next)
       return changed
     }, change)
   }
@@ -362,7 +381,7 @@ export class FakeGitHub implements GitHubApi {
   merge(threadId: string, target: GitHubTarget): Promise<void> {
     return this.answer('merge', threadId, () => {
       const page = this.page(threadId, target)
-      this.pages[this.pages.indexOf(page)] = { ...(page as PullRequestDetail), state: 'merged', mergedAt: ago(0) }
+      this.put(threadId, page, { ...(page as PullRequestDetail), state: 'merged', mergedAt: ago(0) })
     })
   }
 

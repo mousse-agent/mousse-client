@@ -17,13 +17,13 @@ export interface ThreadPullRequest {
   checkCounts?: CheckCounts
 }
 
-/** The most the computer keeps for a thread; past it the oldest leaves. */
-const MAX_THREAD_PULL_REQUESTS = 20
+/** The most the computer keeps for a thread (past it the oldest leaves), and the one it is linked to when that is not among them. */
+const MAX_THREAD_PULL_REQUESTS = 21
 const MAX_URL = 2048
 const STATES: ReadonlySet<unknown> = new Set(['open', 'merged', 'closed'])
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-const count = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0)
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 
 /** Its web address, when it has one: the host it is on comes from it. */
 function webUrl(value: unknown): URL | undefined {
@@ -36,19 +36,23 @@ function webUrl(value: unknown): URL | undefined {
   }
 }
 
+/** Counts that don't add up are left out whole: drawn, they could say that checks passed which didn't. */
 function countsOf(value: unknown): CheckCounts | undefined {
-  if (!isObject(value) || !count(value.total)) return undefined
-  return { passed: count(value.passed), failed: count(value.failed), pending: count(value.pending), waiting: count(value.waiting), total: count(value.total) }
+  if (!isObject(value)) return undefined
+  const { passed, failed, pending, waiting = 0, total } = value
+  if (![passed, failed, pending, waiting, total].every(isCount)) return undefined
+  const counts = { passed, failed, pending, waiting, total } as CheckCounts
+  return counts.total && counts.passed + counts.failed + counts.pending === counts.total && counts.waiting <= counts.pending ? counts : undefined
 }
 
 /** One entry as the computer lists it; undefined for one that is not whole. */
 function entryOf(value: unknown): ThreadPullRequest | undefined {
-  if (!isObject(value) || !webUrl(value.url) || !count(value.number) || typeof value.nameWithOwner !== 'string' || !/^[^\s/]+\/[^\s/]+$/.test(value.nameWithOwner)) return undefined
+  if (!isObject(value) || !webUrl(value.url) || !isCount(value.number) || !value.number || typeof value.nameWithOwner !== 'string' || !/^[^\s/]+\/[^\s/]+$/.test(value.nameWithOwner)) return undefined
   const title = typeof value.title === 'string' ? value.title.trim() : ''
   const state = STATES.has(value.state) ? (value.state as ThreadPullRequest['state']) : undefined
   const counts = state && countsOf(value.checkCounts)
   return {
-    number: count(value.number),
+    number: value.number,
     url: value.url as string,
     nameWithOwner: value.nameWithOwner,
     ...(title ? { title } : {}),
@@ -73,16 +77,26 @@ export function identityOf({ url, nameWithOwner, number }: ThreadPullRequest): {
 export const isSamePullRequest = (entry: ThreadPullRequest, other: { host: string; nameWithOwner: string; number: number }): boolean =>
   entry.number === other.number && entry.nameWithOwner.toLowerCase() === other.nameWithOwner.toLowerCase() && webUrl(entry.url)?.host.toLowerCase() === other.host.toLowerCase()
 
+/** The list, with the one on screen standing as its page says: a page read again, or merged from here, is ahead of the thread's row. */
+export function asShown(entries: readonly ThreadPullRequest[], page: GitPullRequestInfo & { identity: { host: string; nameWithOwner: string } }): ThreadPullRequest[] {
+  return entries.map((entry) => isSamePullRequest(entry, { ...page.identity, number: page.number }) ? {
+    number: entry.number, url: entry.url, nameWithOwner: entry.nameWithOwner, title: page.title, state: page.state,
+    ...(page.isDraft ? { isDraft: true as const } : {}), ...(page.checkCounts.total ? { checkCounts: page.checkCounts } : {}),
+  } : entry)
+}
+
 /** Open, Draft, Merged or Closed; undefined until the computer heard. */
 export const badgeOf = (entry: Pick<ThreadPullRequest, 'state' | 'isDraft'>) => (entry.state ? pullRequestBadge({ state: entry.state, isDraft: entry.isDraft === true }) : undefined)
 
 export type ChecksTone = 'failing' | 'pending' | 'waiting' | 'passing'
 
+const failedWords = (failed: number) => `${failed} ${failed === 1 ? 'check' : 'checks'} failed`
+
 /** What its checks say together: one that failed counts before those that still run, and these before those that wait for approval. */
 export function checksOf(counts: CheckCounts | undefined): { tone: ChecksTone; words: string } | undefined {
   if (!counts?.total) return undefined
   const { failed, pending, waiting } = counts
-  if (failed) return { tone: 'failing', words: `${failed} ${failed === 1 ? 'check' : 'checks'} failed` }
+  if (failed) return { tone: 'failing', words: failedWords(failed) }
   if (pending > waiting) return { tone: 'pending', words: 'checks are running' }
   return waiting ? { tone: 'waiting', words: 'checks wait for approval' } : { tone: 'passing', words: 'checks passed' }
 }
@@ -101,8 +115,9 @@ export function pullRequestsMark(entries: readonly ThreadPullRequest[]): { badge
   const shown = newest.find((entry) => entry.state === 'open') ?? newest[0]!
   const checks = entries.flatMap((entry) => openChecks(entry) ?? [])
   const worst = URGENCY.map((tone) => checks.find((check) => check.tone === tone)).find(Boolean)
+  const failed = entries.reduce((sum, entry) => sum + (entry.state === 'open' ? entry.checkCounts?.failed ?? 0 : 0), 0)
   const total = `${entries.length} pull ${entries.length === 1 ? 'request' : 'requests'}`
-  return { badge: badgeOf(shown), ...(worst ? { checks: worst.tone } : {}), words: [total, stateCounts(entries), worst?.words].filter(Boolean).join(', ') }
+  return { badge: badgeOf(shown), ...(worst ? { checks: worst.tone } : {}), words: [total, stateCounts(entries), failed ? failedWords(failed) : worst?.words].filter(Boolean).join(', ') }
 }
 
 /** "2 open · 1 merged": the states that are known, those with none left out. */

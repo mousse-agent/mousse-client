@@ -8,7 +8,7 @@ import { botTest, newCommitsLine, type ActivityThread } from '../../github/activ
 import { askText, jobsToRead, openItems, type AskSubject } from '../../github/ask'
 import type { PullRequestCommit } from '../../github/files'
 import { countText } from '../../github/headerLogic'
-import type { ThreadPullRequest } from '../../github/threadPullRequests'
+import { asShown, type ThreadPullRequest } from '../../github/threadPullRequests'
 import type { PullRequestCheckLog } from '../../github/types'
 import { CircleCheck, CircleX, Comment, ExternalLink, Eye, GitBranch, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Link2, MoreVertical, Pencil, RefreshCw, Terminal, Wrench } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
@@ -163,7 +163,7 @@ function Page({ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, o
           <div className="m-screen m-panel m-gh" {...(file ? { inert: '' } : {})}>
             <TopBar leading={bar.leading} title={`#${page.number}`} subtitle={page.identity.nameWithOwner} trailing={<><IconButton label="More" onClick={() => setSheet('menu')}><MoreVertical size={20} /></IconButton>{bar.trailing}</>} />
             <div className="m-gh-scroll" data-overscroll="">
-              {mine && onPullRequest && <ThreadPullRequests entries={mine} shown={{ ...page.identity, number: page.number }} onOpen={onPullRequest} />}
+              {mine && onPullRequest && <ThreadPullRequests entries={pull ? asShown(mine, pull) : mine} shown={{ ...page.identity, number: page.number }} onOpen={onPullRequest} />}
               <Head page={page} onPick={setPicker} />
               {newer && <div className="m-gh-newer"><span>{newCommitsLine(pull!, newer)}</span><Button onClick={() => { setCommit(undefined); actions.showNewer() }}>Show</Button></div>}
               {stale && <Notice tone="info">{stale}</Notice>}
