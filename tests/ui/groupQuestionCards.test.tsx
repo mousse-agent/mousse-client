@@ -4,6 +4,7 @@ import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/Channel
 import { groupQuestionsOf } from '../../src/ui/groups/GroupQuestionCard'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
+import { wholePage } from './whole'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
 
@@ -11,7 +12,7 @@ afterEach(() => { cleanup(); forgetUnconfirmedSends() })
 const ask: Message = { messageId: 'q1', sequence: '1', memberId: 'mina', botId: 'notes', text: 'Sure.\n\nWhich colour?\n1. Blue\n2. Red\n   As last year\nTo answer, mention me with one of these or your own words.' }
 const answer: Message = { messageId: 'a1', sequence: '2', memberId: 'jo', mentions: ['notes'], text: '> Which colour?\n\nRed' }
 const settled: Message = { messageId: 's1', sequence: '3', memberId: 'mina', botId: 'notes', text: '> Which colour?\n\nAnswered by Jo: Red' }
-const page = (messages: Message[]) => ({ groupId: 'atlas', channelId: 'd', head: String(messages.length), messages })
+const page = (messages: Message[]) => wholePage({ groupId: 'atlas', channelId: 'd', head: String(messages.length), messages })
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)
 
 function open(messages: Message[], change: (group: ReturnType<typeof atlas>) => { botIds?: string[]; adminsOnly?: boolean } = () => ({}), writable = true) {
@@ -61,12 +62,12 @@ it('replies to a question as words that name no bot', async () => {
   await readable()
   fireEvent.click(within(row('q1')!).getByRole('button', { name: /select/i }))
   fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
-  const box = await screen.findByRole('textbox', { name: 'Message' })
-  // With the question and its choices, so the bot knows what is answered.
-  await waitFor(() => expect(screen.getByRole('list', { name: 'Replying to' })).toHaveTextContent('Which colour? 1. Blue 2. Red'))
-  fireEvent.change(box, { target: { value: 'Blue' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({ text: expect.stringMatching(/^> Notes: Sure\.[^]*Blue$/), mentions: [] })))
+  // With the question and its choices over it.
+  const replies = within(await screen.findByRole('dialog', { name: 'Replies' }))
+  expect(replies.getByText('Which colour?')).toBeInTheDocument()
+  fireEvent.change(replies.getByRole('textbox', { name: 'Message' }), { target: { value: 'Blue' } })
+  fireEvent.click(replies.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.send', expect.objectContaining({ text: 'Blue', parentId: 'q1', mentions: [] })))
 })
 
 it('says which question was asked again, and settles only the bot\'s own', () => {

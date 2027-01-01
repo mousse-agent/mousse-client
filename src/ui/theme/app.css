@@ -1370,6 +1370,7 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
   text-align: left;
 }
 .m-option:active { background: var(--ui-pressed); }
+.m-option--danger, .m-option--danger .m-option__leading { color: var(--danger-text); }
 .m-option--selected { background: var(--accent-tint); }
 .m-option__leading { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; color: var(--text-secondary); }
 .m-option__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

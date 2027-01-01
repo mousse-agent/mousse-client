@@ -7,6 +7,7 @@ import { plusLinked } from '../../net/engine/contract'
 import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
 import { withSafePicture } from '../../plus/profile'
 import { forgetGroups } from '../../connection/groupsCache'
+import { askMousseId } from '../groups/myPicture'
 import { forgetUnsent } from '../groups/unsentStore'
 
 /**
@@ -163,6 +164,8 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
   const setProfile = useCallback((next: { link: string; value: PlusProfile | null } | undefined) => {
     // Its picture is kept only when the app may load it (from the link's Plus address).
     const safe = next?.value ? { link: next.link, value: withSafePicture(next.value, urlOf(next.link)) } : next
+    // The person's Groups show the same picture.
+    if (safe?.value && held.current?.link === safe.link && held.current.value?.avatarUrl !== safe.value.avatarUrl) askMousseId()
     held.current = safe
     setShownProfile(safe)
   }, [])

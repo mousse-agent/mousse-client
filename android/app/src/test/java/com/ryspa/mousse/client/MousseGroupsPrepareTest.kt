@@ -25,7 +25,7 @@ class MousseGroupsPrepareTest {
     private class Client : MousseGroupsBackend {
         override fun request(operation: String, inputJson: String, waitedMs: Long) = "{}"
         override fun listen(events: MousseGroupsEvents) {}
-        override fun watch(groupId: String, channelIds: List<String>) {}
+        override fun watch(groupId: String, channelIds: List<String>, places: Map<String, String>) {}
         override fun unwatch(groupId: String) {}
         override fun setForeground(open: Boolean) {}
         override fun networkChanged() {}

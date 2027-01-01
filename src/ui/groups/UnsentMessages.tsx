@@ -3,17 +3,27 @@ import { ChevronRight } from '../components/icons'
 import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { isLost, onSend, outbox } from './ChannelChat'
+import { changes, lostEdits, subscribeChanges } from './messageChanges'
 
 /** What this person wrote in channels that are not theirs any more, or gone. */
-const stranded = () => outbox.slots().flatMap(slot => {
+const stranded = () => [...new Set([...outbox.slots(), ...changes.slots()])].flatMap(slot => {
   const [groupId, channelId] = slot.split('/') as [string, string]
-  return isLost(groupId, channelId) ? outbox.list(slot).filter(one => one.state === 'failed' && one.input.text).map(one => ({ slot, one })) : []
+  if (!isLost(groupId, channelId)) return []
+  return [
+    ...outbox.list(slot).filter(one => one.state === 'failed').map(({ input: { clientMessageId: id, text }, from, maybe }) => ({ id, from, text, maybe, remove: () => outbox.remove(slot, id) })),
+    // The words of an edit that was not saved.
+    ...lostEdits(slot).map(({ input: { opId: id, text }, from }) => ({ id, from, text, maybe: undefined, remove: () => changes.discard(slot, id) })),
+  ].filter(one => one.text)
 })
+const subscribe = (listener: () => void) => {
+  const stops = [onSend(listener), subscribeChanges(listener)]
+  return () => { for (const stop of stops) stop() }
+}
 
 /** Under the Groups: messages that have no channel left to stand in. They go nowhere else, so they are there to copy or remove. */
 export function UnsentMessages() {
   const [open, setOpen] = useState(false)
-  useSyncExternalStore(onSend, () => stranded().map(({ one }) => one.input.clientMessageId).join())
+  useSyncExternalStore(subscribe, () => stranded().map(one => one.id).join())
   const all = stranded()
   if (!all.length) return null
   return (
@@ -24,9 +34,9 @@ export function UnsentMessages() {
       {open && (
         <Sheet open title="Unsent messages" onClose={() => setOpen(false)}>
           <div className="mg-sheet mg-stack">
-            {all.map(({ slot, one: { input, from, maybe } }) => <Stranded key={input.clientMessageId} where={`${from.group} · #${from.channel}`} text={input.text} maybe={maybe} onRemove={() => {
+            {all.map(({ id, from, text, maybe, remove }) => <Stranded key={id} where={`${from.group} · #${from.channel}`} text={text} maybe={maybe} onRemove={() => {
               if (all.length === 1) setOpen(false)
-              outbox.remove(slot, input.clientMessageId)
+              remove()
             }} />)}
           </div>
         </Sheet>

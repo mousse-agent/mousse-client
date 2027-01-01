@@ -5,8 +5,8 @@
 // computer answered is saved; every change still goes to the computer, which decides whether this
 // phone may. Each save replaces the entry, so a group, channel or message gone there is gone here too.
 import { Capacitor } from '@capacitor/core'
-import { isMessage, type ChannelInfo, type GroupInfo, type GroupSummary, type Message } from '../ui/groups/contract'
-import { standing } from '../ui/groups/history'
+import { isChannelMessage, type ChannelInfo, type ChannelMessage, type GroupInfo, type GroupSummary } from '../ui/groups/contract'
+import { MAIN_LIST, packCopy, trimmed, unpackCopy, type GroupCopy, type PackedCopy } from '../ui/groups/groupCopy'
 import { groupsCacheKeyStorage } from '../storage'
 import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
 
@@ -18,11 +18,11 @@ export const GROUPS_CACHE_MAX_BYTES = 4 * 1024 * 1024
 /** An entry larger than this stays in memory only. */
 export const GROUPS_CACHE_MAX_ENTRY_BYTES = 512 * 1024
 /**
- * The newest messages of a channel that are saved; older ones load from the computer. The saved copy is only a cache for
- * a quick open: a chat shows any number of messages, read page by page as the person scrolls up, and however far they
- * scrolled back, only these are saved, so how much of a channel was read never makes its entry larger.
+ * What is saved of a channel: its newest messages, and the replies read last; older ones load from the computer. The saved
+ * copy is only a cache for a quick open: a chat shows any number of messages, read page by page as the person scrolls up,
+ * and however far they scrolled back, only these are saved, so how much of a channel was read never makes its entry larger.
  */
-export const GROUPS_CACHE_MESSAGES = 100
+export const GROUPS_CACHE_CHAT = { messages: 100, replies: 8, bytes: 400 * 1024 }
 export const GROUPS_CACHE_DB = 'mousse-groups-cache'
 
 /** The entry that holds the groups list. */
@@ -35,10 +35,20 @@ export const detailsKey = (groupId: string, channelId: string) => JSON.stringify
 /** The groups list, one channel's newest messages, or its details, as the phone last saw them. */
 export type CachedGroups =
   | { kind: 'list'; groups: GroupSummary[]; savedAt: number }
-  | { kind: 'chat'; messages: Message[]; savedAt: number }
+  | { kind: 'chat'; copy: PackedCopy; savedAt: number }
   | { kind: 'details'; group: GroupInfo; channel?: ChannelInfo; savedAt: number }
 
-export type GroupsCacheScope = ThreadCacheScope<CachedGroups>
+/** Somebody's picture (a WebP in base64), under what it is: another one has another key. */
+type SavedPicture = { data: string; savedAt: number }
+export const pictureKey = (groupId: string, picture: string) => JSON.stringify(['picture', groupId, picture])
+export const PICTURES_CACHE_DB = 'mousse-groups-pictures'
+const PICTURES_KIND: CacheEntryKind<SavedPicture> = {
+  format: 1,
+  parse: ({ data, savedAt }) => (typeof data === 'string' && typeof savedAt === 'number' ? { data, savedAt } : undefined),
+}
+
+/** `pictures`: the people of these Groups. Counted apart, so that many faces push no channel out, and forgotten with them. */
+export type GroupsCacheScope = ThreadCacheScope<CachedGroups> & { pictures?: ThreadCacheScope<SavedPicture> }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -64,14 +74,30 @@ const isChannelInfo = (value: unknown): value is ChannelInfo =>
   isObject(value) && typeof value.groupId === 'string' && typeof value.channelId === 'string' && typeof value.name === 'string'
   && isStrings(value.memberIds) && isStrings(value.botIds) && typeof value.adminsOnly === 'boolean'
 
+const isNumber = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value)
+const isCopy = (value: unknown): value is PackedCopy =>
+  isObject(value) && [value.clock, value.head, value.floor ?? '0'].every(isNumber) && Array.isArray(value.messages) && value.messages.every(isChannelMessage)
+  && isObject(value.lists) && Object.values(value.lists).every(list => isObject(list) && [list.from, list.to, list.maxRead ?? '0'].every(isNumber))
+/**
+ * A channel saved before its messages had a clock. It shows while the Group's server waits for its own update, and the
+ * first page read there takes its place.
+ */
+function fromBefore(saved: unknown): PackedCopy | undefined {
+  const messages = Array.isArray(saved) ? saved.map(message => ({ version: '0', ...message, clock: '0' }) as ChannelMessage) : [], last = messages.at(-1)
+  return last && messages.every(isChannelMessage)
+    ? { clock: '0', head: last.sequence, messages, lists: { [MAIN_LIST]: { from: messages[0]!.sequence, to: last.sequence, older: true } } } : undefined
+}
+
 const GROUPS_KIND: CacheEntryKind<CachedGroups> = {
   format: GROUPS_CACHE_FORMAT,
   parse(value) {
     if (typeof value.savedAt !== 'number') return undefined
     if (value.kind === 'list' && Array.isArray(value.groups) && value.groups.every(isGroup))
       return { kind: 'list', groups: value.groups, savedAt: value.savedAt }
-    if (value.kind === 'chat' && Array.isArray(value.messages) && value.messages.every(isMessage))
-      return { kind: 'chat', messages: value.messages, savedAt: value.savedAt }
+    if (value.kind === 'chat') {
+      const copy = isCopy(value.copy) ? value.copy : fromBefore(value.messages)
+      return copy && { kind: 'chat', copy, savedAt: value.savedAt }
+    }
     if (value.kind === 'details' && isGroupInfo(value.group) && (value.channel === undefined || isChannelInfo(value.channel)))
       return value.channel === undefined
         ? { kind: 'details', group: value.group, savedAt: value.savedAt }
@@ -89,12 +115,8 @@ export function groupsCache(backend: ThreadCacheBackend | undefined = indexedDbT
   })
 }
 
-/** The entry to save for a channel's newest page: its newest messages, each once, oldest first. */
-export function savedChat(messages: readonly Message[], savedAt: number): CachedGroups {
-  const byId = new Map<string, Message>()
-  for (const message of messages) byId.set(message.messageId, message)
-  return { kind: 'chat', messages: [...byId.values()].slice(-GROUPS_CACHE_MESSAGES), savedAt }
-}
+/** The entry to save for a channel: the newest part of what the phone holds of it, and how far the live updates brought it. */
+export const savedChat = (copy: GroupCopy, savedAt: number): CachedGroups => ({ kind: 'chat', copy: packCopy(trimmed(copy, GROUPS_CACHE_CHAT)), savedAt })
 
 /**
  * The entry to save for the groups list. A Group this phone could not read, or only knows from another device
@@ -106,74 +128,16 @@ export function savedList(groups: readonly GroupSummary[], savedAt: number): Cac
 
 /** The saved groups, or undefined when the entry is not a list. */
 export const cachedGroups = (entry: CachedGroups | undefined) => (entry?.kind === 'list' ? entry.groups : undefined)
-/** The saved messages, or undefined when the entry is not a chat. */
-export const cachedMessages = (entry: CachedGroups | undefined) => (entry?.kind === 'chat' ? entry.messages : undefined)
-
-const sequenceOf = (value: unknown) => (typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : undefined)
-
-/**
- * A channel's messages saved before this app start, on their way from the phone's storage. They are older than every page
- * the computer gives meanwhile, so each page says which of them still stand, whichever chat of the channel asked for it and
- * whether or not that chat is still open.
- */
-export class StoredMessages {
-  /** Settles once the storage was read; never rejects. */
-  readonly ready: Promise<void>
-  /** Retention removed every message up to this one. */
-  floor = 0n
-  head?: bigint
-  readonly ids = new Map<string, string>()
-  private saved?: Message[]
-  private dropped = false
-
-  constructor(read: Promise<Message[] | undefined>) {
-    this.ready = read.then(saved => { this.saved = saved }, () => undefined)
-  }
-
-  /** Access was lost meanwhile: none of them comes back, also once the channel is allowed again. */
-  drop() { this.dropped = true }
-
-  /** The computer gave this page. A lower head than an earlier one means a server restored from a backup. */
-  accept(page: { head?: unknown; floor?: unknown; messages: readonly unknown[] }) {
-    const head = sequenceOf(page.head), floor = sequenceOf(page.floor)
-    if (head !== undefined && (this.head === undefined || head < this.head)) this.head = head
-    if (floor !== undefined && floor > this.floor) this.floor = floor
-    // Above the lowest head nothing saved stands, so the IDs there are not needed.
-    for (const message of page.messages) if (isMessage(message)) {
-      const at = sequenceOf(message.sequence)
-      if (at !== undefined && (this.head === undefined || at <= this.head)) this.ids.set(message.sequence, message.messageId)
-    }
-  }
-
-  /** The saved messages that still stand by all pages so far; undefined when none do. Only once `ready`. */
-  standing(): Message[] | undefined {
-    return this.dropped || !this.saved ? undefined : standing(this.saved, this)
-  }
-}
-
-// The reads on their way, for each sign-in: a chat closed and opened again meanwhile waits for the same one.
-const storedReads = new WeakMap<GroupsCacheScope, Map<string, StoredMessages>>()
-/**
- * The messages saved before this app start, when they are not in memory yet. Live ones saved while they are read do not
- * take their place, so the chat can join the two.
- */
-export function storedMessages(scope: GroupsCacheScope, key: string): StoredMessages | undefined {
-  const reads = storedReads.get(scope) ?? new Map<string, StoredMessages>()
-  storedReads.set(scope, reads)
-  if (reads.has(key) || scope.peek(key)) return reads.get(key)
-  const read = new StoredMessages(scope.stored(key).then(cachedMessages))
-  reads.set(key, read)
-  void read.ready.then(() => reads.delete(key))
-  return read
-}
+/** What was saved of a channel, or undefined when the entry is not a chat. */
+export const cachedCopy = (entry: CachedGroups | undefined) => (entry?.kind === 'chat' ? unpackCopy(entry.copy) : undefined)
 
 /** The saved details, or undefined when the entry holds none. */
 export const cachedDetails = (entry: CachedGroups | undefined) =>
   (entry?.kind === 'details' ? { group: entry.group, channel: entry.channel } : undefined)
 
-/** Whether a saved key belongs to this Group's channels: their messages or details. */
-export const isOfGroup = (groupId: string, key: string) =>
-  ['chat', 'details'].some(kind => key.startsWith(JSON.stringify([kind, groupId]).slice(0, -1) + ','))
+/** Whether a saved key belongs to this Group: the messages and details of its channels, and its people's pictures. */
+export const isOfGroup = (groupId: string, key: string, kinds = ['chat', 'details', 'picture']) =>
+  kinds.some(kind => key.startsWith(JSON.stringify([kind, groupId]).slice(0, -1) + ','))
 
 // In slices: one call with every byte of a large entry as an argument goes past the engine's limit.
 function toBase64(bytes: Uint8Array) {
@@ -241,11 +205,16 @@ export function secureCacheKey(storage: { get(): Promise<string | null>; set(val
 /** The one key of all that this phone keeps of Groups. */
 export const groupsKey = secureCacheKey()
 
+/** Encrypted on disk in the app, in memory only where secure storage is not native. */
+function onPhone(name: string) {
+  const disk = Capacitor.isNativePlatform() && globalThis.crypto?.subtle ? indexedDbThreadCacheBackend(undefined, name) : undefined
+  return disk && encryptedBackend(disk, groupsKey)
+}
+
 let shared: ThreadCache<CachedGroups> | undefined
-/** The phone's saved Groups: encrypted on disk in the app, in memory only where secure storage is not native. */
+/** The phone's saved Groups. */
 function sharedGroupsCache(): ThreadCache<CachedGroups> {
-  const disk = Capacitor.isNativePlatform() && globalThis.crypto?.subtle ? indexedDbThreadCacheBackend(undefined, GROUPS_CACHE_DB) : undefined
-  return shared ??= new ThreadCache<CachedGroups>(disk && encryptedBackend(disk, groupsKey), {
+  return shared ??= new ThreadCache<CachedGroups>(onPhone(GROUPS_CACHE_DB), {
     kind: GROUPS_KIND,
     maxThreads: GROUPS_CACHE_MAX_ENTRIES,
     maxBytes: GROUPS_CACHE_MAX_BYTES,
@@ -253,13 +222,25 @@ function sharedGroupsCache(): ThreadCache<CachedGroups> {
   })
 }
 
+let sharedFaces: ThreadCache<SavedPicture> | undefined
+/** The pictures of people in them. `groupPictures.ts` has those that show in memory. */
+function sharedPictures(): ThreadCache<SavedPicture> {
+  return sharedFaces ??= new ThreadCache<SavedPicture>(onPhone(PICTURES_CACHE_DB), { kind: PICTURES_KIND, maxThreads: 1_000, maxBytes: 30 * 1024 * 1024, memoryThreads: 1 })
+}
+
 /**
  * The saved Groups of one sign-in (`account` names the Groups source, `profileId` the person). Opening it forgets
  * what any other sign-in of that source saved, so a phone that signs in as someone else never shows the last one's.
  */
-export function openGroupsScope(account: string, profileId: string, cache = sharedGroupsCache()): GroupsCacheScope {
-  void cache.retainComputers(account, new Set([profileId])).catch(() => undefined)
-  return cache.scope(account, profileId)
+export function openGroupsScope(account: string, profileId: string, cache = sharedGroupsCache(), faces = sharedPictures()): GroupsCacheScope {
+  for (const one of [cache, faces]) void one.retainComputers(account, new Set([profileId])).catch(() => undefined)
+  const scope = cache.scope(account, profileId), pictures = faces.scope(account, profileId)
+  // Whatever takes a Group away takes its people's pictures along.
+  return {
+    ...scope, pictures,
+    retain: async keep => { await Promise.all([scope.retain(keep), pictures.retain(keep)]) },
+    refused: async (request, key) => { await Promise.all([scope.refused(request, key), key === undefined && pictures.clear()]) },
+  }
 }
 
 // What lost access takes away (a refused Group, a channel taken away) before any scope of its source opened, as during
@@ -276,9 +257,9 @@ export function takeDeferred(account: string): Array<(scope: GroupsCacheScope) =
 }
 
 /** Forgets every saved Group of a source: on sign-out. */
-export function forgetGroups(account: string, cache = sharedGroupsCache()): Promise<void> {
+export async function forgetGroups(account: string, cache = sharedGroupsCache(), faces = sharedPictures()): Promise<void> {
   // At once for every scope of the source, also one that has saved nothing yet but has a read under way.
-  return cache.clearAccount(account).catch(() => undefined)
+  await Promise.all([cache, faces].map(one => one.clearAccount(account).catch(() => undefined)))
 }
 
 // The saved Groups behind a session's request function, so the channel chat reads and saves the messages of the
@@ -295,7 +276,8 @@ export function keptEntries(groups: readonly GroupSummary[], refusal: (code: str
     keep.add(chatKey(group.groupId, channel.channelId))
     keep.add(detailsKey(group.groupId, channel.channelId))
   }
-  return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key))
+  const listed = groups.filter(group => !group.unreachable).map(group => group.groupId)
+  return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key)) || listed.some(groupId => isOfGroup(groupId, key, ['picture']))
 }
 
 // A channel this phone may no longer read: its saved messages and details go, and screens are told, whichever screen

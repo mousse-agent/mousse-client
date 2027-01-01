@@ -5,6 +5,7 @@ import type { Changed, GroupsSource, Input, Method, Request } from '../../src/ui
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasPreview } from './atlasPreview'
+import { wholePage } from './whole'
 
 afterEach(() => { cleanup(); localStorage.clear(); forgetUnconfirmedSends() })
 
@@ -26,7 +27,7 @@ function mount() {
   sample.session.request = (async (method: Method, input: Input<Method>) => {
     if (method === 'groups.open') {
       const { groupId, channelId } = input as Input<'groups.open'>
-      return { groupId, channelId, head: '0', messages: [] }
+      return wholePage({ groupId, channelId, messages: [] })
     }
     if (method === 'groups.list' && ++reads > 6) throw new Error('Too many Group list reads')
     if (method === 'groups.list') {

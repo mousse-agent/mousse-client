@@ -3,16 +3,18 @@
 import { QUICK_REACTIONS } from '../bots/reactionJournal'
 import { Plus } from './icons'
 
-/** Someone who chose another one finds it here too, in the last one's place. */
-const choices = (mine: string | undefined): readonly string[] =>
-  !mine || (QUICK_REACTIONS as readonly string[]).includes(mine) ? QUICK_REACTIONS : [...QUICK_REACTIONS.slice(0, -1), mine]
+/** Someone who chose others finds the last two of them here too, in the last places. */
+function choices(mine: readonly string[]): readonly string[] {
+  const others = mine.filter((emoji) => !(QUICK_REACTIONS as readonly string[]).includes(emoji)).slice(-2)
+  return [...QUICK_REACTIONS.slice(0, QUICK_REACTIONS.length - others.length), ...others]
+}
 
-export function QuickReactions({ mine, onPick, onAll }: { mine?: string; onPick(emoji: string): void; onAll(): void }) {
+export function QuickReactions({ mine, onPick, onAll }: { mine: readonly string[]; onPick(emoji: string): void; onAll(): void }) {
   return (
     <>
       {choices(mine).map((emoji) => (
-        <button key={emoji} type="button" className="m-quick-emoji" aria-pressed={emoji === mine}
-          aria-label={emoji === mine ? `Remove your reaction ${emoji}` : `React ${emoji}`} onClick={() => onPick(emoji)}>
+        <button key={emoji} type="button" className="m-quick-emoji" aria-pressed={mine.includes(emoji)}
+          aria-label={mine.includes(emoji) ? `Remove your reaction ${emoji}` : `React ${emoji}`} onClick={() => onPick(emoji)}>
           <span>{emoji}</span>
         </button>
       ))}

@@ -6,7 +6,10 @@ import { BotSheet } from './BotSheet'
 import type { GroupInfo } from './contract'
 import { GroupChip } from './GroupChip'
 import { settled, useFeatures, useRead, type Features } from './permissionCalls'
-import { GroupBotFace, Portrait } from './Roster'
+import { PeopleOf } from './GroupWho'
+import { OwnPicture } from './OwnPicture'
+import { PersonFace } from './PersonFace'
+import { GroupBotFace } from './Roster'
 import { sameNames } from './sameNames'
 import type { Directory } from './useGroups'
 
@@ -48,11 +51,12 @@ export function useGroupCard({ directory, features: known, group, message }: {
   if (person) {
     const theirs = bots.filter(b => b.ownerMemberId === id), write = message(person.memberId, features)
     now = {
-      face: <Portrait name={person.name} />, name: person.name,
+      face: <PersonFace id={person.memberId} name={person.name} />, name: person.name,
       about: about(ROLES[person.role], mark(members.map(m => ({ id: m.memberId, name: m.name })))),
       body: <>
         {theirs.length > 0 && <div className="mg-profile__bots" role="group" aria-label="Bots">{theirs.map(b => <GroupChip key={b.botId} id={b.botId} people={{ members, bots }} size={24} />)}</div>}
         {write && leave('Message', write)}
+        {id === myMemberId && features.had('groups.picture.set') && <OwnPicture group={group!} changed={() => directory.reread?.()} />}
       </>,
     }
   } else if (bot) {
@@ -72,13 +76,13 @@ export function useGroupCard({ directory, features: known, group, message }: {
   const shown = last.current
   return {
     cardOf,
-    card: <>
+    card: <PeopleOf group={group}>
       <Sheet open={!!now} onClose={() => setId(undefined)} swipeToClose
         title={shown && <span className="mg-profile">{shown.face}<span><span className="mg-profile__name" dir="auto">{shown.name}</span> <small>{shown.about}</small></span></span>}>
         <div ref={body} className="mg-profile__body" tabIndex={-1}>{shown?.body}</div>
       </Sheet>
       {settings && group && <BotSheet directory={directory} features={features} group={group} roles={roles} botId={settings} onClose={() => setSettings(undefined)} />}
-    </>,
+    </PeopleOf>,
   }
 }
 

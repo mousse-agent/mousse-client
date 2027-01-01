@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { botMention, type BotToken } from '../lib/composerText'
 import { messageText, operationId, type GroupInfo, type Session } from './contract'
+import { nameable } from './groupNames'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from './groupPrivateDrafts'
 import { settled, useRead, type Features } from './permissionCalls'
 import { sendingOf } from './privateStore'
@@ -113,16 +114,15 @@ export function draftBody(input: { text: string; mentions: string[]; lock?: { me
   }
 }
 
-/** Where the bots a draft names stand in its words: it keeps whom, not where. One whose name is not there is not named. */
-export function draftPicks(body: Pick<PrivateDraftBody, 'text' | 'mentions'>, bots: GroupInfo['bots']): BotToken[] {
+/** Where those a draft names stand in its words: it keeps whom, not where. One whose name is not there is not named. */
+export function draftPicks(text: string, ids: readonly string[], people: Pick<GroupInfo, 'bots' | 'members'>): BotToken[] {
   const found: BotToken[] = []
-  for (const id of body.mentions) {
-    const name = bots.find(bot => bot.botId === id)?.name
-    if (!name) continue
+  // The longest first: `@Ann` begins `@Ann Lee` too.
+  for (const { id, name } of nameable(people).filter(one => ids.includes(one.id)).sort((a, b) => b.name.length - a.name.length)) {
     const word = botMention(name)
-    for (let start = body.text.indexOf(word); start >= 0; start = body.text.indexOf(word, start + 1)) {
+    for (let start = text.indexOf(word); start >= 0; start = text.indexOf(word, start + 1)) {
       const end = start + word.length
-      if (found.some(token => start < token.end && end > token.start) || (start && !/[\s([{"']/u.test(body.text[start - 1]!)) || /^[\p{L}\p{N}\p{M}_-]/u.test(body.text.slice(end))) continue
+      if (found.some(token => start < token.end && end > token.start) || (start && !/[\s([{"']/u.test(text[start - 1]!)) || /^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end))) continue
       found.push({ id, name, start, end })
       break
     }

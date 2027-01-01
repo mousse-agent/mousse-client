@@ -6,6 +6,7 @@ import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import type { ChannelInfo, GroupAudience, GroupInfo, GroupReader, GroupSummary, Session } from '../../src/ui/groups/contract'
 import { everyoneWords, isAudience, readersWords } from '../../src/ui/groups/audience'
 import type { Directory } from '../../src/ui/groups/useGroups'
+import { wholePage } from './whole'
 
 afterEach(() => {
   cleanup()
@@ -33,7 +34,7 @@ function setup(methods: string[] | { code: string } = ['groups.audience'], watch
     if (method === 'groups.info') return Promise.resolve(info)
     if (method === 'groups.channels.info') return Promise.resolve(channel)
     if (method === 'groups.channels.mute') return Promise.resolve({ groupId: 'g1', channelId: 'd', revision: '2' })
-    return Promise.resolve({ groupId: 'g1', channelId: 'd', head: '0', messages: [] })
+    return Promise.resolve(wholePage({ groupId: 'g1', channelId: 'd', messages: [] }))
   }) as unknown as Session['request']
   const directory = (more: object = {}): Directory => ({
     session: { profileId: 'me', sessionId: 's', writable: true, request, ...(watched ? { watch: async () => undefined } : {}) }, sessionVersion: 1, signInCheck: 1, version: 1,
@@ -185,7 +186,7 @@ describe('who can read a channel', () => {
     const { asked, update } = setup()
     await flush()
     await act(async () => asked[0]!.resolve(audience()))
-    await update({ watchesBegun: 1 })
+    await update({ watchesBegun: new Map([['atlas', 1]]) })
     await flush()
     expect(screen.getByText(/you and Sam/)).toBeTruthy()
     expect(asked).toHaveLength(1)

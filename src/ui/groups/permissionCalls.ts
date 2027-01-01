@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { NAME_REFUSED, operationId, type FILE_METHODS, type Input, type Request } from './contract'
+import { NAME_REFUSED, operationId, type FILE_METHODS, type Input, type PICTURE_METHODS, type Request } from './contract'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionMethod } from './groupPermissions'
 import { forgetAdds } from './ownerAdds'
 import { codeOf, UNSEEN } from './problems'
-import type { Directory } from './useGroups'
+import type { Counts, Directory } from './useGroups'
 
 const METHODS = new Set<string>(GROUP_PERMISSION_METHODS)
 export const isPermissionMethod = (method: string) => METHODS.has(method)
@@ -18,17 +18,22 @@ const stampOf = (directory?: Directory) => JSON.stringify([directory?.sessionVer
 export const settled = (directory: Directory & { permissionsPending?: ReadonlySet<string> }, groupId: string) =>
   directory.status === 'ready' && !directory.permissionsPending?.has(groupId)
 
+/** How often it was told of this Group, or of any. */
+const heard = (counts: Counts | undefined, groupId?: string) =>
+  groupId === undefined ? [...counts?.values() ?? []].reduce((sum, count) => sum + count, 0) : counts?.get(groupId) ?? 0
+
 /**
  * What `read` answers for `subject`, read anew with every new list of Groups. Only the newest read counts, so a late
  * answer never brings back what a newer one replaced. Nothing shows of another subject or sign-in, nor once a read failed.
  * What was read under an older list is gone too, unless `keep`: what the person has open and may be changing stays while
  * it is read again, or while that has to wait (`ready` false) or the connection is away. It is read again too once a live
  * watch came up (`watchesBegun`). Not once access may have been taken away (`accessHeard`): then it is gone until it is
- * read anew.
+ * read anew. `of`: only what is heard of this Group counts. The list reads each of its Groups, and with a word from one
+ * it would read them all.
  */
-export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true }: { keep?: boolean; ready?: boolean } = {}) {
-  const stamp = stampOf(directory) + ready + (keep ? directory?.watchesBegun ?? 0 : '')
-  const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${directory?.accessHeard ?? 0}:${about}`
+export function useRead<T>(directory: Directory | undefined, about: string | undefined, read: () => Promise<T>, { keep = false, ready = true, of }: { keep?: boolean; ready?: boolean; of?: string } = {}) {
+  const stamp = stampOf(directory) + ready + (keep ? heard(directory?.watchesBegun, of) : '')
+  const subject = about === undefined ? undefined : `${directory?.sessionVersion}:${heard(directory?.accessHeard, of)}:${about}`
   const [held, setHeld] = useState<Held<T>>({})
   // Each read and each change has a number, in the order they began: of the newest read, and of what is held now.
   const began = useRef(0)
@@ -80,7 +85,7 @@ export function useRead<T>(directory: Directory | undefined, about: string | und
   return { ...result, again, mark, accept }
 }
 
-type Offers = (method: GroupPermissionMethod | typeof FILE_METHODS[number]) => boolean
+type Offers = (method: GroupPermissionMethod | typeof FILE_METHODS[number] | typeof PICTURE_METHODS[number]) => boolean
 export type Features = {
   /** Not known: neither offered nor said to be missing. */
   known: boolean
@@ -103,7 +108,7 @@ export function useFeatures(directory: Directory, groupId: string, ready: boolea
     }, reason => {
       if (codeOf(reason) === 'unsupported') return new Set<string>()
       throw reason
-    }), { keep: true, ready: ready && settled(directory, groupId) })
+    }), { keep: true, ready: ready && settled(directory, groupId), of: groupId })
   const has: Offers = method => !!value?.has(method)
   return { known: !!value, has, had: value ? has : method => !!saidLast.get(place)?.has(method) }
 }

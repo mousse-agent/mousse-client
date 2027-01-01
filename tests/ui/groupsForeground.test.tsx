@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupInfo, GroupsSource, Request } from '../../src/ui/groups/contract'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
@@ -6,6 +6,7 @@ import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { nativeGroups } from '../../src/ui/groups/native'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlas } from './atlas'
+import { wholePage } from './whole'
 
 // The phone's own Groups, so the saved list stays on screen while the sign-in is checked again, as on a phone.
 vi.mock('../../src/ui/groups/native', () => ({ nativeGroups: vi.fn() }))
@@ -94,15 +95,15 @@ async function mount({ manage = false, direct = false } = {}) {
       return Promise.resolve({ groupId: 'atlas', channelId: input.channelId, requestId: 'r1', revision: String(BigInt(found.revision) + 1n) })
     }
     if (method === 'groups.open') {
-      return Promise.resolve({ groupId: 'atlas', channelId: input.channelId, head: String(state.messages.length),
-        messages: state.messages.map((text, i) => ({ messageId: text, memberId: 'jo', text, sequence: `${i + 1}` })) })
+      return Promise.resolve(wholePage({ groupId: 'atlas', channelId: input.channelId, head: String(state.messages.length),
+        messages: state.messages.map((text, i) => ({ messageId: text, memberId: 'jo', text, sequence: `${i + 1}` })) }))
     }
     const channel = found.channels.find(c => c.channelId === input.channelId)!
     const details = () => ({ ...channel, groupId: found.groupId, revision: found.revision, memberIds: channel.isGeneral ? found.members.map(m => m.memberId) : state.members[channel.channelId] ?? found.members.map(m => m.memberId), botIds: [], canManage: true, adminsOnly: state.adminsOnly, muted: false })
     return state.details ? state.details.then(details) : Promise.resolve(details())
   }) as unknown as Request
   const source: GroupsSource = {
-    session: async () => ({ ...await (sessions.shift() ?? state.signIn), writable: true, chat: true, manage, request, ...(direct ? {} : { watch, unwatch }) }),
+    session: async () => ({ ...await (sessions.shift() ?? state.signIn), writable: true, chat: true, manage, request, ...(direct ? {} : { watch, unwatch: async (groupId: string, by?: string) => { if (by !== 'list') await unwatch(groupId) } }) }),
     listen: async notify => { changed = notify; return () => {} },
   }
   vi.mocked(nativeGroups).mockReturnValue(source)
@@ -430,16 +431,16 @@ it('sends nothing on return until the channel says again who may', async () => {
   expect(since()).not.toContain('send')
 })
 
-it('still says new messages do not show by themselves after a return in the same sign-in', async () => {
-  const { tell, open, away, back } = await mount()
-  await open()
-  await tell({ reason: 'coverage', notLive: ['g'] })
-  const late = 'New messages do not show by themselves here. This Group’s server needs an update.'
-  expect(screen.getByText(late)).toBeVisible()
+it('still says that the server needs an update after a return in the same sign-in, until the watch begins', async () => {
+  const { tell, away, back } = await mount()
+  await tell({ reason: 'ended', error: 'server_update_required' })
+  const row = () => within(screen.getByRole('region', { name: 'Atlas' }))
+  expect(row().getByText('Needs an update')).toBeVisible()
   await away()
   await back()
-  await screen.findByText('one')
-  expect(screen.getByText(late)).toBeVisible()
+  expect(row().getByText('Needs an update')).toBeVisible()
+  await tell({ reason: 'resumed' })
+  expect(row().queryByText('Needs an update')).toBeNull()
 })
 
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })

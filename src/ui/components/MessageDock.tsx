@@ -121,7 +121,7 @@ export function MessageDock({ place, reactionOn, ...props }: MessageDockProps) {
     <DockBar label={selecting ? 'Selected messages' : 'Select text'} onLeave={leave}>
       {reaction && (
         <div className="m-message-dock__emoji" role="group" aria-label="React to this message">
-          <QuickReactions mine={reaction.mine} onPick={reactWith(reaction)} onAll={() => setAll(true)} />
+          <QuickReactions mine={reaction.mine ? [reaction.mine] : []} onPick={reactWith(reaction)} onAll={() => setAll(true)} />
         </div>
       )}
       <div className="m-message-dock__row">

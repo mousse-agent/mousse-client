@@ -1,138 +1,172 @@
 // What people reacted with, under a channel's message: each emoji with how many chose it. A tap adds this person's or
-// takes it away, and holding one names who reacted. One each, so another takes the place of the last.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { toggled } from '../bots/reactionJournal'
+// takes it away, holding one names who reacted, and after the last is a button for another. The message carries them
+// (`ChannelMessage`).
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SmilePlus } from '../components/icons'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { Sheet } from '../components/Sheet'
 import { useLongPress } from '../hooks/useLongPress'
-import type { GroupInfo, Message, Request } from './contract'
-import { reactionsOf, shownReactions, type MessageReactions as Shown } from './groupReactions'
-import { Portrait } from './Roster'
+import { showToast } from '../toast/toastStore'
+import type { ChannelMessage, GroupInfo, Message, Reaction, Request } from './contract'
+import { codeOf } from './problems'
+import { PersonFace } from './PersonFace'
 
 type People = Pick<GroupInfo, 'myMemberId' | 'members'>
 
 /** The reactions of a chat's messages. */
 export type RowReactions = {
-  of(messageId: string): Shown | undefined
-  /** The one this person has on a message. */
-  mine(messageId: string): string | undefined
-  /** Sets it, or takes it away. Missing while none can be given here. */
-  react?(messageId: string, emoji: string | null): void
-  /** The last one given on this screen, which pops in. */
-  picked?: { messageId: string; emoji: string | null }
+  /** What a message shows: what its server said, with this person's own picks where it does not have them yet. */
+  of(message: Message): readonly Reaction[]
+  /** Puts one of this person's emoji on a message, or takes it away. Missing while none can be given here. */
+  react?(messageId: string, emoji: string, on: boolean): void
 }
 
-/** The first and last message in view, by their place among `ids`. Its end, where nothing is laid out. */
-function inView(box: HTMLElement | null, ids: readonly string[]) {
-  const { top, bottom } = box?.getBoundingClientRect() ?? { top: 0, bottom: 0 }
-  const seen = [...box?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []].filter(row => {
-    const at = row.getBoundingClientRect()
-    return at.bottom > top && at.top < bottom
-  }).map(row => ids.indexOf(row.dataset.messageId!)).filter(index => index >= 0)
-  return { first: seen[0] ?? ids.length - 1, last: seen.at(-1) ?? ids.length - 1 }
+function withPicks(reactions: readonly Reaction[], picks: ReadonlyMap<string, boolean>, me: string): readonly Reaction[] {
+  for (const [emoji, on] of picks) {
+    const known = reactions.find(reaction => reaction.emoji === emoji)
+    if (!!known?.memberIds.includes(me) === on) continue
+    const memberIds = on ? [...known?.memberIds ?? [], me] : known!.memberIds.filter(id => id !== me)
+    reactions = !known ? [...reactions, { emoji, memberIds }] : reactions.flatMap(reaction => (reaction !== known ? [reaction] : memberIds.length ? [{ emoji, memberIds }] : []))
+  }
+  return reactions
 }
+const NONE: readonly Reaction[] = [], NO_PICKS: ReadonlyMap<string, boolean> = new Map()
 
 /**
- * Reads the reactions of a channel's chat and follows them. `answers` counts the answers its server gave the chat: none
- * are asked for before the first, so a channel opens as fast without them. `hold` and `keep` leave what is looked at
- * where it is as they come. Nothing where `reacts` is false.
+ * The reactions under a channel's messages. One this person gives shows at once, and its server's answer, the whole
+ * message, goes to `put`. When it fails, what the server has shows again, and it is said. `hold` is told before they
+ * come and go.
  */
-export function useChannelReactions({ groupId, channelId, me, request, reacts, may, messages, answers, timeline, hold, keep }: {
+export function useChannelReactions({ groupId, channelId, me, request, may, put, hold }: {
   groupId: string; channelId: string; me: string; request: Request
-  reacts: boolean
   /** Whether this person can give one now. */
   may: boolean
-  messages?: readonly Message[]
-  answers: number
-  timeline: RefObject<HTMLElement>
+  put(messages: readonly ChannelMessage[]): void
   hold(): void
-  keep(): void
-}): RowReactions | undefined {
-  const channel = useMemo(() => reactionsOf(groupId, channelId), [groupId, channelId])
-  // Before React hears of a change, which then draws it.
-  useEffect(() => channel.subscribe(hold), [channel, hold])
-  const { offered, entries } = useSyncExternalStore(channel.subscribe, channel.shown)
-  useLayoutEffect(keep, [entries, keep])
-  useEffect(() => { channel.open() }, [channel])
-  const ids = useMemo(() => messages?.map(message => message.messageId) ?? [], [messages])
-  const seen = useRef(0)
-  useEffect(() => {
-    if (!reacts || !answers) return
-    const answered = seen.current !== answers
-    seen.current = answers
-    channel.look(request, ids, inView(timeline.current, ids), answered)
-    // Those of older messages are read as the person comes near them.
-    const box = timeline.current
-    const scrolled = () => { if (channel.waits()) channel.look(request, ids, inView(box, ids)) }
-    box?.addEventListener('scroll', scrolled, { passive: true })
-    return () => box?.removeEventListener('scroll', scrolled)
-  }, [channel, reacts, request, ids, answers, timeline])
-  const [picked, setPicked] = useState<RowReactions['picked']>()
-  return useMemo(() => {
-    if (!reacts) return undefined
-    const of = (messageId: string) => {
-      const entry = entries.get(messageId)
-      return entry && shownReactions(entry, me)
+}): RowReactions {
+  /** What this person picked, by message, until the server has it. */
+  const [picks, setPicks] = useState<ReadonlyMap<string, ReadonlyMap<string, boolean>>>(new Map())
+  const latest = useRef({ request, picks })
+  latest.current.request = request
+  const react = useCallback(async (messageId: string, emoji: string, on: boolean) => {
+    const pickOf = () => latest.current.picks.get(messageId)?.get(emoji)
+    function pick(now?: boolean) {
+      const next = new Map(latest.current.picks), of = new Map(next.get(messageId))
+      if (now === undefined) of.delete(emoji)
+      else of.set(emoji, now)
+      if (of.size) next.set(messageId, of)
+      else next.delete(messageId)
+      hold()
+      setPicks(latest.current.picks = next)
     }
-    return {
-      of, picked,
-      mine: messageId => of(messageId)?.find(({ memberIds }) => memberIds.includes(me))?.emoji,
-      ...(may && offered ? {
-        react(messageId: string, emoji: string | null) {
-          setPicked({ messageId, emoji })
-          void channel.react(request, messageId, emoji)
-        },
-      } : {}),
+    const sending = pickOf() !== undefined
+    pick(on)
+    navigator.vibrate?.(10)
+    // The one on its way goes on with this.
+    if (sending) return
+    try {
+      for (let again = false; ;) {
+        const asked = pickOf()!
+        try {
+          const { message } = await latest.current.request('groups.react', { groupId, channelId, messageId, emoji, on: asked })
+          put([message])
+        } catch (reason) {
+          // It is in, and the message changed since: asked once more, its server gives it as it is now.
+          if (codeOf(reason) !== 'busy' || again) throw reason
+          again = true
+          continue
+        }
+        if (pickOf() === asked) return
+      }
+    } catch {
+      // Without an answer it may have arrived all the same: then it is told live. It is never sent again by itself.
+      showToast({ key: 'groups.react', tone: 'error', message: 'Your reaction could not be changed. Try again in a moment.' })
+    } finally {
+      pick()
     }
-  }, [reacts, entries, offered, may, me, picked, channel, request])
+  }, [groupId, channelId, put, hold])
+  return useMemo(() => ({
+    of: message => withPicks(message.reactions ?? NONE, picks.get(message.messageId) ?? NO_PICKS, me),
+    ...(may ? { react } : {}),
+  }), [picks, me, may, react])
 }
 
+/** This person first, as they look for themselves. */
+const meFirst = (memberIds: readonly string[], me: string) => [...memberIds].sort((a, b) => Number(b === me) - Number(a === me))
 const nameOf = (memberId: string, people: People) =>
   memberId === people.myMemberId ? 'You' : people.members.find(member => member.memberId === memberId)?.name ?? 'Former member'
 
-function Reaction({ emoji, names, mine, picked, onTap, onHold }: { emoji: string; names: string[]; mine: boolean; picked: boolean; onTap?(): void; onHold(): void }) {
-  const press = useLongPress(onHold)
+function Chip({ emoji, names, mine, comes, onTap, onHold }: { emoji: string; names: string[]; mine: boolean; comes: boolean; onTap?(): void; onHold(): void }) {
+  const press = useLongPress(onHold), count = names.length, [came] = useState(comes)
+  // What changed last: the number rolls on from the one before, and the emoji shows whether it was this person's.
+  const [now, setNow] = useState<{ count: number; mine: boolean; from?: number; by?: 'me' | 'other' }>({ count, mine })
+  if (now.count !== count || now.mine !== mine) setNow({ count, mine, from: now.count, by: now.mine === mine ? 'other' : 'me' })
+  const { from = count, by } = now
   return (
-    <button type="button" className="mg-reaction" aria-label={`${emoji} ${names.length}: ${names.join(', ')}`} data-picked={picked || undefined}
+    <button type="button" className="mg-reaction" aria-label={`${emoji} ${count}: ${names.join(', ')}`} data-comes={came || undefined}
       {...(onTap ? { 'aria-pressed': mine } : { 'data-mine': mine || undefined })} {...press} onClick={onTap ?? onHold}>
-      <span className="mg-reaction__chip" aria-hidden><span>{emoji}</span><span>{names.length}</span></span>
+      <span className="mg-reaction__chip" aria-hidden>
+        <span key={`${count} ${mine}`} className="mg-reaction__emoji" data-more={count > from ? by : undefined} data-emoji={emoji}>{emoji}</span>
+        <span className="mg-reaction__count"><span key={count} data-from={from === count ? undefined : from} data-way={count > from ? 'up' : 'down'}>{count}</span></span>
+      </span>
     </button>
   )
 }
 
-export function MessageReactions({ of: messageId, people, reactions, onHold }: { of: string; people: People; reactions: RowReactions; onHold(emoji: string): void }) {
-  const { react, picked } = reactions, mine = reactions.mine(messageId), shown = reactions.of(messageId)
-  if (!shown?.length) return null
+/** The second tap of two comes this soon after the first. */
+const DOUBLE_TAP_MS = 400
+
+/** `onAdd`: another emoji is asked for. */
+export function MessageReactions({ of: message, people, reactions, onAdd, onHold }: { of: Message; people: People; reactions: RowReactions; onAdd?(): void; onHold(emoji: string): void }) {
+  const { react } = reactions, { messageId } = message, me = people.myMemberId, shown = reactions.of(message)
+  // One that comes while its message shows pops in. Those that were there are simply there.
+  const [there, setThere] = useState(false)
+  useEffect(() => setThere(true), [])
+  // The last one of an emoji goes, and what is after it takes its place: the second tap of two is not for that.
+  const gone = useRef(-Infinity), meant = () => Date.now() - gone.current > DOUBLE_TAP_MS
+  if (!shown.length) return null
   return (
     <div className="mg-reactions" role="group" aria-label="Reactions" data-not-words {...{ [OWN_TAPS_ATTRIBUTE]: '' }}>
-      {shown.map(({ emoji, memberIds }) => (
-        <Reaction key={emoji} emoji={emoji} names={memberIds.map(id => nameOf(id, people))} mine={emoji === mine}
-          picked={picked?.messageId === messageId && picked.emoji === emoji}
-          onTap={react && (() => react(messageId, toggled(mine, emoji)))} onHold={() => onHold(emoji)} />
-      ))}
+      {shown.map(({ emoji, memberIds }) => {
+        const mine = memberIds.includes(me)
+        return (
+          <Chip key={emoji} emoji={emoji} names={meFirst(memberIds, me).map(id => nameOf(id, people))} mine={mine} comes={there} onHold={() => onHold(emoji)}
+            onTap={react && (() => {
+              if (!meant()) return
+              if (mine && memberIds.length === 1) gone.current = Date.now()
+              react(messageId, emoji, !mine)
+            })} />
+        )
+      })}
+      {react && onAdd && (
+        <button type="button" className="mg-reaction is-add" aria-label="Add another reaction" onClick={() => { if (meant()) onAdd() }}>
+          <span className="mg-reaction__chip"><SmilePlus size={18} aria-hidden /></span>
+        </button>
+      )}
     </div>
   )
 }
 
-/** Who reacted to a message, those with the emoji held first. */
-export function ReactedSheet({ held, people, reactions, onClose }: { held?: { messageId: string; emoji: string }; people: People; reactions: RowReactions; onClose(): void }) {
-  const shown = held && reactions.of(held.messageId)
+/** Who reacted to a message, each person once with all of theirs: this person, then those with the emoji held, which comes first. */
+export function ReactedSheet({ held, people, reactions, onClose }: { held?: { message?: Message; emoji: string }; people: People; reactions: RowReactions; onClose(): void }) {
+  const shown = held?.message && reactions.of(held.message)
   const open = !!shown?.length
   // Everyone took theirs away.
   useEffect(() => { if (held && !open) onClose() }, [held, open, onClose])
   // What it shows stays while it slides away.
-  const last = useRef<Shown>([]), first = held?.emoji
+  const last = useRef<readonly Reaction[]>([]), first = held?.emoji
   if (open) last.current = [...shown].sort((a, b) => Number(b.emoji === first) - Number(a.emoji === first))
+  const theirs = new Map<string, string[]>()
+  for (const { emoji, memberIds } of last.current) for (const id of memberIds) theirs.set(id, [...theirs.get(id) ?? [], emoji])
   return (
     <Sheet open={open} title="Reactions" onClose={onClose} swipeToClose>
       <ul className="mg-reacted">
-        {last.current.flatMap(({ emoji, memberIds }) => memberIds.map(id => (
+        {meFirst([...theirs.keys()], people.myMemberId).map(id => (
           <li key={id}>
-            <Portrait name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
-            <span className="mg-name">{nameOf(id, people)}</span>
-            <span className="mg-reacted__emoji">{emoji}</span>
+            <PersonFace id={id} name={people.members.find(member => member.memberId === id)?.name ?? 'Former member'} />
+            <div><span>{nameOf(id, people)}</span><span className="mg-reacted__emoji">{theirs.get(id)!.join(' ')}</span></div>
           </li>
-        )))}
+        ))}
       </ul>
     </Sheet>
   )

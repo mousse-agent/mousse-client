@@ -37,24 +37,24 @@ the app opens. Groups from other devices are listed only when
 Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 
 While a Group is open and the app is in front, the engine keeps one live watch
-of all its channels (`spaces/live.rs`). Whatever ends it, it goes on from the
-last message, revision and read mark it had, so no message in between is
-missed. An older server does not say what was read in between: the counts are
-read when each watch on it begins.
+of all its channels (`spaces/live.rs`). While the list of Groups is on screen it
+keeps one for each Group in it that can be read, so the numbers there change at
+once. A Group has one watch, on for as long as an open screen, the list or a
+message that waits wants it (`WatchedBy`). Whatever ends it, it goes on in each
+channel from the last `place` it had, so nothing in between is missed. The open
+channel goes on from the place its chat holds, also after a start of the app.
 It renews its pass once for each start and in place while it is up. Only a lost
 connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
 until Plus tells of a change or the app comes back to the front. The app hears
 `ended` with the reason, and `resumed` when it must read everything again.
 When access was refused, the app takes away what it shows of the Group at
 once, before it asks anything.
-A server that is not updated yet watches only the first 8 channels. The one on
-screen is asked for first, and `coverage` names those that are not live
-(`notLive`). The app says so until the next connection covers them.
-It also tells of reactions (`reaction`): for one message with its `messageId`
-and `version`, or without them each time a watch begins, as nobody says what
-changed while none ran. The open chat then reads `groups.reactions` for that
-message, or for those it shows again. A channel that opens asks for them once,
-after its messages.
+When the Group's server is too old for this app (`server_update_required`), or
+this app for the server (`update_required`), the Group's row says "Needs an
+update" or "Update Mousse", and the channel why nothing new comes. What the
+phone kept of it stays, and what is written waits. The watch asks an old server
+again after growing waits, up to 5 minutes, and a message that waits does too,
+so both go on by themselves after the update.
 
 The watch answers as soon as its events come. What it then still owes, to tell
 the Group what this phone takes past the old caps and to read what all of the
@@ -68,6 +68,109 @@ same Group, so only the first has to sign in. Each profile does so only while
 the app is in front: its kept connections close as the app leaves, and one in
 use closes after its answer. They also close when the phone changes networks,
 as the first request on one from before would wait 3 seconds to find it lost.
+
+### The messages of a channel
+
+A message has one shape everywhere (`channelMessages.ts`): on a page, by its ID
+and live. It is always the whole message as it stands now, with its reactions,
+and one with a higher `clock` takes the place of the one before
+(`groupCopy.ts`, the same rule as the desktop's). `channelHistory.ts` keeps an
+open channel up to date with it:
+
+- What the phone saved shows at once. The newest page is asked for right away,
+  before the watch. Only when nothing was saved is it read once more behind the
+  watch, as nobody told what changed between the two.
+- `coverage` and `resumed` say from which place each channel goes on. The same
+  place the chat has: nothing is read. Another one, or `reset` as the server
+  went back to an earlier state: the newest page takes the place of all of it.
+- Live changes that come while a page is read are kept, and brought onto that
+  page. A page older than changes that are not at hand any more is asked again.
+- Somebody who reads further up keeps what is on screen: all from a little
+  above it is read first, page by page, and only then drawn.
+- A message that came live is marked as read (`groups.messages.read`) once the
+  app is in front, one call at a time, always with the newest number. The
+  counts of the Group are read when the watch says so (`read`).
+- A live message too large for one event comes as a part (`partial`), shows as
+  far as it goes, and is read whole with `groups.messages.get`.
+- Up to 100 messages of a channel are saved, in 400 KB, with the place. So are
+  those of the 8 replies lists read last.
+
+### Replies
+
+The channel and the replies to a message are both a `ChatPane`
+(`ChannelChat.tsx`): one list with its own box, draft, picked files and place.
+The replies are a page over the channel, one Back away, with the rules of the
+desktop:
+
+- A message with replies has a line under it: who replied last, how many there
+  are and how many are new. Reply on a message, or a swipe, opens the same page
+  with the box ready. A reply can't be replied to on its own.
+- On the phone, the message after one with that line, or with a chosen answer,
+  says again who wrote it: else it reads as if those who replied had.
+- The box says whom it answers. "Also in #channel" is off again after each
+  send. The reply then stands in both lists, as the same message, and says in
+  the channel what it answers.
+- The first message that is new has a line over it, "New" with their number,
+  and the list opens there when they are more than fit. The number is left out
+  while more of them may come before what is read.
+- New replies to messages out of sight show as a button over the channel's box
+  (`NewReplies`), which opens those with the newest one.
+- Replies are read, and marked as read, only while their page shows. New ones
+  count for a Group's unread number only under messages one follows.
+
+### Editing, deleting and answers
+
+Hold a message for "Use this answer", Edit and Delete for everyone. The rules
+are the desktop's. What a person does shows at once and is kept on the phone
+(`groupChanges.ts`, `unsentStore.ts`), as a message on its way is: it goes on
+with no chat open, after the app was closed, and once this app or the server
+had its update.
+
+- The words of a message are changed in the box at the foot of its list, in
+  place of a new message, whose draft waits. Back closes the keyboard first and
+  then leaves the change.
+- When another device was faster, its words stand in the message and one's own
+  stay in the box under them. Save counts only 0.7 s after other words came.
+- An edit that was not saved opens in the box again where nothing else is
+  written. Else it waits over the box as a card: Edit again, or for a message
+  that is gone Write it again.
+- What a removed message said is only in the memory of the app that removed it
+  ("Write it again"). Its files are read before it goes, for up to 10 s.
+- An answer shows under its question, and at the reply as "Chosen by you". A
+  reply that was edited since says so, without its new words, until the person
+  who asked chooses it again.
+
+### Naming somebody
+
+`@` offers bots and people in one list, and `@channel` at its end: the best match
+first, then who wrote last, never oneself. A message carries whom it names by ID,
+in `mentions` (bots), `people` and `everyone`. `draftNames` (`groupMentions.tsx`)
+is the one place that says whom a draft names. The desktop has the same rules:
+
+- The list stays as it was when it opened, so no row moves under a finger. It
+  goes on through the second word of a name.
+- A person's whole name, typed, counts as picked: with the space or sign after
+  it, or with Send. A bot's never does, as a bot answers. A pasted name is words.
+- Whom the box names is marked in it, and stays with the draft, with Retry and
+  with an edit.
+- `@channel` is offered only in the channel's own box, as not everybody sees a
+  reply, and an edit tells nobody. The box says so when an edit adds a name. A
+  private box offers its bots alone. `@here` is shown and never offered.
+- In a message each name is a chip where the words say it, or after them. The
+  words alone make none, and one who left the Group has none (`groupNames.ts`).
+- A message that names whoever reads it has a warm row, with "@You" in it.
+
+`namedLook` (`GroupChip.tsx`) is the one place for the face and colour of whom
+the box, the list and a message name.
+
+### Reactions
+
+A person can put several emoji on a message. A tap on one under it adds or takes
+back one's own, and the last button asks for another. A hold names who reacted,
+each person once with all of theirs: "You", then those with the emoji held, which
+is their first. After the last of an emoji went, what moved into its place takes
+no tap for 0.4 s. An emoji pops in and its number rolls only for a change that
+comes while the message shows, and not with less motion asked for.
 
 ## Prepare the sources
 
@@ -238,7 +341,9 @@ A chat asks about its send with no answer yet in `clientMessageIds` of `groups.o
 compares each message it reads with its own record of that send, on the phone. Only a message that comes back with that
 `clientMessageId` is the send: the chat then shows it once, as sent, however the send itself still ends. A send that is
 not on the page may still have arrived, so it keeps Retry, under the same ID. The same words from this person's other
-device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page.
+device stay a message of their own. The chat removes each `clientMessageId` before it shows or saves a page. A live
+message has none: one of this person's that came while a send waits for its answer is held back for that answer, 1.5
+seconds at most, and then a page is asked which it is.
 
 ### Order of requests
 
@@ -253,8 +358,8 @@ must not wait for them:
   a refusal: the channel stays.
 - A read answers `timeout` after 30 seconds, with the wait for its turn. On a
   private server these are `groups.list`, `groups.info`, `groups.channels.info`,
-  `groups.open`, `groups.reactions`, `groups.files.read` and `groups.history`;
-  with Mousse Plus `groups.open`, `groups.reactions`, `groups.files.read` and
+  `groups.open`, `groups.messages.get`, `groups.files.read` and `groups.history`;
+  with Mousse Plus `groups.open`, `groups.messages.get`, `groups.files.read` and
   `groups.history`. A read the app gave up on while it waited is not made.
 - A send, or any other request that changes something, is never stopped.
 
@@ -314,8 +419,8 @@ removed it. Nothing is sent while the app is closed.
   that fails deletes nothing. What does not open with the key is deleted; while the key can't be read, everything stays.
 - **A private message** is kept in the same place, with the box it was written in and who would read it then. After a
   start one whose sending was cut off goes by itself, with the same ID and the same `audienceVersion`: to the readers it
-  was written for, or to nobody. It needs the Group's live watch: with no chat open it begins a `spare` one, which ends
-  once nothing waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
+  was written for, or to nobody. It needs the Group's live watch: with none on it begins one, which ends once nothing
+  waits there, or is the chat's when one opens. With no word for 30 seconds, or refused, it stands where it
   was written, with Retry and Remove, as does one that had failed before. Once its Group or channel is not listed any
   more, or others are listed and its conversation isn't, it is deleted with its words. No conversation listed at all is
   no word: the client also answers so when it can't read who owns the Group. It is not shown under Unsent messages.
@@ -345,24 +450,39 @@ channels never wait for a whole file.
 - Pictures stay in memory, and go with the access to their channel, as do an
   opened file and what was picked for the channel.
 
+### Pictures of people
+
+A person with a picture has it wherever the app draws them, and everybody in the Group sees the same one. Without one it
+is their letter in its colour. `PersonFace.tsx` is that face, the only one there is for people. The rules are the
+desktop's (its `docs/group-chats.md`, "Pictures of people"), so a phone and a computer of one person agree.
+
+- **The picture of the Mousse ID** is in every Group by itself (`myPicture.ts`), 3 seconds after the Groups were read or
+  the profile got another picture. The app asks Mousse ID at each start and return. Whoever never chose one there has none
+  here. The phone changes a picture only from what the Group and Mousse ID say at that moment, never because the Group's
+  picture changed. So two devices don't undo each other's work, and one that was off for long brings no old picture back.
+- **Another one for one Group:** a tap on your own face or name opens your card (`OwnPicture.tsx`), which has the way to
+  the phone's photos and the way back. It shows at once (`setOwn`), and what was there is back if the Group doesn't take
+  it. An iPhone offers only the way back: a Group takes WebP alone, which Safari's canvas can't write.
+- **A Group on a server from before pictures** shows letters and offers nothing (`groups.features`).
+- **Reading them** (`groupPictures.ts`). `groups.info` names each picture by the SHA-256 of its bytes. A face on screen or
+  close to it is looked up on the phone first. Only then its Group is asked, one picture at a time, the face seen last
+  first. The client puts that behind everything else: a message waits for the end of one picture for 2 seconds at most.
+- **Kept** sealed with the key of the saved Groups, in an IndexedDB of its own: 1,000 pictures or 30 MB, those used last.
+  The 40 shown last are read when the app starts, so a channel opens with its faces. They go with their Group, once
+  nobody there has them any more, and at a sign-out.
+
 ## Bots
 
-A Group bot hears only of a message that carries its ID in `mentions`. The box
-gives one only to a bot picked from its `@` list, which has the active bots of
-the channel. A typed or pasted `@Name` is only words, as on the desktop. The
-picks stay with the draft, and Retry sends the same ones. A picked bot that left
-the channel stops the send, and the box says so.
+A Group bot hears only of a message that carries its ID in `mentions`, which only
+a pick from the `@` list gives. The list has the active bots of the channel. A
+picked bot that left the channel stops the send, and the box says so.
 
 Personal bots do not answer in Groups. A bot's question shows its words, choices
 and outcome with nothing to answer. Past messages keep their authors, mentions
 and answers.
 
-A message draws a chip, a face or initial and the name, for each bot and person
-in its `mentions`: where their `@name` stands in the words, or after them when
-it does not. The words alone make no chip, and one who left the Group has none.
-A bot has the look its Group shares (`look`), else a face worked out from its ID.
-Both rules are the desktop's (`groupNames.ts`, `groupLooks.ts`), so a bot looks
-the same on both.
+A bot has the look its Group shares (`look`), else a face worked out from its ID
+(`groupLooks.ts`), so it looks the same on the desktop.
 
 A tap on a picture, a name or a chip opens the card of that person or bot
 (`GroupCard.tsx`), a sheet from below that says what the desktop's card says. One
@@ -378,8 +498,9 @@ is not added back.
 
 The phone cannot remove a bot today. Hosted and private sessions both say
 `writable: false`, and the requests allowed on the phone hold no bot removal
-and no `groups.channels.update`. The controls that remove a bot work only in a
-session that is `writable`. Until then, remove a bot on the desktop.
+and no `groups.channels.update`. What only a `writable` session can change is not
+shown, and the info of a Group on a private server says "You can change this
+Group on your computer." Until then, remove a bot on the desktop.
 
 ## Who can ask and who can read
 
@@ -407,8 +528,8 @@ client does, and the Group's server. The screens show what they are told and sen
 - **Putting an old backup of a server back is not supported yet.** An old copy may not know of access that was taken away,
   or of an approval that was used, since it was made. The phone can't find that out for certain: the server it asks is the
   one that forgot. Don't put one back into use for a Group with private conversations, approvals or personal bots.
-- **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch. The phone
-  keeps one only for the Group whose chat is open, so the list shows none until it keeps more.
+- **Unread private messages** count beside the channel's own in the Groups list, for a Group with a live watch: each one
+  that can be read, while the list is on screen.
 - **Approvals** belong to the person, not to a Group. They are asked for without a Group, and never sent to one.
 - **A lost answer.** The same change goes again with the same `opId` and the version it was made for. The client must
   look up the `opId` before it compares versions, or a change that was made would read as somebody else's.

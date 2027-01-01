@@ -1,4 +1,4 @@
-import { createContext, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { Users } from '../components/icons'
 import { SearchField } from '../components/primitives'
@@ -6,10 +6,9 @@ import { chatColor } from '../sidebar/model'
 import type { GroupInfo } from './contract'
 import { groupBotLook } from './groupLooks'
 import { Who } from './GroupWho'
+import { PersonFace } from './PersonFace'
 
-/** Who is in the Group on screen, for lists that name them without their looks. */
-export const GroupPeople = createContext<Pick<GroupInfo, 'members' | 'bots'> | undefined>(undefined)
-
+/** A Group or a role. A person is a `PersonFace`. */
 export function Portrait({ name, group = false, children }: { name: string; group?: boolean; children?: ReactNode }) {
   return (
     <span aria-hidden="true" className={`m-chat-avatar m-chat-color-${chatColor(name)}${group ? ' is-group' : ''}`}>
@@ -79,7 +78,7 @@ export function Roster({ title, hint, entries, selection, actions }: {
         {matches.map(({ id, name, detail, self, look, plain }) => {
           const content = (
             <>
-              {title === 'Bots' ? <GroupBotFace bot={{ botId: id, look }} /> : title === 'Roles' ? <Portrait name={name} group><Users size={18} /></Portrait> : <Portrait name={name} />}
+              {title === 'Bots' ? <GroupBotFace bot={{ botId: id, look }} /> : title === 'Roles' ? <Portrait name={name} group><Users size={18} /></Portrait> : <PersonFace id={id} name={name} />}
               <span className="mg-name"><span className="mg-name__text">{name}{self && ' (you)'}</span><small className={plain ? 'mg-plain' : undefined}>{detail}</small></span>
             </>
           )

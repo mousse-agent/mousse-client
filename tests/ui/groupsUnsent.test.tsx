@@ -3,9 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { base64ToBytes } from '../../src/connection/speech'
 import type { ThreadCacheBackend, ThreadCacheRow } from '../../src/connection/threadCache'
-import { FILE_METHODS, type Changed, type GroupInfo, type GroupsSource, type Message, type Request, type Send } from '../../src/ui/groups/contract'
+import { FILE_METHODS, type Changed, type GroupInfo, type GroupsSource, type Message, type Request, type Send, type WatchedBy } from '../../src/ui/groups/contract'
 import { atlas } from './atlas'
 import { fakeIndexedDb } from './fakeIndexedDb'
+import { hold } from './held'
+import { whole, wholePage } from './whole'
 
 const phone = vi.hoisted(() => ({
   secrets: new Map<string, string>(), /** Secure storage can't be read now. */ locked: false, source: undefined as unknown,
@@ -59,8 +61,8 @@ function world() {
     /** What is written behind a lock, as the other devices of the person see it. */
     drafts: [] as { id: string; draft: unknown }[] }
   /** Nothing private goes without the Group's live watch, nor before it was asked what the Group offers since it came up. */
-  let live: { for?: 'screen' | 'message'; up?: boolean; offered?: boolean } = {}
-  const sends: Send[] = [], uploads = new Map<string, { name: string; sha256: string; size: number; had: number[] }>()
+  let live: { by: Set<WatchedBy>; up?: boolean; offered?: boolean } = { by: new Set() }
+  const sends: Send[] = [], edits: { opId: string; text: string }[] = [], uploads = new Map<string, { name: string; sha256: string; size: number; had: number[] }>()
   /** The next calls of a method, instead of the usual answer. */
   const next: Record<string, ((usual: () => Promise<unknown>) => Promise<unknown>)[]> = {}
   function take(input: Send) {
@@ -114,6 +116,11 @@ function world() {
     const channel = found.channels.find(({ channelId }) => channelId === input.channelId)
     if (!channel) throw { code: 'not_found' }
     if (method === 'groups.send') return take(input)
+    if (method === 'groups.messages.edit') {
+      const { messageId, text } = input as Sent & { messageId: string }, { input: sent, ...message } = state.taken.find(one => one.messageId === messageId)!
+      state.taken = state.taken.map(one => (one.messageId === messageId ? { ...one, text } : one))
+      return { state: 'saved', message: whole({ ...message, clock: '99', version: 'v1', text }) }
+    }
     if (method === 'groups.files.begin') {
       expect(Object.keys(input).sort()).toEqual(['channelId', 'groupId', 'name', 'sha256', 'size', 'type'])
       const uploadId = `u${uploads.size + 1}`
@@ -123,12 +130,13 @@ function world() {
     if (method === 'groups.open') {
       const messages = state.taken.filter(message => message.input.channelId === input.channelId).map(({ input: sent, ...message }) =>
         ({ ...message, ...(input.clientMessageIds?.includes(sent.clientMessageId) ? { clientMessageId: sent.clientMessageId } : {}) }))
-      return { groupId: 'atlas', channelId: input.channelId, head: String(state.taken.length), messages }
+      return wholePage({ groupId: 'atlas', channelId: input.channelId, head: String(state.taken.length), messages })
     }
     return { ...channel, groupId: found.groupId, revision: found.revision, memberIds: found.members.map(({ memberId }) => memberId), botIds: state.bots, canManage: false, adminsOnly: state.adminsOnly, muted: false }
   }
   const request = ((method: string, input: Send) => {
     if (method === 'groups.send' || method === 'groups.private.start' || method === 'groups.private.send') sends.push(structuredClone(input))
+    if (method === 'groups.messages.edit') edits.push(structuredClone(input as never))
     const planned = next[method]?.shift()
     return planned ? planned(() => usual(method, input)) : usual(method, input)
   }) as unknown as Request
@@ -137,33 +145,36 @@ function world() {
     async session() {
       if (state.trouble) throw { code: state.trouble }
       if (!state.profile) return undefined
-      live = {}
+      live = { by: new Set() }
       return {
-        profileId: state.profile, sessionId: `s${state.session}`, writable: true, manage: true, chat: true, request, listsPrivate: () => live.up === true,
-        async watch(groupId, _, spare) {
-          if (spare && live.for) return
-          live.for = spare ? 'message' : 'screen'
+        profileId: state.profile, sessionId: `s${state.session}`, writable: false, manage: true, chat: true, request, listsPrivate: () => live.up === true,
+        async watch(groupId, _, __, by = 'screen') {
+          if (by === 'waiting' && live.by.size) return
+          if (by === 'screen') live.by.delete('waiting')
+          live.by.add(by)
           if (live.up || !state.watched) return
           live.up = true
-          tell({ groupId, reason: 'coverage', notLive: [] })
+          tell({ groupId, reason: 'coverage' })
           tell({ groupId, reason: 'watched' })
         },
-        async unwatch(groupId, spare) {
-          if (spare && live.for !== 'message') return
+        async unwatch(groupId, by = 'screen') {
+          if (!live.by.delete(by) || live.by.size) return
           const { up } = live
-          live = {}
+          live = { by: new Set() }
           if (up) tell({ groupId, reason: 'permissions', what: 'private' })
         },
       }
     },
     listen: async (notify, signedIn) => { tell = notify; again = () => notify({ groupId: '', reason: 'discovery' }); reset = signedIn; return () => {} },
   }
-  return { state, sends, uploads, next, source, watches: () => live.up && live.for, listAgain: () => again(), signInChanged: () => reset() }
+  return { state, sends, edits, uploads, next, source, watches: () => (live.up ? [...live.by].join() : undefined), listAgain: () => again(), signInChanged: () => reset() }
 }
 let server: ReturnType<typeof world>
 let end: (() => Promise<void>) | undefined
 
 /** The app starts, with nothing in memory. */
+/** How much is encrypted, opened or hashed now: a busy computer takes its time for it. */
+let sealing = 0
 async function start() {
   await end?.()
   vi.resetModules()
@@ -180,7 +191,7 @@ async function start() {
     const directory = useGroups(shown || waits)
     return <>{shown && directory && <GroupsTree directory={directory} />}{waits && <p>waits</p>}</>
   }
-  const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 4)) }) }
+  const settle = async () => { for (let quiet = 0; quiet < 4; quiet = sealing ? 0 : quiet + 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 4)) }) }
   // The process ends: what it was doing says nothing more.
   end = async () => { cleanup(); forgetUnconfirmedSends(); end = undefined }
   const app = {
@@ -189,6 +200,7 @@ async function start() {
     /** From another screen to a tab beside Groups. */
     async comeBack() { view.unmount(); view = render(<App shown={false} />); await settle() },
     async open(name = 'general') { fireEvent.click(await screen.findByLabelText(`Open #${name}`)); await settle() },
+    type: (into: HTMLElement, value: string) => fireEvent.change(into, { target: { value } }),
     box: () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }),
     async press(name: string | RegExp, within: HTMLElement = document.body) { await act(async () => { fireEvent.click(getByRole(within, 'button', { name })) }); await settle() },
     async send(text: string, ...files: File[]) {
@@ -223,6 +235,11 @@ async function leave(texts: string[], { channel = 'general', code, files = [] }:
 const pdf = (size = 1_200_000) => new File([Uint8Array.from({ length: size }, (_, at) => at % 251)], 'Prices.pdf', { type: 'application/pdf' })
 
 beforeEach(() => {
+  sealing = 0
+  for (const name of ['encrypt', 'decrypt', 'digest', 'importKey', 'generateKey'] as const) {
+    const own = (crypto.subtle[name] as (...input: unknown[]) => Promise<unknown>).bind(crypto.subtle)
+    vi.spyOn(crypto.subtle, name as 'encrypt').mockImplementation((async (...input: unknown[]) => { sealing++; try { return await own(...input) } finally { sealing-- } }) as never)
+  }
   store = fakeIndexedDb({ ordered: true })
   // Only this store: what else is saved of the Groups is in memory.
   vi.stubGlobal('indexedDB', { open: (name: string) => {
@@ -662,6 +679,60 @@ describe('sent only where it was written', () => {
   })
 })
 
+describe('a change of a message', () => {
+  /** "Before" stands in the channel, and an earlier run of the app was changing it to "After" as it was closed. */
+  async function leaveEdit(answer: () => Promise<never>, channel = 'general') {
+    server.state.taken = [{ messageId: 'm1', sequence: '1', memberId: 'mina', text: 'Before', input: { groupId: 'atlas', channelId: channel === 'general' ? 'g' : 'p' } as Send }]
+    const app = await start()
+    await app.open(channel)
+    server.next['groups.messages.edit'] = [answer]
+    app.act(() => hold(document.querySelector('[data-message-id="m1"]')!))
+    await app.press('More')
+    await app.press('Edit')
+    app.type(app.screen.getByRole('textbox', { name: 'Edit message' }), 'After')
+    await app.press('Save')
+    await app.waitFor(() => expect(server.edits).toHaveLength(1))
+    await app.settle()
+    await end!()
+  }
+
+  it('goes on from any tab, as the same one', async () => {
+    await leaveEdit(never)
+    expect([server.state.taken[0]!.text, store.rows.size]).toEqual(['Before', 1])
+    server.state.offline = true
+    const app = await start()
+    await app.show(false)
+    expect(app.screen.getByText('waits')).toBeInTheDocument()
+    server.state.offline = false
+    await app.signIn('one')
+    expect([server.state.taken[0]!.text, store.rows.size, app.screen.queryByText('waits')]).toEqual(['After', 0, null])
+    expect(server.edits[1]).toEqual(server.edits[0])
+  })
+
+  it('that was refused is its writer’s until they let go of it', async () => {
+    await leaveEdit(fails('invalid_request'))
+    let app = await start()
+    expect(app.screen.queryByText('waits')).toBeNull()
+    await app.open()
+    expect([app.rows(), app.screen.getByRole('textbox', { name: 'Edit message' })]).toEqual([['Before'], expect.objectContaining({ value: 'After' })])
+    // Not let go of by leaving.
+    app = await start()
+    await app.open()
+    await app.press('Cancel')
+    expect([app.rows(), store.rows.size, server.edits.length]).toEqual([['Before'], 0, 1])
+  })
+
+  it('whose channel is gone has its words under the Groups', async () => {
+    await leaveEdit(never, 'plans')
+    server.state.groups[0]!.channels.pop()
+    const app = await start()
+    await app.press(/^Unsent messages/)
+    expect([app.screen.getByText('After'), app.screen.getByText('Atlas · #plans')]).toEqual([expect.anything(), expect.anything()])
+    await app.press('Remove')
+    expect([store.rows.size, server.edits.length]).toEqual([0, 1])
+  })
+})
+
 describe('a private message', () => {
   type App = Awaited<ReturnType<typeof start>>
   const card = () => document.querySelector('.mg-private-card')?.textContent
@@ -713,8 +784,8 @@ describe('a private message', () => {
       expect(server.sends[1]).toEqual(server.sends[0])
       expect(said()).toEqual([['Can you swap?']])
       expect(store.rows.size).toBe(0)
-      // The watch begun for it is over.
-      expect(server.watches()).toBeUndefined()
+      // The watch begun for it is over: only the list, which is on screen, has one.
+      expect(server.watches()).toBe('list')
       server.next['groups.private.send'] = [lost]
       await talk(next)
       await answer(next, 'On Friday')
@@ -775,7 +846,7 @@ describe('a private message', () => {
     else if (gone === 'channel') server.state.groups[0]!.channels.pop()
     else server.state.groups = []
     const app = await start()
-    expect(store.rows.size).toBe(0)
+    await app.waitFor(() => expect(store.rows.size).toBe(0))
     expect(server.sends).toEqual([])
     expect(document.body).not.toHaveTextContent('For Jo')
     expect(app.screen.queryByRole('button', { name: /^Unsent messages/ })).toBeNull()
@@ -881,10 +952,10 @@ describe('a private message', () => {
     await left('For Jo')
     server.next['groups.private.send'] = [fails('unavailable')]
     const app = await start()
-    expect(server.watches()).toBe('message')
+    expect(server.watches()).toBe('waiting,list')
     server.state.groups[0]!.channels.pop()
     await app.listAgain()
-    expect([kept(), server.watches()]).toEqual([[], undefined])
+    expect([kept(), server.watches()]).toEqual([[], 'list'])
   })
 
   it('leaves the watch to a chat that is opened meanwhile', async () => {
@@ -892,7 +963,7 @@ describe('a private message', () => {
     // Access changed as it went: nothing was sent.
     server.next['groups.private.send'] = [fails('not_available')]
     const app = await start()
-    expect(server.watches()).toBe('message')
+    expect(server.watches()).toBe('waiting,list')
     await app.open('plans')
     expect(server.watches()).toBe('screen')
     await app.listAgain()

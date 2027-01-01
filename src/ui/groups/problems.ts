@@ -19,6 +19,12 @@ export function isRefusal(code: string): boolean {
 const SILENCE = new Set(['offline', 'disconnected', 'timeout', 'unavailable', 'uncertain'])
 export const isSilence = (code: string) => SILENCE.has(code)
 
+/** The Group's server, or this app, is too old for the other. Nothing is wrong with what was asked: it waits for the update. */
+export const needsUpdate = (code?: string) => code === 'server_update_required' || code === 'update_required'
+
+/** It ends without the person: what this phone kept of the Group shows meanwhile, and what is written there waits. */
+export const passes = (code: string) => isSilence(code) || needsUpdate(code)
+
 /** The person may no longer read the channel, also as they are signed out. */
 export const noLongerRead = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
 
@@ -45,7 +51,8 @@ const why: Record<string, string> = {
   blocked_address: 'Its server’s address leads somewhere this phone was not told to trust, so Mousse did not connect. Try another network. If this stays, tell the owner.',
   pass_expired: 'The date and time on this phone look wrong. Set them to automatic, then try again.',
   access_denied: 'This device is no longer allowed in this Group.',
-  update_required: 'It needs a newer version of Mousse. Update the app.',
+  update_required: 'This Group needs a newer version of Mousse.',
+  server_update_required: 'This Group’s server needs an update.',
 }
 
 /** The reason in plain words and what to do about it. A code we have no words for is shown, so a report can name it. */
@@ -59,7 +66,8 @@ const short: Record<string, string> = {
   blocked_address: 'Address changed',
   pass_expired: 'Check the clock',
   access_denied: 'Not allowed',
-  update_required: 'Update the app',
+  update_required: 'Update Mousse',
+  server_update_required: 'Needs an update',
   unavailable: 'No answer',
   timeout: 'No answer',
   no_capacity: 'Not ready',

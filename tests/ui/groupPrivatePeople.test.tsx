@@ -33,7 +33,7 @@ function setup(...without: GroupPermissionMethod[]) {
     const own = by.get(method)
     return own ? own(input) : plain(method, input)
   }) as Request
-  let version = 1, accessHeard = 0
+  let version = 1, accessHeard = new Map<string, number>()
   const element = () => <ChannelScreen directory={{
     session, sessionVersion: 1, signInCheck: 1, version, accessHeard, groups: [group as GroupSummary], status: 'ready',
     current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
@@ -43,7 +43,7 @@ function setup(...without: GroupPermissionMethod[]) {
     sent: (method: Method) => asked.filter(call => call.method === method).map(call => call.input as Record<string, unknown>),
     open: () => { const view = render(element()); return { unmount: view.unmount, again: async () => { await act(async () => { version++; view.rerender(element()) }); await wait(50) },
       /** Its live watch stopped or is back: the app hears it as a word that may take access away. */
-      watched: async () => { await act(async () => { version++; accessHeard++; view.rerender(element()) }); await wait(50) } } },
+      watched: async () => { await act(async () => { version++; accessHeard = new Map([['atlas', version]]); view.rerender(element()) }); await wait(50) } } },
   }
 }
 const refuse = (code: string) => () => Promise.reject({ code })

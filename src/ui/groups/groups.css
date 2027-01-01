@@ -106,7 +106,8 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 /* Join requests and Your devices: the heading and rows sit inside the card's padding, as on the desktop. */
 .mg-card.mg-stack { padding: 12px; gap: 8px; }
 .mg-card.mg-stack > p { padding: 0; }
-.mg-card.mg-stack > .mg-row { padding-inline: 0; }
+/* What a revoke means stands between the name and the buttons, on lines of its own. */
+.mg-card.mg-stack > .mg-row { padding-inline: 0; flex-wrap: wrap; }
 .mg-unsent > p { color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
 /* A join request wraps its Approve and Decline onto their own line on a narrow phone; the code stays whole. */
@@ -160,11 +161,6 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 /* As wide as the screen, so a selected message's shade and a swipe reach its edges. */
 .mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; margin: 0 -16px; padding: 0 16px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
 .mg-chat__timeline > :first-child { margin-top: auto; }
-/* Go to latest floats just over the bottom of the messages; its own gap is taken back so nothing moves as it comes. */
-.mg-chat > .mg-chat__jump { position: relative; z-index: 2; height: 0; margin-top: -12px; }
-.mg-chat__jump > button { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); animation: m-fade 160ms ease-out; }
-.mg-chat__jump > button > svg { color: var(--accent-text); }
-@media (prefers-reduced-motion: reduce) { .mg-chat__jump > button { animation: none; } }
 /* Above a channel's messages while older ones can be read, and where they end: quiet, one line, of a height that stays. */
 .mg-earlier { margin: 0; min-height: 20px; font-size: 13px; line-height: 20px; color: var(--text-secondary); text-align: center; }
 .mg-earlier button { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--accent); }
@@ -187,13 +183,109 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-msg__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .mg-msg__by > time { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .mg-msg__by > .m-sending-clock { flex: none; align-self: center; }
-.mg-msg .m-sending-clock { color: var(--text-secondary); }
+/* Not half transparent, as elsewhere: a WebView can lose what it paints after that, and the message would show no words. */
+.mg-msg .m-sending-clock { color: var(--text-secondary); opacity: 1; }
 .mg-msg__bot { flex: none; padding: 0 5px; border-radius: 5px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--ui-hover); }
 .mg-msg__text { white-space: pre-wrap; }
+/* Android gives a touch to the nearest thing that answers one, which can be the replies line under the words. With an
+   :active of their own, whatever it says, the words keep the touch. */
+.mg-msg__text:active { cursor: auto; }
 /* What a message replies to: 28px to see, 44px to tap. */
 .mg-msg__reply { display: flex; margin-top: -5px; }
 .mg-msg .mg-msg__body .m-reply-chip,
 .mg-msg .mg-msg__body .m-sent-quote { border-block: 8px solid transparent; border-radius: 9px / 17px; background-clip: padding-box; }
+/* The replies to a message: the line under it that opens them, what a reply in the channel answers, and the lines between
+   rows. Slim to see, and as high to tap as there is room for: never over the words. */
+.mg-replies, .mg-reply-to { position: relative; display: flex; align-items: center; max-width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; text-align: left; color: var(--text-secondary); }
+.mg-replies { gap: 8px; min-height: 32px; margin-top: 2px; }
+.mg-replies::after { content: ''; position: absolute; inset: -2px -8px -6px; border-radius: 12px; }
+.mg-replies:active::after, .mg-reply-to:active::after { background: var(--ui-pressed); }
+.mg-replies__count { font-weight: 550; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.mg-replies > strong { font-weight: 600; color: var(--text-primary); }
+.mg-replies__failed { color: var(--danger-text); }
+.mg-reply-to { gap: 6px; width: 100%; line-height: 20px; }
+.mg-reply-to::after { content: ''; position: absolute; inset: -12px -8px 0; border-radius: 12px; }
+:is(.mg-reply-to, .mg-strip > button) > strong { flex: none; max-width: 45%; font-weight: 550; }
+:is(.mg-reply-to, .mg-strip > button) > :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-reply-to > svg, .mg-replies > svg { flex: none; }
+.mg-row-line { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; font-size: 13px; line-height: 20px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.mg-row-line::after { content: ''; flex: 1; height: 1px; background: var(--ui-line); }
+.mg-row-line.is-new { scroll-margin-top: 8px; font-weight: 600; color: var(--accent-text); }
+.mg-row-line.is-new::after { background: rgba(var(--accent-rgb), .55); }
+.mg-earlier.is-late { animation: m-fade 160ms ease-out 400ms backwards; }
+/* They start at the top of their page, under the message they are to. */
+.mg-chat--replies > .mg-chat__timeline > :first-child { margin-top: 0; }
+.mg-chat--replies .mg-row-line.is-new { scroll-margin-top: 40px; }
+/* These lie over the messages; the gap each brings is taken back, so nothing moves as it comes. The end of the list
+   has room for new replies, which can be told of there: they never cover the newest message. */
+.mg-chat > :is(.mg-chat__float, .mg-strip) { position: relative; z-index: 2; height: 0; }
+.mg-chat > .mg-chat__float { display: flex; align-items: flex-end; justify-content: center; gap: 8px; margin-top: -12px; }
+.mg-chat__timeline:has(+ .mg-chat__float > .mg-new-replies) { padding-bottom: 44px; }
+.mg-new-replies {
+  position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; margin-bottom: 8px; padding: 6px 14px 6px 12px; border: 1px solid var(--ui-line-strong); border-radius: 999px;
+  background: var(--ui-raised); box-shadow: var(--ui-raised-shadow); color: var(--text-primary); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; animation: m-fade 160ms ease-out;
+}
+.mg-new-replies::after { content: ''; position: absolute; inset: -5px 0; }
+.mg-new-replies > svg { color: var(--accent-text); }
+.mg-chat > .mg-strip { margin: 0 -16px -12px; }
+.mg-strip > button {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 44px; margin-top: -12px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--ui-line);
+  background: var(--app-window-bg); color: var(--text-secondary); font: inherit; font-size: 13px; text-align: left; animation: m-fade 120ms ease-out;
+}
+.mg-strip > button > strong { color: var(--text-primary); }
+/* Whether a reply goes to the channel too: there while somebody writes one. */
+.mg-also {
+  position: relative; display: inline-flex; align-items: center; align-self: flex-start; gap: 8px; max-width: calc(100% - 16px); height: 32px; margin: 0 8px; padding: 0 12px 0 8px;
+  border: 1px solid var(--ui-line); border-radius: 16px; background: none; color: var(--text-secondary); font: inherit; font-size: 13px;
+}
+.mg-also::after { content: ''; position: absolute; inset: -7px 0; }
+.mg-also > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-also__tick { display: grid; place-items: center; flex: none; width: 18px; height: 18px; box-sizing: border-box; border: 1.5px solid var(--ui-line-strong); border-radius: 50%; }
+.mg-also[aria-checked="true"] { border-color: rgba(var(--accent-rgb), .6); background: var(--accent-tint-strong); color: var(--accent-text); }
+.mg-also[aria-checked="true"] > .mg-also__tick { border-color: transparent; background: var(--accent); color: var(--text-on-accent, white); }
+.mg-chat__dock:not(:focus-within):has(textarea:placeholder-shown):not(:has([data-tiles])) > .mg-also[aria-checked="false"] { display: none; }
+@media (prefers-reduced-motion: reduce) { .mg-new-replies, .mg-strip > button { animation: none; } }
+/* The answer that was chosen, under its question: a tick, its words and files, and whose they are. */
+.mg-answer { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 9px; width: fit-content; max-width: 100%; margin: 6px 0 4px; color: var(--text-secondary); -webkit-tap-highlight-color: transparent; }
+.mg-answer > div { min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.mg-answer__mark { display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; color: var(--text-on-accent, white); background: var(--accent); }
+.mg-answer__words { color: var(--text-primary); }
+.mg-answer__words[data-bold] { font-weight: 550; }
+.mg-answer__words[data-short] { max-height: calc(6 * 1.45em); overflow: hidden; mask-image: linear-gradient(#000 calc(100% - 3em), transparent); }
+.mg-answer > div > strong { display: block; font-weight: 600; color: var(--text-primary); }
+.mg-answer :is(.mg-answer__by, .mg-answer__more) { position: relative; display: block; max-width: 100%; min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; line-height: 20px; text-align: left; color: var(--text-secondary); }
+.mg-answer .mg-answer__more { padding: 4px 0; font-weight: 500; color: var(--accent-text); }
+.mg-answer button:is(.mg-answer__by, .mg-answer__more)::after { content: ''; position: absolute; inset: -10px -12px; }
+.mg-answer .mg-answer__more::after { inset-block: -8px -2px; }
+/* Its pictures are small here. The reply has them in full. */
+.mg-answer .mg-pictures { display: flex; flex-wrap: wrap; width: 100%; }
+.mg-answer .mg-pictures .mg-picture { flex: none; width: 96px !important; height: 72px; aspect-ratio: auto !important; }
+/* Among the replies it stands itself, so one line of it is enough. */
+.mg-answer[data-brief] { position: relative; display: flex; align-items: center; gap: 7px; min-height: 28px; margin: 2px 0 0; padding: 0; border: 0; background: none; font: inherit; font-size: 13.5px; line-height: 20px; text-align: left; }
+.mg-answer[data-brief]::after { content: ''; position: absolute; inset: -8px; border-radius: 12px; }
+.mg-answer[data-brief]:active::after { background: var(--ui-pressed); }
+.mg-answer[data-brief] > .mg-answer__mark { flex: none; width: 16px; height: 16px; margin: 0; }
+.mg-answer[data-brief] > :is(span[dir], small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-answer[data-brief] > span[dir] { color: var(--text-primary); }
+.mg-answer[data-brief] > small { flex: none; max-width: 60%; font-size: 12.5px; }
+/* The reply was changed since, or removed. */
+.mg-answer[data-state='changed'] > .mg-answer__mark { color: var(--warning); background: color-mix(in srgb, var(--warning) 20%, transparent); }
+.mg-answer[data-state='removed'] { align-items: center; font-size: 14px; }
+.mg-answer[data-state='removed'] > svg { justify-self: center; }
+.mg-answer[data-state='removed'] > p { margin: 0; }
+/* At the reply: that it is the answer, or why it is not. */
+.mg-is-answer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 2px 0 0; font-size: 13px; font-weight: 500; line-height: 20px; color: var(--text-secondary); }
+.mg-is-answer > svg { flex: none; color: var(--warning); }
+.mg-is-answer[data-state='chosen'], .mg-is-answer[data-state='chosen'] > svg { color: var(--accent-text); }
+.mg-is-answer > span { min-width: 0; overflow-wrap: anywhere; }
+/* It comes as it is chosen: the tick first, then what it says. */
+.mg-answer[data-comes] > .mg-answer__mark, .mg-is-answer[data-comes] > svg { animation: mg-tick 240ms cubic-bezier(.34, 1.5, .64, 1); }
+.mg-answer[data-comes] > :not(.mg-answer__mark), .mg-is-answer[data-comes] > :not(svg) { animation: m-fade 180ms ease-out; }
+@keyframes mg-tick { from { opacity: 0; transform: scale(.4); } }
+@media (prefers-reduced-motion: reduce) { :is(.mg-answer, .mg-is-answer)[data-comes] > * { animation: none; } }
+/* Over the box: it holds the words of a message, not a new one. */
+.mg-edit { display: flex; align-items: center; gap: 8px; margin: -4px 0; padding: 0 0 0 12px; font-size: 13.5px; font-weight: 500; color: var(--accent-text); }
+.mg-edit > span { flex: 1; min-width: 0; }
 /* A bot's question in its message: its words, the choices it gave, and what became of it. */
 .mg-question { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
 .mg-question p { margin: 0; }
@@ -241,24 +333,41 @@ button.mg-picture__ask { height: 100%; font-weight: 500; color: var(--accent-tex
 .mg-reactions { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 0 6px; width: fit-content; margin: -2px 0 -4px; }
 .mg-reaction { display: flex; align-items: center; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; -webkit-tap-highlight-color: transparent; }
 .mg-reaction__chip {
-  display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; height: 32px; padding: 0 10px; box-sizing: border-box;
+  /* An emoji that peeks out from behind another one stays over the chip. */
+  isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; height: 32px; padding: 0 10px; box-sizing: border-box;
   border: 1px solid transparent; border-radius: 16px; background: var(--ui-chip); box-shadow: var(--ui-chip-edge); color: var(--text-secondary);
   font-size: 13.5px; font-weight: 550; line-height: 20px; font-variant-numeric: tabular-nums; transition: background-color .15s ease;
 }
 /* An emoji is drawn as faint as its words are. */
-.mg-reaction__chip > :first-child { font-size: 16px; color: var(--text-primary); }
+.mg-reaction__emoji { position: relative; font-size: 16px; color: var(--text-primary); }
+/* Another one, after the others. */
+.mg-reaction.is-add > .mg-reaction__chip { padding: 0; background: none; box-shadow: none; }
 .mg-reaction:is([aria-pressed="true"], [data-mine]) > .mg-reaction__chip { border-color: rgba(var(--accent-rgb), .6); background: var(--accent-tint-strong); box-shadow: none; color: var(--accent-text); }
 .mg-reaction:active > .mg-reaction__chip { background: var(--ui-chip-pressed); }
 .mg-reaction:focus-visible { outline: none; }
 .mg-reaction:focus-visible > .mg-reaction__chip { outline: 2px solid var(--accent); outline-offset: 1px; }
-.mg-reaction[data-picked] > .mg-reaction__chip > :first-child { animation: mg-reaction-pop .2s ease-out; }
-@keyframes mg-reaction-pop { from { transform: scale(.4); } 65% { transform: scale(1.2); } }
-@media (prefers-reduced-motion: reduce) { .mg-reaction[data-picked] > .mg-reaction__chip > :first-child { animation: none; } }
-/* Who reacted, each with their own. */
+/* A new one pops in. In one that was there the number rolls on, one's own makes the emoji jump, and somebody else's peeks
+   out from behind it. As on the desktop. */
+.mg-reaction[data-comes] { animation: mg-reaction-in .28s cubic-bezier(.34, 1.5, .64, 1); }
+.mg-reaction__emoji[data-more="me"] { animation: mg-reaction-pop .34s ease-out; }
+.mg-reaction__emoji[data-more="other"]::before { content: attr(data-emoji); position: absolute; z-index: -1; inset: 0; opacity: 0; animation: mg-reaction-peek .9s ease-in-out; }
+.mg-reaction__count { overflow: hidden; }
+.mg-reaction__count > span { position: relative; display: block; }
+.mg-reaction__count > [data-from] { --way: 100%; animation: mg-reaction-roll .22s cubic-bezier(.2, .8, .3, 1); }
+.mg-reaction__count > [data-way="down"] { --way: -100%; }
+/* The number before goes out on the side the new one doesn't come from. */
+.mg-reaction__count > [data-from]::before { content: attr(data-from); position: absolute; inset-inline: 0; bottom: var(--way); text-align: center; }
+@keyframes mg-reaction-in { from { opacity: 0; scale: .5; } }
+@keyframes mg-reaction-pop { 35% { scale: 1.45; rotate: -10deg; } 70% { scale: .94; } }
+@keyframes mg-reaction-peek { 25%, 65% { opacity: 1; translate: 8px -5px; rotate: 16deg; } }
+@keyframes mg-reaction-roll { from { translate: 0 var(--way); } }
+@media (prefers-reduced-motion: reduce) { .mg-reaction, .mg-reaction *, .mg-reaction *::before { animation: none !important; } }
+/* Who reacted, each with all of theirs: beside the name, or under it when they are too many for that. */
 .mg-reacted { list-style: none; margin: 0; padding: 0; }
 .mg-reacted > li { display: flex; align-items: center; gap: 12px; min-height: 52px; font-size: 16px; }
+.mg-reacted > li > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; padding-block: 6px; overflow-wrap: anywhere; }
 .mg-reacted .m-chat-avatar { width: 36px; height: 36px; font-size: 15px; }
-.mg-reacted__emoji { flex: none; font-size: 22px; line-height: 1; }
+.mg-reacted__emoji { font-size: 22px; line-height: 1.3; }
 /* Somebody a message names, in its words: a face or initial and the name, on a tint of their colour, as on the desktop.
    Those the words don't name stand after them. */
 .mg-mentions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -273,7 +382,32 @@ td .mg-tag, th .mg-tag { max-width: 100%; }
 .mg-tag__face > .m-chat-avatar { display: inline-flex; width: 16px; height: 16px; font-size: 9px; line-height: 1; }
 /* The `@` it was written with: not drawn, but there for who listens to it or copies the sentence. */
 .mg-tag__at { font-size: 0; }
+.mg-tag:is(.is-me, .is-everyone) { --tag-colour: var(--accent); padding-inline: 6px; }
+.mg-tag__you { -webkit-user-select: none; user-select: none; }
+/* What names the person who reads it stands out from the rest: a warm band across the screen, and the name in it. */
+.mg-msg.is-for-me, .mg-tag.is-me { --called: #f2b84b; }
+.mg-msg.is-for-me::before { content: ''; position: absolute; z-index: -1; inset: 0 -16px; background: color-mix(in srgb, var(--called) 11%, transparent); pointer-events: none; }
+.mg-msg.is-for-me.is-group-start::before { top: -4px; }
+.mg-tag.is-me, .mg-msg.is-for-me .mg-tag.is-everyone { --tag-colour: var(--warning); background: color-mix(in srgb, var(--called) 24%, transparent); }
+/* Whom the message box can name, a row each: a face, the name, and whose bot it is. */
+.m-command-suggestions[data-names] .m-command { justify-content: center; }
+.m-command-suggestions[data-names] .m-command__head { gap: 10px; }
+.m-command-suggestions[data-names] .m-command__name { overflow: hidden; font-family: inherit; font-size: 15px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.m-command-suggestions[data-names] .m-command__head > :first-child { flex: none; justify-content: center; width: 24px; height: 24px; font-size: 12px; }
+/* A picked name in the message box, under the letters typed there: its face lies over the `@`. */
+.m-composer__marks > mark.is-name { --tag-colour: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--tag-colour) 24%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tag-colour) 24%, transparent); }
+.m-composer__marks > mark.is-name > span > span { position: absolute; z-index: 1; inset: 0; display: grid; place-content: center; border-radius: 6px 0 0 6px; background: color-mix(in srgb, var(--tag-colour) 24%, var(--ui-raised)); }
+.m-composer__marks > mark.is-name .m-chat-avatar { width: 16px; height: 16px; font-size: 9px; line-height: 1; }
 
+/* A person: their picture, over the letter only while it fades in. */
+.mg-face { position: relative; overflow: hidden; }
+.mg-face.mg-face:has(> img) { color: transparent; background: none; }
+.mg-face > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mg-face:has(> .is-late) { animation: mg-face-letter .2s step-end; }
+.mg-face > .is-late { animation: mg-face-picture .2s ease-out; }
+@keyframes mg-face-letter { from { color: var(--chat-ink); background: var(--chat-hue); } }
+@keyframes mg-face-picture { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mg-face:has(> .is-late), .mg-face > .is-late { animation: none; } }
 /* A picture, a name or a chip that opens the card of who it is: it looks as it does where it can't be pressed. */
 .mg-who { cursor: pointer; }
 .mg-who:active { opacity: 0.6; }
@@ -285,6 +419,13 @@ td .mg-tag, th .mg-tag { max-width: 100%; }
 .mg-msg__who.mg-who::after { content: ''; position: absolute; inset: -12px -6px -4px; }
 .mg-msg__side .m-chat-avatar { width: 32px; height: 32px; font-size: 14px; }
 .mg-msg__text { position: relative; }
+.mg-msg__edited { font-size: 12.5px; color: var(--text-secondary); white-space: nowrap; }
+/* Words of one paragraph, with marks in them: what stands after them is on their last line. */
+.mg-msg__text.is-edited :is(.mg-md:has(> .m-md-p:only-child), .mg-md > .m-md-p:only-child) { display: inline; }
+.mg-msg__removed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0; color: var(--text-secondary); }
+/* A finger's height, without making the row that high. */
+:is(.mg-msg__removed, .mg-is-answer) > button { position: relative; min-height: 0; padding: 0 4px; border: 0; background: none; font: inherit; font-weight: 500; color: var(--accent-text); }
+:is(.mg-msg__removed, .mg-is-answer) > button::after { content: ''; position: absolute; inset: -12px -6px; }
 .mg-row__who { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 42px; }
 .mg-row > .mg-who.mg-row__who { margin: -6px -12px; padding: 6px 12px; }
 
@@ -298,6 +439,8 @@ td .mg-tag, th .mg-tag { max-width: 100%; }
 .mg-profile small { font-size: 14px; font-weight: 400; color: var(--text-secondary); }
 .mg-profile__body { display: flex; flex-direction: column; gap: 16px; padding-top: 8px; outline: none; font-size: 15px; overflow-wrap: anywhere; }
 .mg-profile__body:empty { display: none; }
+.mg-own-picture { display: flex; flex-direction: column; gap: 8px; outline: none; }
+.mg-own-picture p { margin: 0; color: var(--text-secondary); }
 .mg-profile__body .is-checking { color: var(--text-secondary); }
 .mg-profile__bots { display: flex; flex-wrap: wrap; gap: 8px; }
 .mg-profile__bots .mg-tag { max-width: 100%; margin: 0; padding: 0 14px 0 8px; font-size: 15px; line-height: 44px; border-radius: 22px; clip-path: none; }
@@ -422,13 +565,13 @@ html[data-keyboard='open'] .mg-chat__dock { padding-bottom: 8px; }
 .mg-branch__face:nth-child(1) { z-index: 4; }
 .mg-branch__face:nth-child(2) { z-index: 3; }
 .mg-branch__face:nth-child(3) { z-index: 2; }
-.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; background: var(--chat-hue); color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
+.mg-branch__face.is-initial { display: inline-flex; align-items: center; justify-content: center; color: var(--chat-ink); font-size: 10px; font-weight: 600; line-height: 1; }
 /* Its number starts past the 6px and the ring of the face that lies over it. */
 .mg-branch__face.is-more { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 20px; padding: 0 5px 0 11px; border-radius: 10px; background: var(--ui-float-fill); color: var(--text-secondary); font-size: 10px; font-weight: 600; line-height: 1; }
 /* In the list of private conversations: three at most, so the names begin at one line. */
 .mg-private-row > .mg-branch__faces { min-width: 48px; }
 .mg-private-row .mg-branch__face { box-shadow: 0 0 0 1.5px var(--ui-float-fill); background-color: transparent; }
-.mg-private-row .mg-branch__face.is-initial { background: var(--chat-hue); }
+.mg-branch__faces > .mg-face { background: var(--chat-hue); }
 .mg-branch__count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .mg-branch__open { flex: none; font-weight: 500; color: var(--accent-text, var(--accent)); }
 .mg-branch__unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

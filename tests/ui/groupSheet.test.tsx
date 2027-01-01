@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
+import { wholePage } from './whole'
 
 afterEach(cleanup)
 
@@ -109,17 +110,6 @@ it('offers Delete Group to the owner on Group info when the profile can manage',
   expect(await screen.findByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
-it('counts on Group info only the channels still in the list as not live', async () => {
-  const group = atlas()
-  const request = vi.fn().mockResolvedValueOnce(group)
-  render(<GroupSheet summary={group} target={{ groupId: 'atlas' }} create={vi.fn()}
-    directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => true,
-      notLive: new Map([['atlas', ['g', 'gone', 'also-gone']]]),
-      session: { profileId: 'p', sessionId: 's', writable: true, request: request as unknown as Request } }}
-    show={vi.fn()} reload={vi.fn()} />)
-  expect(await screen.findByText('New messages in 1 of the channels do not show by themselves. This Group’s server needs an update.')).toBeVisible()
-})
-
 it('lays out Group info like the desktop panel: its picture, totals, actions, then counted sections', async () => {
   const group = atlas()
   open(group, undefined, false, true)
@@ -172,6 +162,15 @@ it('keeps Channel info to its settings and members, with Manage access among the
   expect(screen.queryByRole('textbox')).toBeNull()
 })
 
+const ON_COMPUTER = 'You can change this Group on your computer.'
+it('does not send a member to a computer, who can change nothing there either', async () => {
+  const group = atlas()
+  const set = sheet({ ...group, role: 'member', members: group.members.map(one => ({ ...one, role: one.memberId === group.myMemberId ? 'member' : 'owner' })) })
+  await screen.findByRole('switch', { name: 'Members can invite people' })
+  set(false)
+  expect(screen.queryByText(ON_COMPUTER)).toBeNull()
+})
+
 function sheet(group: ReturnType<typeof atlas>, channel?: ChannelInfo) {
   if (channel && !channel.isGeneral) group.channels.push(channel)
   const request = vi.fn().mockResolvedValueOnce(group)
@@ -191,13 +190,15 @@ it('turns Group info actions and switches off while the profile cannot write, an
   const set = sheet(group)
   expect(await screen.findByRole('button', { name: 'Manage Group' })).toBeEnabled()
   set(false)
-  expect(screen.getByRole('button', { name: 'Manage Group' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Manage Group' })).toBeNull()
   expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeDisabled()
-  expect(screen.getByText('Reconnect to make changes.')).toBeInTheDocument()
+  expect(screen.getByText(ON_COMPUTER)).toBeInTheDocument()
+  // What the phone can do there stays.
+  expect(screen.getByRole('button', { name: 'Delete Group' })).toBeEnabled()
   set(true)
   expect(screen.getByRole('button', { name: 'Manage Group' })).toBeEnabled()
   expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeEnabled()
-  expect(screen.queryByText('Reconnect to make changes.')).toBeNull()
+  expect(screen.queryByText(ON_COMPUTER)).toBeNull()
 })
 
 it('turns Channel info actions and switches off while the profile cannot write, and back on after', async () => {
@@ -205,7 +206,7 @@ it('turns Channel info actions and switches off while the profile cannot write, 
   const set = sheet(group, design(group))
   expect(await screen.findByRole('button', { name: 'Manage access' })).toBeEnabled()
   set(false)
-  expect(screen.getByRole('button', { name: 'Manage access' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Manage access' })).toBeNull()
   expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeDisabled()
   expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
   set(true)
@@ -230,7 +231,7 @@ it('keeps Channel info open when the Group reads as changed again and again behi
   const channel = design(group)
   group.channels.push(channel)
   const request = vi.fn(async (method: string) => {
-    if (method === 'groups.open') return { groupId: 'atlas', channelId: 'd', head: '0', messages: [] }
+    if (method === 'groups.open') return wholePage({ groupId: 'atlas', channelId: 'd', messages: [] })
     return method === 'groups.info' ? group : channel
   })
   const reload = vi.fn()

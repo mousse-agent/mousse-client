@@ -12,9 +12,10 @@ import { RolesAndBots } from './RolesAndBots'
 import { joinNames } from './audience'
 import { useGroupCard } from './GroupCard'
 import { GroupSettings, type Write } from './GroupSettings'
-import { CardOf } from './GroupWho'
+import { CardOf, PeopleOf } from './GroupWho'
 import { canWritePrivately } from './PrivateBox'
-import { GroupPeople, Portrait, Roster, roster, Switch, totals } from './Roster'
+import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { GroupPeople } from './GroupWho'
 import { YourDevices } from './YourDevices'
 import { canCreate, NAME_REFUSED, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
@@ -165,13 +166,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // Only once the page is loaded, as in the chat: the phone asks one thing at a time, and a watch that is still
   // starting would hold up the page's own read.
   const { watch, unwatch } = directory.session
-  const general = summary.channels.find(c => c.isGeneral)?.channelId
   const watching = !!data && !summary.discovered && !!channelIds
   useEffect(() => {
-    // The general channel first: an older server watches only the first few.
-    const ids = channelIds.split(',').sort((a, b) => Number(b === general) - Number(a === general))
-    if (watching) void watch?.(summary.groupId, ids).catch(() => {})
-  }, [directory.sessionVersion, summary.groupId, watching, channelIds, general])
+    if (watching) void watch?.(summary.groupId, channelIds.split(',')).catch(() => {})
+  }, [directory.sessionVersion, summary.groupId, watching, channelIds])
   const stopWatch = useRef(unwatch)
   stopWatch.current = unwatch
   useEffect(() => () => { void stopWatch.current?.(summary.groupId).catch(() => {}) }, [summary.groupId])
@@ -233,11 +231,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     return () => { active = false }
     // New unread counts change nothing here.
   }, [directory.current, facts, target])
-
-  // Group info says which channels' new messages do not show by themselves, as the chat last learned from its watch.
-  const notLive = (directory.notLive?.get(groupId) ?? []).filter(id => summary.channels.some(c => c.channelId === id))
-  const late = !target.create && !summary.discovered && !channelId && !!data && notLive.length > 0
-    && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
 
   const shown = () => live.current && latest.current.current()
   const write: Write = action => {
@@ -327,8 +320,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
           {channel?.isGeneral && <p>Everyone in this Group</p>}
           <div className="mg-actions">
-            {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
-            {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
+            {!hosted && writable && !channel && !editing && <Button onClick={() => setEditing(true)}>Manage Group</Button>}
+            {limited && writable && channel.canManage && <Button onClick={() => setEditing(true)}>Manage access</Button>}
             {channel?.isGeneral && <Button onClick={() => show({ groupId })}>Group info</Button>}
           </div>
           {!channel && !editing && directory.session.manage && (
@@ -368,8 +361,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   return (
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
-        {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
-        {late && <Notice tone="info">{late}</Notice>}
+        {/* No build of the phone changes these yet. A member can't on a computer either. */}
+        {!hosted && !writable && summary.role !== 'member' && <Notice tone="info">You can change this Group on your computer.</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
@@ -380,7 +373,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
           <fieldset className="mg-stack" key={String(editing)}>
-            <CardOf.Provider value={cardOf}>{contents(data)}</CardOf.Provider>
+            <PeopleOf group={data.group}><CardOf.Provider value={cardOf}>{contents(data)}</CardOf.Provider></PeopleOf>
             {(editing || target.create) && lock(<Button variant="ghost" onClick={back}>Cancel</Button>)}
           </fieldset>
         )}

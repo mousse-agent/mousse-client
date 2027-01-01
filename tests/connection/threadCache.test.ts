@@ -74,6 +74,18 @@ describe('thread cache', () => {
     expect(backend.index.has(key)).toBe(false)
   })
 
+  it('names the entries of one computer used last, the latest first', async () => {
+    const cache = new ThreadCache(memoryThreadCacheBackend(), { now: clock() })
+    const scope = cache.scope('acct', 'node')
+    for (const id of ['t1', 't2', 't3']) scope.write(id, entry([id]))
+    for (const [account, node] of [['acct', 'other'], ['else', 'node']] as const) cache.scope(account, node).write('t4', entry(['t4']))
+    await cache.settle()
+    expect(scope.peek('t1')).toBeDefined()
+    await cache.settle()
+    expect(await scope.recent(2)).toEqual(['t1', 't3'])
+    expect(await scope.recent(9)).toEqual(['t1', 't3', 't2'])
+  })
+
   it('clears an account on sign-out and one computer on removal, and ignores later writes from old sessions', async () => {
     const backend = memoryThreadCacheBackend()
     const cache = new ThreadCache(backend)

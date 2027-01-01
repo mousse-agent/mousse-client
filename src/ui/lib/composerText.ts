@@ -113,6 +113,57 @@ export function taggableBots(bots: readonly TaggableBot[], query: string): Tagga
   return [...starts, ...holding.filter((bot) => !bot.name.toLowerCase().startsWith(wanted))].slice(0, 8)
 }
 
+/** Somebody a Group's message can name: a person, a bot or everyone. */
+export interface Nameable extends TaggableBot {
+  /** Only a pick names it: a bot goes to work once it is named. */
+  onlyPicked?: true
+}
+
+/** The most rows of the list. Typing on is quicker than scrolling. */
+const MOST_NAMES = 50
+/** Longer than anybody types to find a name. */
+const LONGEST_NAME = 80
+const plain = (words: string) => words.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+/** The `@` that ends `before` with a name being typed after it. A name can have spaces, unlike what `mentionQuery` finds. */
+export function nameQuery(before: string): CaretQuery | undefined {
+  const start = before.lastIndexOf('@')
+  if (start < 0 || before.length - start > LONGEST_NAME || (start > 0 && !opensToken(before[start - 1])) || insideFence(before)) return undefined
+  return { query: before.slice(start + 1), start }
+}
+
+/**
+ * The names for what is typed after the `@`: those that begin with it, then those with a later word that does, then those
+ * that only hold it. Alike, they keep their order. With a space in it, it is a name only while one begins with it.
+ */
+export function likeliestNames(names: readonly Nameable[], query: string): Nameable[] {
+  const wanted = plain(query)
+  const fit = (name: string) => {
+    const at = name.indexOf(wanted)
+    return at <= 0 ? at : /\s/.test(query) ? -1 : name.split(/[\s_-]+/).some((word) => word.startsWith(wanted)) ? 1 : 2
+  }
+  return names.map((one) => ({ one, fit: fit(plain(one.name)) })).filter((row) => row.fit >= 0).sort((a, b) => a.fit - b.fit).slice(0, MOST_NAMES).map((row) => row.one)
+}
+
+/** Whose whole name ends `before`, in any letters, as long as nobody else has it. */
+export function wholeName(before: string, names: () => readonly Nameable[]): BotToken | undefined {
+  const typed = nameQuery(before)
+  if (!typed?.query) return undefined
+  const [one, ...others] = names().filter(({ name }) => name.toLowerCase() === typed.query.toLowerCase())
+  return one && !others.length && !one.onlyPicked ? { id: one.id, name: one.name, start: typed.start, end: before.length } : undefined
+}
+
+/**
+ * Who was named just now, by typing their whole name and going on. What ends the name is new and its `@` is not, so a
+ * pasted name names nobody. A phone's keyboard may put in the end of the name and the space in one go.
+ */
+export function nameTyped(previous: string, next: string, caret: number, names: () => readonly Nameable[]): BotToken | undefined {
+  const from = changeBetween(previous, next, caret).prefix
+  const end = runStart(next.slice(0, caret), (char) => isSpace(char) || '.,;:!?)]}'.includes(char))
+  const one = end < caret && end >= from ? wholeName(next.slice(0, end), names) : undefined
+  return one && one.start < from ? one : undefined
+}
+
 /** A bot's name as a tag shows it: no brackets, backslashes or line breaks, at most 60 characters, `bot` when empty. */
 function tagName(name: string): string {
   const joined = name.replace(/[[\]\\\r\n]/g, ' ').split(/\s+/).filter(Boolean).join(' ')
@@ -123,8 +174,8 @@ function tagName(name: string): string {
 /** The desktop's tag for another bot in a message: `[@Name](mousse://bot/<id>)` (src/shared/botLink.ts). */
 export const botTag = (bot: TaggableBot) => `[@${tagName(bot.name)}](mousse://bot/${bot.id})`
 
-/** The word the composer shows for a tagged bot until the message goes: `@Name`. */
-export const botMention = (name: string) => `@${tagName(name)}`
+/** The word the composer shows for a picked name: `@Name`. A Group's message goes with it, so it is the whole name. */
+export const botMention = (name: string) => `@${name.trim() || 'bot'}`
 
 /** The most of a thread's title a draft shows: what fits one line of the message box of a narrow phone, beside its buttons. */
 const THREAD_TITLE_CHARS = 18
@@ -144,9 +195,9 @@ export function threadMention(title: string): string {
   return `${THREAD_CHIP_HEAD}\u00a0${short.replace(/ /g, '\u00a0').replace(/-/g, '\u2011')}\u00a0\u2069`
 }
 
-/** A bot picked from the `@` list, where its `@Name` stands in the draft; or a thread, where its chip stands for its link. */
+/** Somebody picked from the `@` list, where the `@Name` stands in the draft; or a thread, where its chip stands for its link. */
 export interface BotToken {
-  /** The bot's id, or the thread's whole link. */
+  /** The bot's id, that of whom a Group's message names, or the thread's whole link. */
   id: string
   name: string
   start: number
@@ -162,10 +213,14 @@ const tokenWords = (token: BotToken) => (token.thread ? threadMention(token.name
 /** Whether `text[start, end)` still reads as the token. */
 const tokenHolds = (text: string, token: BotToken) => text.slice(token.start, token.end) === tokenWords(token)
 
-/** Where `previous` changed into `next`: `previous[prefix, changedEnd)` was replaced, and the text grew by `delta`. */
-function changeBetween(previous: string, next: string): { prefix: number; changedEnd: number; delta: number } {
+/**
+ * Where `previous` changed into `next`: `previous[prefix, changedEnd)` was replaced, and the text grew by `delta`. The
+ * `caret` after the change says which of two letters that are the same it was: "@Sam @Lee" without its first name is "@Lee".
+ */
+function changeBetween(previous: string, next: string, caret = next.length): { prefix: number; changedEnd: number; delta: number } {
+  const most = Math.min(previous.length, caret - Math.max(0, next.length - previous.length))
   let prefix = 0
-  while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) prefix += 1
+  while (prefix < most && previous[prefix] === next[prefix]) prefix += 1
   let suffix = 0
   while (suffix < previous.length - prefix && suffix < next.length - prefix && previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix += 1
   return { prefix, changedEnd: previous.length - suffix, delta: next.length - previous.length }
@@ -175,9 +230,9 @@ function changeBetween(previous: string, next: string): { prefix: number; change
  * The tokens after the draft changed from `previous` to `next`: those before or after the changed part move with it,
  * and one the change touches (or that no longer reads as it did) goes, as a deleted chip does on the desktop.
  */
-export function remapBotTokens(previous: string, next: string, tokens: readonly BotToken[]): BotToken[] {
+export function remapBotTokens(previous: string, next: string, tokens: readonly BotToken[], caret?: number): BotToken[] {
   if (previous === next) return tokens.filter((token) => tokenHolds(next, token))
-  const { prefix, changedEnd, delta } = changeBetween(previous, next)
+  const { prefix, changedEnd, delta } = changeBetween(previous, next, caret)
   return tokens.flatMap((token) => {
     const moved = token.end <= prefix ? token : token.start >= changedEnd ? { ...token, start: token.start + delta, end: token.end + delta } : undefined
     return moved && tokenHolds(next, moved) ? [moved] : []
@@ -295,10 +350,10 @@ function standsAlone(text: string, token: BotToken): boolean {
   const previous = text[token.start - 1]
   const next = text[token.end]
   return (previous === undefined || opensToken(previous))
-    && (next === undefined || isSpace(next) || '.,;:!?)]}\'"'.includes(next))
+    && (next === undefined || !/[\p{L}\p{N}\p{M}_-]/u.test(next))
 }
 
-/** The picked bots `text` still names, each once, for a message that carries their ids beside its words. */
+/** Those picked whom `text` still names, each once, for a message that carries their ids beside its words. */
 export const namedBots = (text: string, tokens: readonly BotToken[]): string[] =>
   [...new Set(tokens.filter((token) => !token.thread && standsAlone(text, token)).map((token) => token.id))]
 

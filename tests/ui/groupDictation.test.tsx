@@ -14,6 +14,7 @@ import { ChannelScreen } from '../../src/ui/groups/ChannelScreen'
 import type { Directory } from '../../src/ui/groups/useGroups'
 import { atlas, design } from './atlas'
 import { resetVoicePrefs, setSpeechComputer } from '../../src/ui/lib/voicePrefs'
+import { whole, wholePage } from './whole'
 
 // Dictation in a Group channel goes to a computer (the one picked for voice, else the first), with the same guard as a
 // thread's: whose the phone is there is read as a recording begins, and words from a recording that ended in another
@@ -38,7 +39,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); forgetUnconfirmedSends(); resetVoicePrefs(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-const page = (channelId: string) => ({ groupId: 'atlas', channelId, head: '0', messages: [] })
+const page = (channelId: string) => wholePage({ groupId: 'atlas', channelId, messages: [] })
 const request = vi.fn(async (_method: string, input: { channelId: string }) => page(input.channelId)) as unknown as Request
 const group = atlas()
 const other: ChannelInfo = { ...design(group), channelId: 'e', name: 'Release' }
@@ -54,7 +55,7 @@ function renderChat(connection = createFakeConnection({ latencyMs: 0, signedIn: 
 }
 
 async function startDictation() {
-  const mic = await screen.findByRole('button', { name: 'Voice input' })
+  const mic = (await screen.findAllByRole('button', { name: 'Voice input' })).at(-1)!
   await waitFor(() => expect(mic).toBeEnabled())
   fireEvent.click(mic)
   expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
@@ -313,6 +314,21 @@ describe('when the voice computer\'s phone changes hands', () => {
     await linkBack(owner, true)
     expect(box()).toHaveValue('')
     expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('drops the draft dictated for the replies to a message, and keeps what was typed for the channel', async () => {
+    const rec = recordings(linkDown), ask = { messageId: 'ask', memberId: 'jo', sequence: '1', text: 'Which poster?', mentions: [] }
+    vi.mocked(request).mockImplementation((async (_method: string, { channelId, parentId }: { channelId: string; parentId?: string }) =>
+      wholePage({ groupId: 'atlas', channelId, ...(parentId ? { parentId, parent: whole(ask), head: '1', messages: [] } : { messages: [ask] }) })) as never)
+    renderChat()
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Typed for all' } })
+    fireEvent.click(await screen.findByRole('button', { name: /Select/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    const boxes = () => screen.getAllByRole<HTMLTextAreaElement>('textbox', { name: 'Message', hidden: true }).map(one => one.value)
+    await dictateHeard(rec)
+    await waitFor(() => expect(boxes()).toEqual(['Typed for all', 'the logging']))
+    await linkBack('node-studio', true)
+    expect(boxes()).toEqual(['Typed for all', ''])
   })
 
   it('drops the dictated draft of a channel left during the handover before it shows again', async () => {

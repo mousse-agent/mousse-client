@@ -6,6 +6,7 @@ import type { ChannelInfo, GroupInfo, GroupSummary, GroupsSource, Session } from
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { nativeGroups } from '../../src/ui/groups/native'
 import { useGroups, type Directory } from '../../src/ui/groups/useGroups'
+import { copyOf, wholePage } from './whole'
 
 vi.mock('../../src/ui/groups/native', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/ui/groups/native')>(),
@@ -13,7 +14,7 @@ vi.mock('../../src/ui/groups/native', async importOriginal => ({
 }))
 
 /*
- * With only the list on screen, a private server has no way to say that this person was removed: the Group's row stays.
+ * Until the Group's live watch is up, a private server has no way to say that this person was removed: the row stays.
  * What was read before is on this phone still, read-only, until the server is asked. These say what a tap on that row does.
  */
 let profile = 0
@@ -52,7 +53,7 @@ async function list() {
   await screen.findByLabelText('Open #g1-general')
   const scope: GroupsCacheScope = groupsScopeOf(directory!.session.request)!
   for (const id of ['g1', 'g2']) {
-    scope.write(KEYS(id)[0]!, savedChat([{ messageId: `${id}m`, sequence: '1', memberId: 'me', text: `read before in ${id}` }], 1))
+    scope.write(KEYS(id)[0]!, savedChat(copyOf([{ messageId: `${id}m`, sequence: '1', memberId: 'me', text: `read before in ${id}` }]), 1))
     scope.write(KEYS(id)[1]!, { kind: 'details', group: info(id), channel: channel(id), savedAt: 1 })
   }
   return {
@@ -69,7 +70,7 @@ const tap = () => fireEvent.click(screen.getByLabelText('Open #g1-general'))
 it.each([['with nothing typed', ''], ['with something typed', 'typed'], ['with something sent', 'sent']])('asks the server on a tap, sends nothing meanwhile, and lets go of everything of the Group once refused, %s', async (_, typing) => {
   const { scope, asked, removed, refuse } = await list()
   // Another channel of it, saved and not on screen.
-  scope.write(chatKey('g1', 'side'), savedChat([{ messageId: 'side', sequence: '1', memberId: 'me', text: 'side' }], 1))
+  scope.write(chatKey('g1', 'side'), savedChat(copyOf([{ messageId: 'side', sequence: '1', memberId: 'me', text: 'side' }]), 1))
   removed()
   tap()
   await waitFor(() => expect(asked.some(one => one.method === 'groups.info' && one.groupId === 'g1')).toBe(true))
@@ -116,7 +117,7 @@ it('removed while the phone was offline: goes at the first answer after it, and 
   await waitFor(() => expect(screen.queryByText('read before in g1')).toBeNull())
   await refuse('access_denied')
   await waitFor(() => expect(kept(scope, 'g1')).toEqual([false, false]))
-  await act(async () => late.resolve({ groupId: 'g1', channelId: 'g1-general', head: '1', messages: [{ messageId: 'g1m', sequence: '1', memberId: 'me', text: 'read before in g1' }] }))
+  await act(async () => late.resolve(wholePage({ groupId: 'g1', channelId: 'g1-general', messages: [{ messageId: 'g1m', sequence: '1', memberId: 'me', text: 'read before in g1' }] })))
   expect(kept(scope, 'g1')).toEqual([false, false])
   expect(screen.queryByText('read before in g1')).toBeNull()
   expect(screen.queryByLabelText('Open #g1-general')).toBeNull()

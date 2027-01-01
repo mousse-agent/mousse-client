@@ -10,6 +10,7 @@ import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import PinOffIcon from '@hugeicons/core-free-icons/PinOffIcon'
 import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
+import SmilePlusIcon from '@hugeicons/core-free-icons/SmilePlusIcon'
 import KeyboardIcon from '@hugeicons/core-free-icons/KeyboardIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
@@ -76,6 +77,7 @@ import SquareLock01Icon from '@hugeicons/core-free-icons/SquareLock01Icon'
 import UserAdd01Icon from '@hugeicons/core-free-icons/UserAdd01Icon'
 import SquareUnlock01Icon from '@hugeicons/core-free-icons/SquareUnlock01Icon'
 import StopIcon from '@hugeicons/core-free-icons/StopIcon'
+import Undo02Icon from '@hugeicons/core-free-icons/Undo02Icon'
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
 import UserIcon from '@hugeicons/core-free-icons/UserIcon'
@@ -201,6 +203,7 @@ export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', A
 export const Automations = /* @__PURE__ */ createIcon('Automations', WorkflowCircle03Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
 export const ArrowUp = /* @__PURE__ */ createIcon('ArrowUp', ArrowUp02Icon)
+export const Undo2 = /* @__PURE__ */ createIcon('Undo2', Undo02Icon)
 export const Check = /* @__PURE__ */ createIcon('Check', Tick02Icon)
 export const ChevronDown = /* @__PURE__ */ createIcon('ChevronDown', ArrowDown01Icon)
 export const ChevronLeft = /* @__PURE__ */ createIcon('ChevronLeft', ArrowLeft01Icon)
@@ -236,6 +239,7 @@ export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 export const Settings = /* @__PURE__ */ createIcon('Settings', Settings01Icon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
 export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
+export const SmilePlus = /* @__PURE__ */ createIcon('SmilePlus', SmilePlusIcon)
 export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)

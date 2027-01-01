@@ -11,7 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Changes, untick a file to leave it out of the commit. It opens on what is not committed yet.
 - One bar above the message box in place of a pile of them. It shows what matters most now, and +2 opens the rest.
 - In threads and bot chats, Go to latest is a small round arrow at the side. It no longer covers what you read.
-- Group channels show a Go to latest button after you scroll up. Tap it to go back to the newest messages.
+- Group channels have the same arrow now, after you scroll up. Tap it to go back to the newest messages.
 - Scrolling up in a Group or bot chat shows a small spinner while earlier messages load, in place of the words.
 - In the bot list, a bot's computer now has its own small line under the message, so more of the message shows.
 - Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
@@ -32,10 +32,23 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread whose last run failed always says why at the end. Before, sometimes only a red warning sign showed.
 - In voice chat, noise in the room delays a reply only until the noise stops, not until it is written down.
 - Voice chat starts speaking a reply as its sound arrives, without waiting for each whole clip.
+- The list of Groups shows a new message at once, and its number goes as soon as you read it on your computer.
+- Group info on your own server says when you need your computer to change it, instead of showing buttons that do nothing.
 - Messages in Groups show their formatting: bold, lists, links, code and tables. Wide code and tables scroll sideways.
 - In Groups, every bot has its face, and a name tagged in a message shows as a chip right in the sentence.
 - In Groups, tap a picture, a name or a chip to see who it is. From there, write to a person or set up your bot.
+- People in a Group have their picture: the one of their Mousse ID, or another one they chose for that Group.
+- Tap your own picture in a Group to use another one there, or go back to your main one.
 - React to a message in a Group: hold it and tap React, or tap a reaction under it. Hold one to see who reacted.
+- Reply to one message in a Group: its replies stand together on a page, and a line under the message opens them.
+- A reply in a Group can go to the channel too. New replies are counted, and a button takes you to those out of sight.
+- Change or delete a message in a Group: hold it and tap More. A small clock shows until the others see it too.
+- After you delete your own message in a Group, Write it again brings its words and files back into the box.
+- Ask something in a Group, then hold the best reply and tap the tick: it stands under your question as the answer.
+- Put several emoji on one message in a Group. The new button after the last one adds another.
+- Name people in a Group: type @ and pick a person or a bot, or type a person's whole name.
+- @channel in a Group names everyone in the channel. A message that names you has a warm background and says @You.
+- When a Group's server or this app needs an update, the Group says so. What you write there waits and then goes.
 - Send photos and files in a Group channel with the new plus. Pictures show in the chat and open full screen.
 - In a Group, write the next message while the last one or its pictures still go up. A failed one holds up no other.
 - Send works at once in a Group, also right after you come back and without a connection. The message goes when it can.

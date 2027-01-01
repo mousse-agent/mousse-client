@@ -169,7 +169,8 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
     let check = |operation, input: serde_json::Value, code| {
         assert_eq!(
             profile.request(operation, input.to_string(), 0),
-            Err(failure(code))
+            Err(failure(code)),
+            "{input}"
         );
     };
     check(
@@ -196,9 +197,8 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         "invalid_request",
     );
     // Older messages reach the client, which wants a canonical sequence
-    // above zero and no other fields, before any network call.
+    // and no other fields, before any network call.
     for input in [
-        serde_json::json!({"groupId":"unknown","channelId":channel,"before":"0"}),
         serde_json::json!({"groupId":"unknown","channelId":channel,"before":"00"}),
         serde_json::json!({
             "groupId": "unknown", "channelId": channel, "before": "1", "unexpected": true
@@ -1616,13 +1616,21 @@ fn a_profile_offers_its_member_devices_and_waits_for_their_changes() {
     assert!(!bounded(Operation::Devices));
 }
 
-/// People react to messages from the phone. To read them is a read; a reaction is a write, so the app waits for its
-/// outcome.
+/// To read messages, and to say how far one read, is a read. What a person does with a message is a write, so the app
+/// waits for its outcome.
 #[test]
-fn a_profile_offers_reactions_and_waits_for_a_change_of_one() {
-    assert!(offered(Operation::Reactions) && offered(Operation::React));
-    assert!(bounded(Operation::Reactions) && is_hosted_read("groups.reactions"));
-    assert!(!bounded(Operation::React) && !is_hosted_read("groups.react"));
+fn a_profile_offers_what_people_do_with_a_message_and_waits_for_each_change() {
+    assert!(offered(Operation::MessagesGet) && bounded(Operation::MessagesGet) && is_hosted_read("groups.messages.get"));
+    assert!(offered(Operation::MessagesRead) && bounded(Operation::MessagesRead) && hosted_offered("groups.messages.read"));
+    for (op, name) in [
+        (Operation::React, "groups.react"),
+        (Operation::MessagesEdit, "groups.messages.edit"),
+        (Operation::MessagesRemove, "groups.messages.remove"),
+        (Operation::MessagesAnswer, "groups.messages.answer"),
+    ] {
+        assert!(offered(op) && hosted_offered(name));
+        assert!(!bounded(op) && !is_hosted_read(name));
+    }
 }
 
 /// People send and open files from the phone. A piece read is a read; an upload is a write, a piece at a time.
@@ -1635,12 +1643,19 @@ fn a_profile_offers_files_and_waits_for_each_piece_sent() {
     }
 }
 
-/// The app offers reactions only with a client that has them, and only such a client is asked to watch them.
+/// People have pictures. One's own is a write, so the app waits for its outcome.
 #[test]
-fn the_app_is_told_of_reactions_only_when_the_embedded_client_has_them() {
+fn a_profile_offers_pictures_and_waits_for_a_change_of_ones_own() {
+    for (op, name) in [(Operation::PictureRead, "groups.picture.read"), (Operation::PictureSet, "groups.picture.set")] {
+        assert!(offered(op) && hosted_offered(name));
+    }
+    assert!(!bounded(Operation::PictureSet) && !is_hosted_read("groups.picture.set"));
+}
+
+/// The app offers what one does with a message only with a client that has it.
+#[test]
+fn the_app_is_told_what_the_embedded_client_does_with_a_message() {
     assert_eq!(built_names(&["groups.features"], &["groups.list", LIMITS], false), ["groups.features", LIMITS]);
-    assert!(!opts_reactions(&["groups.list", LIMITS]));
-    assert!(opts_reactions(&mousse_spaces_client::CAPABILITIES));
     let built = permission_methods();
     assert!(MESSAGE_METHODS.iter().all(|name| built.iter().any(|built| built == name)));
 }

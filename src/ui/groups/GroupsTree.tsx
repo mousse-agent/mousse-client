@@ -19,9 +19,9 @@ import { useWaiting, WaitingList } from './Waiting'
 /** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
 type Route = Target & { info?: boolean; fromChat?: boolean; conversationId?: string; botId?: string }
 import { Portrait } from './Roster'
-import { codeOf, isSilence, shortly, whyFailed } from './problems'
+import { codeOf, passes, shortly, whyFailed } from './problems'
 import { cachedGroups, GROUPS_LIST_KEY, groupsScopeOf } from '../../connection/groupsCache'
-import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
+import { canCreate, visibleChannels, type ChannelSummary, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
 
@@ -150,6 +150,27 @@ function WithPrivateUnread({ directory, group, covered, children }: { directory:
   return <>{children(usePrivateUnread(directory, group, covered))}</>
 }
 
+/**
+ * Hears a Group live for as long as the list is on screen, so its numbers are those of now. Draws nothing. It begins once
+ * the Group can be read, never for one that is out of reach. One that stops answering later is left to the engine, which
+ * waits longer after each try.
+ */
+function HeardInList({ directory, group: { groupId, unreachable, channels } }: { directory: Directory; group: GroupSummary }) {
+  const { watch, unwatch } = directory.session
+  const ids = useRef<string[]>([])
+  // One that does not answer for now is listed without its channels.
+  if (directory.status === 'ready' && !(unreachable && passes(unreachable))) ids.current = channels.map(channel => channel.channelId)
+  const on = ids.current.length > 0
+  useEffect(() => {
+    if (!on) return
+    void watch?.(groupId, ids.current, {}, 'list').catch(() => {})
+    return () => { void unwatch?.(groupId, 'list').catch(() => {}) }
+  }, [groupId, on])
+  return null
+}
+
+/** Its messages and the replies that count for this person. */
+const unreadIn = ({ unread, unreadReplies = 0 }: Pick<ChannelSummary, 'unread' | 'unreadReplies'>) => unread + unreadReplies
 /** What is unread in a channel, or in a folded Group. Private messages count apart, with a lock: the channel's own count leaves them out. */
 function Unread({ id, open, secret }: { id: string; open: number; secret: number }) {
   if (!open && !secret) return null
@@ -198,8 +219,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
   const saved = cachedGroups(groupsScopeOf(session.request)?.peek(GROUPS_LIST_KEY))
-  /** A Group that gives no answer now lists no channels: it stays as it was last read, to read what is saved and to write. */
-  const lastRead = (group: GroupSummary) => (group.unreachable && isSilence(group.unreachable) && saved?.find(({ groupId }) => groupId === group.groupId)) || group
+  /** A Group that gives no answer now, or waits for an update, lists no channels: it stays as it was last read, to read what is saved and to write. */
+  const lastRead = (group: GroupSummary) => (group.unreachable && passes(group.unreachable) && saved?.find(({ groupId }) => groupId === group.groupId)) || group
   const keyOf = (group: GroupSummary) => navigationKey(session.profileId, lastRead(group))
   const choice = (group: GroupSummary) => choices.get(keyOf(group)) ?? remembered(keyOf(group))
   function remember(group: GroupSummary, update: Partial<Choice>) {
@@ -413,16 +434,16 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
           const { groupId, name: label, unreachable } = group
-          const problem = unreachable && shortly(unreachable)
+          const behind = directory.behind?.get(groupId), problem = unreachable ? shortly(unreachable) : behind && shortly(behind)
           const channels = visibleChannels(lastRead(group))
-          const closed = group.discovered || (!!problem && !channels.length)
-          const unread = channels.reduce((sum, c) => sum + c.unread, 0)
+          const closed = group.discovered || (!!unreachable && !channels.length)
+          const unread = channels.reduce((sum, c) => sum + unreadIn(c), 0)
           const { expanded, selected } = choice(group)
           return (
             <WithPrivateUnread key={groupId} directory={directory} group={group} covered={covered}>{secret => (
             <section aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`}
+                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, ${unreachable ? 'not reachable right now: ' : ''}${problem}` : ''}`}
                   aria-describedby={closed || expanded ? undefined : `${unreadId}-${groupId}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} /><strong>{label}</strong>
                   {problem && <small className="mg-off">{problem}</small>}
@@ -438,22 +459,22 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
               {!closed && (
                 <Collapse open={expanded}>
                   <div className="mg-branches">
-                    {channels.map(({ channelId, name, isGeneral, unread }) => (
+                    {channels.map(({ channelId, name, isGeneral, ...counts }) => (
                       <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
                         <button className="mg-link" aria-label={`Open #${name}`} aria-describedby={`${unreadId}-${groupId}-${channelId}`}
-                          data-unread={unread > 0 || !!secret.get(channelId) || undefined}
+                          data-unread={unreadIn(counts) > 0 || !!secret.get(channelId) || undefined}
                           aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
                           onClick={() => show({ groupId, channelId })}>
                           {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
-                          <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unread} secret={secret.get(channelId) ?? 0} />
+                          <span>{name}</span><Unread id={`${unreadId}-${groupId}-${channelId}`} open={unreadIn(counts)} secret={secret.get(channelId) ?? 0} />
                         </button>
                         <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
                           <Info size={18} />
                         </IconButton>
                       </div>
                     ))}
-                    {!hosted && canCreate(group) && (
-                      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
+                    {!hosted && canCreate(group) && directory.canWrite() && (
+                      <button className="mg-link" onClick={() => show({ groupId, create: true })}>
                         <Plus size={16} />Add channel
                       </button>
                     )}
@@ -487,6 +508,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
             reload={(next, notice, quiet) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice, quiet)} />
         )
       )}
+      {!target && groups.map(group => <HeardInList key={group.groupId} directory={directory} group={group} />)}
     </>
   )
 }

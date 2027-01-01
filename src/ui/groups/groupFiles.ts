@@ -187,6 +187,19 @@ export async function shareFiles(request: Request, all: readonly FileAt[], words
   await shareReplyFiles(ready, words)
 }
 
+/** The files of a message, to be sent once more. One that can't be read is left out. */
+export async function filesAgain(request: Request, at: Omit<FileAt, 'file'>, files: readonly MessageFile[]): Promise<File[]> {
+  const found: File[] = []
+  for (const file of files) {
+    const { blob } = pictures.get(fileKey({ ...at, file })) ?? {}, parts: Blob[] = blob ? [blob] : []
+    try {
+      if (!blob) await read(request, { ...at, file }, () => true, ({ bytes }) => { parts.push(new Blob([bytes])) })
+    } catch { continue }
+    found.push(new File(parts, file.name, { type: file.type }))
+  }
+  return found
+}
+
 /** Access to these channels (`groupId/channelId`) was lost, or the person signed out: nobody sees their files now. */
 export function dropFiles(gone: (slot: string) => boolean = () => true) {
   turn = {}

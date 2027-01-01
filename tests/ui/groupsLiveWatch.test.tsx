@@ -1,10 +1,11 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
+import type { Changed, GroupsSource, Request, Session } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { nativeGroups } from '../../src/ui/groups/native'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlas } from './atlas'
+import { wholePage } from './whole'
 
 const engine = vi.hoisted(() => ({ hostedSession: vi.fn(), hostedWatch: vi.fn(), hostedUnwatch: vi.fn() }))
 vi.mock('../../src/net/engine/plugin', () => ({ nativeMousseNet: () => engine }))
@@ -66,17 +67,25 @@ it('drops pending readers on a change and waits for a current list after a faile
 async function mount() {
   let changed!: (event: Changed) => void
   let group = atlas()
-  const watch = vi.fn(async (_groupId: string, _channelIds: string[]) => {})
+  const watch = vi.fn(async (_groupId: string, _channelIds: string[], _places?: Record<string, string>) => {})
   const unwatch = vi.fn(async (_groupId: string) => {})
+  /** The list's own: which Groups it hears now, and how often it asked for one. */
+  const heard = new Set<string>(), asks = { list: 0 }
   const list = vi.fn(async () => ({ groups: [group] }))
-  const infos: (() => Promise<unknown>)[] = []
+  const infos: (() => Promise<unknown>)[] = [], request = vi.fn(), session: Partial<Session> = {}
   const source: GroupsSource = {
     session: async () => ({
-      profileId: 'p', sessionId: 's', writable: true, chat: true, watch, unwatch,
-      request: ((method: string, input: { channelId?: string }) => {
+      profileId: 'p', sessionId: 's', writable: true, chat: true, listsPrivate: groupId => !!session.listsPrivate?.(groupId),
+      watch: async (groupId, channelIds, places, by) => {
+        if (by !== 'list') return places ? watch(groupId, channelIds, places) : watch(groupId, channelIds)
+        asks.list++
+        heard.add(groupId)
+      },
+      unwatch: async (groupId, by) => { if (by === 'list') heard.delete(groupId); else await unwatch(groupId) },
+      request: request.mockImplementation(async (method: string, input: { groupId?: string; channelId?: string }) => {
         if (method === 'groups.list') return list()
-        if (method === 'groups.info') return infos.length ? infos.shift()!() : Promise.resolve(group)
-        if (method === 'groups.open') return Promise.resolve({ ...input, messages: [] })
+        if (method === 'groups.info') return infos.length ? infos.shift()!() : (await list.getMockImplementation()!()).groups.find(({ groupId }) => groupId === input.groupId)
+        if (method === 'groups.open') return Promise.resolve(wholePage({ groupId: 'atlas', channelId: input.channelId!, messages: [] }))
         const { revision, members, bots, channels } = group
         return Promise.resolve({ ...channels.find(c => c.channelId === input.channelId), groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
       }) as unknown as Request,
@@ -90,7 +99,8 @@ async function mount() {
   render(<Chats />)
   await screen.findByRole('region', { name: 'Atlas' })
   return {
-    watch, unwatch, list, infos,
+    watch, unwatch, list, infos, asks, request, session,
+    heard: () => [...heard],
     has: (next: ReturnType<typeof atlas>) => { group = next },
     tell: (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed)),
   }
@@ -104,23 +114,100 @@ it('watches every channel of the open Group once, however often it is read again
   await tell({ reason: 'revision', revision: '1' })
   fireEvent.click(await screen.findByLabelText('Open #general'))
   await screen.findByRole('textbox')
-  // The one on screen first.
-  const ids = ['g', ...many.channels.map(c => c.channelId).filter(id => id !== 'g').sort()]
-  expect(watch.mock.calls).toEqual([['atlas', ids]])
+  const ids = many.channels.map(c => c.channelId).sort()
+  // From where the open channel's page was read; the others from now on.
+  const place = { g: '' }
+  // The chat shows first, and says from where it goes on once it looked at what is saved.
+  await waitFor(() => expect(watch).toHaveBeenCalled())
+  expect(watch.mock.calls).toEqual([['atlas', ids, place]])
 
-  for (const reason of ['message', 'read', 'ended', 'resumed']) await tell({ reason })
+  for (const reason of ['messages', 'read', 'ended', 'resumed']) await tell({ reason, channelId: 'c0' })
   expect(watch).toHaveBeenCalledTimes(1)
 
   // One more channel, then one less.
   has({ ...many, channels: [...many.channels, channel('new')] })
-  await tell({ reason: 'message' })
+  await tell({ reason: 'revision', revision: '1' })
   has(many)
-  await tell({ reason: 'message' })
-  expect(watch.mock.calls.slice(1)).toEqual([['atlas', [...ids, 'new']], ['atlas', ids]])
+  await tell({ reason: 'revision', revision: '1' })
+  expect(watch.mock.calls.slice(1)).toEqual([['atlas', [...ids, 'new'], place], ['atlas', ids, place]])
   expect(unwatch).not.toHaveBeenCalled()
 
   fireEvent.click(screen.getByLabelText('Back'))
   expect(unwatch.mock.calls).toEqual([['atlas']])
+})
+
+describe('the list of Groups on screen', () => {
+  const other = (groupId: string, more: object = {}): ReturnType<typeof atlas> => ({ ...atlas(), groupId, name: groupId, ...more })
+  const out = (groupId: string, unreachable: string) => other(groupId, { unreachable, channels: [], members: [], bots: [] })
+  /** Atlas and more Groups, and every request that goes out. */
+  async function several(...more: ReturnType<typeof atlas>[]) {
+    const at = await mount(), groups = { now: [atlas(), ...more] }
+    at.list.mockImplementation(async () => ({ groups: structuredClone(groups.now) }))
+    await at.tell({ reason: 'discovery' })
+    return { ...at, groups }
+  }
+
+  it('hears each Group it can read for as long as it is open, and none beside a chat or after it', async () => {
+    const { heard, asks } = await several(other('beta'), out('gone', 'unavailable'), out('no', 'access_denied'), out('old', 'server_update_required'), other('new', { discovered: true, channels: [] }))
+    expect(heard()).toEqual(['atlas', 'beta'])
+    fireEvent.click((await screen.findAllByLabelText('Open #general'))[0]!)
+    await screen.findByRole('textbox')
+    expect(heard()).toEqual([])
+    fireEvent.click(screen.getByLabelText('Back'))
+    expect(heard()).toEqual(['atlas', 'beta'])
+    expect(asks.list).toBe(4)
+    cleanup()
+    expect(heard()).toEqual([])
+  })
+
+  it('asks no Group twice, whatever is told of it, also one that stops answering', async () => {
+    const { heard, asks, tell, groups } = await several(other('beta'))
+    for (const reason of ['ended', 'resumed', 'revision', 'coverage', 'messages']) await tell({ reason, channelId: 'g', messages: [] })
+    groups.now = [atlas(), out('beta', 'unavailable')]
+    await tell({ groupId: 'beta', reason: 'ended', error: 'unavailable' })
+    expect([heard(), asks.list]).toEqual([['atlas', 'beta'], 2])
+    // Refused for sure, and gone: let go of.
+    groups.now = [atlas(), out('beta', 'access_denied')]
+    await tell({ groupId: 'beta', reason: 'ended', error: 'access_denied' })
+    expect([heard(), asks.list]).toEqual([['atlas'], 2])
+    groups.now = []
+    await tell({ reason: 'discovery' })
+    expect(heard()).toEqual([])
+  })
+
+  it('asks one Group what it offers when its watch comes up or access there changed, not all of them', async () => {
+    const { request, session, tell, heard } = await several(...Array.from({ length: 11 }, (_, i) => other(`g${i}`)))
+    const plain = request.getMockImplementation()!, up = new Set<string>()
+    session.listsPrivate = groupId => up.has(groupId)
+    request.mockImplementation(async (method: string, input: object) => method === 'groups.features' ? { methods: ['groups.private.list'] } : method === 'groups.private.list' ? { conversations: [] } : plain(method, input))
+    const asked = (what: string) => request.mock.calls.filter(([method]) => method === what).map(([, { groupId }]) => groupId)
+    await tell({ reason: 'discovery' })
+    request.mockClear()
+    for (const groupId of heard()) { up.add(groupId); await tell({ groupId, reason: 'coverage' }); await tell({ groupId, reason: 'watched' }) }
+    expect(asked('groups.private.list')).toEqual(heard())
+    expect(new Set(asked('groups.features'))).toEqual(new Set(heard()))
+    expect(asked('groups.features').length).toBeLessThanOrEqual(2 * heard().length)
+  })
+
+  it('shows a new message of the channel that was open last, and takes it back once it is read elsewhere', async () => {
+    const { request, tell, groups } = await several()
+    fireEvent.click(await screen.findByLabelText('Open #general'))
+    await screen.findByRole('textbox')
+    groups.now[0]!.channels[0]!.unread = 0
+    fireEvent.click(screen.getByLabelText('Back'))
+    await tell({ reason: 'coverage' })
+    const row = screen.getByLabelText('Open #general')
+    expect([row.getAttribute('aria-current'), row.textContent]).toEqual(['true', '#general'])
+    request.mockClear()
+    groups.now[0]!.channels[0]!.unread = 1
+    await tell({ reason: 'messages', channelId: 'g', messages: [{ messageId: 'm' }] })
+    expect(within(row).getByLabelText('1 unread')).toBeVisible()
+    groups.now[0]!.channels[0]!.unread = 0
+    await tell({ reason: 'read', channelId: 'g' })
+    expect(within(row).queryByLabelText('1 unread')).toBeNull()
+    // To open a channel marks it as read. Only the counts of the Group were asked for.
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['groups.info', 'groups.info'])
+  })
 })
 
 it('starts to watch once the sheet is loaded, so that messages never hold up its loading', async () => {
@@ -147,96 +234,39 @@ it('reads the list again, with the sheet open, when the live watch ends or goes 
   expect(text).toHaveValue('half a thought')
 })
 
-it('asks for the channel on screen first, and says which ones an older server leaves out until it is updated', async () => {
-  const { watch, list, has, tell } = await mount()
-  const many = atlas()
-  many.channels.push(...Array.from({ length: 9 }, (_, i) => channel(`c${i}`)))
-  has(many)
-  await tell({ reason: 'revision', revision: '1' })
-  fireEvent.click(await screen.findByLabelText('Expand Atlas').catch(() => screen.getByRole('region', { name: 'Atlas' })))
-  fireEvent.click(await screen.findByLabelText('Open #c8'))
-  await screen.findByRole('textbox')
-  expect(watch.mock.calls[0][1][0]).toBe('c8')
-  expect([...watch.mock.calls[0][1]].sort()).toEqual(many.channels.map(c => c.channelId).sort())
-
-  const reads = list.mock.calls.length
-  const here = 'New messages do not show by themselves here. This Group’s server needs an update.'
-  await tell({ reason: 'coverage', notLive: ['c8', 'g'] })
-  const text = screen.getByRole('textbox')
-  expect(screen.getByText(here)).toBeVisible()
-  // Others are not this channel's business, and it stays with a list that is read again.
-  await tell({ reason: 'coverage', notLive: ['c1', 'g'] })
-  expect(screen.queryByText(here)).toBeNull()
-  await tell({ reason: 'message' })
-  fireEvent.click(screen.getByLabelText('Back'))
-  // Group info says so for the Group, without a chat or a watch of its own.
-  fireEvent.click(screen.getByLabelText('Group info for Atlas'))
-  const some = 'New messages in 2 of the channels do not show by themselves. This Group’s server needs an update.'
-  expect(await screen.findByText(some)).toBeVisible()
-  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
-  // The server is updated.
-  await tell({ reason: 'coverage', notLive: [] })
-  expect(screen.queryByText(some)).toBeNull()
-  // Only the counts of the Group were read.
-  expect(list).toHaveBeenCalledTimes(reads)
-  expect(text).not.toBeInTheDocument()
-})
-
-it('counts what came in a channel before it was live, once it is', async () => {
-  const { list, has, tell } = await mount()
-  const two = atlas()
-  two.channels = [{ ...two.channels[0], unread: 0 }, channel('plans')]
-  has(two)
-  await tell({ reason: 'revision', revision: '1' })
-  fireEvent.click(await screen.findByLabelText('Open #general'))
-  await screen.findByRole('textbox')
-  const reads = list.mock.calls.length
-  await tell({ reason: 'coverage', notLive: ['plans'] })
-  await tell({ reason: 'coverage', notLive: ['plans'] })
-  expect(list).toHaveBeenCalledTimes(reads)
-  has({ ...two, channels: [two.channels[0], { ...channel('plans'), unread: 4 }] })
-  await tell({ reason: 'coverage', notLive: [] })
-  expect(list).toHaveBeenCalledTimes(reads)
-  fireEvent.click(screen.getByLabelText('Back'))
-  expect(screen.getByLabelText('4 unread')).toBeVisible()
-})
-
-it('takes a word of reactions for the open channel alone: no list, message or readers are read for it', async () => {
-  const { list, tell } = await mount()
-  fireEvent.click(await screen.findByLabelText('Open #general'))
-  const box = await screen.findByRole('textbox')
-  const reads = list.mock.calls.length
-  for (const event of [{ channelId: 'g', messageId: 'm1', version: '1' }, { channelId: 'other', messageId: 'm2', version: '1' }, {}]) await tell({ reason: 'reaction', ...event })
-  expect(list).toHaveBeenCalledTimes(reads)
-  expect(screen.getByRole('textbox')).toBe(box)
-})
-
-it('has reactions only with a build whose client reads and gives them', async () => {
-  const built = async (permissionMethods?: string[]) => {
-    engine.hostedSession.mockResolvedValue({ profileId: 'p', sessionId: 's', permissionMethods })
-    return (await nativeGroups(true)!.session())!.reactions
-  }
-  expect(await built(['groups.features', 'groups.reactions', 'groups.react'])).toBe(true)
-  expect(await built(['groups.features', 'groups.reactions'])).toBe(false)
-  expect(await built()).toBe(false)
-})
-
 it('hands the phone each watch only after the one before it', async () => {
   const calls: string[] = []
   let first!: () => void
   engine.hostedSession.mockResolvedValue({ profileId: 'p', sessionId: 's' })
-  engine.hostedUnwatch.mockImplementation(() => { calls.push('unwatch'); return new Promise<void>((_, reject) => { first = () => reject(new Error('closed')) }) })
+  engine.hostedUnwatch.mockImplementation(() => { calls.push('unwatch'); return new Promise<void>((_, reject) => { first = () => reject({ code: 'closed' }) }) })
   engine.hostedWatch.mockImplementation(async () => { calls.push('watch') })
   const session = (await nativeGroups(true)!.session())!
+  const watched = session.watch!('atlas', ['g'], { g: 'there' })
   const stopped = session.unwatch!('atlas').catch(() => 'failed')
-  const watched = session.watch!('atlas', ['g'])
+  const again = session.watch!('atlas', ['g'], { g: 'there' })
   await act(async () => {})
   expect(calls).toEqual(['unwatch'])
+  first()
+  await watched
+  await act(async () => {})
+  expect(calls).toEqual(['unwatch', 'watch', 'unwatch'])
   // One that fails holds up nothing.
   first()
   expect(await stopped).toBe('failed')
-  await watched
-  expect(calls).toEqual(['unwatch', 'watch'])
+  await again
+  expect(calls).toEqual(['unwatch', 'watch', 'unwatch', 'watch'])
+})
+
+it('begins a watch anew when the page was loaded anew, as the phone says nothing again of one that goes on', async () => {
+  const calls: string[] = []
+  engine.hostedSession.mockResolvedValue({ profileId: 'p', sessionId: 'another' })
+  engine.hostedUnwatch.mockImplementation(async () => { calls.push('unwatch') })
+  engine.hostedWatch.mockImplementation(async ({ places }: { places: object }) => { calls.push(`watch ${JSON.stringify(places)}`) })
+  const session = (await nativeGroups(true)!.session())!
+  await session.watch!('atlas', ['g'], { g: 'there' })
+  await session.watch!('atlas', ['g', 'plans'], { g: 'there' })
+  await session.watch!('atlas', ['g'])
+  expect(calls).toEqual(['unwatch', 'watch {"g":"there"}', 'watch {"g":"there"}', 'watch {}'])
 })
 
 it('reads nothing when a watch only starts again, as each time the app leaves the screen, and everything once it goes on', async () => {
