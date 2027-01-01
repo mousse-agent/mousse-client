@@ -187,7 +187,7 @@ button.m-box-row__words:active { background: var(--ui-pressed); }
   background-image: var(--ui-sheen);
   box-shadow: var(--ui-raised-shadow);
   color: var(--text-primary);
-  transition: opacity 160ms ease, transform 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 160ms ease, transform 160ms ease, visibility 160ms, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-tap-highlight-color: transparent;
 }
 /* Beside work put aside on its side, at once, so the two never lie over each other. */
@@ -195,10 +195,13 @@ button.m-box-row__words:active { background: var(--ui-pressed); }
 .m-to-latest::after { content: ''; position: absolute; inset: -5px; }
 .m-to-latest:active { background-color: var(--ui-pressed); }
 .m-to-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.m-to-latest[data-hidden] { opacity: 0; transform: translateY(4px); pointer-events: none; }
+/* Faded out it is not drawn at all: one that only was see-through, and moved, left Android's WebView 124 with the last
+   message painted twice. */
+.m-to-latest[data-hidden] { opacity: 0; visibility: hidden; transform: translateY(4px); pointer-events: none; }
 .m-to-latest__dot { position: absolute; top: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--app-window-bg); }
 /* The open bar and the box's lists take its place. */
 .m-thread__composer:has(.m-box-bar[data-open], .m-command-suggestions) :is(.m-to-latest, .m-box-bubble, .bot-tasks-pill, .m-tl-jump) { visibility: hidden; }
+.m-thread__composer:has(.m-box-bar[data-open], .m-command-suggestions) .m-to-latest { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .m-to-latest, .m-box-bubble { transition: none; }
   .m-box-bubble__face { animation: none; }

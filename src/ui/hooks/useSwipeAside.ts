@@ -2,6 +2,7 @@
 // the finger, and let go far enough, or flung, it goes on to that side and fades. The finger moves it through its style,
 // not through React, and only by transform and opacity: a frame of it costs no render, no layout and no paint.
 import { useCallback, useLayoutEffect, useRef, type PointerEvent as RowPointerEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { prefersReducedMotion } from '../lib/transitions'
 import type { BubbleSide } from '../lib/workBubble'
 
@@ -156,7 +157,8 @@ export function useSwipeAside(rows: string, moved: (row: HTMLElement) => HTMLEle
         letGo(element)
       }
       leaving.current = done
-      if (out) out.onfinish = done
+      // All that `onAside` changes is drawn at once: an open list that closes does not first close up around the row.
+      if (out) out.onfinish = () => flushSync(done)
       else done()
     },
     onPointerCancel(event: RowPointerEvent<HTMLElement>) {

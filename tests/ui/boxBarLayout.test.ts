@@ -241,6 +241,31 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     await page.close()
   }, 90_000)
 
+  it('draws nothing of Go to latest once it has faded, and hides it at once under the open list', async () => {
+    const page = await open(360, '', true)
+    const arrow = (act: string) => page.evaluate(`(async () => {
+      const arrow = document.querySelector('.m-to-latest')
+      const look = () => [getComputedStyle(arrow).visibility, Number(getComputedStyle(arrow).opacity)]
+      ${act}
+    })()`)
+    // See-through but still drawn, it left the conversation under it painted twice in WebView 124.
+    expect(await arrow(`arrow.toggleAttribute('data-hidden', true)
+      const fade = arrow.getAnimations()
+      for (const each of fade) { each.pause(); each.currentTime = 80 }
+      const [seen, opacity] = look()
+      for (const each of fade) each.finish()
+      return [seen, opacity > 0 && opacity < 1, ...look()]`)).toEqual(['visible', true, 'hidden', 0])
+    expect(await arrow(`arrow.removeAttribute('data-hidden')
+      const fade = arrow.getAnimations()
+      for (const each of fade) { each.pause(); each.currentTime = 8 }
+      const seen = look()[0]
+      for (const each of fade) each.finish()
+      document.querySelector('.m-box-bar__toggle').click()
+      await new Promise(requestAnimationFrame)
+      return [seen, look()[0]]`)).toEqual(['visible', 'hidden'])
+    await page.close()
+  }, 90_000)
+
   it('follows the finger without drawing anything again, and a short swipe lets the row go back to its place', async () => {
     const page = await open(360, '?work', true)
     await page.evaluate(() => {

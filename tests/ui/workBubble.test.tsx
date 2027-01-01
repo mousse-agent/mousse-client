@@ -163,6 +163,20 @@ describe('a swipe on the background work', () => {
     rerender(<BoxBar items={[work]} />)
     expect(bubble()).toHaveAttribute('data-side', 'left')
   })
+
+  it('closes an open list in the same step as the row goes from it', () => {
+    const played: { onfinish?: () => void; cancel(): void }[] = []
+    Object.assign(HTMLElement.prototype, { animate: () => { const one = { cancel: vi.fn() }; played.push(one); return one } })
+    const reading: BoxBarItem = { key: 'reading', rank: BOX_RANK.reading, row: <BoxRow icon={null} title="Reading aloud" /> }
+    render(<BoxBar items={[backgroundItem({ jobs: [job('npm test')], threadId: 't' }), question, reading]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
+    swipe(across(120))
+    expect(document.querySelectorAll('.m-box-bar__row')).toHaveLength(3)
+    // Not in act, which would draw all that was left to draw.
+    played[0]!.onfinish!()
+    expect(bubble()).toBeInTheDocument()
+    expect(document.querySelector('.m-box-bar[data-open]')).toBeNull()
+  })
 })
 
 describe('the bubble', () => {
