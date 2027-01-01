@@ -1,12 +1,12 @@
 // Pictures from the web in a bot's chat: read by the bot's computer for the message that shows them, never loaded by the
 // phone, and a link wherever they can't be.
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotsUnsupportedError, parseBotMessage, SessionBots, WebPictureError, type BotRemoteGalleryCard, type ComputerBots } from '../../src/connection/bots'
 import { isBotRead } from '../../src/connection/computerStore'
 import { NetError } from '../../src/net/errors'
 import { BotCards } from '../../src/ui/bots/BotCards'
-import { BotImageMessage, BotMarkdownImage, BotWebPictures, resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { BotImageMessage, BotLinkOpen, BotMarkdownImage, BotWebPictures, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import { openLink } from '../../src/ui/timeline/actions'
 
 vi.mock('../../src/ui/timeline/actions', async (original) => ({ ...(await original<typeof import('../../src/ui/timeline/actions')>()), openLink: vi.fn(async () => true) }))
@@ -16,6 +16,7 @@ const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
 const picture = async () => ({ mime: 'image/png', bytes: PNG })
 
 beforeEach(() => {
+  cleanup()
   resetBotFileImages()
   vi.mocked(openLink).mockClear()
   Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:shot'), revokeObjectURL: vi.fn() })
@@ -71,6 +72,45 @@ describe('a picture from the web in a bot’s words', () => {
       vi.useRealTimers()
     }
     expect(webPicture).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows once that computer was updated, when the link to it is back', async () => {
+    const webPicture = vi.fn(async (): Promise<{ mime: string; bytes: Uint8Array }> => { throw new BotsUnsupportedError() })
+    const bots = { webPicture }
+    const chat = (open: boolean) => <BotLinkOpen.Provider value={open}>{inWords(bots, 'm1')}</BotLinkOpen.Provider>
+    const { rerender } = render(chat(true))
+    await screen.findByRole('link', { name: 'Lake' })
+    rerender(chat(false))
+    webPicture.mockImplementation(picture)
+    await act(async () => {})
+    expect(webPicture).toHaveBeenCalledTimes(1)
+    rerender(chat(true))
+    expect(await screen.findByRole('button', { name: 'Open image: Lake' })).toBeInTheDocument()
+  })
+
+  it('a badge its website didn’t give is a link, asked for again when it next comes near', async () => {
+    const seen: Array<{ target: Element; say(near: boolean): void }> = []
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+      observe(target: Element) { seen.push({ target, say: (near) => act(() => this.callback([{ isIntersecting: near }])) }) }
+      disconnect() {}
+    })
+    try {
+      const webPicture = vi.fn(async (): Promise<{ mime: string; bytes: Uint8Array }> => { throw new WebPictureError('web_unreachable') })
+      const message = { id: 'm1', pictures: { [LAKE]: { width: 90, height: 20 } } }
+      const { container } = render(<BotImageMessage.Provider value={message}><BotWebPictures.Provider value="m1">Status <BotMarkdownImage src={LAKE} alt="Lake" bots={{ webPicture } as unknown as ComputerBots} botId="bot-1" /> today</BotWebPictures.Provider></BotImageMessage.Provider>)
+      expect(container.querySelector('.is-in-line')).toBeInTheDocument()
+      seen.at(-1)!.say(true)
+      const link = await screen.findByRole('link', { name: 'Lake' })
+      expect(seen.at(-1)!.target).toBe(link)
+      seen.at(-1)!.say(false)
+      webPicture.mockImplementation(picture)
+      seen.at(-1)!.say(true)
+      await vi.waitFor(() => expect(webPicture).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(screen.queryByRole('link', { name: 'Lake' })).not.toBeInTheDocument())
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps its box when its website doesn’t give it, opens it in the browser, and is not asked for again at once', async () => {
@@ -168,6 +208,26 @@ describe('reading a picture from the web from its bot’s computer', () => {
     await expect(svg.bots.webPicture('bot-1', 'm1', LAKE)).rejects.toThrow('can’t be shown')
     const large = computer(2, () => ({ mime: 'image/png', size: 8 * 1024 * 1024 + 1, offset: 0, dataB64: 'AQID' }))
     await expect(large.bots.webPicture('bot-1', 'm1', LAKE)).rejects.toThrow('larger than 8 MB')
+  })
+
+  it('asks a computer that had no such method what it can do again after a while', async () => {
+    let version: number | undefined
+    const asked: string[] = []
+    const bots = new SessionBots(async (method) => {
+      asked.push(method)
+      return method === 'net.info' ? { bots: version ? { 'bots.chat.webPicture': version } : {} } : { mime: 'image/png', size: 3, offset: 0, dataB64: 'AQID' }
+    })
+    vi.useFakeTimers()
+    try {
+      await expect(bots.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
+      version = 2
+      await expect(bots.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
+      expect(asked).toEqual(['net.info'])
+      vi.advanceTimersByTime(61_000)
+      expect(await bots.webPicture('bot-1', 'm1', LAKE)).toEqual({ mime: 'image/png', bytes: new Uint8Array([1, 2, 3]) })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('tells a website that gave nothing from a computer that can’t ask', async () => {

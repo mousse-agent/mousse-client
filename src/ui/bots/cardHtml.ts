@@ -16,8 +16,11 @@ const ATTRIBUTE = /([^\s"'/=][^\s/=]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']\
 const PICTURE_ATTRIBUTES = new Set(['img src', 'img srcset', 'source srcset', 'image href', 'image xlink:href', 'video poster', 'input src'])
 /** Tags whose content is no markup. */
 const TEXT_TAGS = new Set(['style', 'script', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'])
-/** A comment, a `url(…)`, a string, the start of a rule whose address is no picture (a style sheet's, a font's), or the end of any. */
-const STYLE = /\/\*[\s\S]*?(?:\*\/|$)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|(@import\b|(?<![\w-])src\s*:)|[;{}]/gi
+/**
+ * A comment, a `url(…)`, a string, the start of a rule whose address is no picture (a style sheet's, a font's), any other
+ * word whole (so `--src:` is none of those), or the end of a rule.
+ */
+const STYLE = /\/\*[\s\S]*?(?:\*\/|$)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|(@import\b|src\s*:)|[\w-]+|[;{}]/gi
 
 /** The most pictures from the web one card loads. */
 const MAX_CARD_PICTURES = 64

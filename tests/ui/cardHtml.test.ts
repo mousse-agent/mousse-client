@@ -37,7 +37,7 @@ describe('the pictures from the web an HTML card shows', () => {
     expect(cardWebPictures(`
       <img src="https://a.example/1.png"><img src='https://a.example/1.png#again'><img src=https://a.example/2.png>
       <div style="background: url(https://a.example/3.png)"></div>
-      <style>.hero { background-image: url("https://a.example/4.png?a=1&b=2") }</style>
+      <style>.hero { --hero-src: url("https://a.example/4.png?a=1&b=2"); background-image: var(--hero-src) }</style>
       <svg><image href="https://a.example/5.png?a=1&amp;b=2"/></svg>`)).toEqual([
       'https://a.example/1.png', 'https://a.example/2.png', 'https://a.example/3.png', 'https://a.example/4.png?a=1&b=2', 'https://a.example/5.png?a=1&b=2',
     ])
@@ -46,7 +46,7 @@ describe('the pictures from the web an HTML card shows', () => {
   it('are no link, font, style sheet, script, comment or plain http address', () => {
     expect(cardWebPictures(`
       <a href="https://a.example/unsubscribe">Stop</a> https://a.example/words.png <img src="http://a.example/1.png"><img alt="https://a.example/alt.png">
-      <style>@import url(https://a.example/a.css); @font-face { src: url(https://a.example/b.woff2) }</style>
+      <style>@import url(https://a.example/a.css); @font-face { src: url(https://a.example/b.woff2) } @font-face{font-family:x;src:url(https://a.example/c.woff2)} @font-face{/* x */src:url(https://a.example/d.woff2)}</style>
       <script>new Image().src = "https://a.example/script.png"</script><!-- <img src="https://a.example/c.png"> --><img src="https://me:secret@a.example/d.png">`)).toEqual([])
   })
 

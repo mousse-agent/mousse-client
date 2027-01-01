@@ -2247,6 +2247,8 @@ const BOT_ATTACHMENT_WIDTH_VERSION = 2
 const MAX_WEB_PICTURE_BYTES = 8 * 1024 * 1024
 /** The longest address of one it takes. */
 const MAX_WEB_PICTURE_ADDRESS = 4096
+/** A computer that could not read one is asked what it can do again after this long, at most. */
+const WEB_PICTURES_AGAIN_MS = 60_000
 /** The widths, in device pixels, a computer draws a picture at (the desktop's `BOT_FILE_MIN_WIDTH` and `BOT_FILE_MAX_WIDTH`). */
 const BOT_FILE_MIN_WIDTH = 64
 const BOT_FILE_MAX_WIDTH = 4096
@@ -2618,6 +2620,8 @@ export class SessionBots implements ComputerBots {
 
   /** The computer's whole `net.info` answer, once in. */
   private netInfoKnown?: Record<string, unknown>
+  /** When `net.info` was last asked for. */
+  private infoAt = 0
 
   get streamsFiles(): boolean {
     const version = this.netInfoKnown?.botFileBlob
@@ -2637,6 +2641,7 @@ export class SessionBots implements ComputerBots {
     if (this.info) return this.info
     const probe = this.rpc('net.info', {}).then((value) => (this.netInfoKnown = isObject(value) ? value : {}))
     this.info = probe
+    this.infoAt = Date.now()
     probe.catch(() => { if (this.info === probe) this.info = undefined })
     return probe
   }
@@ -3339,8 +3344,15 @@ export class SessionBots implements ComputerBots {
   async webPicture(botId: string, messageId: string, src: string, options: BotWebPictureOptions = {}): Promise<BotFile> {
     const address = webImageAddress(src)
     if (!address || address.length > MAX_WEB_PICTURE_ADDRESS) throw new Error('This picture can’t be shown here.')
-    const draws = options.width !== undefined && (await this.botVersion('bots.chat.webPicture')) >= BOT_FILE_PICTURES_VERSION
-    return this.drawnPicture('bots.chat.webPicture', { botId, messageId, src: address }, MAX_WEB_PICTURE_BYTES, { ...options, width: draws ? options.width : undefined })
+    // A versions read that failed says nothing of this computer: it throws, so the picture is asked for again.
+    let version = (await this.botVersions())['bots.chat.webPicture']
+    // It may have been updated since it was asked.
+    if (version === undefined && Date.now() - this.infoAt > WEB_PICTURES_AGAIN_MS) {
+      this.info = undefined
+      version = (await this.botVersions())['bots.chat.webPicture']
+    }
+    if (!(typeof version === 'number' && version >= 1)) throw new BotsUnsupportedError()
+    return this.drawnPicture('bots.chat.webPicture', { botId, messageId, src: address }, MAX_WEB_PICTURE_BYTES, { ...options, width: version >= BOT_FILE_PICTURES_VERSION ? options.width : undefined })
   }
 
   /** A picture read page by page with `method`, drawn about `width` device pixels wide when given. */

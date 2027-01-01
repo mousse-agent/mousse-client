@@ -71,7 +71,8 @@ export function botImageSource(src: string | undefined | null, botId?: string): 
 
 /** What a thumbnail shows: a downscaled copy, or the original when it is small or can't be scaled (`original`). */
 /** `release`: the picture is the phone's own file's shared URL (`fileUrls.ts`), given back instead of revoked. */
-type FileImage = { url?: string; original?: true; bytes?: number; failed?: true; release?: () => void; animated?: true; still?: true }
+/** `unsupported`: its computer has no method to read this kind of picture. */
+type FileImage = { url?: string; original?: true; bytes?: number; failed?: true; unsupported?: true; release?: () => void; animated?: true; still?: true }
 
 /**
  * A GIF at most this large shows as it is, so it animates in the chat (only while on screen); a larger one shows a still
@@ -335,7 +336,12 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
     } catch (error) {
       // Read again when a thumbnail of it comes near the screen.
       if (error === CANCELLED) { loading.delete(key); return }
-      if (isBotsUnsupported(error)) unsupported?.()
+      const web = key.startsWith(WEB_KEY)
+      if (isBotsUnsupported(error)) {
+        unsupported?.()
+        // The computer may be updated while the app runs: asked again when it next comes near, or the link opens.
+        if (web) loading.delete(key)
+      }
       // Not read: read again soon while it is near the screen, a few times, as a thread's pictures are, then when it
       // next comes near. With the link down only once it opens (`BotLinkOpen`): asking would try to connect each time.
       // Read but not drawn: left so.
@@ -344,7 +350,7 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         if (attempt < PICTURE_RETRIES && !isTooLarge(error) && !(error instanceof WebPictureError) && !isLinkDown(error))
           setTimeout(() => { if (mounted.has(key)) void loadFileImage(key, readPicture, unsupported, attempt + 1) }, RETRY_DELAYS_MS[attempt])
       }
-      remember(key, { failed: true })
+      remember(key, { failed: true, ...(web && isBotsUnsupported(error) ? { unsupported: true as const } : {}) })
     }
   })()
   loading.set(key, read)
@@ -494,9 +500,9 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
 }
 
 /** A picture from the web as a link, which opens in the browser. */
-function WebPictureLink({ href, name }: { href: string; name: string }) {
+function WebPictureLink({ href, name, rootRef }: { href: string; name: string; rootRef?: (element: Element | null) => void }) {
   return (
-    <a className="bot-image-link" href={href} onClick={(event) => { event.preventDefault(); openLink(href) }}>
+    <a ref={rootRef} className="bot-image-link" href={href} onClick={(event) => { event.preventDefault(); openLink(href) }}>
       <ImageIcon size={13} aria-hidden /><span>{name}</span>
     </a>
   )
@@ -587,7 +593,7 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, style
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
   }, [read, readWhole])
   // A badge in a line of words takes the room of its name when it can't be shown, as a link's.
-  if (href && (pill?.() || (image?.failed && className?.includes('is-in-line')))) return <WebPictureLink href={href} name={name} />
+  if (href && image?.failed && (image.unsupported || className?.includes('is-in-line'))) return <WebPictureLink rootRef={rootRef} href={href} name={name} />
   if (pill?.()) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
   if (!near && !image?.url && typeof IntersectionObserver === 'undefined') {
     return (
@@ -746,8 +752,6 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
 
 /** Starts the key of a picture from the web: never a number either. */
 const WEB_KEY = 'web\n'
-/** Computers without `bots.chat.webPicture`: a picture from the web stays a link there, without asking again. */
-const noWebPictures = new WeakSet<ComputerBots>()
 
 /**
  * A picture from the web that message `messageId` of the bot shows, read by the bot's computer (`webPicture`): in the
@@ -775,7 +779,7 @@ function WebThumb({ bots, botId, messageId, address, name, className }: { bots: 
   const [thumb, full] = useMemo(() => [reader(edge), reader()], [reader, edge])
   return (
     <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
-      <ReadThumb cacheKey={key} read={thumb} readFull={full} name={name} href={address} pill={() => noWebPictures.has(bots)} unsupported={() => noWebPictures.add(bots)} {...frame} {...(className || sized ? {} : { onLoad })} />
+      <ReadThumb cacheKey={key} read={thumb} readFull={full} name={name} href={address} {...frame} {...(className || sized ? {} : { onLoad })} />
     </FileHold>
   )
 }
