@@ -7,6 +7,8 @@ import type {
   BotChecklistState,
   BotChip,
   BotLaunchedThread,
+  BotSettingsCard,
+  BotWatcherCard,
   BotWorkItem,
   ListBot,
   RemoteBotCard,
@@ -70,6 +72,7 @@ export function plainCard(card: RemoteBotCard): string {
   if (card.type === 'watcher') return `Background: ${card.title} · ${card.command}`
   if (card.type === 'offer') return [card.to ? `Offer for ${card.to}` : 'Offer', card.message].join('\n')
   if (card.type === 'sandbox') return [sandboxTitle(card), card.text].join('\n')
+  if (card.type === 'settings') return card.changes.map((change) => `${change.name}: ${change.from} → ${change.to}`).join('\n')
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')
@@ -106,12 +109,18 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
 }
 
 /**
- * A bot's reply the transcript doesn't draw: its only content is background command (watcher) cards, or it has none, as
- * what Retry's answer took the place of.
+ * A background command that belongs to its reply's steps: one that ended, with its result. One that only started is in
+ * the list above the message box while it runs. Older computers don't say which it is, and theirs stays a step.
+ */
+export const endedCommand = (card: RemoteBotCard): card is BotWatcherCard => card.type === 'watcher' && (Boolean(card.result) || !card.started)
+
+/**
+ * A bot's reply the transcript doesn't draw: all it did was start a background command, or it has nothing, as what
+ * Retry's answer took the place of.
  */
 export function backgroundOnly(message: BotChatMessage): boolean {
   return message.author === 'bot' && message.kind === 'text' &&
-    (message.cards ?? []).every((card) => card.type === 'watcher') &&
+    (message.cards ?? []).every((card) => card.type === 'watcher' && !card.result) &&
     !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.questions &&
     !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
     !message.applets?.length && !message.reminder
@@ -119,7 +128,7 @@ export function backgroundOnly(message: BotChatMessage): boolean {
 
 export type BotChatRow =
   | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; /** The owner's own message (a tapped answer). */ mine?: true; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[]; secretShare?: string }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; /** The owner's own message (a tapped answer). */ mine?: true; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
 
 /** A line this view adds to the transcript (a command's result, an address opened); `copy`: words it offers to copy. */
 export interface BotWindowLine {
@@ -389,8 +398,9 @@ export function chatRows(all: readonly BotChatMessage[], botName: string): { row
       continue
     }
     if (message.systemLine) {
+      const settings = message.cards?.find((card) => card.type === 'settings')
       // A `/secform` line shows as the form's chip (`secretShare`, its share id), never as the words the bot is told.
-      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.author === 'owner' ? { mine: true } : {}), ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
+      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.author === 'owner' ? { mine: true } : {}), ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}), ...(settings ? { settings } : {}) })
       continue
     }
     // A reply that only started background commands has nothing to show: a running one is listed above the
@@ -440,9 +450,15 @@ export function liveResumeLine(messages: readonly BotChatMessage[], bot: Pick<Li
 /** A usage limit's line for the chat's own turn: the paused line says it while the pause holds, and then the answer comes. */
 export const chatPauseLine = ({ error }: Pick<BotChatMessage, 'error'>): boolean => error?.chat === true && error.action?.kind === 'resume'
 
-export function stepText(chip: BotChip): string {
-  const text = chip.text.charAt(0).toUpperCase() + chip.text.slice(1)
-  return chip.highlight ? `${text}${chip.thread ? ': ' : ' · '}${chip.highlight}` : text
+/** The two parts of a step's line: what the bot did, and what with ("Searched the web", "vacuum prices"). */
+export function stepWords(chip: BotChip): { text: string; highlight?: string } {
+  return { text: chip.text.charAt(0).toUpperCase() + chip.text.slice(1), ...(chip.highlight ? { highlight: chip.highlight } : {}) }
+}
+
+/** What an undone line of changed settings says of its Undo (the desktop's `settingsUndoneText`). */
+export function settingsUndoneText({ changes, left = [] }: Pick<BotSettingsCard, 'changes' | 'left'>): string {
+  if (!left.length) return 'Undone'
+  return left.length === changes.length ? 'Not undone: changed since' : `Undone, except what changed since: ${left.join(', ')}`
 }
 
 export function runningFor(startedAt: string, now = Date.now()): string {

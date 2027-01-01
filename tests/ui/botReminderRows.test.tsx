@@ -378,7 +378,7 @@ describe('a reply with reminders in the chat', () => {
     await tap(line!)
     expect([rows().length, get.mock.calls.length, line!.getAttribute('aria-expanded')]).toEqual([2, 1, 'true'])
     await tap(screen.getByRole('button', { name: 'Worked for 13s' }))
-    expect(screen.getByText('Read · garden.md')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem').at(-1)).toHaveTextContent('Read garden.md')
     await tap(line!)
     expect(screen.queryByTestId('bot-reminder-row')).toBeNull()
   })
@@ -388,7 +388,7 @@ describe('a reply with reminders in the chat', () => {
     await chat([message(1, [], { workedMs: 9_000, chips: [{ icon: 'read', text: 'read', highlight: 'garden.md' }] })], bots)
     expect(lines()).toHaveLength(0)
     await tap(screen.getByRole('button', { name: 'Worked for 9s' }))
-    expect(screen.getByText('Read · garden.md')).toBeInTheDocument()
+    expect(screen.getByRole('listitem')).toHaveTextContent('Read garden.md')
   })
 
   it('a reminder just set never reads cancelled while the phone asks the computer about it', async () => {
