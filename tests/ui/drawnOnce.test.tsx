@@ -1,8 +1,9 @@
 // What a thread drew once stays drawn while it works: a reply being written draws its last block, not all of them, and the
 // band over a working line is the compositor's to move.
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
+import type { TokensList } from 'marked'
 import type { ChatItem, LlmModelOption } from '../../src/connection/types'
 import { foldItems } from '../../src/connection/timelineItems'
 
@@ -15,7 +16,7 @@ vi.mock('../../src/ui/timeline/useHighlight', async (importOriginal) => ({
   lexInWorker: (text: string) => (worker.on ? new Promise((answer) => worker.asked.push({ text, answer })) : undefined),
 }))
 
-const { keepWritten, Markdown, parseMarkdown } = await import('../../src/ui/timeline/Markdown')
+const { keepWritten, Markdown, markdownTokens, parseMarkdown } = await import('../../src/ui/timeline/Markdown')
 const { threadImages } = await import('../../src/ui/timeline/format')
 const { groupModelsByFamily } = await import('../../src/ui/lib/modelVariants')
 const { Shimmer } = await import('../../src/ui/timeline/ToolCards')
@@ -23,7 +24,7 @@ const { useMessageSelection } = await import('../../src/ui/components/MessageSel
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); drawn.code.length = 0; worker.asked.length = 0; worker.on = false })
 
-const lex = (text: string) => parseMarkdown(text, false)
+const lex = (text: string) => parseMarkdown(text, false) as TokensList
 
 describe('keepWritten', () => {
   const start = '# Title\n\nFirst words.\n\n- one\n- two'
@@ -32,7 +33,7 @@ describe('keepWritten', () => {
     const last = lex(start)
     const next = lex(`${start} and more`)
     const kept = keepWritten(last, next)
-    expect(kept).toEqual([...next])
+    expect(kept).toEqual(next)
     expect(kept.slice(0, -1).every((token, index) => token === last[index])).toBe(true)
     expect(kept.at(-1)).toBe(next.at(-1))
   })
@@ -53,6 +54,14 @@ describe('keepWritten', () => {
     expect(keepWritten(last, next)).toBe(next)
   })
 
+  it('keeps nothing when a link stops being defined, however many texts later', () => {
+    const start = 'See [docs][n].\n\n[n]: https://example.com/'
+    const second = keepWritten(lex(start), lex(`${start} `))
+    expect((second as { links?: unknown }).links).toEqual(lex(`${start} `).links)
+    const third = lex(`${start} details`)
+    expect(keepWritten(second, third)).toBe(third)
+  })
+
   it('has nothing to keep at first, or of another text', () => {
     const next = lex('Words')
     expect(keepWritten(undefined, next)).toBe(next)
@@ -62,38 +71,68 @@ describe('keepWritten', () => {
 
 describe('a reply being written', () => {
   const code = (n: number) => `\`\`\`ts\nconst part${n} = ${n}\n\`\`\`\n\n`
+  /** The next text of a reply, once the worker has read it. Its answer is a copy, as a message from a worker is. */
+  const write = async (text: string, rerender: (ui: JSX.Element) => void, streaming = true) => {
+    rerender(<Markdown text={text} streaming={streaming} />)
+    await act(async () => { for (const ask of worker.asked.splice(0)) ask.answer(structuredClone(lex(ask.text))) })
+  }
+  beforeEach(() => { vi.stubGlobal('Worker', class {}); worker.on = true })
 
-  it('draws only the block that grows', () => {
+  it('draws only the block that grows', async () => {
     const text = `${code(1)}${code(2)}Now the`
     const { rerender, container } = render(<Markdown text={text} streaming />)
     expect(container.querySelectorAll('.m-code')).toHaveLength(2)
     drawn.code.length = 0
-    for (const more of [' last', ' last words', ' last words come']) rerender(<Markdown text={text + more} streaming />)
+    for (const more of [' last', ' last words', ' last words come']) await write(text + more, rerender)
     expect(container).toHaveTextContent('Now the last words come')
     expect(drawn.code).toEqual([])
   })
 
-  it('reads the same as one drawn whole, at every step', () => {
+  it('reads the same as one drawn whole, at every step', async () => {
     const whole = `# Plan\n\nSee [notes][n] and **this**.\n\n${code(1)}1. one\n2. two\n\n   more\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> said\n\n[n]: https://example.com/notes\n\nEnd`
     const growing = render(<Markdown text="#" streaming />)
-    for (let end = 2; end <= whole.length; end += 3) {
+    for (let end = 2; end <= whole.length; end += 1) {
       const text = whole.slice(0, end)
-      growing.rerender(<Markdown text={text} streaming />)
+      await write(text, growing.rerender)
       const fresh = render(<Markdown text={text} streaming />)
       expect(growing.container.innerHTML).toBe(fresh.container.innerHTML)
       fresh.unmount()
     }
   })
 
+  it('draws a link as plain words again once its address is no longer one', async () => {
+    const start = 'See [docs][n].\n\n[n]: https://example.com/'
+    const { rerender, container } = render(<Markdown text={start} streaming />)
+    await write(`${start} `, rerender)
+    expect(container.querySelector('a')).not.toBeNull()
+    await write(`${start} details`, rerender)
+    expect(container.querySelector('p')).toHaveTextContent('See [docs][n].')
+  })
+
   it('draws what the worker read, and does not read the text again itself', async () => {
-    vi.stubGlobal('Worker', class {})
-    worker.on = true
     const { rerender, container } = render(<Markdown text="One" streaming />)
     rerender(<Markdown text="One two" streaming />)
     expect(worker.asked.map((ask) => ask.text)).toEqual(['One two'])
     // Tokens only the worker could have given.
     await act(async () => worker.asked[0]!.answer(lex('From the worker')))
     expect(container).toHaveTextContent('From the worker')
+  })
+
+  it('keeps what was read for its last words, once it ends with them', async () => {
+    const { rerender } = render(<Markdown text="It starts" streaming />)
+    await write('It starts and ends', rerender)
+    expect(markdownTokens.get('It starts and ends')).toBeUndefined()
+    await write('It starts and ends', rerender, false)
+    expect(markdownTokens.get('It starts and ends')?.[0]).toMatchObject({ type: 'paragraph' })
+  })
+
+  it('keeps no block from one text to the next where there is no worker, as each would hold on to a whole old text', () => {
+    vi.unstubAllGlobals()
+    worker.on = false
+    const { rerender } = render(<Markdown text={`${code(1)}Now`} streaming />)
+    drawn.code.length = 0
+    rerender(<Markdown text={`${code(1)}Now more`} streaming />)
+    expect(drawn.code).toEqual(['const part1 = 1'])
   })
 })
 

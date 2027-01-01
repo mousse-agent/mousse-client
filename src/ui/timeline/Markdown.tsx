@@ -371,8 +371,15 @@ export function keepWritten(last: Token[] | undefined, next: Token[]): Token[] {
   if (!last?.length || last === next || definitions(last) !== definitions(next)) return next
   let same = 0
   while (same < last.length && same < next.length && last[same]!.type === next[same]!.type && last[same]!.raw === next[same]!.raw) same += 1
-  return same ? [...last.slice(0, same), ...next.slice(same)] : next
+  // With its links, as marked gives them: the next text is compared by them too.
+  return same ? Object.assign([...last.slice(0, same), ...next.slice(same)], { links: (next as Partial<TokensList>).links }) : next
 }
+
+/**
+ * The tokens the worker read. Only these are kept from one text to the next: their words are copies, while those lexed
+ * here are parts of the whole text, and each kept block would hold on to all the reply had been when it was written.
+ */
+const readByWorker = new WeakSet<Token[]>()
 
 function lastContent(tokens: Token[]): number {
   let index = tokens.length - 1
@@ -445,6 +452,8 @@ function useTokens(source: string, keep: boolean): Token[] {
   const direct = useMemo(() => (needsWork ? undefined : cached ?? read ?? parseMarkdown(source, keep)), [needsWork, cached, read, source, keep])
   useEffect(() => {
     if (direct) {
+      // A reply that ends with the text already read for it is settled now.
+      if (keep) markdownTokens.set(source, direct)
       if (shown?.source !== source) setShown({ source, tokens: direct })
       return
     }
@@ -452,6 +461,7 @@ function useTokens(source: string, keep: boolean): Token[] {
     let live = true
     const done = (tokens: Token[] | undefined) => {
       if (!live) return
+      if (tokens) readByWorker.add(tokens)
       const result = tokens ?? parseMarkdown(source, keep)
       if (tokens && keep) markdownTokens.set(source, tokens)
       setShown({ source, tokens: result })
@@ -528,7 +538,7 @@ export const Markdown = memo(function Markdown({ text, className = '', streaming
   const source = short ?? text
   const lexed = useTokens(source, !streaming)
   const written = useRef<Token[]>()
-  const kept = useMemo(() => keepWritten(written.current, lexed), [lexed])
+  const kept = useMemo(() => (readByWorker.has(lexed) ? keepWritten(written.current, lexed) : lexed), [lexed])
   useEffect(() => { written.current = kept }, [kept])
   const tokens = useMemo(() => (literalHtml ? withLiteralHtml(kept) : kept), [literalHtml, kept])
   const drawn = useMemo(() => textBlocks(tokens, !!streaming), [tokens, streaming])
