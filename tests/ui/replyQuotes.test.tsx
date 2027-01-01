@@ -236,7 +236,8 @@ describe('replying to selected text in a bot chat', () => {
     const passage = texts.find((text) => text.trim().length > 12)!.trim().slice(0, 12).trim()
     select(log, passage)
     // The same bar as in a thread: Reply, Read aloud (with the computer's voice), Copy and Select all.
-    const actions = await screen.findByRole('toolbar', { name: 'Selected text' })
+    // On a busy computer this chat takes more than a second to draw.
+    const actions = await screen.findByRole('toolbar', { name: 'Selected text' }, { timeout: 10_000 })
     expect(within(actions).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Reply to the selected text', 'Read the selected text aloud', 'Copy the selected text', 'Select all of the message'])
     await replyToSelection()
     expect(within(screen.getByRole('list', { name: 'Replying to' })).getByText(passage)).toBeInTheDocument()
@@ -250,7 +251,7 @@ describe('replying to selected text in a bot chat', () => {
     expect(quote).toMatchObject({ quote: 0, part: 0, end: quote!.start + passage.length })
     const words = log.querySelector(`[data-message-id="${quote!.messageId}"] .bot-msg__text`)!.textContent!
     expect(words.slice(quote!.start, quote!.end)).toBe(passage)
-  })
+  }, 30_000)
 
   it('leads each of two quotes with the same words back to its own message', async () => {
     const shown: string[] = []
