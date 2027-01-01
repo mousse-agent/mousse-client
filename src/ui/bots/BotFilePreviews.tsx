@@ -3,7 +3,7 @@
 // Everything is read only near the screen. A video or a sound is read to the phone's disk a page at a time
 // (`replyFiles.ts`, one file kept at a time), never whole in memory; a poster or a first page is made once and kept
 // (`mediaThumbs.ts`).
-import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
@@ -474,17 +474,17 @@ function FileName({ name }: { name: string }) {
 }
 
 /** How a file starts, in small type: a table's first rows, else its heading and first lines. */
-function StartWords({ start }: { start: FileStart }) {
+function StartWords({ id, start }: { id: string; start: FileStart }) {
   const lines = start.text.split('\n')
   if (start.text.includes('\t')) {
     return (
-      <span className="bot-file-card__words is-table">
+      <span id={id} className="bot-file-card__words is-table">
         {lines.map((line, row) => <span key={row}>{line.split('\t').map((cell, column) => <span key={column}>{cell}</span>)}</span>)}
       </span>
     )
   }
   return (
-    <span className={`bot-file-card__words${start.code ? ' is-code' : ''}`}>
+    <span id={id} className={`bot-file-card__words${start.code ? ' is-code' : ''}`}>
       {start.title && <strong>{start.title}</strong>}
       {lines.map((line, at) => <span key={at}>{line}</span>)}
     </span>
@@ -523,6 +523,7 @@ function OpenCard({ bots, botId, file, anchor, cache, index }: CardFile & { bots
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
   const computer = useThumbComputer(bots)
+  const words = useId()
   const pdf = botFileKind(file) === 'pdf'
   // A PDF's first page, drawn once on the phone with pdf.js and kept.
   const thumbKey = pdf && file.path && info?.size !== undefined ? botMediaKey(computer, botId, file.path, info.size, info.head) : undefined
@@ -545,11 +546,11 @@ function OpenCard({ bots, botId, file, anchor, cache, index }: CardFile & { bots
     : [thumb?.pages ? `${thumb.pages} ${thumb.pages === 1 ? 'page' : 'pages'}` : undefined, size].filter(Boolean).join(' · ')
   return (
     <FileHold name={file.name} actions={openShareActions(file.name, run)} className="bot-file-card" rootRef={rootRef} anchor={anchor}>
-      <button type="button" className="bot-file-card__open" aria-label={`Open ${file.name}${meta ? `, ${meta}` : ''}`} aria-busy={reading || undefined} onClick={() => void run('view')}>
+      <button type="button" className="bot-file-card__open" aria-label={`Open ${file.name}${meta ? `, ${meta}` : ''}`} aria-describedby={!thumb?.src && info?.start ? words : undefined} aria-busy={reading || undefined} onClick={() => void run('view')}>
         <CardBody name={file.name} meta={meta}>
           {state.kind === 'failed' ? <span className="bot-file-error" role="alert">{state.reason}</span>
             : thumb?.src ? <img src={thumb.src} alt="" decoding="async" draggable={false} />
-            : info?.start ? <StartWords start={info.start} />
+            : info?.start ? <StartWords id={words} start={info.start} />
             : <TypeIcon name={file.name} />}
           {reading && <UploadMark phase={{ kind: 'sending', ...(percent !== undefined ? { percent } : {}) }} name={file.name} />}
         </CardBody>
