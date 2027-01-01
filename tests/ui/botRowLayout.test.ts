@@ -1,5 +1,5 @@
 // A bot's row in Chromium with the app's styles: the message has the row's whole width, the computer a line of its own
-// under it, and Offline is never cut and stays readable. Locally it runs when Playwright's Chromium is installed
+// under it, and Offline is never cut and stays readable. Its round face holds the whole head. Locally it runs when Playwright's Chromium is installed
 // (`npx playwright install chromium`); CI installs it.
 import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -63,5 +63,46 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     const [dark, light] = await Promise.all([measure(width, 'dark'), measure(width, 'light')])
     expect(dark).toEqual({ rows, sideways: false })
     expect(light).toEqual({ rows, sideways: false })
+  }, 90_000)
+
+  it('holds the head with both ears in its round face, awake and asleep: only the body meets the circle', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 800 }, reducedMotion: 'reduce' })
+    await page.goto(new URL('tests/fixtures/botRow/index.html?faces', server.resolvedUrls!.local[0]).href)
+    await page.locator('.bot-face--round').first().waitFor({ timeout: 60_000 })
+    const faces = await page.evaluate(async () => {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d', { willReadFrequently: true })!
+      const scale = 4
+      const seen: { face: string; outside: number; reach: number; body: boolean }[] = []
+      for (const face of document.querySelectorAll<HTMLElement>('.bot-face--round')) {
+        const circle = face.querySelector('.bot-face-clip')!.getBoundingClientRect()
+        // The pictures as they lie over the circle, drawn with room around it and without its cut.
+        canvas.width = canvas.height = Math.ceil(circle.width * 2 * scale)
+        const middle = canvas.width / 2
+        for (const picture of face.querySelectorAll('img')) {
+          await picture.decode()
+          const at = picture.getBoundingClientRect()
+          const from = (edge: number, start: number, length: number) => middle + (edge - start - length / 2) * scale
+          context.drawImage(picture, from(at.left, circle.left, circle.width), from(at.top, circle.top, circle.height), at.width * scale, at.height * scale)
+        }
+        const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+        const radius = (circle.width / 2) * scale
+        let [outside, reach, body] = [0, 0, false]
+        for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+          if (data[(y * canvas.width + x) * 4 + 3]! < 60) continue
+          const far = Math.hypot(x + 0.5 - middle, y + 0.5 - middle)
+          // The head and ears are all above the circle's lower third; the body goes on under it.
+          if (y < middle + radius / 3) { reach = Math.max(reach, far / radius); if (far > radius) outside++ }
+          else if (far > radius) body = true
+        }
+        seen.push({ face: `${face.dataset.kind} ${face.dataset.state} ${face.dataset.accessory}`, outside, reach, body })
+      }
+      return seen
+    })
+    await page.close()
+    expect(faces).toHaveLength(48)
+    expect(faces.filter((face) => face.outside > 0)).toEqual([])
+    // Large enough to fill the circle, whose cut is then the body's only edge.
+    expect(faces.filter((face) => face.reach < 0.7 || !face.body)).toEqual([])
   }, 90_000)
 })

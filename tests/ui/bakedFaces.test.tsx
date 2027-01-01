@@ -53,6 +53,20 @@ describe('baked bot faces', () => {
     expect(view.container.querySelector('svg.bot-face-still')).not.toBeNull()
   })
 
+  it('stand in a round frame as the whole mouse, cut by the circle alone, with the z outside it', () => {
+    const view = render(createElement(LazyBotFace, { look: { colour: 'pink', accessory: 'none' }, state: 'paused', size: 48, view: 'head', round: true }))
+    const frame = view.container.querySelector('.bot-face--round')!
+    expect([...frame.querySelectorAll<HTMLImageElement>('.bot-face-clip img')].map((img) => new URL(img.src).pathname)).toEqual([
+      '/bot-faces/full/mouse-paused-body-pink.webp',
+      '/bot-faces/full/mouse-paused-eyes-pill.webp',
+      '/bot-faces/full/mouse-paused-nose.webp'
+    ])
+    expect(frame.querySelector(':scope > .bot-face-z')).not.toBeNull()
+    // The flat face keeps the frame.
+    fireEvent.error(frame.querySelector('img')!)
+    expect(view.container.querySelector('.bot-face--round > svg.bot-face-still')).not.toBeNull()
+  })
+
   it('stack the mouse as body, eyes, nose, whiskers from 56 px, accessory', () => {
     const look: KnownBotLook = { colour: 'coral', accessory: 'crown', eyes: 'star' }
     expect(files(look, 'idle', 'head', 40)).toEqual([

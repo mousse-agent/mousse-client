@@ -11,5 +11,5 @@ const LiveLazyBotFace = lazy(() => import('./LiveBotFace').then((module) => ({ d
  * renderer in a chunk of its own) only when the renderer is ready and the face is near the screen.
  */
 export function LazyBotFace(props: BotFaceProps) {
-  return LIVE_FACES ? <Suspense fallback={<BotFace {...props} />}><LiveLazyBotFace {...props} /></Suspense> : <BotFace {...props} />
+  return LIVE_FACES && !props.round ? <Suspense fallback={<BotFace {...props} />}><LiveLazyBotFace {...props} /></Suspense> : <BotFace {...props} />
 }

@@ -37,6 +37,12 @@ export interface BotFaceProps {
    * for the faces big enough for it (the chat's header and empty page, the bot page's bar). Others stay pictures.
    */
   moving?: boolean
+  /**
+   * The head stands in a round frame (the Bots list). The `head` pictures end at a square that a tilted head's ear
+   * crosses, so these are the `full` ones, placed by `face.css` so the ears fit and only the circle cuts the body.
+   * Always the pictures, also with `LIVE_FACES`.
+   */
+  round?: boolean
 }
 
 export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
@@ -67,7 +73,7 @@ export function a11y(label: string | undefined) {
 }
 
 export function BotFace(props: BotFaceProps) {
-  if (LIVE_FACES) return <Suspense fallback={<BakedBotFace {...props} />}><LiveBotFace {...props} /></Suspense>
+  if (LIVE_FACES && !props.round) return <Suspense fallback={<BakedBotFace {...props} />}><LiveBotFace {...props} /></Suspense>
   return props.moving ? <MaybeMovingFace {...props} /> : <BakedBotFace {...props} />
 }
 
@@ -87,10 +93,11 @@ export function BakedBotFace(props: BotFaceProps) {
   const { look, state, size, view } = normalizeFaceProps(props)
   const [failed, setFailed] = useState(false)
   const motionOff = useMotionScale() === 0
-  if (failed) return <BotFaceStill {...props} />
+  if (failed) return props.round ? <span className="bot-face bot-face--round" style={{ width: size, height: size }}><BotFaceStill {...props} /></span> : <BotFaceStill {...props} />
+  const layers = <BakedLayers look={look} state={state} view={props.round ? 'full' : view} size={size} onError={() => setFailed(true)} />
   return (
     <span
-      className={`bot-face${props.className ? ` ${props.className}` : ''}`}
+      className={`bot-face${props.round ? ' bot-face--round' : ''}${props.className ? ` ${props.className}` : ''}`}
       style={{ width: size, height: size }}
       data-state={state}
       data-view={view}
@@ -101,7 +108,7 @@ export function BakedBotFace(props: BotFaceProps) {
       data-still={props.still === true || motionOff ? 'true' : undefined}
       {...a11y(props.label)}
     >
-      <BakedLayers look={look} state={state} view={view} size={size} onError={() => setFailed(true)} />
+      {props.round ? <span className="bot-face-clip" aria-hidden>{layers}</span> : layers}
       {state === 'paused' && <PausedZ size={size} />}
     </span>
   )
