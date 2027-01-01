@@ -58,6 +58,14 @@ describe('a card of a bot’s own HTML', () => {
 
 describe('the pictures of a card', () => {
   const PICTURE = { mime: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) }
+  // How many pictures each map of the card's hooks has, in what is drawn now and in what React keeps of the time before.
+  interface Hooks { memoizedState: { memoizedState: unknown; next: Hooks['memoizedState'] } | null; alternate: Hooks | null }
+  const heldBy = (container: HTMLElement) => {
+    const now = (Object.entries(container.querySelector('.bot-html')!).find(([name]) => name.startsWith('__reactFiber'))![1] as { return: Hooks }).return
+    const sizes = new Set<number>()
+    for (const fiber of [now, now.alternate]) for (let hook = fiber?.memoizedState; hook; hook = hook.next) if (hook.memoizedState instanceof Map) sizes.add(hook.memoizedState.size)
+    return [...sizes]
+  }
   const shown = (bots: unknown, messageId: string, open = true) => (
     <BotLinkOpen.Provider value={open}>
       <BotHtmlCard card={{ type: 'html', html: '<img src="https://pictures.example/a.png"><img src="https://pictures.example/b.png">' }} bots={bots as ComputerBots} botId="bot-1" messageId={messageId} place={0} />
@@ -131,15 +139,7 @@ describe('the pictures of a card', () => {
       const { container } = render(shown(bots, 'p3'))
       await say(true)
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
-      const node = container.querySelector('.bot-html')!
-      // Every map the card's hooks keep, in what is drawn now and in what React keeps of the time before.
-      interface Hooks { memoizedState: { memoizedState: unknown; next: Hooks['memoizedState'] } | null; alternate: Hooks | null }
-      const maps = () => {
-        const now = (Object.entries(node).find(([name]) => name.startsWith('__reactFiber'))![1] as { return: Hooks }).return
-        const sizes = new Set<number>()
-        for (const fiber of [now, now.alternate]) for (let hook = fiber?.memoizedState; hook; hook = hook.next) if (hook.memoizedState instanceof Map) sizes.add(hook.memoizedState.size)
-        return [...sizes]
-      }
+      const maps = () => heldBy(container)
       expect(maps()).toEqual([2])
       await say(false)
       expect(maps()).toEqual([0])
@@ -150,5 +150,20 @@ describe('the pictures of a card', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('are only those of what it shows now', async () => {
+    const bots = { webPicture: vi.fn(async () => PICTURE) } as unknown as ComputerBots
+    const of = (html: string) => <BotHtmlCard card={{ type: 'html', html }} bots={bots} botId="bot-1" messageId="p5" place={0} />
+    const picture = (name: string) => `<img src="https://pictures.example/${name}.png">`
+    const { container, rerender } = render(of(picture('a')))
+    for (const name of ['b', 'c']) {
+      await act(async () => {})
+      rerender(of(picture(name)))
+    }
+    await act(async () => {})
+    expect(heldBy(container)).toEqual([1])
+    rerender(of('<p>Rome</p>'))
+    expect(heldBy(container)).toEqual([0])
   })
 })

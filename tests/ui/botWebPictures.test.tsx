@@ -239,8 +239,9 @@ describe('reading a picture from the web from its bot’s computer', () => {
     const older = computer(undefined, () => { throw new NetError('forbidden') })
     await expect(older.bots.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
     // One from before `net.info` refuses even that; a link that failed says nothing of the computer.
-    const oldest = new SessionBots(async () => { throw new NetError('forbidden') })
-    await expect(oldest.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
+    const refuse = vi.fn(async () => { throw new NetError('forbidden') })
+    await expect(new SessionBots(refuse).webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
+    expect(refuse).toHaveBeenCalledTimes(1)
     const away = new SessionBots(async () => { throw new NetError('unavailable') })
     await expect(away.webPicture('bot-1', 'm1', LAKE)).rejects.not.toBeInstanceOf(BotsUnsupportedError)
   })

@@ -153,9 +153,9 @@ function useCardPictures(bots: ComputerBots, botId: string, messageId: string, h
       }
     }
   }, [bots, botId, messageId, addresses, near, open])
-  // Away from the screen only the shared few are kept (`pictures`), however many cards the chat has. Emptied rather than
-  // replaced: React may hold on to what a component had before.
-  useEffect(() => { if (!near) held.clear() }, [near])
+  // Away from the screen, or as another card, it keeps none of its own: only the shared few are kept (`pictures`), however
+  // many cards the chat has. Emptied rather than replaced: React may hold on to what a component had before.
+  useEffect(() => () => held.clear(), [bots, botId, messageId, addresses, near])
   return { held, changes }
 }
 

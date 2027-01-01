@@ -3346,13 +3346,15 @@ export class SessionBots implements ComputerBots {
     if (!address || address.length > MAX_WEB_PICTURE_ADDRESS) throw new Error('This picture can’t be shown here.')
     // A versions read that failed says nothing of this computer: it throws, so the picture is asked for again. One from
     // before `net.info` refuses it.
+    let refused = false
     const asked = async () => (await this.botVersions().catch((error: unknown): Record<string, unknown> => {
-      if (error instanceof NetError && error.code === 'forbidden') return {}
-      throw error
+      if (!(error instanceof NetError && error.code === 'forbidden')) throw error
+      refused = true
+      return {}
     }))['bots.chat.webPicture']
     let version = await asked()
     // It may have been updated since it was asked. Every picture that waits takes the newer answer, whichever asked for it.
-    if (version === undefined) {
+    if (version === undefined && !refused) {
       if (Date.now() - this.infoAt > WEB_PICTURES_AGAIN_MS) this.info = undefined
       version = await asked()
     }
