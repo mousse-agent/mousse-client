@@ -73,7 +73,6 @@ const pictureReads = new Gate(3)
 const onTheWay = new Map<string, Promise<Blob | undefined>>()
 /** How many cards near the screen want each picture: one scrolled away from before its turn is not read. */
 const wanted = new Map<string, number>()
-const NONE: ReadonlyMap<string, Blob> = new Map()
 
 /** Reads a card's picture from the bot's computer, or joins the read on its way. Undefined when it can't be had now. */
 function readPicture(key: string, read: () => Promise<BotFile>): Promise<Blob | undefined> {
@@ -100,34 +99,40 @@ function pictureKey(bots: ComputerBots, botId: string, messageId: string, addres
   return `${computer}\n${botId}\n${messageId}\n${address}`
 }
 
-/** A card's pictures from the web by address, as they come from the bot's computer while `near`; let go of away from it. */
-function useCardPictures(bots: ComputerBots, botId: string, messageId: string, html: string, near: boolean): ReadonlyMap<string, Blob> {
+/** A card's pictures from the web by address: always the same map, and how often what is in it changed. */
+interface CardPictures { held: ReadonlyMap<string, Blob>; changes: number }
+
+/** A card's pictures, as they come from the bot's computer while `near`. */
+function useCardPictures(bots: ComputerBots, botId: string, messageId: string, html: string, near: boolean): CardPictures {
   const addresses = useMemo(() => cardWebPictures(html), [html])
-  const [read, setRead] = useState(NONE)
+  const [held] = useState(() => new Map<string, Blob>())
+  const [changes, setChanges] = useState(0)
   const open = useContext(BotLinkOpen)
   useEffect(() => {
     if (!near || !addresses.length || !bots.webPicture) return undefined
     let live = true
     const keys = new Map(addresses.map((address) => [address, pictureKey(bots, botId, messageId, address)]))
-    for (const key of keys.values()) wanted.set(key, (wanted.get(key) ?? 0) + 1)
-    const held = new Map<string, Blob>()
+    // With the link down none that still waits for its turn is read.
+    if (open) for (const key of keys.values()) wanted.set(key, (wanted.get(key) ?? 0) + 1)
+    const before = held.size
     const missing: string[] = []
     for (const [address, key] of keys) {
+      if (held.has(address)) continue
       const picture = pictures.get(key)
       if (picture) held.set(address, picture)
       else missing.push(address)
     }
-    if (held.size) setRead(new Map(held))
     let left = missing.length
     let soon: ReturnType<typeof setTimeout> | undefined
-    const show = () => { clearTimeout(soon); soon = undefined; setRead(new Map(held)) }
+    const show = () => { clearTimeout(soon); soon = undefined; setChanges((count) => count + 1) }
+    if (held.size !== before) show()
     for (const address of missing) {
       const key = keys.get(address)!
       const ask = () => (open && live ? readPicture(key, () => bots.webPicture!(botId, messageId, address, { width: PICTURE_WIDTH })) : undefined)
       // With the link down only what is already on its way: once it is back, this runs again and asks for the rest. A read
       // from before that ends in nothing is asked for once more.
-      const before = onTheWay.get(key)
-      void Promise.resolve(before ? before.then((picture) => picture ?? ask()) : ask()).then((picture) => {
+      const coming = onTheWay.get(key)
+      void Promise.resolve(coming ? coming.then((picture) => picture ?? ask()) : ask()).then((picture) => {
         left--
         if (!live) return
         if (picture) held.set(address, picture)
@@ -137,17 +142,21 @@ function useCardPictures(bots: ComputerBots, botId: string, messageId: string, h
     }
     return () => {
       live = false
-      clearTimeout(soon)
-      for (const key of keys.values()) {
-        const others = (wanted.get(key) ?? 1) - 1
-        if (others) wanted.set(key, others)
-        else wanted.delete(key)
+      // What came and was still to be shown is, when this only starts over.
+      if (soon) show()
+      if (open) {
+        for (const key of keys.values()) {
+          const others = (wanted.get(key) ?? 1) - 1
+          if (others) wanted.set(key, others)
+          else wanted.delete(key)
+        }
       }
     }
   }, [bots, botId, messageId, addresses, near, open])
-  // Away from the screen only the shared few are kept (`pictures`), however many cards the chat has.
-  useEffect(() => { if (!near) setRead(NONE) }, [near])
-  return read
+  // Away from the screen only the shared few are kept (`pictures`), however many cards the chat has. Emptied rather than
+  // replaced: React may hold on to what a component had before.
+  useEffect(() => { if (!near) held.clear() }, [near])
+  return { held, changes }
 }
 
 // ---- The card ----
@@ -157,7 +166,7 @@ function CardFrame({ guardKey, title, html, pictures, height, onSize, onLost }: 
   guardKey: string
   title: string
   html: string
-  pictures: ReadonlyMap<string, Blob>
+  pictures: CardPictures
   height: number
   onSize(height: number): void
   onLost(): void
@@ -232,12 +241,12 @@ function CardFrame({ guardKey, title, html, pictures, height, onSize, onLost }: 
     let gone = false
     void import('./cardClean').then(({ cardFont, cleanCard }) => {
       if (gone) return
-      const held = [...pictures]
+      const held = [...pictures.held]
       const places = new Map(held.map(([address], index) => [address, cardPicturePlace(index)]))
       say({ font: cardFont, html: cleanCard(cardWithPictures(html, (address) => places.get(address))), pictures: held.map(([, picture]) => picture) })
     }, () => { if (!gone) handlers.current.onLost() })
     return () => { gone = true }
-  }, [loads, html, pictures])
+  }, [loads, html, pictures.changes])
 
   return (
     <div ref={scroller} className="bot-html-scroll" style={{ height }}>

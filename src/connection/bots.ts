@@ -3344,12 +3344,17 @@ export class SessionBots implements ComputerBots {
   async webPicture(botId: string, messageId: string, src: string, options: BotWebPictureOptions = {}): Promise<BotFile> {
     const address = webImageAddress(src)
     if (!address || address.length > MAX_WEB_PICTURE_ADDRESS) throw new Error('This picture can’t be shown here.')
-    // A versions read that failed says nothing of this computer: it throws, so the picture is asked for again.
-    let version = (await this.botVersions())['bots.chat.webPicture']
-    // It may have been updated since it was asked.
-    if (version === undefined && Date.now() - this.infoAt > WEB_PICTURES_AGAIN_MS) {
-      this.info = undefined
-      version = (await this.botVersions())['bots.chat.webPicture']
+    // A versions read that failed says nothing of this computer: it throws, so the picture is asked for again. One from
+    // before `net.info` refuses it.
+    const asked = async () => (await this.botVersions().catch((error: unknown): Record<string, unknown> => {
+      if (error instanceof NetError && error.code === 'forbidden') return {}
+      throw error
+    }))['bots.chat.webPicture']
+    let version = await asked()
+    // It may have been updated since it was asked. Every picture that waits takes the newer answer, whichever asked for it.
+    if (version === undefined) {
+      if (Date.now() - this.infoAt > WEB_PICTURES_AGAIN_MS) this.info = undefined
+      version = await asked()
     }
     if (!(typeof version === 'number' && version >= 1)) throw new BotsUnsupportedError()
     return this.drawnPicture('bots.chat.webPicture', { botId, messageId, src: address }, MAX_WEB_PICTURE_BYTES, { ...options, width: version >= BOT_FILE_PICTURES_VERSION ? options.width : undefined })

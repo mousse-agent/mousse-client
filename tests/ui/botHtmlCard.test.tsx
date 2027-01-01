@@ -85,6 +85,24 @@ describe('the pictures of a card', () => {
     expect(webPicture).toHaveBeenCalledTimes(2)
   })
 
+  it('that still wait for their turn when the link drops are asked for once it is back', async () => {
+    const answers: Array<() => void> = []
+    const webPicture = vi.fn((_bot: string, _message: string, _src: string) => new Promise<BotFile>((resolve) => { answers.push(() => resolve(PICTURE)) }))
+    const bots = { webPicture } as unknown as ComputerBots
+    const html = ['1', '2', '3', '4'].map((n) => `<img src="https://pictures.example/${n}.png">`).join('')
+    const chat = (open: boolean) => <BotLinkOpen.Provider value={open}><BotHtmlCard card={{ type: 'html', html }} bots={bots} botId="bot-1" messageId="p4" place={0} /></BotLinkOpen.Provider>
+    const { rerender } = render(chat(true))
+    await act(async () => {})
+    expect(webPicture).toHaveBeenCalledTimes(3)
+    rerender(chat(false))
+    await act(async () => { for (const answer of answers.splice(0)) answer() })
+    expect(webPicture).toHaveBeenCalledTimes(3)
+    rerender(chat(true))
+    await act(async () => {})
+    expect(webPicture.mock.calls.map(([, , src]) => src)).toEqual(['1', '2', '3', '4'].map((n) => `https://pictures.example/${n}.png`))
+    await act(async () => { for (const answer of answers.splice(0)) answer() })
+  })
+
   it('are asked for once more when what was on its way before the link dropped ended in nothing', async () => {
     const fail: Array<() => void> = []
     const webPicture = vi.fn(() => new Promise<BotFile>((_resolve, reject) => { fail.push(() => reject(new Error('gone'))) }))
@@ -107,7 +125,6 @@ describe('the pictures of a card', () => {
       disconnect() {}
     })
     const say = (near: boolean) => act(async () => { for (const one of observers) one(near) })
-    const states: unknown[] = []
     try {
       const webPicture = vi.fn(async () => PICTURE)
       const bots = { webPicture }
@@ -115,12 +132,13 @@ describe('the pictures of a card', () => {
       await say(true)
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
       const node = container.querySelector('.bot-html')!
-      // The hook's map of pictures, as React keeps it for the card.
+      // Every map the card's hooks keep, in what is drawn now and in what React keeps of the time before.
+      interface Hooks { memoizedState: { memoizedState: unknown; next: Hooks['memoizedState'] } | null; alternate: Hooks | null }
       const maps = () => {
-        const fiber = Object.entries(node).find(([name]) => name.startsWith('__reactFiber'))![1] as { return: { memoizedState: unknown } }
-        states.length = 0
-        for (let hook = fiber.return.memoizedState as { memoizedState: unknown; next: unknown } | null; hook; hook = hook.next as typeof hook) if (hook.memoizedState instanceof Map) states.push(hook.memoizedState.size)
-        return states
+        const now = (Object.entries(node).find(([name]) => name.startsWith('__reactFiber'))![1] as { return: Hooks }).return
+        const sizes = new Set<number>()
+        for (const fiber of [now, now.alternate]) for (let hook = fiber?.memoizedState; hook; hook = hook.next) if (hook.memoizedState instanceof Map) sizes.add(hook.memoizedState.size)
+        return [...sizes]
       }
       expect(maps()).toEqual([2])
       await say(false)

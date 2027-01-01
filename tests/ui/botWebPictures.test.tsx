@@ -224,7 +224,10 @@ describe('reading a picture from the web from its bot’s computer', () => {
       await expect(bots.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
       expect(asked).toEqual(['net.info'])
       vi.advanceTimersByTime(61_000)
-      expect(await bots.webPicture('bot-1', 'm1', LAKE)).toEqual({ mime: 'image/png', bytes: new Uint8Array([1, 2, 3]) })
+      // All that ask at once take the newer answer.
+      const shown = { mime: 'image/png', bytes: new Uint8Array([1, 2, 3]) }
+      expect(await Promise.all([bots.webPicture('bot-1', 'm1', LAKE), bots.webPicture('bot-1', 'm1', `${LAKE}?2`), bots.webPicture('bot-1', 'm2', LAKE)])).toEqual([shown, shown, shown])
+      expect(asked.filter((method) => method === 'net.info')).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }
@@ -235,5 +238,10 @@ describe('reading a picture from the web from its bot’s computer', () => {
     await expect(refused.bots.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(WebPictureError)
     const older = computer(undefined, () => { throw new NetError('forbidden') })
     await expect(older.bots.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
+    // One from before `net.info` refuses even that; a link that failed says nothing of the computer.
+    const oldest = new SessionBots(async () => { throw new NetError('forbidden') })
+    await expect(oldest.webPicture('bot-1', 'm1', LAKE)).rejects.toBeInstanceOf(BotsUnsupportedError)
+    const away = new SessionBots(async () => { throw new NetError('unavailable') })
+    await expect(away.webPicture('bot-1', 'm1', LAKE)).rejects.not.toBeInstanceOf(BotsUnsupportedError)
   })
 })
