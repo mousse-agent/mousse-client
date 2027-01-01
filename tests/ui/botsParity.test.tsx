@@ -649,7 +649,7 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(screen.getByRole('note')).toHaveTextContent(/Snoozed until/)
   })
 
-  it('renders BotCards (facts, checklist, progress, automation; not watcher) and BotSteps open thread', () => {
+  it('renders BotCards (facts, checklist, progress; not watcher or reminders) and BotSteps open thread', () => {
     const onOpenThread = vi.fn()
     render(
       <>
@@ -674,7 +674,8 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     // A background command is not a card in the transcript (it is listed above the composer).
     expect(screen.queryByText('Wait for deploy')).toBeNull()
     expect(screen.queryByTestId('bot-watcher-card')).toBeNull()
-    expect(within(screen.getByRole('list', { name: 'Reminders' })).getByText('Daily digest')).toBeInTheDocument()
+    // Nor is a reminder: the line in the reply's foot opens those (botReminderRows.test.tsx).
+    expect(screen.queryByText('Daily digest')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(onOpenThread).toHaveBeenCalledWith('th-9')
   })

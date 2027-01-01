@@ -5,6 +5,7 @@ import type { FileStart } from '../../connection/fileStart'
 import { replyWords } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
+import { reminderDemoBotChat, reminderDemoCount, reminderDemoReminders, reminderDemoRuns } from './reminderDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { NetError } from '../../net/errors'
@@ -112,6 +113,13 @@ function initialBots(): FakeBot[] {
   const bots = demoBots()
   // `?replies`: Pip's chat also has replies that quote far-back or missing messages (replyDemo.ts).
   if (replyDemoOn()) bots[0]!.messages = replyDemoBotChat(bots[0]!.messages, minutesAgo)
+  // `?reminderDemo`: it ends with two replies that set and changed reminders (reminderDemo.ts).
+  const reminders = reminderDemoCount()
+  if (reminders !== undefined) Object.assign(bots[0]!, {
+    messages: reminderDemoBotChat(bots[0]!.messages, reminders, minutesAgo),
+    schedules: [...bots[0]!.schedules, ...reminderDemoRuns()],
+    reminders: [...bots[0]!.reminders, ...reminderDemoReminders((minutes) => minutesAgo(-minutes))],
+  })
   return bots
 }
 

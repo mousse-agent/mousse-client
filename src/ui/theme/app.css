@@ -2050,6 +2050,12 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-collapse__inner { min-height: 0; overflow: hidden; }
 .m-collapse[data-open] > .m-collapse__inner { overflow: visible; }
 @media (prefers-reduced-motion: reduce) { .m-collapse { transition: none; } }
+/* A fold in a conversation that plays on the compositor alone (GlideFold.tsx). The clip reaches past the words, for rows
+   whose highlight does. Folding away, it takes no room and adds none to what scrolls: the page is laid out as it ends. */
+.m-glide { position: relative; }
+.m-glide__clip { overflow: hidden; margin-inline: -8px; padding-inline: 8px; }
+.m-glide[data-closing] { height: 0; contain: layout; }
+.m-glide[data-closing] > .m-glide__clip { position: absolute; top: 0; left: 0; right: 0; }
 /* Every fold's chevron turns with the same timing. */
 .m-sb-chevron, .bot-section-chevron, .m-tl-row__chevron, .m-set-fold__chevron, .m-collapse-chevron { transition: transform 200ms cubic-bezier(0.2, 0, 0, 1) !important; }
 @media (prefers-reduced-motion: reduce) { .m-sb-chevron, .bot-section-chevron, .m-tl-row__chevron, .m-set-fold__chevron, .m-collapse-chevron { transition: none !important; } }
