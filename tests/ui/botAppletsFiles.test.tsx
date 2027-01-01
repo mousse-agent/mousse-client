@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { appletSourceHash } from '../../src/connection/applets'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { isBotFileRef, parseAppletRef, parseBotMessage, SessionBots } from '../../src/connection/bots'
 import { DEMO_BOT_APPLET } from '../../src/ui/dev/fakeBots'
 import { BotImageMessage, BotLinkOpen, BotMarkdownImage, formatFileSize, resetBotFileImages } from '../../src/ui/bots/BotImages'
-import type { ComputerBots } from '../../src/connection/bots'
+import type { ComputerBots, ListBot } from '../../src/connection/bots'
+import { BotChat } from '../../src/ui/bots/BotChat'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { LinkDownError } from '../../src/connection/types'
 import { renderApp } from './helpers'
 
@@ -76,6 +78,28 @@ describe('bot applets and files on the wire', () => {
     await expect(tampered.appletSource('bot-1', 'm1', REF)).rejects.toThrow(/couldn’t be read/)
   })
 
+  it('reads what was done in an applet in pages, and saves it under the message that shows it', async () => {
+    const state = { board: 'x'.repeat(50 * 1024) }
+    const json = new TextEncoder().encode(JSON.stringify({ state }))
+    const calls: Array<[string, Record<string, unknown>, number | undefined]> = []
+    let hash = 'h1'
+    const bots = new SessionBots(async (method, params, options) => {
+      calls.push([method, params, options?.deadlineMs])
+      if (method === 'bots.applets.state.save') return { saved: true }
+      const offset = (params.offset as number | undefined) ?? 0
+      return { size: json.length, offset, hash: offset ? hash : 'h1', dataB64: b64(json.subarray(offset, offset + 40 * 1024)) }
+    })
+    expect(await bots.appletState('bot-1', 'm1', REF)).toEqual(state)
+    const ids = { botId: 'bot-1', messageId: 'm1', appletId: 'chart', revisionId: 'rev-1' }
+    expect(calls).toEqual([['bots.applets.state.get', ids, undefined], ['bots.applets.state.get', { ...ids, offset: 40 * 1024 }, undefined]])
+    await bots.saveAppletState('bot-1', 'm1', REF, { board: 'o' })
+    // Given up soon: late, it would undo what was done elsewhere since.
+    expect(calls.at(-1)).toEqual(['bots.applets.state.save', { ...ids, state: { board: 'o' } }, 5_000])
+    // Saved again between two pages.
+    hash = 'h2'
+    await expect(bots.appletState('bot-1', 'm1', REF)).rejects.toThrow()
+  })
+
   it('refuses short pages before the last and bounds the requests', async () => {
     let calls = 0
     const short = new SessionBots(async (_method, params) => {
@@ -144,6 +168,35 @@ describe('bot applets and files in the chat', () => {
     expect(screen.queryByText(/It opens on the computer/)).not.toBeInTheDocument()
     expect(within(applet).queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
     await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
+  })
+
+  it('sends what was done in an applet without a link once the link is back', async () => {
+    const at = { held: null as unknown, away: false }
+    const reach = () => { if (at.away) throw new Error('away') }
+    const bots = {
+      ...fakeFollow,
+      chat: async () => ({ messages: [{ seq: 1, id: 'm1', at: '2026-11-12T10:05:00.000Z', author: 'bot', kind: 'text', text: 'Play', chips: [], applets: [REF] }] }),
+      markRead: async () => undefined,
+      fileLimit: async () => 1024,
+      appletSource: async () => ({ ...DEMO_BOT_APPLET, js: 'window.mousseApplet.saveState({})' }),
+      appletState: async () => { reach(); return at.held },
+      saveAppletState: async (_bot: string, _message: string, _applet: unknown, state: unknown) => { reach(); at.held = state },
+    } as unknown as ComputerBots
+    const bot: ListBot = { id: 'bot-1', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
+    const chat = (live: boolean) => <BotChat bot={bot} bots={bots} nodeId="node-studio" live={live} />
+    const { rerender } = render(chat(true))
+    const applet = await screen.findByRole('region', { name: 'Applet: Chart' }, { timeout: 5000 })
+    const play = async (turn: number) => {
+      const frame = await waitFor(() => applet.querySelector<HTMLIFrameElement>('iframe.m-applet__frame') ?? Promise.reject(new Error('no frame')))
+      act(() => { window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'state', payload: { turn } }) }, source: frame.contentWindow })) })
+    }
+    at.away = true
+    rerender(chat(false))
+    await play(1)
+    await act(async () => undefined)
+    at.away = false
+    rerender(chat(true))
+    await waitFor(() => expect(at.held).toEqual({ turn: 1 }))
   })
 
   it('adds what an applet hands back to the bot message being written, in the place of what it added before while that is unchanged', async () => {

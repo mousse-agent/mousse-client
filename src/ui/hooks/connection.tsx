@@ -14,6 +14,7 @@ import { dropDraftAttachments } from '../lib/draftAttachments'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
 import { dropAppletSources } from '../timeline/AppletCard'
+import { dropAppletStates } from '../applets/appletStates'
 import { errorMessage } from './useAsync'
 
 export interface ComputersView {
@@ -103,6 +104,7 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
       dropAppletSources(threadIn(nodeId))
+      dropAppletStates(threadIn(nodeId))
       dropReplyFiles(threadIn(nodeId))
       // A bot's files don't say whose they are; one still coming ends with its session.
       dropReplyFiles((key) => /^(bot|panels)\n/.test(key), false)
@@ -121,6 +123,7 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
     void dropMedia(media)
     dropMediaThumbs(media)
     dropAppletSources(threadIn(nodeId, shared))
+    dropAppletStates(threadIn(nodeId, shared))
     dropReplyFiles(threadIn(nodeId, shared))
   }), [connection])
   // A new pairing with a computer that removed this phone is a new grant: its store connects again, without a restart.

@@ -3,7 +3,7 @@
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
 import { memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
-import type { ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
+import type { ChatApplet, ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { activeMs, type WaitSpan } from './activeTime'
@@ -71,7 +71,7 @@ import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
-import { ReplyImageMessage, ReplyPictures } from './replyImageSources'
+import { ReplyImageMessage, ReplyPictures, ThreadPicturesContext } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { keepInPlace } from '../lib/keepInPlace'
 import { scrollerOf } from '../lib/scrollerOf'
@@ -396,6 +396,13 @@ function UsageLimitNote({ error }: { error: { resetsAt?: number; estimated?: boo
   )
 }
 
+function ThreadApplet({ applet }: { applet: ChatApplet }) {
+  const placeOf = useContext(ThreadPicturesContext)?.appletPlace
+  const { appletId, revisionId } = applet
+  const place = useMemo(() => placeOf?.({ appletId, revisionId }), [placeOf, appletId, revisionId])
+  return <AppletCard applet={applet} place={place} />
+}
+
 const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: ChatItem; live: boolean }) {
   const streaming = item.status === 'streaming' && live
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
@@ -409,7 +416,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
       {item.parts ? (
         item.parts.map((part, index) =>
           part.type === 'applet' ? (
-            <AppletCard key={`a${index}`} applet={part.applet} />
+            <ThreadApplet key={`a${index}`} applet={part.applet} />
           ) : part.type === 'applet-pending' ? (
             <AppletPending key={`p${index}`} />
           ) : part.text.trim() ? (

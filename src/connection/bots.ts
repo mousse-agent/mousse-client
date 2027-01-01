@@ -8,7 +8,9 @@
 // (`BotsNotSharedError`).
 import { asFileStart, type FileStart } from './fileStart'
 import { sha256 } from '../net/crypto'
-import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
+import type { RpcOptions } from '../net/session'
+import { APPLET_SOURCE_LIMIT, APPLET_STATE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
+import { appletSaveOptions, type AppletId } from './appletStates'
 import type { AppletSubmission } from './types'
 import { FollowedBot, REJOIN_BOT_MESSAGES, type BotChatShown } from './followedBot'
 import type { LiveViews } from './liveViews'
@@ -1070,6 +1072,9 @@ export interface ComputerBots {
   filePieces?(botId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }>
   /** The source of an applet message `messageId` published (`bots.applets.get`), checked against its hash. */
   appletSource?(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission>
+  /** What was last saved in that applet on the bot's computer, or null (`bots.applets.state.get`). */
+  appletState?(botId: string, messageId: string, applet: AppletId): Promise<unknown>
+  saveAppletState?(botId: string, messageId: string, applet: AppletId, state: unknown): Promise<void>
   /** About → Automations → Remove. */
   removeSchedule(botId: string, scheduleId: string): Promise<BotDetail>
   /** Pauses or resumes one of its automations. */
@@ -2197,7 +2202,7 @@ async function streamPages(
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean }) => Promise<unknown>
+type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean; deadlineMs?: number }) => Promise<unknown>
 
 function refusalOf(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(str(value.error) ?? 'The computer refused the request.')
@@ -2607,9 +2612,9 @@ export class SessionBots implements ComputerBots {
     return message
   }
 
-  private async call(method: string, params: Record<string, unknown>, mutating: boolean): Promise<unknown> {
+  private async call(method: string, params: Record<string, unknown>, mutating: boolean, options: RpcOptions | undefined = mutating ? { idem: crypto.randomUUID() } : undefined): Promise<unknown> {
     try {
-      const value = await this.rpc(method, params, mutating ? { idem: crypto.randomUUID() } : undefined)
+      const value = await this.rpc(method, params, options)
       refusalOf(value)
       return value
     } catch (error) {
@@ -3306,6 +3311,32 @@ export class SessionBots implements ComputerBots {
     } catch {
       throw new Error(broken)
     }
+  }
+
+  async appletState(botId: string, messageId: string, { appletId, revisionId }: AppletId): Promise<unknown> {
+    const broken = 'What was done in this applet couldn’t be read.'
+    let hash: unknown
+    const { bytes } = await readPages(
+      async (offset) => {
+        const page = await this.call('bots.applets.state.get', { botId, messageId, appletId, revisionId, ...(offset ? { offset } : {}) }, false)
+        // Saved again between two pages: they are not of one state.
+        if (!isObject(page) || (offset && page.hash !== hash)) throw new Error(broken)
+        hash = page.hash
+        return page
+      },
+      APPLET_STATE_LIMIT + 16,
+      broken,
+      broken,
+      undefined,
+      undefined,
+      { gate: this.pages },
+    )
+    const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    return isObject(value) ? (value.state ?? null) : null
+  }
+
+  async saveAppletState(botId: string, messageId: string, { appletId, revisionId }: AppletId, state: unknown): Promise<void> {
+    await this.call('bots.applets.state.save', { botId, messageId, appletId, revisionId, state }, true, appletSaveOptions())
   }
 
   async removeSchedule(botId: string, scheduleId: string): Promise<BotDetail> {
