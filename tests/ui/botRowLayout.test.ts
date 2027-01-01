@@ -1,5 +1,6 @@
 // A bot's row in Chromium with the app's styles: the message has the row's whole width, the computer a line of its own
-// under it, and Offline is never cut and stays readable. Its round face holds the whole head. Locally it runs when Playwright's Chromium is installed
+// under it, and Offline is never cut and stays readable. Its round face holds the whole
+// head, as the glass in the chat's header does. Locally it runs when Playwright's Chromium is installed
 // (`npx playwright install chromium`); CI installs it.
 import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -141,5 +142,94 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     expect(faces.filter((face) => face.outside > 0)).toEqual([])
     // Large enough to fill the circle, whose cut is then the body's only edge.
     expect(faces.filter((face) => face.reach < 0.7 || !face.body)).toEqual([])
+  }, 90_000)
+
+  /**
+   * The bots of `?header` or `?page` in what frames each one's face, as painted: how far the head and the body reach from
+   * the frame's middle, and the face's edges from there. `cut` names the pictures that end in a straight line.
+   */
+  async function framed(screen: 'header' | 'page', frame: string) {
+    const page = await browser.newPage({ viewport: { width: 1720, height: 1400 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+    await page.goto(new URL(`tests/fixtures/botRow/index.html?${screen}`, server.resolvedUrls!.local[0]).href)
+    await page.locator(frame).first().waitFor({ timeout: 60_000 })
+    // Without the pill, badge and z, which cover some of the face.
+    await page.addStyleTag({ content: '.bot-header__name, .bot-header__status, .bot-sticker, .bot-face-z { visibility: hidden !important }' })
+    const cut = await page.evaluate(async (frame) => {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d', { willReadFrequently: true })!
+      const seen: string[] = []
+      for (const picture of document.querySelectorAll<HTMLImageElement>(`${frame} .bot-face img`)) {
+        await picture.decode()
+        const side = canvas.width = canvas.height = picture.naturalWidth
+        context.drawImage(picture, 0, 0)
+        const { data } = context.getImageData(0, 0, side, side)
+        const drawn = (x: number, y: number) => data[(y * side + x) * 4 + 3]! >= 60
+        // Something drawn right at the picture's top or sides goes on past it: a straight cut.
+        for (let at = 0; at < side; at++) if (drawn(at, 0) || drawn(0, at) || drawn(side - 1, at)) { seen.push(new URL(picture.src).pathname); break }
+      }
+      return [...new Set(seen)]
+    }, frame)
+    const withFaces = (await page.screenshot()).toString('base64')
+    await page.evaluate(async (frame) => {
+      for (const face of document.querySelectorAll<HTMLElement>(`${frame} .bot-face`)) face.style.visibility = 'hidden'
+      // Painted by the second frame from here.
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    }, frame)
+    const without = (await page.screenshot()).toString('base64')
+    const faces = await page.evaluate(async ({ shots, scale, frame }) => {
+      const [face, empty] = await Promise.all(shots.map(async (png) => {
+        const picture = new Image()
+        picture.src = `data:image/png;base64,${png}`
+        await picture.decode()
+        const canvas = document.createElement('canvas')
+        ;[canvas.width, canvas.height] = [picture.width, picture.height]
+        const context = canvas.getContext('2d', { willReadFrequently: true })!
+        context.drawImage(picture, 0, 0)
+        return context.getImageData(0, 0, picture.width, picture.height)
+      })) as [ImageData, ImageData]
+      return [...document.querySelectorAll<HTMLElement>(frame)].map((element) => {
+        const box = element.getBoundingClientRect()
+        const [x, y] = [(box.left + box.width / 2) * scale, (box.top + box.height / 2) * scale]
+        const { kind, state, accessory } = element.querySelector<HTMLElement>('.bot-face')!.dataset
+        let [head, body, left, top, right, foot] = [0, 0, 0, 0, 0, 0]
+        // As far as 12 px past the frame.
+        const room = Math.round((box.width / 2 + 12) * scale)
+        for (let down = -room; down < room; down++) for (let across = -room; across < room; across++) {
+          const at = (Math.round(y + down) * face.width + Math.round(x + across)) * 4
+          if (Math.max(...[0, 1, 2].map((part) => Math.abs(face.data[at + part]! - empty.data[at + part]!))) <= 8) continue
+          const far = Math.hypot(across + 0.5, down + 0.5) / scale
+          // The head ends about a sixth of the frame under its middle.
+          if (down < (box.width * scale) / 6) head = Math.max(head, far)
+          else body = Math.max(body, far)
+          ;[left, top, right, foot] = [Math.max(left, -across / scale), Math.max(top, -down / scale), Math.max(right, (across + 1) / scale), Math.max(foot, (down + 1) / scale)]
+        }
+        return { face: `${kind} ${state} ${accessory}`, head, body, left, top, right, foot }
+      })
+    }, { shots: [withFaces, without], scale: 2, frame })
+    await page.close()
+    expect(faces).toHaveLength(40)
+    // The ear a tilted mouse swings out to the left, which went past the face's own square and was cut there.
+    return { cut, faces, tilted: faces.filter((face) => /^mouse (paused|stuck) /.test(face.face)) }
+  }
+
+  it('shows the whole head in the glass of the chat header in every state, and the glass cuts the body inside its rim', async () => {
+    const { cut, faces, tilted } = await framed('header', '.bot-header__glass')
+    expect(cut).toEqual([])
+    // The face is 60 px: its side is 30 px from the middle.
+    expect(tilted).toHaveLength(8)
+    expect(tilted.filter((face) => face.left <= 30.5)).toEqual([])
+    // The glass is 76 px with a 1 px rim. The ears keep off it, and the body goes on down to it.
+    expect(faces.filter((face) => face.head > 36 || face.head < 25)).toEqual([])
+    expect(faces.filter((face) => face.body > 37.8 || face.body < 36)).toEqual([])
+  }, 90_000)
+
+  it('shows the whole head at the top of the bot’s own page in every state, in the same 48 px, and ends the body at the face’s foot', async () => {
+    const { cut, faces, tilted } = await framed('page', '.bot-page__face')
+    expect(cut).toEqual([])
+    expect(faces.filter((face) => Math.max(face.left, face.top, face.right) > 24 || face.head < 16)).toEqual([])
+    // The face is 40 px in the middle of its 48 px: its side is 20 px from the middle, and its foot 20 px under it.
+    expect(tilted).toHaveLength(8)
+    expect(tilted.filter((face) => face.left <= 20.5)).toEqual([])
+    expect(faces.filter((face) => Math.abs(face.foot - 20) > 0.6)).toEqual([])
   }, 90_000)
 })

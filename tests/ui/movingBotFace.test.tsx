@@ -42,6 +42,40 @@ describe('moving bot faces (the desktop’s performance mode)', () => {
     expect(face.querySelector('canvas')).toBeNull()
   })
 
+  it('draws the whole mouse in the chat header’s glass, in the same place moving and still', () => {
+    // Where the pictures lie in the 60 px face: larger than it, and further right when the head is tilted.
+    const laid = (state: ListBot['state'], kind: 'mouse' | 'mousse' = 'mouse') => {
+      const { container, unmount } = render(<BotHeader bot={bot({ state, look: { colour: 'teal', accessory: 'none', kind } })} name="Pip" />)
+      const layers = container.querySelector<HTMLElement>('.bot-face > .bot-face-window > .bot-face-layers')!
+      const pictures = [...layers.querySelectorAll('img')].map((img) => img.getAttribute('src'))
+      expect(pictures.every((src) => src?.includes('/full/'))).toBe(true)
+      const moving = !!container.querySelector('.bot-face-moving')
+      const { left, top, width, height } = layers.style
+      unmount()
+      return { moving, left: parseFloat(left), top: parseFloat(top), width: parseFloat(width), height: parseFloat(height) }
+    }
+    const moving = [laid('idle'), laid('paused'), laid('stuck'), laid('paused', 'mousse')]
+    installMatchMedia((query) => query.includes('reduced-motion'))
+    const still = [laid('idle'), laid('paused'), laid('stuck'), laid('paused', 'mousse')]
+    expect(moving.every((face) => face.moving)).toBe(true)
+    expect(still).toEqual(moving.map((face) => ({ ...face, moving: false })))
+    const [idle, paused, stuck, mousse] = moving
+    expect(idle!.width).toBeCloseTo((60 * 2.1) / 1.45, 3)
+    expect(idle!.height).toBe(idle!.width)
+    // As far past the face on the left as on the right.
+    expect(idle!.left).toBeCloseTo((60 - idle!.width) / 2, 3)
+    expect(paused!.left - idle!.left).toBeGreaterThan(4)
+    expect(stuck!.left).toBe(paused!.left)
+    expect(mousse!.left).toBeCloseTo((60 - mousse!.width) / 2, 3)
+  })
+
+  it('leaves a face that is not `whole` as its own pictures', () => {
+    const { container } = render(<BotFace look={{ colour: 'teal', accessory: 'none' }} state="paused" size={40} view="head" moving />)
+    const stage = container.querySelector<HTMLElement>('.bot-face-stage')!
+    expect([stage.style.left, stage.style.width, stage.style.transformOrigin]).toEqual(['', '', ''])
+    expect([...stage.querySelectorAll('img')].every((img) => img.getAttribute('src')?.includes('/head/'))).toBe(true)
+  })
+
   it('keeps the Settings tab’s big face a still picture, and moves the page bar’s', () => {
     const bots = { get: vi.fn(async () => ({ summary: bot(), permissions: [], runs: [], reminders: [] })), memory: vi.fn(async () => []) } as unknown as ComputerBots
     const { container } = render(<BotPage bot={bot()} bots={bots} tab="settings" live onTab={vi.fn()} onClose={vi.fn()} onError={vi.fn()} onStopWork={vi.fn()} onOpenMemory={vi.fn()} />)
