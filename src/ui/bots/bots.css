@@ -1261,6 +1261,9 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   width: 76px; height: 76px; border-radius: 50%;
 }
 .bot-header__glass > * { position: relative; z-index: 1; }
+/* The whole mouse stands in the glass (`whole`, BotFace.tsx): the lower half of the circle inside the rim cuts its body.
+   Nothing cuts its head, also in a hop. */
+.bot-header__glass .bot-face-window { clip-path: inset(-30px -7px -7px round 0 0 37px 37px); }
 .bot-sticker {
   position: absolute !important;
   right: 2px;

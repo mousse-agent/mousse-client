@@ -212,6 +212,26 @@ export interface FaceView {
   samples: 1 | 2
 }
 
+/** What each view's picture shows, in the shader's units: the height at its middle, and half its side. */
+const FACE_VIEWS = { head: { middle: 0.8, half: 1.45 }, full: { middle: 0.32, half: 2.1 } } as const
+/** The same for the Mousse's head, which the shader shows from lower and further back. */
+const MOUSSE_HEAD = { middle: 0.6, half: 1.45 * 1.16 } as const
+/** Asleep or stuck the mouse's head tilts and one ear swings out: this far right, its ears stand in the middle. */
+const TILTED_RIGHT = 0.24
+
+/**
+ * Where the `full` picture lies over a `head` picture of `size` px to show the same head in the same place, in px from
+ * that picture's top left corner. A tilted mouse stands a little to the right, so the ear it swings out has room.
+ */
+export function wholeHeadPlace(look: KnownBotLook, state: BotFaceState, size: number): { left: number; top: number; size: number } {
+  const mousse = botKindOf(look) === 'mousse'
+  const head = mousse ? MOUSSE_HEAD : FACE_VIEWS.head
+  const unit = size / (2 * head.half)
+  const half = FACE_VIEWS.full.half * unit
+  const right = !mousse && (state === 'paused' || state === 'stuck') ? TILTED_RIGHT * unit : 0
+  return { left: size / 2 - half + right, top: size / 2 + (head.middle - FACE_VIEWS.full.middle) * unit - half, size: 2 * half }
+}
+
 /** The per-face shader uniforms, in `miceShader.ts` order. */
 export interface FaceUniforms {
   uCol: [number, number, number]
@@ -248,7 +268,6 @@ export function mousseEyesWhite(hex: string): boolean {
 }
 
 export function faceUniforms(look: KnownBotLook, pose: FacePose, view: FaceView): FaceUniforms {
-  const head = view.view === 'head'
   const accessory = BOT_ACCESSORY_HEX[look.accessory]
   return {
     uCol: hexToRgb(BOT_COLOUR_HEX[look.colour]),
@@ -259,7 +278,7 @@ export function faceUniforms(look: KnownBotLook, pose: FacePose, view: FaceView)
     uH2: [pose.earR, pose.armL, pose.armR, pose.laptop],
     uE: [pose.open, pose.closed, pose.arc, pose.worried],
     uE2: [pose.lookX, pose.lookY, pose.es, pose.sweat],
-    uV: [head ? 0.8 : 0.32, head ? 1.45 : 2.1, view.samples, view.size < WHISKER_MIN_SIZE ? 1 : 0],
+    uV: [FACE_VIEWS[view.view].middle, FACE_VIEWS[view.view].half, view.samples, view.size < WHISKER_MIN_SIZE ? 1 : 0],
     uK: [
       BOT_KINDS.indexOf(botKindOf(look)),
       BOT_EYES.indexOf(botEyesOf(look)),

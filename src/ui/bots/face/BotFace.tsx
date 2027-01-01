@@ -1,8 +1,8 @@
-import { lazy, Suspense, useId, useState } from 'react'
+import { lazy, Suspense, useId, useState, type CSSProperties } from 'react'
 import type { BotState } from '../../../connection/bots'
 import { BOT_ACCESSORY_HEX, BOT_ACCESSORY_LABELS, BOT_COLOUR_HEX, botEyesOf, botKindOf, normalizeBotLook, type BotLook, type KnownBotLook } from '../look'
 import { useMotionScale } from '../motion'
-import { hexToRgb, mousseEyesWhite } from './facePoses'
+import { hexToRgb, mousseEyesWhite, wholeHeadPlace } from './facePoses'
 import { bakedFaceLayers, bakedFaceUrl, type BakedFaceView } from './bakedFaces'
 import { LIVE_FACES } from './liveFaces'
 import { MovingBotFace } from './MovingBotFace'
@@ -43,6 +43,12 @@ export interface BotFaceProps {
    * Always the pictures, also with `LIVE_FACES`.
    */
   round?: boolean
+  /**
+   * The head as a `head` face shows it, drawn from the `full` pictures: nothing ends at a square, so a tilted head's ear
+   * is whole. What frames it (the glass in the chat's header) cuts the body, with a clip on `.bot-face-window`.
+   * For the baked pictures; the live face does not know it.
+   */
+  whole?: boolean
 }
 
 export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
@@ -82,7 +88,7 @@ function MaybeMovingFace(props: BotFaceProps) {
   const motionOff = useMotionScale() === 0
   if (motionOff || props.still) return <BakedBotFace {...props} />
   const { look, state, size, view } = normalizeFaceProps(props)
-  return <MovingBotFace look={look} state={state} size={size} view={view} {...(props.label ? { label: props.label } : {})} {...(props.className ? { className: props.className } : {})} />
+  return <MovingBotFace look={look} state={state} size={size} view={view} {...(props.whole ? { whole: true } : {})} {...(props.label ? { label: props.label } : {})} {...(props.className ? { className: props.className } : {})} />
 }
 
 /**
@@ -94,7 +100,17 @@ export function BakedBotFace(props: BotFaceProps) {
   const [failed, setFailed] = useState(false)
   const motionOff = useMotionScale() === 0
   if (failed) return props.round ? <span className="bot-face bot-face--round" style={{ width: size, height: size }}><BotFaceStill {...props} /></span> : <BotFaceStill {...props} />
-  const layers = <BakedLayers look={look} state={state} view={props.round ? 'full' : view} size={size} onError={() => setFailed(true)} />
+  const place = props.whole ? wholeHeadPlace(look, state, size) : undefined
+  const layers = (
+    <BakedLayers
+      look={look}
+      state={state}
+      view={props.round || place ? 'full' : view}
+      size={size}
+      onError={() => setFailed(true)}
+      {...(place ? { style: { left: place.left, top: place.top, width: place.size, height: place.size } } : {})}
+    />
+  )
   return (
     <span
       className={`bot-face${props.round ? ' bot-face--round' : ''}${props.className ? ` ${props.className}` : ''}`}
@@ -108,16 +124,16 @@ export function BakedBotFace(props: BotFaceProps) {
       data-still={props.still === true || motionOff ? 'true' : undefined}
       {...a11y(props.label)}
     >
-      {props.round ? <span className="bot-face-clip" aria-hidden>{layers}</span> : layers}
+      {props.round ? <span className="bot-face-clip" aria-hidden>{layers}</span> : place ? <span className="bot-face-window" aria-hidden>{layers}</span> : layers}
       {state === 'paused' && <PausedZ size={size} />}
     </span>
   )
 }
 
 /** The face's baked layers, bottom first, filling the face. */
-export function BakedLayers({ look, state, view, size, onError }: { look: KnownBotLook; state: BotFaceState; view: BakedFaceView; size: number; onError(): void }) {
+export function BakedLayers({ look, state, view, size, style, onError }: { look: KnownBotLook; state: BotFaceState; view: BakedFaceView; size: number; style?: CSSProperties; onError(): void }) {
   return (
-    <span className="bot-face-layers" aria-hidden>
+    <span className="bot-face-layers" style={style} aria-hidden>
       {bakedFaceLayers(look, state, view, size).map((face) => (
         <img key={face.layer.layer} className="bot-face-layer" src={bakedFaceUrl(face)} alt="" draggable={false} decoding="async" onError={onError} />
       ))}
