@@ -81,6 +81,7 @@ export function liveStepsDemo(turnId: string, now: number): LiveMoment[] | undef
     if (found) found.text = text
     else list.push(item(id, { kind: 'thinking', text, createdAt: Date.now() }))
   }
+  const say = (id: string, text: string) => (list: ChatItem[]) => { list.push(item(id, { kind: 'message', text, status: 'done', createdAt: Date.now() })) }
   const and = (...changes: Array<(list: ChatItem[]) => void>) => (list: ChatItem[]) => changes.forEach((change) => change(list))
   const headline = '**Finding what moved in the header**\n\nThe title stands two pixels lower than the icons beside it.'
   return [
@@ -95,11 +96,13 @@ export function liveStepsDemo(turnId: string, now: number): LiveMoment[] | undef
     { at: 4600, phase: 'tool_running', change: and(end('c4'), call('c5', 'Bash', { command: 'npm run lint' }), call('c6', 'Bash', { command: 'npm test -- header' })) },
     { at: 7000, phase: 'tool_running', change: end('c5') },
     { at: 8000, phase: 'thinking', change: end('c6', 'Exit code 1\n1 failed') },
+    { at: 8800, phase: 'streaming', change: say('m1', 'The header test fails as you saw it: the title’s line is two pixels taller than the icons beside it, so it sits lower. The icons are right, and every other screen uses their height.\n\nI’ll give the title the same line height, and then build the app to see that nothing else moves:\n\n- the thread’s header\n- the bot’s header, which shares the style\n- the tablet’s two-pane header') },
     { at: 9400, phase: 'thinking', step: { kind: 'retrying', until: now + 9400 + 4000 } },
     { at: 13_400, phase: 'thinking', step: { kind: 'waiting' } },
     { at: 14_200, phase: 'thinking', change: think('t2', '**Giving the title the icons’ line height**\n\nThen the build shows whether anything else moved.') },
     { at: 15_600, phase: 'tool_running', change: and(end('t2'), call('c7', 'Edit', { file_path: 'src/header/header.css', old_string: 'line-height: 22px', new_string: 'line-height: 20px' })) },
     { at: 16_300, phase: 'thinking', change: end('c7') },
+    { at: 17_200, phase: 'streaming', change: say('m2', 'The title and the icons stand on one line now. The build runs in the background, and I’ll look at the three headers once it is done.') },
     { at: 17_600, phase: 'thinking', step: { kind: 'command', command: 'npm run build' } },
     { at: 20_600, phase: 'streaming' },
   ]
