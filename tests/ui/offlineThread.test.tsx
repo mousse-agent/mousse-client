@@ -48,6 +48,24 @@ describe('a thread that works when its computer goes offline', () => {
     expect(screen.getByTestId('turn-progress')).toBeInTheDocument()
   })
 
+  it('does not say that its work in the background still runs, in the bar or as a bubble', async () => {
+    const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const fake = connection as FakeMousseConnection
+    const work = () => screen.queryByRole('group', { name: 'Background work' })?.querySelector('button')
+    await screen.findByRole('group', { name: 'Background work' })
+    act(() => fake.sessions.get('node-studio')!.background.set('t-redesign', { subagents: [], work: { providerWork: false, items: [{ id: 'build', kind: 'background', description: 'npm run build', startedAt: new Date().toISOString(), until: new Date(Date.now() + 3_600_000).toISOString() }] } }))
+    await wait(100)
+    expect(work()).toHaveAccessibleName(/^Command: npm run build, running, \d+s$/)
+
+    act(() => fake.goOffline('node-studio'))
+    await wait(QUIET_RECONNECT_MS * 1.5)
+    expect(work()).toHaveAccessibleName('Command: npm run build, computer offline')
+    fireEvent.click(screen.getByRole('button', { name: 'Shrink to a bubble' }))
+    const bubble = screen.getByRole('button', { name: 'Show background work: npm run build, computer offline' })
+    expect(bubble.querySelector('.m-bg-ring')).not.toHaveAttribute('data-turning')
+    fireEvent.click(bubble)
+  })
+
   it('leaves the room of what it was doing, so the text above it stays where it is', async () => {
     const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.className === 'm-tl-live__lines' ? 28 : 0 })
     const { connection, container } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })

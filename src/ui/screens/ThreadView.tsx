@@ -35,7 +35,7 @@ import { SetupFailureNotice } from '../components/SetupFailureNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { SpeechProvider, useReadAloudRow } from '../speech/readAloud'
-import { BoxBar, failedItem, linkItem, type BoxBarItem } from '../components/BoxBar'
+import { BoxBar, BubbleRoom, failedItem, linkItem, type BoxBarItem } from '../components/BoxBar'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { bringInView, lightUp } from '../lib/lightUp'
@@ -153,7 +153,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
   // Out of reach, none of it is known to still run: the jobs stay, with no ring turning and no time counting up.
-  const jobs = useMemo(() => (offline ? background.jobs.map((job) => ({ ...job, working: false, since: undefined })) : background.jobs), [offline, background.jobs])
+  const jobs = useMemo(() => (offline ? background.jobs.map((job) => ({ ...job, working: false, since: undefined, ...(job.working ? { stateWord: 'computer offline' } : {}) })) : background.jobs), [offline, background.jobs])
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
@@ -582,6 +582,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
         {thread.items.length > 0 && <JumpToLatest live={thread.replying && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
+        <BubbleRoom on={jobs.length > 0} conversation={transcript} land={land} />
         {writes && <SelectionActions source={scroller} />}
         {!writes && bar([])}
         {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} menu={menu} onOpenThread={onOpenThread} bar={bar} />}

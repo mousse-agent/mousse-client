@@ -3,8 +3,8 @@
 // with a ring for each in its kind's colour that turns while it works; a subagent's ring holds its provider's logo. A
 // tap opens a sheet that lists them all, with Open for a subagent's thread and Stop or Cancel where the computer lets
 // this phone. A bot's chat reuses it with `onOpen`: a tap shows the work on the bot's page, where its Stop is, and no
-// sheet opens.
-import { useCallback, useContext, useEffect, useState } from 'react'
+// sheet opens. Swiped aside, the row is a bubble with one ring and how many there are.
+import { memo, useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
 import { BOX_RANK, BoxRow, type BoxBarItem } from './BoxBar'
@@ -15,15 +15,15 @@ import { Sheet } from './Sheet'
 import { useSubagentProviderId } from '../lib/subagentProvider'
 import { LinksContext } from '../links/MousseLinks'
 
-/** The current time every second while `enabled` and the page shows, for running times and countdowns. */
-function useNow(enabled: boolean): number {
+/** The current time every second (or `every` ms) while `enabled` and the page shows, for running times and countdowns. */
+function useNow(enabled: boolean, every = 1000): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!enabled) return undefined
     setNow(Date.now())
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') setNow(Date.now()) }, 1000)
+    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') setNow(Date.now()) }, every)
     return () => window.clearInterval(timer)
-  }, [enabled])
+  }, [enabled, every])
   return now
 }
 
@@ -196,6 +196,8 @@ function jobDetail(job: BackgroundJob, now: number): string {
 /** At most this many rings beside the words of several jobs. */
 const RINGS = 3
 
+const countWords = (jobs: readonly BackgroundJob[]) => (jobs.every((job) => job.working && !job.finished) ? `${jobs.length} running` : `${jobs.length} in the background`)
+
 /**
  * The background work as one row of the bar above the message box (BoxBar.tsx): one job by its name and time, several
  * by how many and their names. A tap opens the sheet that lists them all, or with `onOpen` the place that does.
@@ -220,7 +222,6 @@ export function BackgroundRow({ jobs, threadId, onStop, onOpenThread, onOpen }: 
   const asking = shown.filter((job) => job.asks).length
   const one = shown.length === 1
   const tap = onOpen ?? (onStop ? () => setOpen(true) : undefined)
-  const count = shown.every((job) => job.working && !job.finished) ? `${shown.length} running` : `${shown.length} in the background`
   return (
     <>
       <BoxRow
@@ -232,7 +233,7 @@ export function BackgroundRow({ jobs, threadId, onStop, onOpenThread, onOpen }: 
             {shown.slice(0, RINGS).map((job) => <Ring key={job.key} job={job} now={now} size={RING} icon />)}
           </span>
         )}
-        title={one || asking ? first.title : count}
+        title={one || asking ? first.title : countWords(shown)}
         detail={one || asking === 1 ? jobDetail(first, now) : asking ? `${asking} need your answer` : shown.map((job) => job.title).join(', ')}
         {...(tap ? { onOpen: tap, openLabel: shown.map((job) => jobLabel(job, now)).join('. ') } : {})}
       />
@@ -241,10 +242,39 @@ export function BackgroundRow({ jobs, threadId, onStop, onOpenThread, onOpen }: 
   )
 }
 
+/**
+ * What the row's bubble holds: the ring of the job that needs the person, else of one that works, and how many there
+ * are when there are several. It is drawn again only when the work changes, and for a wait that runs out, as often as
+ * its ring moves by a hundredth: nothing in it tells the time.
+ */
+const BubbleMark = memo(function BubbleMark({ jobs }: { jobs: readonly BackgroundJob[] }) {
+  const job = (jobs.find((each) => each.asks) ?? jobs.find((each) => each.working && !each.finished) ?? jobs[0])!
+  const wait = job.due && !job.working ? job.due.at - job.due.from : 0
+  const now = useNow(wait > 0, Math.min(60_000, Math.max(1000, wait / 100)))
+  return (
+    <>
+      <Ring job={job} now={now} size={RING} icon />
+      {(jobs.length > 1 || job.asks) && <span className="m-box-bubble__count" data-asks={job.asks ? '' : undefined}>{jobs.length > 1 ? jobs.length : '!'}</span>}
+    </>
+  )
+})
+
+/** What the bubble stands for, in words. */
+function bubbleLabel(jobs: readonly BackgroundJob[]): string {
+  const asking = jobs.filter((job) => job.asks).length
+  const what = jobs.length === 1 ? `${jobs[0]!.title}, ${stateWords(jobs[0]!)}` : countWords(jobs)
+  return `background work: ${what}${asking && jobs.length > 1 ? `, ${asking} ${asking === 1 ? 'needs' : 'need'} your answer` : ''}`
+}
+
 /** The row's place in the bar: work that needs an answer is among what waits on the person. Undefined while none runs. */
 export function backgroundItem(props: Parameters<typeof BackgroundRow>[0]): BoxBarItem | undefined {
-  if (!props.jobs.length) return undefined
-  return { key: 'background', rank: props.jobs.some((job) => job.asks) ? BOX_RANK.asks : BOX_RANK.work, row: <BackgroundRow {...props} /> }
+  const { jobs } = props
+  if (!jobs.length) return undefined
+  return {
+    key: 'background', rank: jobs.some((job) => job.asks) ? BOX_RANK.asks : BOX_RANK.work,
+    row: <BackgroundRow {...props} />,
+    bubble: { mark: <BubbleMark jobs={jobs} />, label: bubbleLabel(jobs) },
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ Sheet

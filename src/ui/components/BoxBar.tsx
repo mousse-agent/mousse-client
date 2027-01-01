@@ -2,8 +2,13 @@
 // shows the one that matters most now (`BOX_RANK`) with its button, and how many more there are; a tap on that opens
 // them all as rows of the same card, over the conversation, so nothing there moves. Toasts take its place while they
 // show (toast/ToastHost.tsx). Whatever a screen puts here is a `BoxRow`: one look, one order, never a pile of cards.
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+// What only runs can be swiped out of the way, to either side: it is a small bubble there, over the conversation, until
+// a tap brings its row back.
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import '../theme/box-bar.css'
+import { useSwipeAside } from '../hooks/useSwipeAside'
+import { putWorkAside, showWorkRow, useWorkBubble, type BubbleSide } from '../lib/workBubble'
 import { useBackLayer } from '../state/backLayers'
 import { toastFloorMoved } from '../toast/ToastHost'
 import { ChevronDown, ChevronUp, CircleAlert, Loader2, WifiOff, X } from './icons'
@@ -19,6 +24,8 @@ export interface BoxBarItem {
   row: ReactNode
   /** While the bar is closed and this one leads, a line that speaks for `count` rows takes its place. */
   closed?: { words: string; icon: ReactNode; count: number }
+  /** A swipe puts the row aside (lib/workBubble.ts) as a bubble with this mark in it. `label` names what it stands for. */
+  bubble?: { mark: ReactNode; label: string }
 }
 
 /** What the bar tells the row it draws. */
@@ -36,8 +43,14 @@ const RowContext = createContext<RowPlace>({ whole: true })
 /** Whether a row shows all it has, or only its first button. */
 export const useWholeRow = (): boolean => useContext(RowContext).whole
 
+/** A swiped row moves alone in the card, or takes the card along when the card has nothing else. */
+const swiped = (row: HTMLElement): HTMLElement => (row.parentElement?.childElementCount === 1 ? row.parentElement : row)
+
 export function BoxBar({ items, label = 'Above the message box' }: { items: readonly (BoxBarItem | false | undefined)[]; label?: string }) {
-  const rows = items.filter((item): item is BoxBarItem => !!item).sort((a, b) => a.rank - b.rank)
+  const { aside, side } = useWorkBubble()
+  const all = items.filter((item): item is BoxBarItem => !!item)
+  const away = aside ? all.find((item) => item.bubble) : undefined
+  const rows = all.filter((item) => item !== away).sort((a, b) => a.rank - b.rank)
   const lead = rows[0]
   const [open, setOpen] = useState(false)
   const canOpen = rows.length > 1 || !!lead?.closed
@@ -53,6 +66,11 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
   }, [])
   // Nothing left to list: the next thing does not find the bar open.
   useEffect(() => { if (!canOpen) setOpen(false) }, [canOpen])
+  const openList = () => {
+    // Open, it lies over the conversation: its place in the page keeps the height it had closed.
+    setHeight(bar.current?.offsetHeight || undefined)
+    setOpen(true)
+  }
   const onTop = useRef<() => boolean>(() => false)
   onTop.current = useBackLayer(expanded, close)
   useEffect(() => {
@@ -81,15 +99,32 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
   // Toasts lie over the closed bar and above the open one, however tall it is.
   const listed = expanded ? rows.map((item) => item.key).join('\n') : ''
   useLayoutEffect(() => { toastFloorMoved() }, [listed])
-  if (!lead) return null
+  // The open list hides the bubble: it closes, so what was put aside is seen where it went.
+  const shrink = (to?: BubbleSide) => {
+    setOpen(false)
+    putWorkAside(to)
+  }
+  const swipe = useSwipeAside(rows.some((item) => item.bubble) ? rows.map((item) => item.key).join('\n') : '', swiped, shrink)
+  const bubble = away?.bubble && (
+    // A tap leaves the focus where it is, so a keyboard that is up stays up.
+    <button type="button" className="m-box-bubble" data-side={side} aria-label={`Show ${away.bubble.label}`} onPointerDown={(event) => event.preventDefault()}
+      onClick={({ currentTarget }) => swap(currentTarget, () => {
+        showWorkRow()
+        // Its row comes back where it is seen, also when something else leads.
+        if (lead && lead.rank <= away.rank) openList()
+      }, '.m-box-bar__row[data-swipe]:not([hidden]) button, .m-box-bar__toggle')}>
+      <span className="m-box-bubble__face">{away.bubble.mark}</span>
+    </button>
+  )
+  // The same place in both, so the bubble stays as it is while rows come and go.
+  if (!lead) return <>{bubble}{null}</>
 
   const spoken = !expanded ? lead.closed : undefined
   const others = rows.length - (spoken?.count ?? 1)
   const flip = () => {
-    // Open, it lies over the conversation: its place in the page keeps the height it had closed.
-    if (!expanded) setHeight(bar.current?.offsetHeight || undefined)
     focused.current = !!bar.current?.contains(document.activeElement)
-    setOpen(!expanded)
+    if (expanded) setOpen(false)
+    else openList()
   }
   const toggle = canOpen && (
     <button type="button" className="m-box-bar__toggle" aria-expanded={expanded} aria-controls={cardId}
@@ -98,7 +133,8 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
       {expanded ? <ChevronDown size={16} aria-hidden /> : <ChevronUp size={16} aria-hidden />}
     </button>
   )
-  return (
+  return <>
+    {bubble}
     <section ref={bar} className="m-box-bar" aria-label={label} data-open={expanded || undefined} style={expanded ? { height } : undefined}>
       {/* The first row is at the foot of the card, where the closed bar has it; the rest open above it. */}
       <div id={cardId} className="m-box-bar__card">
@@ -112,14 +148,41 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
         {rows.map((item, index) => {
           const leads = index === 0
           return (
-            <div key={item.key} className="m-box-bar__row" data-lead={leads ? '' : undefined} hidden={!expanded && (!leads || !!spoken)}>
+            <div key={item.key} className="m-box-bar__row" data-lead={leads ? '' : undefined} hidden={!expanded && (!leads || !!spoken)}
+              {...(item.bubble ? { 'data-swipe': '', 'data-no-page-swipe': '', ...swipe } : {})}>
               <RowContext.Provider value={{ whole: expanded || !canOpen, close, ...(leads ? { toggle } : {}) }}>{item.row}</RowContext.Provider>
+              {/* The swipe, for a keyboard or a screen reader. */}
+              {item.bubble && <button type="button" className="m-box-bar__aside" onClick={({ currentTarget }) => swap(currentTarget, () => shrink(), '.m-box-bubble')}>Shrink to a bubble</button>}
             </div>
           )
         })}
       </div>
     </section>
-  )
+  </>
+}
+
+/**
+ * Leaves room for the bubble at the end of `conversation` while there is one (`on`: there is work), so the last words
+ * stay clear of it, and keeps a view that follows the end there (`land`). A component of its own, which draws nothing:
+ * putting the work aside never draws the conversation again.
+ */
+export function BubbleRoom({ on, conversation, land }: { on: boolean; conversation: RefObject<HTMLElement>; land(): void }) {
+  const shown = useWorkBubble().aside && on
+  useLayoutEffect(() => {
+    const view = conversation.current
+    view?.toggleAttribute('data-work-bubble', shown)
+    land()
+    // The message box can go and leave the conversation (access lost): its room goes too.
+    return () => view?.removeAttribute('data-work-bubble')
+  }, [shown, conversation, land])
+  return null
+}
+
+/** Makes a change that takes `pressed` away; the focus, when it was there, goes to what comes in its place. */
+function swap(pressed: HTMLElement, change: () => void, next: string): void {
+  const area = pressed.closest('.m-thread__composer'), focused = pressed === document.activeElement
+  flushSync(change)
+  if (focused) area?.querySelector<HTMLElement>(next)?.focus({ preventScroll: true })
 }
 
 export type BoxTone = 'accent' | 'warning' | 'danger' | 'success' | 'quiet'
