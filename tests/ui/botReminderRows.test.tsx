@@ -6,7 +6,7 @@ import { SessionBots, type BotChatMessage, type ComputerBots, type ListBot } fro
 import { BotReminderRows } from '../../src/ui/bots/BotReminderRows'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { plainCards } from '../../src/ui/bots/botChatShape'
-import { loadBotDetail, putBotDetail } from '../../src/ui/bots/botDetailStore'
+import { loadBotDetail, showBotChange } from '../../src/ui/bots/botDetailStore'
 import { automationWords, isRowCard, reminderEntries, reminderName, reminderSummary, resetCancels, UNDO_MS, type ReminderRowCard } from '../../src/ui/bots/reminderRows'
 import { repeatText } from '../../src/ui/bots/scheduleLabel'
 import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
@@ -306,9 +306,29 @@ describe('reminder rows under a bot’s reply', () => {
   it('a change made on the bot’s page shows in the row', async () => {
     const { bots } = computer([run()])
     await show(bots, [AUTOMATION])
-    const without = await bots.removeSchedule('b1', 's1')
-    act(() => putBotDetail(bots, 'b1', without))
+    await act(async () => { await showBotChange(bots, 'b1', bots.removeSchedule('b1', 's1')) })
     expect(row()).toHaveAttribute('data-state', 'gone')
+  })
+
+  it('a Cancel answered late never makes a reminder set meanwhile read cancelled', async () => {
+    const [ravi, asha] = [{ id: 'rem_1', text: 'Call Ravi', dueAt: fromNow(120) }, { id: 'rem_2', text: 'Call Asha', dueAt: fromNow(180) }]
+    const { bots, kept } = computer([], [ravi])
+    const reply = (item: typeof ravi) => <BotReminderRows key={item.id} entries={reminderEntries([reminder(item.text, item.dueAt, item.id)])} bots={bots} botId="b1" />
+    const view = render(<>{[ravi].map(reply)}</>)
+    await pass()
+    const cancel = bots.cancelReminder.bind(bots)
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => { answer = resolve })
+    vi.spyOn(bots, 'cancelReminder').mockImplementationOnce(async (...given) => { const value = await cancel(...given); await held; return value })
+    await press('Cancel')
+    kept.reminders = [...kept.reminders, asha]
+    view.rerender(<>{[ravi, asha].map(reply)}</>)
+    await pass()
+    const get = vi.spyOn(bots, 'get').mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { answer() })
+    await pass(UNDO_MS)
+    expect(rows().map((item) => item.dataset.state)).toEqual(['gone', 'on'])
+    expect(get).toHaveBeenCalledTimes(1)
   })
 
   it('a change answered while the detail is read is not undone by that read', async () => {

@@ -10,7 +10,7 @@ export interface BotDetailRead {
   covers: ReadonlySet<string>
   /** Counts the changes shown, so a read that started before one is asked again and never undoes it. */
   changes: number
-  /** When it was asked for (`asks`): an answer to an earlier read never takes its place. */
+  /** When it was asked for (`asks`): an answer to what was asked earlier never takes its place. */
   asked: number
 }
 
@@ -32,16 +32,19 @@ function put(bots: ComputerBots, botId: string, read: BotDetailRead): void {
   for (const listener of [...listeners]) listener()
 }
 
-/** What a change on the computer answered: the bot's detail as it is now. `asked`: the rows open when it was asked for. */
-export function putBotDetail(bots: ComputerBots, botId: string, detail: BotDetail, asked: Iterable<string> = []): void {
+/**
+ * Shows what a change, asked for just now, answers: the bot's detail as it is after it. It covers the rows open now, also
+ * when their own read had failed. When something asked for later shows by then, that stays and the detail is read again:
+ * this answer may be older than a reminder set since.
+ */
+export async function showBotChange(bots: ComputerBots, botId: string, change: Promise<BotDetail>): Promise<BotDetail> {
+  const asked = ++asks
+  const open = rowsOpen(bots, botId)
+  const detail = await change
   const read = readOf(bots, botId)
-  put(bots, botId, { ...read, detail, covers: new Set([...read.covers, ...asked]), changes: read.changes + 1 })
-}
-
-/** Shows what a change just asked for from a row answers, in every row open now: also when their own read had failed. */
-export async function showBotChange(bots: ComputerBots, botId: string, change: Promise<BotDetail>): Promise<void> {
-  const asked = rowsOpen(bots, botId)
-  putBotDetail(bots, botId, await change, asked)
+  if (read.asked > asked) void loadBotDetail(bots, botId)
+  else put(bots, botId, { detail, covers: new Set([...read.covers, ...open]), changes: read.changes + 1, asked })
+  return detail
 }
 
 /** Reads the detail again for the rows that are open, if any is. A failed read leaves what was shown. */
