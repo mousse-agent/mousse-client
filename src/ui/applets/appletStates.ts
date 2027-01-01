@@ -11,7 +11,7 @@ export interface AppletPlace {
   link?: unknown
   /** Waits for the link for a while. */
   read(): Promise<unknown>
-  /** Acts on a link open now, and is never sent again by itself: by then somebody may have gone on elsewhere. */
+  /** Acts on a link open now, and gives up after a few seconds: by then somebody may have gone on elsewhere. */
   save(state: unknown): Promise<void>
 }
 
@@ -73,8 +73,9 @@ export function changeAppletState(key: string, state: unknown, place?: AppletPla
 export function syncAppletState(place: AppletPlace): Promise<void> {
   const { key } = place
   const before = syncing.get(key)
-  // The one under way may have looked already.
-  if (before) return before.then(() => syncAppletState(place))
+  // The one under way may have looked already, or fail with the link it began on.
+  const again = () => syncAppletState(place)
+  if (before) return before.then(again, again)
   const run = sync(place).finally(() => syncing.delete(key))
   syncing.set(key, run)
   return run
@@ -95,7 +96,7 @@ async function sync(place: AppletPlace): Promise<void> {
       return
     }
     const sent = json(at.state)
-    if (sent.length > SAVE_LIMIT) return
+    if (new TextEncoder().encode(sent).length > SAVE_LIMIT) return
     const going = put(key, { ...at, there, sent })
     try {
       if (sent !== there) await place.save(at.state)

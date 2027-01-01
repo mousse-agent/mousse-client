@@ -116,10 +116,22 @@ describe('what was done in an applet, kept on its computer', () => {
     }
   })
 
+  it('looks again on the new link when the look begun on the old one fails', async () => {
+    const { at, place } = computer()
+    await syncAppletState(place)
+    let fail!: (error: Error) => void
+    const old = { ...place, read: () => new Promise<unknown>((_resolve, reject) => (fail = reject)) }
+    changeAppletState(place.key, { turn: 1 }, old)
+    void syncAppletState(place)
+    fail(new Error('The link dropped.'))
+    await settle()
+    expect(at.held).toEqual({ turn: 1 })
+  })
+
   it('keeps on the phone what one save can’t carry', async () => {
     const { at, place } = computer({ strokes: '' })
     await syncAppletState(place)
-    const drawing = { strokes: 'x'.repeat(41 * 1024) }
+    const drawing = { strokes: '→'.repeat(14 * 1024) }
     changeAppletState(place.key, drawing, place)
     await settle()
     await syncAppletState(place)

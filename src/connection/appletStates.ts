@@ -14,10 +14,10 @@ export interface ThreadAppletStates {
 }
 
 /**
- * How a save goes: now or not at all, and never again by itself on another path. One that arrived late would undo what
- * was done on another device meanwhile.
+ * How a save goes: soon or not at all. A busy computer is asked again until the deadline, and a save that got there late
+ * would undo what was done on another device meanwhile.
  */
-export const appletSaveOptions = (): RpcOptions => ({ idem: crypto.randomUUID(), replay: false, notAfter: Date.now() + 5_000 })
+export const appletSaveOptions = (): RpcOptions => ({ idem: crypto.randomUUID(), deadlineMs: 5_000 })
 
 export class SessionAppletStates implements ThreadAppletStates {
   constructor(private readonly link: Pick<SessionLink, 'rpc'>) {}

@@ -2202,7 +2202,7 @@ async function streamPages(
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean; notAfter?: number }) => Promise<unknown>
+type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean; deadlineMs?: number }) => Promise<unknown>
 
 function refusalOf(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(str(value.error) ?? 'The computer refused the request.')
