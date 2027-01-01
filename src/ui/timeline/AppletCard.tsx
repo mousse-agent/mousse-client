@@ -356,7 +356,7 @@ function AppletView({ applet, kept, children, onRestart, onStop, onClose }: {
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)
-      opener?.focus()
+      opener?.focus({ preventScroll: true })
     }
   }, [])
   return createPortal(
