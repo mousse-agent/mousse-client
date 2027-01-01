@@ -126,6 +126,8 @@ export interface FakeConnectionOptions {
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
   manyThreads?: boolean
+  /** The redesign thread's background work changes this often (fakeBackground.ts). */
+  workMs?: number
   /** The computers have listened and spoken before: models on them, online ones, and a voice picked (fakeSpeech.ts). */
   speechSet?: boolean
   /** What Studio Mac gives whoever holds this phone (`fakeReader.ts`); everything without it. */
@@ -475,6 +477,7 @@ export class FakeSession implements ComputerSession {
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     if (opts.manyThreads && nodeId === 'node-studio') this.background.addLongListWork()
+    if (opts.workMs && nodeId === 'node-studio') this.background.changeWork(opts.workMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
     this.bots.uploadMs = opts.uploadMs
     this.bots.lostAnswers = opts.lostBotAnswers
@@ -1270,6 +1273,7 @@ export class FakeMousseConnection implements MousseConnection {
       botComputers: options.botComputers ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
+      workMs: options.workMs ?? 0,
       speechSet: options.speechSet ?? false,
       access: options.access ?? 'full',
       lostBotAnswers: options.lostBotAnswers ?? false,

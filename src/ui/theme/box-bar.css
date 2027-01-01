@@ -121,6 +121,54 @@ button.m-box-row__words:active { background: var(--ui-pressed); }
 .m-box-row__rings { display: inline-flex; }
 .m-box-row__rings > * + * { margin-left: -10px; }
 .m-box-row__rings > * { border-radius: 50%; background: var(--ui-raised); }
+/* A row that a sideways swipe puts aside: moves across are the swipe's. */
+.m-box-bar__row[data-swipe] { position: relative; touch-action: pan-y; }
+/* The same without a finger: in sight only while a keyboard is on it. */
+.m-box-bar__aside { position: absolute; inset: 6px 6px 6px auto; padding: 0 14px; border: 0; border-radius: 18px; background: var(--ui-raised); box-shadow: inset 0 0 0 2px var(--accent); color: var(--text-primary); font: inherit; font-size: 13.5px; font-weight: 600; }
+.m-box-bar__aside:not(:focus-visible) { inset: auto 0 0 auto; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Background work put aside (components/BoxBar.tsx): its ring in a small round bubble at the side it was swiped to, over
+   the conversation, so the bar's room is the conversation's again. Only transforms and opacity move here. */
+.m-box-bubble {
+  position: absolute;
+  z-index: 5;
+  left: 8px;
+  bottom: calc(100% + 4px);
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  transform: translateY(calc(-1 * var(--m-toast-space, 0px)));
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+.m-box-bubble[data-side='right'] { left: auto; right: 8px; --m-bubble-from: 20px; }
+.m-box-bubble::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; }
+.m-box-bubble__face {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 50%;
+  background-color: var(--ui-raised);
+  background-image: var(--ui-sheen);
+  box-shadow: var(--ui-raised-shadow);
+  animation: m-box-bubble-in 220ms cubic-bezier(.2, .8, .2, 1);
+}
+@keyframes m-box-bubble-in { from { opacity: 0; transform: translateX(var(--m-bubble-from, -20px)) scale(.6); } }
+.m-box-bubble:active > .m-box-bubble__face { background-color: var(--ui-pressed); }
+.m-box-bubble:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* How many there are, on the side away from the screen's edge. */
+.m-box-bubble__count { position: absolute; top: -4px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); box-shadow: 0 0 0 2px var(--app-window-bg); color: var(--accent-ink); font-size: 11px; line-height: 18px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
+.m-box-bubble[data-side='right'] .m-box-bubble__count { right: auto; left: -5px; }
+.m-box-bubble__count[data-asks] { background: var(--warning); }
+/* The last words at the end of a conversation stay clear of it. */
+:is(.m-transcript, .bot-transcript:not([data-tasks-pill]))[data-work-bubble] { padding-bottom: 52px; }
 
 /* Back to the end of the conversation: a round arrow at its right edge, over the bar. A dot on it: something new. */
 .m-to-latest {
@@ -139,16 +187,20 @@ button.m-box-row__words:active { background: var(--ui-pressed); }
   background-image: var(--ui-sheen);
   box-shadow: var(--ui-raised-shadow);
   color: var(--text-primary);
-  transition: opacity 160ms ease, transform 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 160ms ease, transform 160ms ease, translate 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-tap-highlight-color: transparent;
 }
+/* Beside work put aside on its side, which is beside a bot's checklist pill (bots.css). */
+.m-thread__composer:has(> .m-box-bubble[data-side='right'], > .m-thread__box > .m-box-bubble[data-side='right']) .m-to-latest { translate: -52px 0; }
+.bot-tasks-pill ~ .m-box-bubble[data-side='right'] { right: 74px; }
 .m-to-latest::after { content: ''; position: absolute; inset: -5px; }
 .m-to-latest:active { background-color: var(--ui-pressed); }
 .m-to-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .m-to-latest[data-hidden] { opacity: 0; transform: translateY(4px); pointer-events: none; }
 .m-to-latest__dot { position: absolute; top: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--app-window-bg); }
 /* The open bar and the box's lists take its place. */
-.m-thread__composer:has(.m-box-bar[data-open], .m-command-suggestions) :is(.m-to-latest, .bot-tasks-pill, .m-tl-jump) { visibility: hidden; }
+.m-thread__composer:has(.m-box-bar[data-open], .m-command-suggestions) :is(.m-to-latest, .m-box-bubble, .bot-tasks-pill, .m-tl-jump) { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
-  .m-to-latest { transition: none; }
+  .m-to-latest, .m-box-bubble { transition: none; }
+  .m-box-bubble__face { animation: none; }
 }

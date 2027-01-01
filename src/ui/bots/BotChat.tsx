@@ -136,6 +136,7 @@ import {
   type OwnerMarks,
 } from './botChatShape'
 import { botUsageLimitText, collapseBotLimits, isBotUsageLimit } from '../lib/usageLimit'
+import { useWorkAside } from '../lib/workBubble'
 import { parseBotCommand, statusText } from './botCommands'
 import { botVoiceMessages } from './botVoiceMessages'
 import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
@@ -1523,6 +1524,8 @@ export function BotChat({
   // The checklist pill floats above the composer; the transcript leaves room for it at the end.
   const checklistHidden = useBotChecklistHidden(bot.id)
   const tasksPill = Boolean(onOpenTasks && openBotTaskCount(bot.tasks)) && !checklistHidden
+  // So does background work put aside.
+  const bubble = useWorkAside() && jobs.length > 0
   // As in a thread: the view follows the end until the reader moves up, even a little (useFollowEnd).
   const [unseen, setUnseen] = useState(false)
   useEffect(() => { if (!away) setUnseen(false) }, [away])
@@ -1561,7 +1564,7 @@ export function BotChat({
     if (writingNow && following.current) readWriting.current = writingNow
     if (followedChat.state === 'live') answered.current = true
     land()
-  }, [followedChat, lastSeq, messages, writingNow, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length, following, land])
+  }, [followedChat, lastSeq, messages, writingNow, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, bubble, secretRequests.requests.length, following, land])
   // Older messages came in front: what the reader looked at just before stays where it was (keepInPlace). The browser
   // may have done that already, so the view moves only by what is still off.
   useLayoutEffect(() => {
@@ -2107,7 +2110,7 @@ export function BotChat({
             }}
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
-            <div ref={transcript} className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
+            <div ref={transcript} className="bot-transcript" data-tasks-pill={tasksPill || undefined} data-work-bubble={bubble || undefined} role="log" aria-label={`${bot.name} messages`}>
               {!chat && !shown.length && !followedChat.failed && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
               {!chat && followedChat.failed && (
                 <div className="bot-load-state is-failed" role="status">

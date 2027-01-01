@@ -63,6 +63,26 @@ export class FakeBackground implements ThreadBackgroundApi {
     this.set('t-long-1', { work: { providerWork: false, items: [{ id: 'bg-dev', kind: 'background', description: 'npm run dev', command: 'npm run dev', startedAt: ago(600_000), until: ahead(3_600_000) }] } })
   }
 
+  /** The redesign thread's work changes every `ms` (`workMs`): more starts, some ends, a subagent asks, all is done, and one more starts. */
+  changeWork(ms: number): void {
+    const { subagents, work } = seed()
+    const [tests, deploy] = work.items
+    const command = (id: string, description: string) => ({ id, kind: 'background', description, command: description, startedAt: new Date().toISOString(), until: ahead(3_600_000) })
+    const asking = (subagents as object[]).map((each) => ({ ...each, state: 'needs_input' }))
+    const steps: (() => [unknown[], unknown[]])[] = [
+      () => [subagents, [...work.items, command('bg-lint', 'npm run lint')]],
+      () => [[], [tests, deploy]],
+      () => [[], [deploy]],
+      () => [asking, [deploy]],
+      () => [[], []],
+      () => [[], [command('bg-build', 'npm run build')]],
+    ]
+    steps.forEach((step, index) => setTimeout(() => {
+      const [agents, items] = step()
+      this.set('t-redesign', { subagents: agents, work: { providerWork: false, items } })
+    }, ms * (index + 1)))
+  }
+
   /** What an archive of the thread would stop. */
   blockers(threadId: string): FakeBlocker[] {
     return (this.picture(threadId).work.items as { kind: string; description: string; until: string }[])
