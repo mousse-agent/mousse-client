@@ -1,98 +1,92 @@
 // Where each project stands in the Projects view, after the desktop's projectPlaces.ts: those with the most threads on top
-// and the empty ones last. A project keeps its place for a day, and the list is sorted again only when the app starts or is
-// left, so no row moves under a finger because a thread started or was archived.
+// and the empty ones last. No row moves under a finger because a thread started, a thread was archived or a computer
+// answered late: the list is sorted again only when the app starts or is left, and by new counts only once a day.
 import { useEffect, useMemo, useState } from 'react'
 import type { ComputerLists, ListProject } from '../../connection/types'
-import { sidebarModel, type SidebarModel } from './model'
+import { sidebarModel, splitKey, type SidebarModel } from './model'
 
 const PLACES_KEY = 'mousse.sidebar.projectPlaces'
-const SORT_EVERY_MS = 24 * 60 * 60_000
-/** Projects of computers that are away keep their place; this many are kept. */
+const COUNT_EVERY_MS = 24 * 60 * 60_000
+/** Projects of computers that are not listed keep their place, up to this many in all. */
 const MAX_KEPT = 1000
 
 export interface ProjectPlaces {
-  /** Project ids, top first, as they were last sorted. */
-  order: readonly string[]
-  /** When they were; 0 to sort them now. */
-  sortedAt: number
+  /** Every project top first, with how many threads it had when it got its place. */
+  rows: ReadonlyArray<{ id: string; threads: number }>
+  /** When the threads were last counted; 0 to count them now. */
+  countedAt: number
+  /** Some came since and stand at the end, to be sorted in once nobody looks. */
+  late?: true
 }
 
-/** The projects as their computers order them: what they start from, and how equal ones stay. */
-const asListed = (a: ListProject, b: ListProject) => a.order - b.order || a.name.localeCompare(b.name)
+const byThreads = (rows: ProjectPlaces['rows']) => [...rows].sort((a, b) => b.threads - a.threads)
+/** The projects as their computers order them: what they start from, and how equal ones stand. */
+const asListed = (projects: readonly ListProject[]) => [...projects].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+const computerOf = (id: string) => splitKey(id)?.nodeId ?? ''
 
-/**
- * The projects in their places: pinned ones first, in their computers' order, then the rest. Sorted by threads when it is
- * time (`sortedAt` 0); otherwise only one with no place yet gets one, over the first with fewer threads.
- */
-export function placeProjects(projects: readonly ListProject[], threadsIn: (id: string) => number, { order, sortedAt }: ProjectPlaces): ListProject[] {
-  const listed = [...projects].sort(asListed)
-  const rest = listed.filter((project) => !project.pinned)
-  const pinned = listed.filter((project) => project.pinned)
-  if (!sortedAt) return [...pinned, ...rest.sort((a, b) => threadsIn(b.id) - threadsIn(a.id))]
-  const places = new Map(order.map((id, index) => [id, index]))
-  const placed = rest.filter((project) => places.has(project.id)).sort((a, b) => places.get(a.id)! - places.get(b.id)!)
-  for (const project of rest) {
-    if (places.has(project.id)) continue
-    const at = placed.findIndex((other) => threadsIn(other.id) < threadsIn(project.id))
-    placed.splice(at < 0 ? placed.length : at, 0, project)
-  }
-  return [...pinned, ...placed]
+/** `places` with the projects there are now: itself when it has them all. A new one goes last. */
+export function withProjects(places: ProjectPlaces, projects: readonly ListProject[], threadsIn: (id: string) => number, now = Date.now()): ProjectPlaces {
+  if (!projects.length) return places
+  const listed = new Set(projects.map((project) => project.id))
+  const computers = new Set(projects.map((project) => computerOf(project.id)))
+  // One that its computer no longer lists was removed.
+  let room = MAX_KEPT - listed.size
+  const kept = places.rows.filter(({ id }) => listed.has(id) || (!computers.has(computerOf(id)) && room-- > 0))
+  const known = new Set(kept.map(({ id }) => id))
+  const added = asListed(projects).filter((project) => !known.has(project.id)).map(({ id }) => ({ id, threads: threadsIn(id) }))
+  if (!places.countedAt) return { rows: byThreads([...kept.map((row) => (listed.has(row.id) ? { ...row, threads: threadsIn(row.id) } : row)), ...added]), countedAt: now }
+  if (!added.length && kept.length === places.rows.length) return places
+  return { rows: [...kept, ...added], countedAt: places.countedAt, ...(places.late || added.some(({ threads }) => threads) ? { late: true } : {}) }
 }
 
-/** The order to keep once `placed` shows: with the ids that are not listed now still beside the one they stood under. */
-export function keptOrder(placed: readonly ListProject[], before: readonly string[]): string[] {
-  const order = placed.map((project) => project.id)
-  const shown = new Set(order)
-  before.forEach((id, index) => {
-    if (shown.has(id)) return
-    const above = index ? order.indexOf(before[index - 1]!) : -1
-    order.splice(above + 1, 0, id)
-  })
-  return order.slice(0, MAX_KEPT)
+/** `places` once nobody looks: the late ones sorted in, and all to be counted again when a day has passed (or the clock was set back). */
+export function unwatched(places: ProjectPlaces, now = Date.now()): ProjectPlaces {
+  if (places.countedAt && Math.abs(now - places.countedAt) >= COUNT_EVERY_MS) return { rows: places.rows, countedAt: 0 }
+  return places.late ? { rows: byThreads(places.rows), countedAt: places.countedAt } : places
+}
+
+/** The projects as they show: pinned ones first, in their computers' order, then each in its place. */
+export function inPlaces(projects: readonly ListProject[], { rows }: ProjectPlaces): ListProject[] {
+  const places = new Map(rows.map(({ id }, index) => [id, index]))
+  return asListed(projects).sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.pinned ? 0 : (places.get(a.id) ?? rows.length) - (places.get(b.id) ?? rows.length)))
 }
 
 function readPlaces(): ProjectPlaces {
   try {
-    const { order, sortedAt } = JSON.parse(localStorage.getItem(PLACES_KEY) ?? '{}') as Record<string, unknown>
-    return { order: Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string') : [], sortedAt: typeof sortedAt === 'number' ? sortedAt : 0 }
+    const { rows, countedAt, late } = JSON.parse(localStorage.getItem(PLACES_KEY) ?? '{}') as Record<string, unknown>
+    if (Array.isArray(rows) && typeof countedAt === 'number')
+      return { rows: rows.filter((row): row is ProjectPlaces['rows'][number] => typeof row?.id === 'string' && Number.isFinite(row.threads)), countedAt, ...(late === true ? { late } : {}) }
   } catch {
-    return { order: [], sortedAt: 0 }
+    // Counted anew below.
   }
+  return { rows: [], countedAt: 0 }
 }
 
 function savePlaces(places: ProjectPlaces): void {
   try {
     localStorage.setItem(PLACES_KEY, JSON.stringify(places))
   } catch {
-    // Sorted again at the next start.
+    // Counted again at the next start.
   }
 }
 
-/** With its day over, ready to be sorted; a clock set back does not hold it up. */
-const whenDue = (places: ProjectPlaces, now = Date.now()): ProjectPlaces =>
-  places.sortedAt && Math.abs(now - places.sortedAt) >= SORT_EVERY_MS ? { ...places, sortedAt: 0 } : places
-
-/** The projects of `lists` in their places, by what each lists without a search or a filter. */
+/** The projects of `lists` in their places, by how many threads each lists without a search or a filter. */
 export function useProjectPlaces(lists: ComputerLists): ListProject[] {
-  const [places, setPlaces] = useState(() => whenDue(readPlaces()))
-  const placed = useMemo(() => {
-    // Counted only when one needs a place.
+  const [places, setPlaces] = useState(() => unwatched(readPlaces()))
+  const next = useMemo(() => {
+    // Read only when one needs a place. The threads alone move nothing.
     let threads: SidebarModel['byProject'] | undefined
-    return placeProjects(lists.projects, (id) => (threads ??= sidebarModel(lists).byProject).get(id)?.length ?? 0, places)
-    // The threads alone move nothing.
+    return withProjects(places, lists.projects, (id) => (threads ??= sidebarModel(lists).byProject).get(id)?.length ?? 0)
   }, [lists.projects, places])
   useEffect(() => {
-    if (!placed.length) return
-    const order = keptOrder(placed.filter((project) => !project.pinned), places.sortedAt ? places.order : places.order.filter((id) => !placed.some((project) => project.id === id)))
-    if (places.sortedAt && order.length === places.order.length && order.every((id, index) => id === places.order[index])) return
-    const next = { order, sortedAt: places.sortedAt || Date.now() }
+    if (next === places) return
     savePlaces(next)
     setPlaces(next)
-  }, [placed, places])
+  }, [next, places])
   useEffect(() => {
-    const left = () => { if (document.visibilityState === 'hidden') setPlaces((now) => whenDue(now)) }
+    const left = () => { if (document.visibilityState === 'hidden') setPlaces((now) => unwatched(now)) }
     document.addEventListener('visibilitychange', left)
     return () => document.removeEventListener('visibilitychange', left)
   }, [])
-  return placed
+  return useMemo(() => inPlaces(lists.projects, next), [lists.projects, next])
 }

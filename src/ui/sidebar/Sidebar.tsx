@@ -588,9 +588,10 @@ function inScope(scope: ThreadScope, id: string, projectId: string | undefined):
   return true
 }
 
+const projectOf = ({ projectNames }: SidebarModel, { projectId }: ListThread): string => (projectId && projectNames.has(projectId) ? projectId : NO_PROJECT)
+
 function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
-  const projectOf = ({ projectId }: ListThread) => (projectId && model.projectNames.has(projectId) ? projectId : NO_PROJECT)
-  const keep = (thread: ListThread) => inScope(scope, thread.id, projectOf(thread)) && matchesThreadShow(thread, scope.show, scope.botId)
+  const keep = (thread: ListThread) => inScope(scope, thread.id, projectOf(model, thread)) && matchesThreadShow(thread, scope.show, scope.botId)
   const byProject = new Map<string, ListThread[]>()
   for (const [id, threads] of model.byProject) {
     const kept = threads.filter(keep)
@@ -598,7 +599,7 @@ function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
   }
   const threads = model.threads.filter(keep)
   const shownIds = new Set(threads.map((thread) => thread.id))
-  const hidden = model.hidden.filter((thread) => inScope(scope, thread.id, projectOf(thread)) && !shownIds.has(thread.id))
+  const hidden = model.hidden.filter((thread) => inScope(scope, thread.id, projectOf(model, thread)) && !shownIds.has(thread.id))
   return { ...model, threads, settled: model.settled.filter(keep), hidden, byProject, standalone: model.standalone.filter(keep) }
 }
 
@@ -798,6 +799,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
   const now = useNow()
   const found = useMemo(() => sidebarModel(lists, query, order, now), [lists, query, order, now])
   const model = useMemo(() => scopedModel(found, scope), [found, scope])
+  const loose = useMemo(() => [found.standalone, found.settled, found.hidden].some((threads) => threads.some((thread) => projectOf(found, thread) === NO_PROJECT)), [found])
   const places = useMemo((): ThreadPlaces => new Map([
     ...model.threads.map((thread) => [thread.id, 'listed'] as const),
     ...model.settled.map((thread) => [thread.id, 'archived'] as const),
@@ -966,9 +968,9 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
           open={filterOpen}
           onClose={() => setFilterOpen(false)}
           scope={scope}
-          onScope={(next) => { setScope(next); setFilterOpen(false) }}
+          onScope={(next) => { setScope(next); setFilterOpen(false); if (next.projectId === NO_PROJECT) setStandaloneOpen(true) }}
           projects={allProjects}
-          loose={found.standalone.length > 0 || scope.projectId === NO_PROJECT}
+          loose={loose || scope.projectId === NO_PROJECT}
           computers={computers}
           bots={lists.bots ?? []}
           {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
@@ -978,7 +980,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
         {tab === 'projects' && scopeChips.length > 0 && <ScopeChips chips={scopeChips} />}
         {tab === 'projects' && (
           <>
-            {projects.length === 0 && !(scope.projectId === NO_PROJECT && model.standalone.length) && <p className="m-sb-empty">{searching ? `No threads match “${query.trim()}”.` : scope.projectId === NO_PROJECT ? 'No threads.' : 'No projects yet.'}</p>}
+            {projects.length === 0 && !((searching || scope.projectId === NO_PROJECT) && model.standalone.length) && <p className="m-sb-empty">{searching ? `No threads match “${query.trim()}”.` : scope.projectId === NO_PROJECT ? 'No threads.' : 'No projects yet.'}</p>}
             {projects.map((project) => {
               const threads = model.byProject.get(project.id) ?? []
               if (searching && !threads.length && !project.name.toLowerCase().includes(query.trim().toLowerCase())) return null
@@ -1000,7 +1002,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
               )
             })}
             {model.standalone.length > 0 && (
-              <Collapsible title="Recent chats" count={model.standalone.length} open={searching || standaloneOpen || scope.projectId === NO_PROJECT} onToggle={() => setStandaloneOpen((value) => !value)}>
+              <Collapsible title="Recent chats" count={model.standalone.length} open={searching || standaloneOpen} onToggle={() => setStandaloneOpen((value) => !value)}>
                 <div className="m-sb-children m-sb-children--flat">
                   {model.standalone.map((thread) => (
                     <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} last={isLastThread(lastThread, thread)} actions={rowActions} hasOptions={!!onThreadOptions && changes(thread.id)} />

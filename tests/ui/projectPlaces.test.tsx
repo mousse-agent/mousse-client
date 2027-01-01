@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
-import { keptOrder, placeProjects } from '../../src/ui/sidebar/projectPlaces'
+import { mergedKey } from '../../src/ui/sidebar/model'
+import { inPlaces, unwatched, withProjects, type ProjectPlaces } from '../../src/ui/sidebar/projectPlaces'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 
 const project = (id: string, order: number, over: Partial<ListProject> = {}): ListProject => ({ id, name: id, order, pinned: false, ...over })
@@ -12,19 +13,40 @@ const ids = (projects: readonly ListProject[]) => projects.map(({ id }) => id).j
 describe('the places of projects', () => {
   const projects = [project('a', 0), project('b', 1), project('c', 2), project('d', 3), project('p', 4, { pinned: true })]
   const counts = (of: Record<string, number>) => (id: string) => of[id] ?? 0
+  const NONE: ProjectPlaces = { rows: [], countedAt: 0 }
+  const order = (places: ProjectPlaces) => places.rows.map(({ id }) => id.replace('\u001f', '/')).join(' ')
+  const of = (computer: string, ...names: string[]) => names.map((name, index) => project(mergedKey(computer, name), index))
 
   it('are by threads the first time: the most on top, empty ones last, equal ones as listed, pinned ones first', () => {
-    expect(ids(placeProjects(projects, counts({ b: 2, c: 5, d: 2 }), { order: [], sortedAt: 0 }))).toBe('p c b d a')
+    expect(ids(inPlaces(projects, withProjects(NONE, projects, counts({ b: 2, c: 5, d: 2 }))))).toBe('p c b d a')
   })
 
-  it('stay until the next sort, and a new one goes over the first with fewer threads', () => {
-    expect(ids(placeProjects(projects, counts({ a: 9 }), { order: ['c', 'b', 'a', 'd'], sortedAt: 1 }))).toBe('p c b a d')
-    expect(ids(placeProjects(projects, counts({ c: 5, b: 3, a: 1, d: 3 }), { order: ['c', 'b', 'a'], sortedAt: 1 }))).toBe('p c b d a')
-    expect(ids(placeProjects(projects, counts({ c: 5 }), { order: ['c', 'b', 'a'], sortedAt: 1 }))).toBe('p c b a d')
+  it('stay until they are counted again, and a new one goes last until nobody looks', () => {
+    const first = withProjects(NONE, projects.slice(0, 3), counts({ a: 1, b: 3, c: 5 }), 1_000)
+    expect(withProjects(first, projects.slice(0, 3), counts({ a: 9 }))).toBe(first)
+    const more = withProjects(first, projects, counts({ a: 9, d: 4 }))
+    expect(ids(inPlaces(projects, more))).toBe('p c b a d')
+    const left = unwatched(more, 2_000)
+    expect(ids(inPlaces(projects, left))).toBe('p c d b a')
+    expect(unwatched(left, 2_000)).toBe(left)
+    // A day later by what there is then.
+    expect(ids(inPlaces(projects, withProjects(unwatched(left, 1_000 + 24 * 60 * 60_000), projects, counts({ a: 9, d: 4 }))))).toBe('p a d c b')
   })
 
-  it('are kept for a computer that is away', () => {
-    expect(keptOrder([project('a', 0), project('c', 1), project('new', 2)], ['x', 'a', 'b', 'c'])).toEqual(['x', 'a', 'b', 'c', 'new'])
+  it('are kept for a computer that is away, among the others by what it had, and not for a removed project', () => {
+    const both = withProjects(NONE, [...of('home', 'busy', 'quiet'), ...of('work', 'some', 'empty')], counts({ [mergedKey('home', 'busy')]: 9, [mergedKey('home', 'quiet')]: 1, [mergedKey('work', 'some')]: 4 }), 1_000)
+    expect(order(both)).toBe('home/busy work/some home/quiet work/empty')
+    const sorted = withProjects(unwatched(both, Date.now()), of('work', 'some', 'empty'), counts({ [mergedKey('work', 'empty')]: 2 }))
+    expect(order(sorted)).toBe('home/busy work/empty home/quiet work/some')
+    expect(order(withProjects(sorted, of('home', 'quiet'), counts({})))).toBe('work/empty home/quiet work/some')
+  })
+
+  it('never grow past what is kept, nor lose a listed one to it', () => {
+    const away = withProjects(NONE, of('away', ...Array.from({ length: 1000 }, (_, index) => `p${index}`)), () => 1, 1_000)
+    const now = withProjects(away, of('home', 'a', 'b'), () => 0)
+    expect(now.rows).toHaveLength(1000)
+    expect(order(now)).toMatch(/home\/a home\/b$/)
+    expect(withProjects(now, of('home', 'a', 'b'), () => 0)).toBe(now)
   })
 })
 
@@ -74,6 +96,9 @@ describe('the Projects view', () => {
     expect(screen.queryByText('quiet')).not.toBeInTheDocument()
     expect(screen.getByText('loose')).toBeInTheDocument()
     expect(screen.getByText('left')).toBeInTheDocument()
+    // Its section opened by itself, and still closes.
+    fireEvent.click(screen.getByRole('button', { name: /Recent chats/ }))
+    expect(screen.getByRole('button', { name: /Recent chats/ })).toHaveAttribute('aria-expanded', 'false')
     rerender(sidebar(given, 'threads'))
     expect(screen.getByText('loose')).toBeInTheDocument()
     expect(screen.queryByText('q1')).not.toBeInTheDocument()
@@ -81,9 +106,29 @@ describe('the Projects view', () => {
     expect(screen.getByText('q1')).toBeInTheDocument()
   })
 
-  it('offers No project only where a thread has none', () => {
-    render(sidebar(lists([quiet])))
+  it('offers No project only where a thread has none, an archived one too', () => {
+    const { rerender } = render(sidebar(lists([quiet])))
     fireEvent.click(screen.getByRole('button', { name: 'Filter threads' }))
     expect(screen.queryByRole('menuitemradio', { name: 'No project' })).not.toBeInTheDocument()
+    rerender(sidebar(lists([quiet, thread('old', 'removed', { settled: true })])))
+    expect(screen.getByRole('menuitemradio', { name: 'No project' })).toBeInTheDocument()
+  })
+
+  it('a search that finds only threads in no project does not say there are none', () => {
+    render(sidebar(lists([thread('loose')], [])))
+    fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'loo' } })
+    expect(screen.getByText('loose')).toBeInTheDocument()
+    expect(screen.queryByText(/No threads match/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'zzz' } })
+    expect(screen.getByText('No threads match “zzz”.')).toBeInTheDocument()
+  })
+
+  it('a computer that answers late moves nothing until the app was left', () => {
+    const late = project('late', 1_000_000)
+    const { rerender } = render(sidebar(lists([quiet, ...busy])))
+    rerender(sidebar(lists([quiet, ...busy, ...['l1', 'l2', 'l3'].map((id) => thread(id, 'late'))], [project('quiet', 0), project('busy', 1), project('empty', 2), late])))
+    expect(shown()).toBe('busy quiet empty late')
+    hide('hidden'); hide('visible')
+    expect(shown()).toBe('late busy quiet empty')
   })
 })
