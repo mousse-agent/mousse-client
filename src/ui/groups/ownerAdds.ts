@@ -97,6 +97,7 @@ export type Add = {
   /** `sending`: not answered yet. `added`, `refused` and `unsent` (it never left the phone) are the end of it; any other is not. */
   state: 'sending' | 'unsent' | AddState['state']
   code?: AddCode
+  botId?: string
   /** The last question about it was not answered. */
   unanswered?: true
   /** The computer said that it was asked for under an access that is over. */

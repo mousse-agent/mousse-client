@@ -624,9 +624,10 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   } : undefined
   // The message whose words are in the box now, in place of a new one.
   const edit = editingIn(box), place: Place = { group, channel, request, box }, dock = useKeyboardBack(!!edit)
-  const own = useBotsToAdd({ from, group, channel, text, named: picks.get(box) ?? [], on: canPost && !edit && !secret.locked })
+  const [atBox, setAtBox] = useState(false)
+  const own = useBotsToAdd({ from, group, channel, wanted: atBox, on: canPost && !edit && !secret.locked })
   // Not everybody sees a reply, so only the channel's own box calls them all.
-  const nameable = useBoxNames(group, channel, secret.locked ? 'bots' : at ? 'people' : 'everyone', rows, own)
+  const nameable = useBoxNames(group, channel, secret.locked ? 'bots' : at ? 'people' : 'everyone', rows, { ...own, ...(secret.locked ? { readersFollow: true } : {}) })
   const [started, setStarted] = useState<string>()
   function change(message: ChannelMessage) {
     quoted.current = { id: message.messageId, until: Date.now() + 2000, first: true }
@@ -849,7 +850,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
       {!refused && <SelectionActions source={timeline} speech={speech} rules={selectionRules} />}
       {refused ? <KeptText key={[...unsent, ...changes.list(slot)].map(one => one.state).join()} groupId={groupId} channelId={channelId} removed={() => typed.setText('')} />
         : !canPost && !edit && !lost.length ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
-        <div className="mg-chat__dock" ref={dock}>
+        <div className="mg-chat__dock" ref={dock} onFocus={() => setAtBox(true)}>
           {lost.length > 0 && (
             <div className="mg-chat__notices">
               {lost.map(one => {

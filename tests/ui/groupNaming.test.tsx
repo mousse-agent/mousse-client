@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { Composer, type ComposerNames } from '../../src/ui/components/Composer'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { resetBackLayers } from '../../src/ui/state/backLayers'
 import { atlas, design } from './atlas'
@@ -258,4 +259,22 @@ it('makes a message that names this person stand out, and says "@You" in it', as
   // Copied and read out, it is the name that was written.
   expect([chip.querySelector('.mg-tag__at')!.textContent, chip.querySelector('[aria-hidden]')!.textContent]).toEqual(['@Jo', '@You'])
   expect(row('here').querySelector('.mg-tag.is-everyone')).toHaveTextContent('@here')
+})
+
+it('names whoever was added where it was asked for, also under a quote', () => {
+  const asked: { start: number; words: string }[] = []
+  const names: ComposerNames = { all: () => [], look: () => ({}), toAdd: [{ id: 'm1', name: 'Pip', adds: at => { asked.push(at) } }] }
+  const sent: string[] = [], named: string[] = []
+  const element = (more?: Partial<ComposerNames>) => (
+    <Composer active={false} placeholder="Message" initialText={'> Sam: ask @all\n\n'} onStop={() => {}} onSend={words => { sent.push(words); return true }}
+      names={{ ...names, ...more }} botPicks={{ onChange: () => {} }} />
+  )
+  const view = render(element())
+  type('@pi')
+  fireEvent.click(screen.getByRole('option', { name: 'Add Pip' }))
+  expect([asked, box().value]).toEqual([[{ start: 0, words: '@pi' }], '@pi'])
+  view.rerender(element({ arrived: { id: 'pip', name: 'Pip', ...asked[0]!, named: () => { named.push('pip') } } }))
+  expect([box().value.trim(), marked(), named]).toEqual(['@Pip', ['Pip'], ['pip']])
+  send()
+  expect(sent.map(words => words.trim())).toEqual(['> Sam: ask @all\n\n@Pip'])
 })

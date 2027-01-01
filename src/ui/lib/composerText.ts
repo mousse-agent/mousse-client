@@ -116,7 +116,7 @@ export function taggableBots(bots: readonly TaggableBot[], query: string): Tagga
 /** Somebody a Group's message can name: a person, a bot or everyone. */
 export interface Nameable extends TaggableBot {
   /** Not there yet: a pick asks to add them, and leaves the text as it is until they are (`ComposerNames.arrived`). */
-  adds?(at: { start: number; end: number }): void
+  adds?(at: { start: number; words: string }): void
 }
 
 /** The most rows of the list. Typing on is quicker than scrolling. */

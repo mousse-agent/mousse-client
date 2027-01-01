@@ -30,9 +30,9 @@ export const draftNames = (text: string, picks: readonly BotToken[] = [], group:
  * Whom a message box can name, never oneself: `bots` in a private one, whose readers are named over it, `people` too, and
  * `everyone` at once where all of the channel see what is written. Who wrote there last comes first, then the alphabet, and
  * `@channel` at the end. `said`: the messages over the box, the nearest last. `own`: this person's bots that are not in the
- * Group yet (`useBotsToAdd`).
+ * Group yet (`useBotsToAdd`), and whether naming somebody makes them a reader.
  */
-export function useBoxNames(group: GroupInfo, channel: Pick<ChannelInfo, 'botIds'> & Partial<ChannelInfo>, who: 'bots' | 'people' | 'everyone', said: readonly { memberId: string; botId?: string }[], own?: Pick<ComposerNames, 'toAdd' | 'arrived'>): ComposerNames {
+export function useBoxNames(group: GroupInfo, channel: Pick<ChannelInfo, 'botIds'> & Partial<ChannelInfo>, who: 'bots' | 'people' | 'everyone', said: readonly { memberId: string; botId?: string }[], own: Pick<ComposerNames, 'toAdd' | 'arrived' | 'readersFollow'> = {}): ComposerNames {
   const latest = useRef({ group, channel, said })
   latest.current = { group, channel, said }
   const names = useMemo(() => ({
@@ -59,6 +59,6 @@ export function useBoxNames(group: GroupInfo, channel: Pick<ChannelInfo, 'botIds
       return look && { style: look.style, face: look.face(16) }
     },
   }), [who])
-  const { toAdd, arrived } = own ?? {}
-  return useMemo(() => ({ ...names, ...(toAdd ? { toAdd } : {}), ...(arrived ? { arrived } : {}) }), [names, toAdd, arrived])
+  const { toAdd, arrived, readersFollow } = own
+  return useMemo(() => ({ ...names, ...(toAdd ? { toAdd } : {}), ...(arrived ? { arrived } : {}), ...(readersFollow ? { readersFollow } : {}) }), [names, toAdd, arrived, readersFollow])
 }

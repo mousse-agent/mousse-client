@@ -318,7 +318,7 @@ export function AddYourBot({ computers, ...props }: Omit<Parameters<typeof AddBo
       {...(computers.length > 1 ? { onBack: () => setNodeId(undefined) } : {})} />
   }
   return (
-    <Sheet open title="Add your bot" onClose={onClose}>
+    <Sheet open title="Add your bot" onClose={() => onClose()}>
       <div className="mg-sheet mg-stack">
         <p>{computers.length ? 'Which computer is your bot on?' : 'None of your computers can do this now.'}</p>
         {computers.length > 0 && <div className="mg-card">{computers.map(one => (
@@ -340,7 +340,10 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   channels: Pick<ChannelInfo, 'channelId' | 'name' | 'isGeneral'>[]
   /** The bot it opens with, and where that one is to go. */
   first?: { nodeId: string; mousseBotId: string; channelId: string }
-  done(): void; /** To the choice of computers, where there is one. */ onBack?(): void; onClose(): void
+  /** `botId`: of the one that was asked for here. */
+  done(botId?: string): void; /** To the choice of computers, where there is one. */ onBack?(): void
+  /** `waits`: the bot that was asked for here, and may still be added. */
+  onClose(waits?: JoinableBot): void
 }) {
   const { groupId, myMemberId: memberId } = group
   const { nodeId, name: where, grant, link } = computer
@@ -417,7 +420,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
     opening.current = false
     if (!added) return
     for (const mousseBotId of added.split('\n')) asks.forget(mousseBotId)
-    if (!first) latest.current.done()
+    if (!first) latest.current.done(add && add.opId === sentAs ? add.botId : undefined)
   }, [added])
   const stuck = !open && !!link && settled(directory, groupId) && (unread(listing) || (apart && !read.loading && !listing.loading))
   // A yes is to what is on screen, which is what there is now.
@@ -429,7 +432,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
     setSentAs(asks.send({ groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) }))
   }
   // What a refusal said was read.
-  const close = () => { asks.forget(); asks.leave(); onClose() }
+  const close = () => { asks.forget(); asks.leave(); onClose(sent ? opened?.bot : undefined) }
   const back = () => {
     if (bot && !open) { asks.forget(bot.mousseBotId); setOpened(undefined); setChanged(undefined) } else if (onBack) { asks.forget(); onBack() } else close()
   }

@@ -103,7 +103,7 @@ function computer(sample: ReturnType<typeof atlas>, name = 'Studio Mac', nodeId 
     }),
     ...over,
   })
-  return { calls, by, state, connect, away: { nodeId, name, grant: 0 } as OwnerComputer, sent: (call: Call) => calls.filter(one => one.call === call).map(one => one.params) }
+  return { calls, by, state, connect, own, away: { nodeId, name, grant: 0 } as OwnerComputer, sent: (call: Call) => calls.filter(one => one.call === call).map(one => one.params) }
 }
 
 function setup() {
@@ -375,14 +375,14 @@ describe('An @ for one of their own bots that is not in the Group', () => {
     const view = render(element())
     await screen.findByText(/They look lovely/)
     await wait()
-    const came = async (name = 'Pip') => {
+    const came = async (name = 'Pip', botId = 'pip') => {
       const plain = session.request
-      group.bots.push({ botId: 'pip', name, ownerMemberId: 'jo', online: false })
+      group.bots.push({ botId, name, ownerMemberId: 'jo', online: false })
       all.own.bots[0]!.joined = true
       group.revision = `${Number(group.revision) + 1}`
       session.request = (async (method: Method, input: any) => {
         const answer = await plain(method as never, input as never) as any
-        return method === 'groups.channels.info' ? { ...answer, botIds: [...new Set([...answer.botIds, 'pip'])] } : answer
+        return method === 'groups.channels.info' ? { ...answer, botIds: [...new Set([...answer.botIds, botId])] } : answer
       }) as typeof plain
       version++
       await act(async () => { view.rerender(element()) })
@@ -391,14 +391,14 @@ describe('An @ for one of their own bots that is not in the Group', () => {
     return { ...all, came }
   }
 
-  it('asks the computers for them only once somebody is named, and lists them after those who are there', async () => {
+  it('asks the computers for them only once somebody is at the box, and lists them after those who are there', async () => {
     const { studio } = await open()
-    put('Mail me@home')
     await wait()
     expect(studio.calls).toEqual([])
-    put('@')
+    fireEvent.focus(box())
     await wait()
     expect(studio.calls.map(one => one.call)).toEqual(['list'])
+    put('@')
     // Notes is in the Group already, so only Pip can come.
     expect(rows().slice(-2)).toEqual([expect.stringMatching(/^Tag channel/), PIP])
     put('@pi')
@@ -408,8 +408,26 @@ describe('An @ for one of their own bots that is not in the Group', () => {
     expect([box().value, marked()]).toEqual(['@pip ', []])
   })
 
+  it('moves no row that is there for those who come late: they come with the next letter', async () => {
+    const { studio, own } = setup(), answer = held<unknown>()
+    own.bots.push({ mousseBotId: 'm4', name: 'Nutmeg', about: '', joined: false })
+    studio.by.set('list', () => answer.promise)
+    await open(() => [studio.connect()])
+    fireEvent.focus(box())
+    put('@n')
+    const first = rows()
+    expect(first).toEqual(['Tag Notes, Your bot', expect.stringMatching(/^Tag channel/)])
+    fireEvent.keyDown(box(), { key: 'ArrowDown' })
+    answer.done({ ...await studio.own(), roles: structuredClone(atlas().roles), pending: [] })
+    await wait()
+    expect([rows(), screen.getAllByRole('option').findIndex(row => row.getAttribute('aria-selected') === 'true')]).toEqual([first, 1])
+    put('@nu')
+    expect(rows()).toEqual(['Add Nutmeg, Your bot · not in this Group yet'])
+  })
+
   it('opens what adds it, with the bot and the channel chosen, and names it where it was asked for once it is there', async () => {
     const { studio, came } = await open()
+    fireEvent.focus(box())
     put('Hey @pi can you look?', 7)
     await wait()
     fireEvent.click(screen.getByRole('option', { name: PIP }))
@@ -423,27 +441,68 @@ describe('An @ for one of their own bots that is not in the Group', () => {
     studio.state.now = { state: 'added', botId: 'pip' }
     await wait(ASK_EVERY_MS)
     expect([box().value, marked()]).toEqual(['Hey @pi can you look?', []])
+    // Another one of that name, from elsewhere, is not the one.
+    await came('Pip', 'other')
+    expect(marked()).toEqual([])
     await came()
     expect([box().value, marked()]).toEqual(['Hey @Pip can you look?', ['Pip']])
-    // It is one of those who are there now.
-    put('Hey @Pip can you look? @pi')
-    await wait()
-    expect(rows()).toEqual(['Tag Pip, Your bot'])
   })
 
-  it('names nobody where the words have gone meanwhile', async () => {
-    const { came } = await open()
-    put('Hey @pi')
+  const pick = async () => {
     await wait()
     fireEvent.click(screen.getByRole('option', { name: PIP }))
-    await wait()
-    put('Never mind')
+    await waitFor(() => expect(button(ADD)).toBeEnabled())
+  }
+  it('names it also when the sheet was closed while the computer waits', async () => {
+    const { came } = await open()
+    fireEvent.focus(box())
+    put('Hey @pi')
+    await pick()
+    press('Close')
+    put('Or @pi')
+    await pick()
+    press(ADD)
+    await screen.findByText(CONFIRM)
+    press('Close')
     await came()
-    expect([box().value, marked()]).toEqual(['Never mind', []])
+    expect([box().value.trim(), marked()]).toEqual(['Or @Pip', ['Pip']])
+  })
+
+  it('names nobody after one that was not asked for in the end, also when one of that name comes from elsewhere', async () => {
+    const { came } = await open()
+    fireEvent.focus(box())
+    put('Hey @pi')
+    await pick()
+    press('Close')
+    await came()
+    expect([box().value, marked()]).toEqual(['Hey @pi', []])
+  })
+
+  it('names nobody where the words have gone meanwhile, or are for somebody alone', async () => {
+    for (const change of [() => put('Never mind'), () => fireEvent.click(button('Write privately'))]) {
+      const { studio, came } = await open()
+      await screen.findByRole('button', { name: 'Write privately' })
+      fireEvent.focus(box())
+      put('Hey @pi')
+      await wait()
+      fireEvent.click(screen.getByRole('option', { name: PIP }))
+      await waitFor(() => expect(button(ADD)).toBeEnabled())
+      press(ADD)
+      await screen.findByText(CONFIRM)
+      studio.state.now = { state: 'added', botId: 'pip' }
+      await wait(ASK_EVERY_MS)
+      change()
+      const { value } = box()
+      await came()
+      expect([box().value, marked()]).toEqual([value, []])
+      cleanup()
+      forgetUnconfirmedSends()
+    }
   })
 
   it('is not offered by a computer that can’t be reached', async () => {
     await open(studio => [studio.away])
+    fireEvent.focus(box())
     put('@pi')
     await wait()
     expect(rows()).toEqual([])
@@ -452,6 +511,7 @@ describe('An @ for one of their own bots that is not in the Group', () => {
   it('is not offered in a private box, which asks no computer', async () => {
     const { studio } = await open()
     fireEvent.click(await screen.findByRole('button', { name: 'Write privately' }))
+    fireEvent.focus(box())
     put('@')
     await wait()
     expect(rows().filter(row => row.startsWith('Add '))).toEqual([])
