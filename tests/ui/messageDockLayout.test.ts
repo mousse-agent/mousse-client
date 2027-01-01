@@ -27,7 +27,9 @@ describe.skipIf(!ready)('the bar for a held message', () => {
     await page.getByRole('toolbar', { name: 'Selected messages' }).waitFor({ timeout: 60_000 })
     return page
   }
-  const measure = (page: Page) => page.evaluate(() => {
+  const measure = (page: Page) => page.evaluate(async () => {
+    // With reduced motion every change still takes 1 ms (app.css): until then the box that hides is measured in sight.
+    await Promise.all(document.getAnimations().map((each) => each.finished))
     const dock = document.querySelector('.m-message-dock')!
     const parts = [...dock.querySelectorAll<HTMLElement>('button')]
     return {
