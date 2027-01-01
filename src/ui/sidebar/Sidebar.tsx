@@ -968,7 +968,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
           open={filterOpen}
           onClose={() => setFilterOpen(false)}
           scope={scope}
-          onScope={(next) => { setScope(next); setFilterOpen(false); if (next.projectId === NO_PROJECT) setStandaloneOpen(true) }}
+          onScope={(next) => { setScope(next); setFilterOpen(false); if (next.projectId === NO_PROJECT && scope.projectId !== NO_PROJECT) setStandaloneOpen(true) }}
           projects={allProjects}
           loose={loose || scope.projectId === NO_PROJECT}
           computers={computers}

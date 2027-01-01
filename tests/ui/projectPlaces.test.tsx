@@ -41,6 +41,23 @@ describe('the places of projects', () => {
     expect(order(withProjects(sorted, of('home', 'quiet'), counts({})))).toBe('work/empty home/quiet work/some')
   })
 
+  it('are counted again for a computer that answers after the others every day too', () => {
+    const DAY = 24 * 60 * 60_000
+    const key = (computer: string, name: string) => mergedKey(computer, name)
+    const all = [...of('first', 'a'), ...of('second', 'b', 'c')]
+    let places = withProjects(NONE, all, counts({ [key('first', 'a')]: 2, [key('second', 'b')]: 5, [key('second', 'c')]: 1 }), 1_000)
+    expect(order(places)).toBe('second/b first/a second/c')
+    // Its threads were archived. The next day it answers last: nothing moves until the app was left.
+    const today = counts({ [key('first', 'a')]: 2, [key('second', 'c')]: 1 })
+    places = withProjects(unwatched(places, 1_000 + DAY), of('first', 'a'), today, 1_000 + DAY)
+    places = withProjects(places, all, today, 2_000 + DAY)
+    expect(order(places)).toBe('second/b first/a second/c')
+    expect(withProjects(places, all, today, 3_000 + DAY)).toBe(places)
+    places = unwatched(places, 4_000 + DAY)
+    expect(order(places)).toBe('first/a second/c second/b')
+    expect(unwatched(places, 4_000 + DAY)).toBe(places)
+  })
+
   it('never grow past what is kept, nor lose a listed one to it', () => {
     const away = withProjects(NONE, of('away', ...Array.from({ length: 1000 }, (_, index) => `p${index}`)), () => 1, 1_000)
     const now = withProjects(away, of('home', 'a', 'b'), () => 0)
@@ -98,6 +115,10 @@ describe('the Projects view', () => {
     expect(screen.getByText('left')).toBeInTheDocument()
     // Its section opened by itself, and still closes.
     fireEvent.click(screen.getByRole('button', { name: /Recent chats/ }))
+    expect(screen.getByRole('button', { name: /Recent chats/ })).toHaveAttribute('aria-expanded', 'false')
+    // Another choice beside it leaves it closed.
+    fireEvent.click(screen.getByRole('button', { name: /^Filter threads/ }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Show' })).getByRole('menuitemradio', { name: 'My threads' }))
     expect(screen.getByRole('button', { name: /Recent chats/ })).toHaveAttribute('aria-expanded', 'false')
     rerender(sidebar(given, 'threads'))
     expect(screen.getByText('loose')).toBeInTheDocument()
