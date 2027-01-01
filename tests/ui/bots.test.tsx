@@ -392,7 +392,7 @@ describe('bots', () => {
       })
       expect(session.bots.sent).toHaveLength(1)
       expect(screen.queryByRole('button', { name: 'Remove notes.pdf' })).not.toBeInTheDocument()
-      await waitFor(() => expect([...document.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(expect.arrayContaining(['notes.pdf', 'logo.svg'])))
+      await waitFor(() => expect([...document.querySelectorAll('.bot-file-card__name')].map((name) => name.textContent)).toEqual(expect.arrayContaining(['notes.pdf', 'logo.svg'])))
       expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     })
 

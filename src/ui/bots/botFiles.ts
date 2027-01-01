@@ -1,8 +1,7 @@
 // What each file of a bot chat message shows as, and which of them show at all. A file is previewed by its kind (a
-// picture, an animated GIF, a video, a sound, a PDF), any other kind is a chip with its type icon and size; HTML and SVG
-// are never previewed. One preview per file: a message lists each place in the bot's files folder once, a picture its
-// words already show (`![..](path)`) is not shown again among its files, and a file an earlier loaded message already
-// shows is a "Same file as above" link to it instead of a second preview.
+// picture, an animated GIF, a video), any other is a small card with how it starts; HTML and SVG are never drawn. A
+// message lists each place in the bot's files folder once, a picture its words already show (`![..](path)`) is not shown
+// again among its files, and a picture or video an earlier loaded message already shows is a "Same file as above" link.
 import { useEffect, useState } from 'react'
 import { isBotsUnsupported, type BotChatFile, type BotChatMessage, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { extensionOf } from '../lib/replyFiles'
@@ -78,9 +77,10 @@ export function shownFiles(files: readonly BotChatFile[], text: string, botId: s
 }
 
 /**
- * For each loaded message, the files an earlier loaded message already shows, by place: the later one links to the
- * first (`messageId`) that shows it. Both read the file at that place as it is now, so they show the same file. The
- * owner's files are their own sends, never linked.
+ * For each loaded message, the pictures and videos an earlier loaded message already shows, by place: the later one
+ * links to the first (`messageId`) that shows it, in place of the same large picture again. Both read the file at that
+ * place as it is now, so they show the same file. Any other file is a small card each time, and the owner's files are
+ * their own sends, never linked.
  *
  * `decided` keeps what each message showed once it was worked out, so loading older messages never turns a preview on
  * screen into a link; a link whose message is no longer loaded shows the preview again.
@@ -98,7 +98,7 @@ export function earlierFiles(
     const links = new Map<string, string>()
     for (const file of message.attachments ?? []) {
       const path = file.path
-      if (!path || links.has(path)) continue
+      if (!path || links.has(path) || !/^(?:image|gif|video)$/.test(botFileKind(file))) continue
       if (!mine) decided.set(message.id, (mine = new Map()))
       // null: this message shows the file itself.
       let earlier = mine.get(path)
@@ -130,7 +130,7 @@ const infos = new Map<string, Promise<BotFileInfo>>()
 const known = new Map<string, BotFileInfo>()
 /** Files read since their chat last opened: what `known` says of them is current. */
 const fresh = new Set<string>()
-/** Computers that can't tell a file's size: their chips show the name alone. */
+/** Computers that can't tell a file's size: their cards show the name alone. */
 const noInfo = new WeakSet<ComputerBots>()
 const computerKeys = new WeakMap<ComputerBots, number>()
 let nextComputer = 0

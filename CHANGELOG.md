@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Files in a bot's chat are small cards that show how each file starts. Swipe sideways when there are several.
 - One bar above the message box in place of a pile of them. It shows what matters most now, and +2 opens the rest.
 - In threads and bot chats, Go to latest is a small round arrow at the side. It no longer covers what you read.
 - Group channels show a Go to latest button after you scroll up. Tap it to go back to the newest messages.

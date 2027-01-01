@@ -375,8 +375,8 @@ button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: po
 .bot-replying { padding: 4px 4px 4px 10px; border-radius: 12px; }
 .bot-replying button { flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--text-secondary); }
 .bot-replying button:active { background: var(--quote-bg-pressed); color: var(--text-primary); }
-.bot-you-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 4px; }
-.bot-msg--bot .bot-you-files { justify-content: flex-start; }
+.bot-you-files { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; min-width: 0; max-width: 100%; margin-top: 4px; }
+.bot-msg--bot .bot-you-files { align-items: flex-start; margin-top: 8px; }
 .bot-file-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 9px; border-radius: 8px; font-size: var(--bot-meta); color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); overflow-wrap: anywhere; }
 
 /* Pictures & media. */
@@ -1358,20 +1358,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 
 /* A file in the bot's files folder: a tap saves or shares it on the phone. */
-.bot-file-save { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
-.bot-file-pill.is-button { border: 0; font: inherit; font-size: var(--bot-meta); cursor: pointer; min-height: 32px; text-align: start; }
-.bot-file-pill.is-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.bot-file-pill.is-failed { color: var(--danger); }
-.bot-file-pill__note { color: var(--text-secondary); opacity: 0.8; }
-.bot-file-pill__note::before { content: '·'; margin-inline-end: 6px; }
 .bot-file-error { font-size: var(--bot-meta); color: var(--danger); }
-.bot-file-save__row { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
-.bot-file-share { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; color: var(--text-secondary); background: transparent; cursor: pointer; }
-.bot-file-share:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.bot-file-share:disabled { opacity: 0.4; cursor: default; }
-.bot-file-progress { display: block; width: 100%; max-width: 220px; height: 3px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
-.bot-file-progress > span { display: block; height: 100%; background: var(--accent); transition: width 0.15s linear; }
-@media (prefers-reduced-motion: reduce) { .bot-file-progress > span { transition: none; } }
 
 /* ---------- A bot's page (BotPage.tsx) ---------- */
 /* A full page over the chat. It slides in from the left: with the finger while a swipe right pulls it (BotPane sets
@@ -1596,29 +1583,43 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 
 /* Previews of a bot chat's other files (BotFilePreviews.tsx). A long press anywhere on one opens its file menu. */
 .bot-file-hold { display: contents; }
-.bot-media-slot, .bot-pdf, .bot-audio__head, .bot-file-save { -webkit-touch-callout: none; user-select: none; }
+.bot-media-slot, .bot-file-card { -webkit-touch-callout: none; user-select: none; }
 .bot-media__load { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); padding: 3px 10px; border-radius: 999px; background: rgb(0 0 0 / 60%); color: #ffffff; font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; }
-.bot-you-files:has(.bot-pdf, .bot-audio, .bot-images) { flex-direction: column; align-items: flex-end; }
-.bot-msg--bot .bot-you-files:has(.bot-pdf, .bot-audio, .bot-images) { align-items: flex-start; }
-.bot-pdf { position: relative; display: inline-flex; flex-direction: column; gap: 4px; max-width: min(66vw, 260px); }
-.bot-pdf__card { display: flex; flex-direction: column; width: min(66vw, 260px); padding: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--text-secondary) 16%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--text-secondary) 7%, transparent); color: inherit; font: inherit; text-align: start; cursor: pointer; }
-.bot-pdf__card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.bot-pdf__page { position: relative; display: grid; place-items: center; height: min(44vw, 170px); overflow: hidden; background: #ffffff; color: var(--text-secondary); }
-.bot-pdf__page > img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
-.bot-pdf__page:not(:has(img)) { background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
-.bot-pdf__text { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px 9px; min-width: 0; }
-.bot-pdf__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; color: var(--text-primary); }
-.bot-pdf__meta { font-size: var(--bot-meta); color: var(--text-secondary); }
-.bot-audio { display: inline-flex; flex-direction: column; gap: 6px; width: min(72vw, 280px); padding: 8px 10px; border-radius: 14px; background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
-.bot-audio__head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.bot-audio__play { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-ink, #ffffff); cursor: pointer; }
-.bot-audio__play:disabled { opacity: .45; cursor: default; }
-.bot-audio__play:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.bot-audio__text { display: flex; flex-direction: column; min-width: 0; }
-.bot-audio__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--text-primary); }
-.bot-audio__meta { font-size: var(--bot-meta); color: var(--text-secondary); }
-.bot-audio__controls { display: block; }
-.bot-audio__player { width: 100%; height: 36px; }
+/* A message's files as small cards of one size, in a row that scrolls sideways when they don't all fit. */
+.bot-file-row { display: flex; gap: 8px; max-width: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; }
+.bot-file-row::-webkit-scrollbar { display: none; }
+/* Without a box around the message, its row runs to the edge of the screen (`.bot-transcript`'s sides). */
+.bot-msg--bot:not(.is-report, .is-from-bot) .bot-file-row { max-width: calc(100% + 28px); margin-inline: -14px; padding-inline: 14px; scroll-padding-inline: 14px; }
+.bot-you .bot-file-row { max-width: calc(100% + 14px); margin-right: -14px; padding-right: 14px; }
+.bot-file-card { position: relative; display: block; flex: none; width: 152px; overflow: hidden; border-radius: 14px; background: color-mix(in srgb, var(--text-secondary) 9%, transparent); scroll-snap-align: start; }
+.bot-file-card__open { display: block; width: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.bot-file-card__open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bot-file-card__face { position: relative; display: grid; place-items: center; height: 92px; overflow: hidden; color: var(--text-secondary); }
+.bot-file-card__face > img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.bot-file-card__face > .bot-file-error { padding: 0 10px; line-height: 1.35; text-align: center; }
+.bot-file-card__words { position: absolute; inset: 0; padding: 9px 10px 0; overflow: hidden; font-size: 11px; line-height: 15px; -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.bot-file-card__words > * { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-file-card__words > strong { margin-bottom: 2px; font-weight: 600; color: var(--text-primary); }
+.bot-file-card__words.is-code { font-family: var(--font-mono, monospace); font-size: 9.5px; line-height: 13px; }
+.bot-file-card__words.is-table { -webkit-mask-image: linear-gradient(to right, #000 80%, transparent), linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to right, #000 80%, transparent), linear-gradient(to bottom, #000 70%, transparent); -webkit-mask-composite: source-in; mask-composite: intersect; }
+.bot-file-card__words.is-table > * { display: table-row; }
+.bot-file-card__words.is-table > :first-child { color: var(--text-primary); }
+.bot-file-card__words.is-table > * > * { display: table-cell; padding-right: 10px; white-space: nowrap; }
+.bot-file-card__foot { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 10px; color: var(--text-secondary); }
+.bot-file-card__foot > svg { flex: none; }
+.bot-file-card__text { display: flex; flex-direction: column; min-width: 0; }
+.bot-file-card__name { display: flex; min-width: 0; font-size: 13px; line-height: 18px; color: var(--text-primary); white-space: pre; }
+.bot-file-card__name > span { overflow: hidden; text-overflow: ellipsis; }
+.bot-file-card__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 15px; font-size: 11.5px; line-height: 15px; }
+.bot-file-card__play { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 12%, transparent); color: var(--text-primary); cursor: pointer; }
+.bot-file-card__face:has(.bot-file-card__place, .bot-file-error) > .bot-file-card__play { align-self: start; margin-top: 10px; }
+.bot-file-card__play + .bot-file-error { position: absolute; inset: auto 0 6px; }
+.bot-file-card__play:disabled { opacity: .45; cursor: default; }
+.bot-file-card__play:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bot-file-card__place { position: absolute; left: 10px; right: 10px; bottom: 2px; display: flex; flex-direction: column; font-size: 10.5px; line-height: 13px; text-align: center; font-variant-numeric: tabular-nums; }
+.bot-file-card__place > input { width: 100%; height: 20px; margin: 0; appearance: none; background: transparent; touch-action: none; }
+.bot-file-card__place > input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(to right, var(--text-primary) var(--played, 0%), color-mix(in srgb, var(--text-secondary) 30%, transparent) 0); }
+.bot-file-card__place > input::-webkit-slider-thumb { appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 50%; background: var(--text-primary); }
 .bot-same-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .bot-you .bot-same-files { justify-content: flex-end; }
 .bot-same-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 3px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--bot-meta); cursor: pointer; }

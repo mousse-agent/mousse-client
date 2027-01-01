@@ -1,13 +1,14 @@
-// Previews of a bot chat's files beyond pictures (BotImages.tsx): a video's poster frame that plays full screen, a
-// PDF's first page and page count, a compact player for a sound, and the long-press menu every preview and chip has.
+// A bot chat's files beyond pictures (BotImages.tsx): a video's poster frame that plays full screen, the small card every
+// other file has, with how it starts, and the long-press menu of each.
 // Everything is read only near the screen. A video or a sound is read to the phone's disk a page at a time
 // (`replyFiles.ts`, one file kept at a time), never whole in memory; a poster or a first page is made once and kept
 // (`mediaThumbs.ts`).
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
-import { attachmentIconOf } from '../components/AttachmentTile'
+import type { FileStart } from '../../connection/fileStart'
+import { attachmentIconOf, durationText } from '../components/AttachmentTile'
 import { Copy, Download, ExternalLink, Image as ImageIcon, Pause, Play, Share } from '../components/icons'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { Sheet } from '../components/Sheet'
@@ -34,7 +35,7 @@ import { readVideoPreview, readVideoPreviewAt, videoFrame, type VideoPreview } f
 import { showToast } from '../toast/toastStore'
 import { VideoViewer } from '../timeline/VideoViewer'
 import { BotFilesComputer, BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen, type BotFilesCache } from './BotImages'
-import { botFileInfo, botFileKind, useBotFileInfo, versionedKey, type BotFileKind } from './botFiles'
+import { botFileInfo, botFileKind, useBotFileInfo, versionedKey } from './botFiles'
 import { botFileMediaKey, botSentMediaKey, opensInTab, openBotFile, shareBotFile, storeBotFile } from './saveBotFile'
 import { hasCachedMedia } from '../lib/mediaCache'
 
@@ -232,7 +233,7 @@ function failed(error: unknown, fallback: string): void {
   showToast({ key: 'bot-file-action', tone: 'error', message: error instanceof Error && error.message ? error.message : fallback })
 }
 
-/** Open and Share (Download on the web), for a file the chip or preview reads `read` to open. */
+/** Open and Share (Download on the web), for a file the card or preview reads `read` to open. */
 export function openShareActions(name: string, read: ((action: 'open' | 'share') => Promise<void>) | undefined): FileAction[] {
   if (!read) return []
   const native = Capacitor.isNativePlatform()
@@ -293,7 +294,7 @@ export function copyImageAction(read: () => Promise<Blob>): FileAction {
 }
 
 /**
- * A preview or chip that a long press (a right-click, the menu key) opens the file's menu on. It keeps its own taps
+ * A preview or card that a long press (a right-click, the menu key) opens the file's menu on. It keeps its own taps
  * and presses (`OWN_TAPS_ATTRIBUTE`), so holding it never selects the message: the bubble's words still do.
  */
 export function FileHold({ name, actions, className = 'bot-file-hold', rootRef, children, anchor }: {
@@ -463,10 +464,102 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor, cache, inde
   )
 }
 
-// ---- Sound ----
+// ---- A file's card ----
 
-/** A sound as a compact player: its name and size, and a play button that reads it to the phone, then the system's player. */
-export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }) {
+/** A name cut in its middle when it is too long, so what it starts with and its type both show. */
+function FileName({ name }: { name: string }) {
+  const end = name.lastIndexOf('.')
+  const at = end > 0 && name.length - end <= 6 ? Math.max(1, end - 3) : name.length
+  return <span className="bot-file-card__name"><span>{name.slice(0, at)}</span>{name.slice(at)}</span>
+}
+
+/** How a file starts, in small type: a table's first rows, else its heading and first lines. */
+function StartWords({ start }: { start: FileStart }) {
+  const lines = start.text.split('\n')
+  if (start.text.includes('\t')) {
+    return (
+      <span className="bot-file-card__words is-table">
+        {lines.map((line, row) => <span key={row}>{line.split('\t').map((cell, column) => <span key={column}>{cell}</span>)}</span>)}
+      </span>
+    )
+  }
+  return (
+    <span className={`bot-file-card__words${start.code ? ' is-code' : ''}`}>
+      {start.title && <strong>{start.title}</strong>}
+      {lines.map((line, at) => <span key={at}>{line}</span>)}
+    </span>
+  )
+}
+
+/** What every file's card has: its face, then its type's icon, its name and a line about it. */
+function CardBody({ name, meta, children }: { name: string; meta?: string; children?: ReactNode }) {
+  return (
+    <>
+      <span className="bot-file-card__face">{children}</span>
+      <span className="bot-file-card__foot">
+        <HugeiconsIcon icon={attachmentIconOf(name)} size={17} strokeWidth={1.6} aria-hidden />
+        <span className="bot-file-card__text"><FileName name={name} /><span className="bot-file-card__meta">{meta}</span></span>
+      </span>
+    </>
+  )
+}
+
+const TypeIcon = ({ name }: { name: string }) => <HugeiconsIcon icon={attachmentIconOf(name)} size={28} strokeWidth={1.5} aria-hidden />
+
+interface CardFile { botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }
+
+/**
+ * One file of a message as a small card, the same for every kind: how it starts (its first words, a PDF's first page, a
+ * sound's player), its name and its size. A tap shows it in the app, or opens it with the phone's app for it; a long
+ * press has the rest. Without a computer that gives it (`bots`), its name alone.
+ */
+export function BotFileCard({ bots, ...card }: CardFile & { bots?: ComputerBots }) {
+  const reader = card.file.path ? readerOf(bots) : undefined
+  if (!reader) return <span className="bot-file-card"><CardBody name={card.file.name}><TypeIcon name={card.file.name} /></CardBody></span>
+  return botFileKind(card.file) === 'audio' ? <SoundCard bots={reader} {...card} /> : <OpenCard bots={reader} {...card} />
+}
+
+function OpenCard({ bots, botId, file, anchor, cache, index }: CardFile & { bots: Reader }) {
+  const [rootRef, near] = useNearScreen()
+  const info = useBotFileInfo(bots, botId, file.path, near)
+  const computer = useThumbComputer(bots)
+  const pdf = botFileKind(file) === 'pdf'
+  // A PDF's first page, drawn once on the phone with pdf.js and kept.
+  const thumbKey = pdf && file.path && info?.size !== undefined ? botMediaKey(computer, botId, file.path, info.size, info.head) : undefined
+  const thumb = useMediaThumb(thumbKey)
+  useEffect(() => {
+    if (!near || thumb || !thumbKey || !file.path || info?.size === undefined || info.size > PDF_THUMB_BYTES) return undefined
+    let live = true
+    const letGo = makeThumb(thumbKey, async () => {
+      const read = await bots.file(botId, file.path!, undefined, undefined, PDF_THUMB_BYTES)
+      return drawn(() => pdfFirstPage(read.bytes))
+    }, () => live)
+    return () => { live = false; letGo() }
+  }, [near, thumb, thumbKey])
+  const { state, run } = useBotFileOpen(file, file.path, bots, botId, index ?? 0, cache, info)!
+  const reading = state.kind === 'reading'
+  const percent = reading ? downloadPercent(state.received, state.size) : undefined
+  const size = info?.size !== undefined ? fileSizeText(info.size) : undefined
+  const meta = reading ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`)
+    : state.kind === 'done' ? `Downloaded · ${fileSizeText(state.stored.size)}`
+    : [thumb?.pages ? `${thumb.pages} ${thumb.pages === 1 ? 'page' : 'pages'}` : undefined, size].filter(Boolean).join(' · ')
+  return (
+    <FileHold name={file.name} actions={openShareActions(file.name, run)} className="bot-file-card" rootRef={rootRef} anchor={anchor}>
+      <button type="button" className="bot-file-card__open" aria-label={`Open ${file.name}${meta ? `, ${meta}` : ''}`} aria-busy={reading || undefined} onClick={() => void run('view')}>
+        <CardBody name={file.name} meta={meta}>
+          {state.kind === 'failed' ? <span className="bot-file-error" role="alert">{state.reason}</span>
+            : thumb?.src ? <img src={thumb.src} alt="" decoding="async" draggable={false} />
+            : info?.start ? <StartWords start={info.start} />
+            : <TypeIcon name={file.name} />}
+          {reading && <UploadMark phase={{ kind: 'sending', ...(percent !== undefined ? { percent } : {}) }} name={file.name} />}
+        </CardBody>
+      </button>
+    </FileHold>
+  )
+}
+
+/** A sound's card: Play reads it to the phone, then it plays there, with how far it is, which also moves it. */
+function SoundCard({ bots, botId, file, anchor, cache, index }: CardFile & { bots: Reader }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
   const disk = useBotDiskFile(bots, botId, file, info, cache ? { cache, index: index ?? 0 } : undefined)
@@ -476,6 +569,11 @@ export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: Co
   const percent = disk.load.step === 'reading' ? downloadPercent(disk.load.received, disk.load.size) : undefined
   const failure = disk.load.step === 'failed' && disk.load.reason !== 'cancelled' ? botFileFailureLine(disk.load.reason) : undefined
   const audio = useRef<HTMLAudioElement>(null)
+  const [now, setNow] = useState({ at: 0, length: 0, playing: false })
+  const note = () => {
+    const player = audio.current
+    if (player) setNow({ at: player.currentTime, length: Number.isFinite(player.duration) ? player.duration : 0, playing: !player.paused })
+  }
   // Plays on its own only right after its play button was tapped here: never because a menu action read it, or when
   // the chat opens again on a sound read before.
   const [asked, setAsked] = useState(false)
@@ -491,91 +589,48 @@ export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: Co
     { id: 'open', title: 'Open', detail: native ? 'In the phone’s app for it' : 'In a new tab', run: () => withFile((at) => openDiskFile(file.name, at)) },
     { id: 'share', title: native ? 'Share' : 'Download', detail: native ? 'Save it to the phone, or send it to an app' : 'Save it to this device', run: () => withFile((at) => shareReplyFile(file.name, at)) },
   ] : []
-  const meta = [info?.size !== undefined ? fileSizeText(info.size) : undefined, reading ? (percent === undefined ? 'Getting it…' : `Getting it ${percent}%`) : undefined].filter(Boolean).join(' · ')
+  const press = () => {
+    if (reading) { setAsked(false); disk.stop(); return }
+    if (!src) { setAsked(true); void disk.fetch?.(); return }
+    if (now.playing) audio.current?.pause()
+    else void audio.current?.play().catch(() => undefined)
+  }
+  const meta = reading ? (percent === undefined ? 'Getting it…' : `Getting it ${percent}%`) : info?.size !== undefined ? fileSizeText(info.size) : undefined
   return (
-    <span ref={rootRef} className="bot-audio" data-file-anchor={anchor}>
-      <FileHold name={file.name} actions={actions} className="bot-audio__head">
-        {!src && (
-          <button
-            type="button"
-            className="bot-audio__play"
-            aria-label={reading ? `Stop getting ${file.name}` : `Play ${file.name}`}
-            aria-busy={reading || undefined}
-            disabled={!disk.fetch}
-            onClick={() => {
-              if (reading) { setAsked(false); disk.stop(); return }
-              setAsked(true)
-              void disk.fetch?.()
-            }}
-          >
-            {reading ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}
-          </button>
-        )}
-        <span className="bot-audio__text">
-          <span className="bot-audio__name">{file.name}</span>
-          {meta && <span className="bot-audio__meta">{meta}</span>}
-        </span>
-      </FileHold>
-      {src && (
-        // Its seek bar and buttons keep their presses: a drag or a hold there never swipes or selects the message.
-        <span className="bot-audio__controls" {...{ [OWN_TAPS_ATTRIBUTE]: '' }}>
+    <FileHold name={file.name} actions={actions} className="bot-file-card" rootRef={rootRef} anchor={anchor}>
+      <CardBody name={file.name} meta={meta}>
+        {src && (
           <audio
             ref={audio}
-            className="bot-audio__player"
             src={src}
-            controls
             autoPlay={asked}
             preload="metadata"
-            aria-label={file.name}
-            onPlay={(event) => { setAsked(false); pauseOtherMedia(event.currentTarget) }}
+            onPlay={(event) => { setAsked(false); pauseOtherMedia(event.currentTarget); note() }}
+            onPause={note}
+            onTimeUpdate={note}
+            onDurationChange={note}
           />
-        </span>
-      )}
-      {failure && <span className="bot-file-error" role="alert">{failure}</span>}
-    </span>
-  )
-}
-
-// ---- PDF ----
-
-/**
- * A PDF as a card: its first page (drawn once on the phone with pdf.js and kept) and its name, page count and size. A
- * tap shows its pages in the app.
- */
-export function BotPdfCard({ bots, botId, file, anchor, cache, index }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }) {
-  const [rootRef, near] = useNearScreen()
-  const info = useBotFileInfo(bots, botId, file.path, near)
-  const computer = useThumbComputer(bots)
-  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(computer, botId, file.path, info.size, info.head) : undefined
-  const thumb = useMediaThumb(thumbKey)
-  const reader = readerOf(bots)
-  useEffect(() => {
-    if (!near || thumb || !thumbKey || !reader || !file.path || info?.size === undefined || info.size > PDF_THUMB_BYTES) return undefined
-    let live = true
-    const letGo = makeThumb(thumbKey, async () => {
-      const read = await reader.file(botId, file.path!, undefined, undefined, PDF_THUMB_BYTES)
-      return drawn(() => pdfFirstPage(read.bytes))
-    }, () => live)
-    return () => { live = false; letGo() }
-  }, [near, thumb, thumbKey])
-  const open = useBotFileOpen(file, file.path, reader, botId, index ?? 0, cache, info)
-  const state = open?.state
-  const reading = state?.kind === 'reading'
-  const percent = state?.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
-  const meta = ['PDF', thumb?.pages ? `${thumb.pages} ${thumb.pages === 1 ? 'page' : 'pages'}` : undefined, info?.size !== undefined ? fileSizeText(info.size) : undefined, reading ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`) : undefined].filter(Boolean).join(' · ')
-  return (
-    <FileHold name={file.name} actions={openShareActions(file.name, open?.run)} className="bot-pdf" rootRef={rootRef} anchor={anchor}>
-      <button type="button" className="bot-pdf__card" aria-label={`Open ${file.name}, ${meta}`} aria-busy={reading || undefined} disabled={!open} onClick={() => void open?.run('view')}>
-        <span className="bot-pdf__page">
-          {thumb?.src ? <img src={thumb.src} alt="" decoding="async" draggable={false} /> : <HugeiconsIcon icon={attachmentIconOf(file.name)} size={28} strokeWidth={1.5} aria-hidden />}
-          {reading && <UploadMark phase={{ kind: 'sending', ...(percent !== undefined ? { percent } : {}) }} name={file.name} />}
-        </span>
-        <span className="bot-pdf__text">
-          <span className="bot-pdf__name">{file.name}</span>
-          <span className="bot-pdf__meta">{meta}</span>
-        </span>
-      </button>
-      {state?.kind === 'failed' && <span className="bot-file-error" role="alert">{state.reason}</span>}
+        )}
+        <button type="button" className="bot-file-card__play" aria-label={`${reading ? 'Stop getting' : now.playing ? 'Pause' : 'Play'} ${file.name}`} aria-busy={reading || undefined} disabled={!disk.fetch} onClick={press}>
+          {reading || now.playing ? <Pause size={18} aria-hidden /> : <Play size={18} aria-hidden />}
+        </button>
+        {failure ? <span className="bot-file-error" role="alert">{failure}</span> : now.length > 0 && (
+          <span className="bot-file-card__place">
+            <input
+              type="range"
+              aria-label={`Place in ${file.name}`}
+              aria-valuetext={`${durationText(now.at * 1000)} of ${durationText(now.length * 1000)}`}
+              min={0}
+              max={now.length}
+              step="any"
+              value={now.at}
+              style={{ '--played': `${(now.at / now.length) * 100}%` } as CSSProperties}
+              onChange={(event) => { if (audio.current) { audio.current.currentTime = Number(event.target.value); note() } }}
+            />
+            <span aria-hidden>{durationText(now.at * 1000)} / {durationText(now.length * 1000)}</span>
+          </span>
+        )}
+      </CardBody>
     </FileHold>
   )
 }
@@ -597,10 +652,3 @@ export function SameFileLinks({ files, onShow }: { files: ReadonlyArray<{ name: 
     </div>
   )
 }
-
-/** The preview a file of `kind` gets among a message's other files, or undefined for a chip. */
-export function previewOf(kind: BotFileKind): 'pdf' | 'audio' | undefined {
-  return kind === 'pdf' ? 'pdf' : kind === 'audio' ? 'audio' : undefined
-}
-
-export { botFileKind }

@@ -20,7 +20,7 @@ import { pictureFrame } from '../timeline/pictureFrame'
 import { PICTURE_RETRIES, RETRY_DELAYS_MS } from '../timeline/pictureStore'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
-import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
+import { BotFileCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
 import { botFileInfo, botFileKind, currentBotFileInfo, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
 import { UploadMark, useUploadPhase, type UploadPhase } from '../components/UploadMark'
 import { durationText } from '../components/AttachmentTile'
@@ -388,7 +388,7 @@ function useFileImage(key: string, read: PictureRead, visible: boolean, unsuppor
 export const UNOBSERVED_NEAR = 12
 let unobservedLeft = UNOBSERVED_NEAR
 
-/** Whether an element is on or near the screen. */
+/** Whether an element is on or near the screen, or near the edge of a row it can be swiped in from. */
 export function useNearScreen(): [(element: Element | null) => void, boolean] {
   const [element, setElement] = useState<Element | null>(null)
   const [near, setNear] = useState(false)
@@ -400,7 +400,7 @@ export function useNearScreen(): [(element: Element | null) => void, boolean] {
   }, [])
   useEffect(() => {
     if (!element || typeof IntersectionObserver === 'undefined') return undefined
-    const observer = new IntersectionObserver((entries) => setNear(entries.some((entry) => entry.isIntersecting)), { rootMargin: '600px 0px' })
+    const observer = new IntersectionObserver((entries) => setNear(entries.some((entry) => entry.isIntersecting)), { rootMargin: '600px 0px', scrollMargin: '0px 400px' } as IntersectionObserverInit)
     observer.observe(element)
     return () => observer.disconnect()
   }, [element])
@@ -1033,10 +1033,6 @@ export function downloadPercent(received: number, size?: number): number | undef
   return Math.min(100, Math.floor((received / size) * 100))
 }
 
-/**
- * A file in the bot's files folder: a tap reads it from the computer, showing how far it has come, then opens it with
- * the phone's app for its type. The small button beside it shares it instead.
- */
 /** The computer (its node id) of the bot chat drawn inside it: its files are kept on this phone by it. */
 export const BotFilesComputer = createContext<string | undefined>(undefined)
 
@@ -1092,69 +1088,32 @@ export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots
   return bots && path ? { state, run: fetchThen } : undefined
 }
 
-function BotFileChip({ file, path, bots, botId, index, cache, anchor }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; index: number; cache?: BotFilesCache; anchor?: string }) {
-  const [rootRef, near] = useNearScreen()
-  const info = useBotFileInfo(bots, botId, path, near)
-  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId, index, cache, info)!
-  const percent = state.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
-  const note = state.kind === 'reading'
-    ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`)
-    : state.kind === 'done' ? `Downloaded · ${formatFileSize(state.stored.size)}`
-    : info?.size !== undefined ? formatFileSize(info.size) : undefined
-  const reading = state.kind === 'reading'
-  return (
-    <FileHold name={file.name} actions={openShareActions(file.name, fetchThen)} className="bot-file-save" rootRef={rootRef} anchor={anchor}>
-      <span className="bot-file-save__row">
-        <button
-          type="button"
-          className={`bot-file-pill is-button${state.kind === 'failed' ? ' is-failed' : ''}${reading ? ' is-reading' : ''}`}
-          aria-label={`Open ${file.name}${note ? `, ${note}` : ''}`}
-          aria-busy={reading || undefined}
-          onClick={() => void fetchThen('view')}
-        >
-          <HugeiconsIcon icon={attachmentIconOf(file.name)} size={14} strokeWidth={1.6} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
-        </button>
-        <button type="button" className="bot-file-share" aria-label={`Share ${file.name}`} disabled={reading} onClick={() => void fetchThen('share')}>
-          <Share size={14} aria-hidden />
-        </button>
-      </span>
-      {reading && (
-        <span className="bot-file-progress" role="progressbar" aria-label={`Downloading ${file.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-          <span style={{ width: `${percent ?? 0}%` }} />
-        </span>
-      )}
-      {state.kind === 'failed' && <span className="bot-file-error" role="alert">{state.reason}</span>}
-    </FileHold>
-  )
-}
-
 /**
- * A message's other files (and its images when they can't be shown), as name pills. A file in the bot's files folder
- * downloads to the phone and opens on a tap when the computer can send it; any other shows its name only.
+ * A message's other files (and its images when they can't be shown), each as its small card (`BotFileCard`), in a row
+ * that scrolls sideways when they don't all fit.
  */
-export function BotOtherFiles({ files, images, bots, botId, message }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string; message?: { id: string; clientRequestId?: string; attachments?: readonly BotChatFile[] } }) {
+export function BotOtherFiles({ files, images, bots, botId, message }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId: string; message?: { id: string; clientRequestId?: string; attachments?: readonly BotChatFile[] } }) {
   const nodeId = useContext(BotFilesComputer)
   const cache: BotFilesCache | undefined = nodeId && message ? { nodeId, messageId: message.id, ...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {}) } : undefined
   const messageId = message?.id
   const others = images ? files.filter((file) => !isMediaAttachment(file)) : files
   if (!others.length) return null
-  const reader = bots?.file && botId ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
+  const reader = bots?.file ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
+  // A picture or GIF the computer doesn't send as an image (too large for that): read from the files folder.
+  const isPicture = (file: BotChatFile) => !!reader && !!file.path && /^(?:image|gif)$/.test(botFileKind(file))
+  const pictures = others.filter(isPicture)
+  const cards = others.filter((file) => !isPicture(file))
+  const anchorOf = (file: BotChatFile) => (messageId && file.path ? fileAnchor(messageId, file.path) : undefined)
+  // Its place among the message's files (not only those shown here): what the copy kept on this phone is known by.
+  const placeOf = (file: BotChatFile) => (message?.attachments ?? files).indexOf(file)
   return (
     <div className="bot-you-files">
-      {others.map((file, index) => {
-        const key = `${index}:${file.name}`
-        if (!reader || !file.path) return <span key={key} className="bot-file-pill"><HugeiconsIcon icon={attachmentIconOf(file.name)} size={14} strokeWidth={1.6} aria-hidden />{file.name}</span>
-        const anchor = messageId ? fileAnchor(messageId, file.path) : undefined
-        const kind = botFileKind(file)
-        // Its place among the message's files (not only those shown here): what the copy kept on this phone is known by.
-        const at = (message?.attachments ?? files).indexOf(file)
-        const kept = cache ? { cache, index: at } : {}
-        if (kind === 'pdf') return <BotPdfCard key={key} bots={reader} botId={botId!} file={file} anchor={anchor} {...kept} />
-        if (kind === 'audio') return <BotAudio key={key} bots={reader} botId={botId!} file={file} anchor={anchor} {...kept} />
-        // A picture or GIF the computer doesn't send as an image (too large for that): read from the files folder.
-        if (kind === 'image' || kind === 'gif') return <FolderPicture key={key} bots={reader} botId={botId!} path={file.path} name={file.name} anchor={anchor} {...(messageId ? { messageId } : {})} />
-        return <BotFileChip key={key} file={file} path={file.path} bots={reader} botId={botId!} index={at} cache={cache} anchor={anchor} />
-      })}
+      {pictures.map((file, index) => <FolderPicture key={`${index}:${file.name}`} bots={reader!} botId={botId} path={file.path!} name={file.name} anchor={anchorOf(file)} {...(messageId ? { messageId } : {})} />)}
+      {!!cards.length && (
+        <div className="bot-file-row">
+          {cards.map((file, index) => <BotFileCard key={`${index}:${file.name}`} bots={bots} botId={botId} file={file} anchor={anchorOf(file)} index={placeOf(file)} {...(cache ? { cache } : {})} />)}
+        </div>
+      )}
     </div>
   )
 }
