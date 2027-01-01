@@ -35,7 +35,7 @@ export type AddCode = (typeof CODES)[number]
  * What both `add` and `status` answer. Only `added` says that the bot is there, and only `refused` that it is not, however
  * long `unknown` lasts: the phone never decides that by itself, nor from a call that failed.
  */
-export type AddState = { state: (typeof STATES)[number]; code?: AddCode }
+export type AddState = { state: (typeof STATES)[number]; code?: AddCode; /** Of one that was `added`: its ID in the Group. */ botId?: string }
 
 export interface GroupBotsLink {
   /** Whether this computer has all three calls. False when it can't be known. */
@@ -72,7 +72,7 @@ function ownBots({ groupId, memberId }: Place, raw: Record<string, unknown>): Ow
 function addState({ state, code, botId }: Record<string, unknown>): AddState {
   // An end without its proof is none: the bot that is there now, or why there is none.
   if (!oneOf(STATES, state) || (state === 'added' ? !id(botId) : botId !== undefined) || (state === 'refused' ? !oneOf(CODES, code) : code !== undefined)) throw unfit
-  return { state, ...(oneOf(CODES, code) ? { code } : {}) }
+  return { state, ...(oneOf(CODES, code) ? { code } : {}), ...(id(botId) ? { botId } : {}) }
 }
 
 /** What a failed call was, in the codes that Groups are read with. A code the phone has no word for says nothing. */

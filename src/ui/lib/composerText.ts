@@ -115,8 +115,8 @@ export function taggableBots(bots: readonly TaggableBot[], query: string): Tagga
 
 /** Somebody a Group's message can name: a person, a bot or everyone. */
 export interface Nameable extends TaggableBot {
-  /** Only a pick names it: a bot goes to work once it is named. */
-  onlyPicked?: true
+  /** Not there yet: a pick asks to add them, and leaves the text as it is until they are (`ComposerNames.arrived`). */
+  adds?(at: { start: number; words: string }): void
 }
 
 /** The most rows of the list. Typing on is quicker than scrolling. */
@@ -149,8 +149,8 @@ export function likeliestNames(names: readonly Nameable[], query: string): Namea
 export function wholeName(before: string, names: () => readonly Nameable[]): BotToken | undefined {
   const typed = nameQuery(before)
   if (!typed?.query) return undefined
-  const [one, ...others] = names().filter(({ name }) => name.toLowerCase() === typed.query.toLowerCase())
-  return one && !others.length && !one.onlyPicked ? { id: one.id, name: one.name, start: typed.start, end: before.length } : undefined
+  const [one, ...others] = names().filter(({ name, adds }) => !adds && name.toLowerCase() === typed.query.toLowerCase())
+  return one && !others.length ? { id: one.id, name: one.name, start: typed.start, end: before.length } : undefined
 }
 
 /**

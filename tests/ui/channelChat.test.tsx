@@ -477,7 +477,7 @@ it('keeps the pick with the draft when the chat is closed and opened again, and 
   cleanup()
   forgetUnconfirmedSends()
   open(request)
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: '@Notes' } })
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: '@Notes look' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(sends(request)[1]).toMatchObject({ mentions: [] }))
 })

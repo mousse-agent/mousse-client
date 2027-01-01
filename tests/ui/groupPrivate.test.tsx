@@ -58,6 +58,16 @@ async function lockFor(name: RegExp) {
 const page = () => screen.findByRole('dialog', { name: 'Private conversation' })
 
 describe('the lock', () => {
+  it('sends a bot’s name typed out last as words: it reads nothing that the line over the box did not say', async () => {
+    const { sent } = setup()
+    await lockFor(/^Lee/)
+    write('Ask @scout')
+    expect(screen.getByRole('option', { name: /^Tag Scout/ })).toBeVisible()
+    send()
+    await page()
+    expect(sent('groups.private.start')).toEqual([expect.objectContaining({ text: 'Ask @scout', mentions: [], botIds: [], memberIds: ['lee'] })])
+  })
+
   it('starts open, names every reader before anything goes, and sends to nobody else', async () => {
     const { sent } = setup()
     await screen.findByText('They look lovely.')

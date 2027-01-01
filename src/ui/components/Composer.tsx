@@ -304,6 +304,12 @@ export interface ComposerNames {
   all(): readonly Nameable[]
   /** How the box marks somebody picked. Missing for one who can't be named there. */
   look(id: string): { face?: ReactNode; style?: CSSProperties } | undefined
+  /** Who could be added, after all others. */
+  toAdd?: readonly Nameable[]
+  /** Somebody who was added from this box and can be named now, in place of the `words` at `start`. `named`: the box did, or those are gone. */
+  arrived?: { id: string; name: string; start: number; words: string; named(): void }
+  /** Whoever is named becomes a reader, and the readers are said over the box first. So nobody is named as it is sent. */
+  readersFollow?: true
 }
 
 /** Around a face over the text: without it, Chrome 124 may end a line there, where the text box itself does not. */
@@ -313,7 +319,7 @@ const NO_BREAK = '\u2060'
 type Suggestion =
   | { kind: 'command'; key: string; section?: string; command: ComposerCommand }
   | { kind: 'skill'; key: string; section?: string; skill: ComposerSkill }
-  | { kind: 'bot'; key: string; section?: string; bot: TaggableBot }
+  | { kind: 'bot'; key: string; section?: string; bot: Nameable }
 
 /** Skills an `@` word shows next to bots and files. */
 const MENTION_SKILLS = 5
@@ -822,10 +828,17 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const midSkillQuery = commandQuery === undefined && skills.length ? skillSlashQuery(before, after) : undefined
   const atQuery = commandQuery === undefined && midSkillQuery === undefined && (skills.length || botsToTag?.length) ? mentionQuery(before) : undefined
   const name = names && commandQuery === undefined ? nameQuery(before) : undefined
-  const nameable = useMemo(() => (name ? names!.all() : []), [names, name?.start])
+  const nameable = useMemo(() => (name ? names!.all() : []), [names?.all, name?.start])
   // Whoever is named already is not to be named again by a caret that comes back to them.
   const naming = name && !tokens.some((token) => token.start === name.start) ? name : undefined
   const dismissed = text === dismissedFor
+  // Those who could be added may come late. They move no row that is there for a finger: then they come with the next letter.
+  const likely = useMemo(() => (naming ? likeliestNames(nameable, naming.query) : []), [nameable, naming?.query, naming?.start])
+  const late = useRef<{ for?: string; rows: readonly Nameable[] }>({ rows: [] })
+  const listFor = naming && !dismissed ? `${naming.start} ${naming.query}` : undefined
+  const listed = likely.length || (naming && likeliestNames(late.current.rows, naming.query).length)
+  if (late.current.for !== listFor || !listed || !names?.toAdd?.length) late.current = { for: listFor, rows: names?.toAdd ?? [] }
+  const toAdd = late.current.rows
 
   const suggestions = useMemo((): Suggestion[] => {
     // The text takes no edits while dictating: no commands, skills or tags to pick.
@@ -844,13 +857,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       return skills.filter((skill) => skill.name.toLowerCase().includes(needle) || skill.id.toLowerCase().includes(needle))
     }
     if (midSkillQuery !== undefined) return matchSkills(midSkillQuery.query).map((skill): Suggestion => ({ kind: 'skill', key: skill.id, skill }))
-    if (naming) return likeliestNames(nameable, naming.query).map((bot): Suggestion => ({ kind: 'bot', key: bot.id, bot }))
+    if (naming) return [...likely, ...likeliestNames(toAdd, naming.query)].map((bot): Suggestion => ({ kind: 'bot', key: bot.id, bot }))
     if (atQuery === undefined) return []
     return [
       ...taggableBots(botsToTag ?? [], atQuery.query).map((bot): Suggestion => ({ kind: 'bot', key: `bot:${bot.id}`, section: 'Bots', bot })),
       ...matchSkills(atQuery.query).slice(0, MENTION_SKILLS).map((skill): Suggestion => ({ kind: 'skill', key: `skill:${skill.id}`, section: 'Skills', skill })),
     ]
-  }, [dismissed, dictating, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag, nameable, naming?.query, naming?.start])
+  }, [dismissed, dictating, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag, likely, toAdd, naming?.query, naming?.start])
   const queryRange = midSkillQuery ?? atQuery ?? naming
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, queryRange?.query])
 
@@ -946,7 +959,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // Never blocking: sending with the key hint showing is Send as is.
     if (keyShape) sendAsIs()
     // Sent right after a whole name, with the list still open: it is as good as picked.
-    const named = suggestions.length > 0 && naming ? wholeName(before, names!.all) : undefined
+    const named = suggestions.length > 0 && naming && !names!.readersFollow ? wholeName(before, names!.all) : undefined
     const { text: typed, tokens: sentTokens } = named ? withName(text, named, tokens) : { text, tokens }
     const sentQuotes = quotes
     // As on the desktop, each quote goes to the agent in double quotes, alone in its paragraph.
@@ -1218,10 +1231,40 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       applyEdit(edit.text, edit.caret)
       return
     }
-    const mention = botMention(item.bot.name)
-    const edit = replaceRange(text, queryRange.start, end, mention)
-    applyEdit(edit.text, edit.caret, [...remapBotTokens(text, edit.text, tokens), { id: item.bot.id, name: item.bot.name, start: queryRange.start, end: queryRange.start + mention.length }])
+    if (item.bot.adds) {
+      setDismissedFor(text)
+      item.bot.adds({ start: queryRange.start, words: text.slice(queryRange.start, end) })
+      return
+    }
+    const edit = pickedName({ id: item.bot.id, name: item.bot.name, start: queryRange.start, end })
+    applyEdit(edit.text, edit.caret, edit.tokens)
   }
+
+  /** The draft with somebody named in place of `start` to `end`. */
+  function pickedName({ id, name, start, end }: BotToken): { text: string; caret: number; tokens: BotToken[] } {
+    const mention = botMention(name), edit = replaceRange(text, start, end, mention)
+    return { ...edit, tokens: [...remapBotTokens(text, edit.text, tokens), { id, name, start, end: start + mention.length }] }
+  }
+
+  // Somebody added from the list is named where that was asked for, as soon as they are there. Not while dictating: the
+  // text takes no edits then.
+  const arrived = names?.arrived
+  useEffect(() => {
+    if (!arrived || dictating) return
+    const { id, name, start, words } = arrived
+    arrived.named()
+    // Its name may have been typed out meanwhile. Words that are gone name nobody.
+    const end = [botMention(name), words].filter((one) => text.slice(start, start + one.length).toLowerCase() === one.toLowerCase())
+      .map((one) => start + one.length).find((end) => !/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end)))
+    if (end === undefined) return
+    const edit = pickedName({ id, name, start, end })
+    setDismissedFor(edit.text)
+    // Only the box that has the keyboard takes a caret: whoever went on elsewhere stays there.
+    if (document.activeElement !== field.current) {
+      setText(edit.text)
+      setBotTokens(edit)
+    } else applyEdit(edit.text, caret > end ? caret + edit.text.length - text.length : edit.caret, edit.tokens)
+  }, [arrived, dictating])
 
   function applySuggestion(command: ComposerCommand) {
     rememberCommand(command.name)
@@ -2092,7 +2135,7 @@ function suggestionLabel(item: Suggestion): string {
   switch (item.kind) {
     case 'command': return `/${item.command.name}${item.section === 'Recent' ? ', recent' : ''}`
     case 'skill': return `Skill ${item.skill.name}`
-    case 'bot': return `Tag ${item.bot.name}${item.bot.detail ? `, ${item.bot.detail}` : ''}`
+    case 'bot': return `${item.bot.adds ? 'Add' : 'Tag'} ${item.bot.name}${item.bot.detail ? `, ${item.bot.detail}` : ''}`
   }
 }
 
@@ -2121,6 +2164,7 @@ function SuggestionBody({ item }: { item: Suggestion }) {
           {item.bot.face ?? <Bot size={14} aria-hidden="true" />}
           <span className="m-command__name">@{item.bot.name}</span>
           {item.bot.detail && <span className="m-command__owner">{item.bot.detail}</span>}
+          {item.bot.adds && <Plus size={18} aria-hidden="true" />}
         </span>
       )
   }

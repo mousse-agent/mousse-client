@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { Composer, type ComposerNames } from '../../src/ui/components/Composer'
 import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { resetBackLayers } from '../../src/ui/state/backLayers'
 import { atlas, design } from './atlas'
@@ -102,16 +103,16 @@ it('sends whom one picked by ID, marks them in the box, and names nobody by a ch
   expect(named(chat)[1]).toEqual({ text: '@Leo', mentions: [] })
 })
 
-it('names a person whose whole name is typed, in its own letters, and a bot only by a pick', async () => {
+it('names a person or a bot whose whole name is typed, in its own letters', async () => {
   const chat = worldChat()
   await chat.open()
   type('@lee, @sam')
   box().setSelectionRange(3, 3)
   type(' @scout ')
-  expect([box().value, marked()]).toEqual(['@Lee, @Sam @scout ', ['Lee', 'Sam']])
+  expect([box().value, marked()]).toEqual(['@Lee, @Sam @Scout ', ['Lee', 'Sam', 'Scout']])
   send()
   await chat.settle()
-  expect(named(chat)).toEqual([{ text: '@Lee, @Sam @scout', mentions: [], people: [LEE, SAM] }])
+  expect(named(chat)).toEqual([{ text: '@Lee, @Sam @Scout', mentions: [SCOUT], people: [LEE, SAM] }])
   // A pasted name is a word.
   put('@Lee look')
   send()
@@ -148,7 +149,7 @@ it('takes a whole name for a pick when it is sent with the list still open', asy
   send()
   await chat.settle()
   expect(named(chat)).toEqual([{ text: 'Thanks @Lee', mentions: [], people: [LEE] }])
-  // A bot goes to work, so not one of those. Nor after the list was closed.
+  // A bot too, but nobody once the list was closed.
   type('Thanks @scout')
   send()
   await chat.settle()
@@ -156,7 +157,7 @@ it('takes a whole name for a pick when it is sent with the list still open', asy
   fireEvent.keyDown(box(), { key: 'Escape' })
   send()
   await chat.settle()
-  expect(named(chat).slice(1)).toEqual([{ text: 'Thanks @scout', mentions: [] }, { text: 'Thanks @lee', mentions: [] }])
+  expect(named(chat).slice(1)).toEqual([{ text: 'Thanks @Scout', mentions: [SCOUT] }, { text: 'Thanks @lee', mentions: [] }])
 })
 
 it('goes on through a second word, and does not name again who is named', async () => {
@@ -258,4 +259,22 @@ it('makes a message that names this person stand out, and says "@You" in it', as
   // Copied and read out, it is the name that was written.
   expect([chip.querySelector('.mg-tag__at')!.textContent, chip.querySelector('[aria-hidden]')!.textContent]).toEqual(['@Jo', '@You'])
   expect(row('here').querySelector('.mg-tag.is-everyone')).toHaveTextContent('@here')
+})
+
+it('names whoever was added where it was asked for, also under a quote', () => {
+  const asked: { start: number; words: string }[] = []
+  const names: ComposerNames = { all: () => [], look: () => ({}), toAdd: [{ id: 'm1', name: 'Pip', adds: at => { asked.push(at) } }] }
+  const sent: string[] = [], named: string[] = []
+  const element = (more?: Partial<ComposerNames>) => (
+    <Composer active={false} placeholder="Message" initialText={'> Sam: ask @all\n\n'} onStop={() => {}} onSend={words => { sent.push(words); return true }}
+      names={{ ...names, ...more }} botPicks={{ onChange: () => {} }} />
+  )
+  const view = render(element())
+  type('@pi')
+  fireEvent.click(screen.getByRole('option', { name: 'Add Pip' }))
+  expect([asked, box().value]).toEqual([[{ start: 0, words: '@pi' }], '@pi'])
+  view.rerender(element({ arrived: { id: 'pip', name: 'Pip', ...asked[0]!, named: () => { named.push('pip') } } }))
+  expect([box().value.trim(), marked(), named]).toEqual(['@Pip', ['Pip'], ['pip']])
+  send()
+  expect(sent.map(words => words.trim())).toEqual(['> Sam: ask @all\n\n@Pip'])
 })

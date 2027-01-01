@@ -66,7 +66,7 @@ export function useGroupCard({ directory, features: known, group, message }: {
       about: about(mine ? 'Your bot' : owner && `${owner}’s bot`, bot.inactive && 'Inactive', mark(bots.map(b => ({ id: b.botId, name: b.name })))),
       body: <>
         {use && <p role="status" className={use === CHECKING ? 'is-checking' : undefined}>{use}</p>}
-        {mine && !bot.inactive && features.has('groups.rights.read') && leave('Agent settings', () => setSettings(bot.botId))}
+        {!bot.inactive && features.has('groups.rights.read') && leave('Agent settings', () => setSettings(bot.botId))}
       </>,
     }
   }

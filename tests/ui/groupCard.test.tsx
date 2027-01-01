@@ -78,7 +78,7 @@ const readers = () => document.querySelector('.mg-lock-bar [role="status"]')?.te
 it('opens from the picture, the name and a chip, and closes with Escape', async () => {
   await open()
   await screen.findByRole('button', { name: 'Write privately' })
-  for (const [what, said] of [[picture(), ['Sam', 'Member', '@Scout', '[Message]']], [name(), ['Sam', 'Member', '@Scout', '[Message]']], [chip('Scout'), ['Scout', 'Sam’s bot', 'You can use it']]] as const) {
+  for (const [what, said] of [[picture(), ['Sam', 'Member', '@Scout', '[Message]']], [name(), ['Sam', 'Member', '@Scout', '[Message]']], [chip('Scout'), ['Scout', 'Sam’s bot', 'You can use it', '[Agent settings]']]] as const) {
     fireEvent.click(what)
     await waitFor(() => expect(says()).toEqual(said))
     fireEvent.keyDown(document, { key: 'Escape' })
@@ -128,7 +128,7 @@ it('goes on from a person to a bot of theirs in the same place, with the focus i
   // What was pressed is gone with the first card, and the focus with it.
   within(card()!).getByRole('button', { name: /Scout/ }).focus()
   press('Scout')
-  await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'You can use it']))
+  await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'You can use it', '[Agent settings]']))
   expect(screen.getAllByRole('dialog', { name: /Sam|Scout/ })).toHaveLength(1)
   expect(card()!.contains(document.activeElement)).toBe(true)
 })
@@ -297,7 +297,7 @@ it('says of a bot of the Group that nobody can use it, and to somebody else only
   sample.bots.get('scout')!.abilities = []
   await open(sample)
   fireEvent.click(chip('Scout'))
-  await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'You can’t use it yet']))
+  await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'You can’t use it yet', '[Agent settings]']))
   cleanup()
   // An answer from when this person was an admin says who may use it. They are not told that any more.
   const before = sampleOf()
@@ -305,7 +305,7 @@ it('says of a bot of the Group that nobody can use it, and to somebody else only
   await open(before)
   fireEvent.click(chip('Scout'))
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-  expect(says()).toEqual(['Scout', 'Sam’s bot', 'Checking…'])
+  expect(says()).toEqual(['Scout', 'Sam’s bot', 'Checking…', '[Agent settings]'])
   cleanup()
   // To those who set it: nobody holds it, nothing was ever set, and an ability that is stopped gives nobody anything.
   for (const over of [{ to: [] }, { to: [{ kind: 'everyone' }], paused: true }, undefined]) {
@@ -314,7 +314,7 @@ it('says of a bot of the Group that nobody can use it, and to somebody else only
     Object.assign(office.bots.get('scout')!, { canEdit: true, set: !!over, abilities: [{ ...answer!, to: [{ kind: 'everyone' }], ...over }] })
     await open(office)
     fireEvent.click(chip('Scout'))
-    await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'Nobody can use it yet']))
+    await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'Nobody can use it yet', '[Agent settings]']))
     cleanup()
   }
 })
@@ -329,7 +329,7 @@ it('says of a bot that is off, or whose rights can’t be read, only whose it is
   cleanup()
   await open(sampleOf(method => (method === 'groups.rights.read' ? Promise.reject({ code: 'not_available' }) : undefined)))
   fireEvent.click(chip('Scout'))
-  await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot']))
+  await waitFor(() => expect(says()).toEqual(['Scout', 'Sam’s bot', '[Agent settings]']))
 })
 
 it('opens from the list of who can read, in its place', async () => {
