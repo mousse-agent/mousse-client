@@ -21,6 +21,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the bot list, a bot's computer now has its own small line under the message, so more of the message shows.
 - In the bot list, each bot's face now stands in a thin circle, and a sleeping mouse's ears are no longer cut off.
 - At the top of a bot's chat and its own page, a sleeping mouse's ear is no longer cut off either.
+- In a thread that a bot started, the small face beside "Started by" is whole. Some phones drew only the top of it.
 - Settings has a new, shorter look: small rows, with your devices, account and voice each on a page of their own.
 - Download, pick and delete a computer's voice models from your phone, and set its voice, speed and language.
 - TinyASR, a small voice typing model, now knows 73 languages, like Hindi and Tamil. Pick yours in Settings, Voice.

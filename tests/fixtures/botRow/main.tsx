@@ -1,7 +1,8 @@
 // Bot rows with their computers (Sidebar.tsx `BotRow`), for the layout test in tests/ui/botRowLayout.test.ts: long
 // names, an unread count, a computer that can't be reached, and an open row. `?light` draws the light theme, `?faces`
 // the rows' round faces alone: each character in each state, bare and in the widest accessories. `?header` draws the same
-// bots at the top of their chats (BotHeader.tsx), `?page` at the top of their own pages (BotPage.tsx).
+// bots at the top of their chats (BotHeader.tsx), `?page` at the top of their own pages (BotPage.tsx),
+// `?thread` over a thread they started (BotThreadHeader.tsx).
 import { createRoot } from 'react-dom/client'
 import '../../../src/ui/theme/tokens.css'
 import '../../../src/ui/theme/app.css'
@@ -9,6 +10,7 @@ import '../../../src/ui/theme/timeline.css'
 import type { ComputerBots, ListBot } from '../../../src/connection/bots'
 import { BotHeader } from '../../../src/ui/bots/BotHeader'
 import { BotPage } from '../../../src/ui/bots/BotPage'
+import { BotThreadHeader } from '../../../src/ui/bots/BotThreadHeader'
 import { BOT_FACE_STATES } from '../../../src/ui/bots/face/BotFace'
 import { LazyBotFace } from '../../../src/ui/bots/face/LazyBotFace'
 import { Sidebar, type RowComputer } from '../../../src/ui/sidebar/Sidebar'
@@ -41,8 +43,9 @@ const pages = () => posed.map((one) => (
     <BotPage bot={one} bots={calls(one)} tab="now" live onTab={nothing} onClose={nothing} onError={nothing} onStopWork={nothing} onOpenMemory={nothing} />
   </div>
 ))
+const strips = () => posed.map((one) => <div key={one.id} style={{ width: 190 }}><BotThreadHeader bot={{ ...one, name: 'Pip' }} onBackToBot={nothing} /></div>)
 
-const alone = params.has('faces') ? faces() : params.has('header') ? headers() : params.has('page') ? pages() : undefined
+const alone = params.has('faces') ? faces() : params.has('header') ? headers() : params.has('page') ? pages() : params.has('thread') ? strips() : undefined
 
 createRoot(document.getElementById('root')!).render(
   alone ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, padding: 16 }}>{alone}</div> : <div style={{ padding: '0 16px', background: 'var(--app-window-bg)' }}>
