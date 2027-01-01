@@ -546,7 +546,7 @@ function OpenCard({ bots, botId, file, anchor, cache, index }: CardFile & { bots
     : [thumb?.pages ? `${thumb.pages} ${thumb.pages === 1 ? 'page' : 'pages'}` : undefined, size].filter(Boolean).join(' · ')
   return (
     <FileHold name={file.name} actions={openShareActions(file.name, run)} className="bot-file-card" rootRef={rootRef} anchor={anchor}>
-      <button type="button" className="bot-file-card__open" aria-label={`Open ${file.name}${meta ? `, ${meta}` : ''}`} aria-describedby={!thumb?.src && info?.start ? words : undefined} aria-busy={reading || undefined} onClick={() => void run('view')}>
+      <button type="button" className="bot-file-card__open" aria-label={`Open ${file.name}${meta ? `, ${meta}` : ''}`} aria-describedby={state.kind !== 'failed' && !thumb?.src && info?.start ? words : undefined} aria-busy={reading || undefined} onClick={() => void run('view')}>
         <CardBody name={file.name} meta={meta}>
           {state.kind === 'failed' ? <span className="bot-file-error" role="alert">{state.reason}</span>
             : thumb?.src ? <img src={thumb.src} alt="" decoding="async" draggable={false} />
