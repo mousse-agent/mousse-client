@@ -551,7 +551,7 @@ const Message = memo(function Message({
   const link = useLinkCard(message.author === 'owner' ? ownText : '')
   const selectable = useMessageRow(row.id)
   const files = message.attachments ?? []
-  // One preview per file: each place once, none the words already show, none an earlier message already shows.
+  // One preview per file: each place once, none the words already show, no picture or video an earlier message already shows.
   const kept = useMemo(() => shownFiles(files, message.text, bot.id), [files, message.text, bot.id])
   const hidden = useMemo(() => {
     const keep = new Set(kept.flatMap((entry) => (entry.file.path && repeats?.has(entry.file.path) ? [] : [entry.index])))

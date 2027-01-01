@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Files in a bot's chat are small cards that show how each file starts. Swipe sideways when there are several.
 - Commit, push and open a pull request from a thread's Changes, in one go. The message is written for you.
 - In Changes, untick a file to leave it out of the commit. It opens on what is not committed yet.
 - One bar above the message box in place of a pile of them. It shows what matters most now, and +2 opens the rest.
