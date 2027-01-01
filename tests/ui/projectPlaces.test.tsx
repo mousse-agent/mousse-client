@@ -14,6 +14,7 @@ describe('the places of projects', () => {
   const projects = [project('a', 0), project('b', 1), project('c', 2), project('d', 3), project('p', 4, { pinned: true })]
   const counts = (of: Record<string, number>) => (id: string) => of[id] ?? 0
   const NONE: ProjectPlaces = { rows: [], countedAt: 0 }
+  const DAY = 24 * 60 * 60_000
   const order = (places: ProjectPlaces) => places.rows.map(({ id }) => id.replace('\u001f', '/')).join(' ')
   const of = (computer: string, ...names: string[]) => names.map((name, index) => project(mergedKey(computer, name), index))
 
@@ -26,36 +27,24 @@ describe('the places of projects', () => {
     expect(withProjects(first, projects.slice(0, 3), counts({ a: 9 }))).toBe(first)
     const more = withProjects(first, projects, counts({ a: 9, d: 4 }))
     expect(ids(inPlaces(projects, more))).toBe('p c b a d')
-    const left = unwatched(more, 2_000)
+    const then = counts({ a: 9, d: 4 })
+    const left = unwatched(more, projects, then, 2_000)
     expect(ids(inPlaces(projects, left))).toBe('p c d b a')
-    expect(unwatched(left, 2_000)).toBe(left)
+    expect(unwatched(left, projects, then, 2_000)).toBe(left)
     // A day later by what there is then.
-    expect(ids(inPlaces(projects, withProjects(unwatched(left, 1_000 + 24 * 60 * 60_000), projects, counts({ a: 9, d: 4 }))))).toBe('p a d c b')
+    const day = unwatched(left, projects, then, 1_000 + DAY)
+    expect(ids(inPlaces(projects, day))).toBe('p a d c b')
+    expect(unwatched(day, projects, then, 2_000 + DAY)).toBe(day)
   })
 
   it('are kept for a computer that is away, among the others by what it had, and not for a removed project', () => {
     const both = withProjects(NONE, [...of('home', 'busy', 'quiet'), ...of('work', 'some', 'empty')], counts({ [mergedKey('home', 'busy')]: 9, [mergedKey('home', 'quiet')]: 1, [mergedKey('work', 'some')]: 4 }), 1_000)
     expect(order(both)).toBe('home/busy work/some home/quiet work/empty')
-    const sorted = withProjects(unwatched(both, Date.now()), of('work', 'some', 'empty'), counts({ [mergedKey('work', 'empty')]: 2 }))
+    const now = of('work', 'some', 'empty')
+    const sorted = unwatched(both, now, counts({ [mergedKey('work', 'empty')]: 2 }), 1_000 + DAY)
     expect(order(sorted)).toBe('home/busy work/empty home/quiet work/some')
+    expect(withProjects(sorted, now, counts({}))).toBe(sorted)
     expect(order(withProjects(sorted, of('home', 'quiet'), counts({})))).toBe('work/empty home/quiet work/some')
-  })
-
-  it('are counted again for a computer that answers after the others every day too', () => {
-    const DAY = 24 * 60 * 60_000
-    const key = (computer: string, name: string) => mergedKey(computer, name)
-    const all = [...of('first', 'a'), ...of('second', 'b', 'c')]
-    let places = withProjects(NONE, all, counts({ [key('first', 'a')]: 2, [key('second', 'b')]: 5, [key('second', 'c')]: 1 }), 1_000)
-    expect(order(places)).toBe('second/b first/a second/c')
-    // Its threads were archived. The next day it answers last: nothing moves until the app was left.
-    const today = counts({ [key('first', 'a')]: 2, [key('second', 'c')]: 1 })
-    places = withProjects(unwatched(places, 1_000 + DAY), of('first', 'a'), today, 1_000 + DAY)
-    places = withProjects(places, all, today, 2_000 + DAY)
-    expect(order(places)).toBe('second/b first/a second/c')
-    expect(withProjects(places, all, today, 3_000 + DAY)).toBe(places)
-    places = unwatched(places, 4_000 + DAY)
-    expect(order(places)).toBe('first/a second/c second/b')
-    expect(unwatched(places, 4_000 + DAY)).toBe(places)
   })
 
   it('never grow past what is kept, nor lose a listed one to it', () => {
@@ -94,6 +83,20 @@ describe('the Projects view', () => {
     again(sidebar(lists(turned.threads)))
     expect(shown()).toBe('busy quiet empty')
     hide('hidden'); hide('visible')
+    expect(shown()).toBe('quiet busy empty')
+  })
+
+  it('is counted again when a thread opens over it too, by what the computers answered since it started', () => {
+    vi.useFakeTimers({ now: Date.parse('2027-01-02T10:00:00Z'), toFake: ['Date'] })
+    render(sidebar(lists([quiet, ...busy]))).unmount()
+    vi.setSystemTime(Date.parse('2027-01-03T10:00:01Z'))
+    // The app starts with the list saved a day ago. Then the computer answers: the busy ones were archived.
+    const { rerender, unmount } = render(sidebar(lists([quiet, ...busy])))
+    const answered = lists([quiet])
+    rerender(sidebar(answered))
+    expect(shown()).toBe('busy quiet empty')
+    unmount()
+    render(sidebar(answered))
     expect(shown()).toBe('quiet busy empty')
   })
 
