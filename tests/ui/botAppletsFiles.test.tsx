@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { appletSourceHash } from '../../src/connection/applets'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { isBotFileRef, parseAppletRef, parseBotMessage, SessionBots } from '../../src/connection/bots'
 import { DEMO_BOT_APPLET } from '../../src/ui/dev/fakeBots'
 import { BotImageMessage, BotLinkOpen, BotMarkdownImage, formatFileSize, resetBotFileImages } from '../../src/ui/bots/BotImages'
-import type { ComputerBots } from '../../src/connection/bots'
+import type { ComputerBots, ListBot } from '../../src/connection/bots'
+import { BotChat } from '../../src/ui/bots/BotChat'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { LinkDownError } from '../../src/connection/types'
 import { renderApp } from './helpers'
 
@@ -166,6 +168,35 @@ describe('bot applets and files in the chat', () => {
     expect(screen.queryByText(/It opens on the computer/)).not.toBeInTheDocument()
     expect(within(applet).queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
     await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
+  })
+
+  it('sends what was done in an applet without a link once the link is back', async () => {
+    const at = { held: null as unknown, away: false }
+    const reach = () => { if (at.away) throw new Error('away') }
+    const bots = {
+      ...fakeFollow,
+      chat: async () => ({ messages: [{ seq: 1, id: 'm1', at: '2026-11-12T10:05:00.000Z', author: 'bot', kind: 'text', text: 'Play', chips: [], applets: [REF] }] }),
+      markRead: async () => undefined,
+      fileLimit: async () => 1024,
+      appletSource: async () => ({ ...DEMO_BOT_APPLET, js: 'window.mousseApplet.saveState({})' }),
+      appletState: async () => { reach(); return at.held },
+      saveAppletState: async (_bot: string, _message: string, _applet: unknown, state: unknown) => { reach(); at.held = state },
+    } as unknown as ComputerBots
+    const bot: ListBot = { id: 'bot-1', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
+    const chat = (live: boolean) => <BotChat bot={bot} bots={bots} nodeId="node-studio" live={live} />
+    const { rerender } = render(chat(true))
+    const applet = await screen.findByRole('region', { name: 'Applet: Chart' }, { timeout: 5000 })
+    const play = async (turn: number) => {
+      const frame = await waitFor(() => applet.querySelector<HTMLIFrameElement>('iframe.m-applet__frame') ?? Promise.reject(new Error('no frame')))
+      act(() => { window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'state', payload: { turn } }) }, source: frame.contentWindow })) })
+    }
+    at.away = true
+    rerender(chat(false))
+    await play(1)
+    await act(async () => undefined)
+    at.away = false
+    rerender(chat(true))
+    await waitFor(() => expect(at.held).toEqual({ turn: 1 }))
   })
 
   it('adds what an applet hands back to the bot message being written, in the place of what it added before while that is unchanged', async () => {

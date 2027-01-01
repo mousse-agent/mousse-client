@@ -487,7 +487,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
-  a.message === b.message && a.marks === b.marks && a.quote === b.quote &&
+  a.message === b.message && a.linked === b.linked && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend && a.writing === b.writing &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
