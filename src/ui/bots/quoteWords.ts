@@ -38,34 +38,45 @@ function closed(text: string): string {
 const photosLabel = (photos: number) => (photos === 1 ? 'photo' : `${photos} photos`)
 
 /**
- * For a message without words of its own, which is quoted by the names of its files, its cards or its error: that its
- * quote is those names and no Markdown, and how many pictures it is when it is only pictures. Undefined for one with words.
+ * What a quote's text is: a message's own words, Markdown and all; names, which are no Markdown (of its files, cards or
+ * applets, or its error); so many pictures and nothing else; or a part of a message that was selected, as it shows.
  */
-export function quotedFiles(message: BotChatMessage): number | undefined {
-  if ((message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom)).trim()) return undefined
+export type QuotedAs = 'words' | 'names' | 'part' | number
+
+/** What a quote of `message` is. */
+export function quotedAs(message: BotChatMessage): QuotedAs {
+  if ((message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom)).trim()) return 'words'
   const files = message.attachments ?? []
-  return !message.error?.text && !message.cards?.length && files.every((file) => isImageFile(file.name)) ? files.length : 0
+  const more = message.error?.text || message.cards?.length || message.applets?.length
+  return !more && files.length && files.every((file) => isImageFile(file.name)) ? files.length : 'names'
 }
 
-/** Each quote's words, read once: the one above the message box is drawn again and again while a reply is written. */
-const read = new WeakMap<BotChatQuote, string>()
+/** Each quote's line, read once: the one above the message box is drawn again and again while a reply is written. */
+const read = new WeakMap<BotChatQuote, { as?: QuotedAs; line: string }>()
 
 /**
  * A quote's one line: its words, "photo" for pictures alone, "Files" for files alone, or that the message was removed.
- * `files`: what the quoted message itself says of its files (`quotedFiles`), when it is loaded. Without it, whether the
- * words are files' names is told by how they look.
+ * `as`: what the quoted message says its words are (`quotedAs`), when it is loaded. Without it, whether they are files'
+ * names is told by how they look.
  */
-export function quoteLine(quote: BotChatQuote, files?: number): string {
+export function quoteLine(quote: BotChatQuote, as?: QuotedAs): string {
   if (quote.gone) return 'This message was removed.'
-  if (files !== undefined) return files ? photosLabel(files) : quote.text.replace(/\s+/g, ' ').trim() || 'Files'
+  if (typeof as === 'number') return photosLabel(as)
   const held = read.get(quote)
-  if (held !== undefined) return held
+  if (held && held.as === as) return held.line
+  const line = lineOf(quote, as)
+  read.set(quote, { as, line })
+  return line
+}
+
+function lineOf(quote: BotChatQuote, as?: Exclude<QuotedAs, number>): string {
   const text = quote.text.replace(/\s+/g, ' ').trim()
   const cut = text.length >= CUT_AT && text.endsWith('…')
   let line = text
   const names = text.split(', ')
-  if (names.every((name) => !/\s/.test(name) && isImageFile(name))) line = photosLabel(names.length)
-  else if (!(cut ? CUT_NAMES : FILE_NAMES).test(text) || UNDERLINED.test(text)) {
+  const looksNamed = () => (cut ? CUT_NAMES : FILE_NAMES).test(text) && !UNDERLINED.test(text)
+  if (as === undefined && names.every((name) => !/\s/.test(name) && isImageFile(name))) line = photosLabel(names.length)
+  else if (as === 'words' || (as !== 'names' && !looksNamed())) {
     // A list item keeps its number.
     const written = (cut ? closed(text.slice(0, -1)) : text).replace(/^(\d{1,9})([.)])(?= )/, '$1\\$2')
     line = wordsOf(lexAllWords(written)).replace(/\s+/g, ' ').trim()
@@ -73,7 +84,5 @@ export function quoteLine(quote: BotChatQuote, files?: number): string {
     const pictures = line ? 0 : text.split('![').length - 1
     if (pictures) line = photosLabel(pictures)
   }
-  line ||= text || 'Files'
-  read.set(quote, line)
-  return line
+  return line || text || 'Files'
 }

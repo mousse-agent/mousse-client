@@ -6,7 +6,7 @@ import { parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, t
 import { BotChat, quoteOf } from '../../src/ui/bots/BotChat'
 import { BotSteps } from '../../src/ui/bots/BotSteps'
 import { backgroundOnly, chatRows, endedCommand, settingsUndoneText } from '../../src/ui/bots/botChatShape'
-import { quotedFiles, quoteLine } from '../../src/ui/bots/quoteWords'
+import { quotedAs, quoteLine } from '../../src/ui/bots/quoteWords'
 import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { installMatchMedia } from './helpers'
@@ -149,7 +149,7 @@ describe('a quote in plain words', () => {
 
   it('keeps every file’s name as it is when the message it quotes is loaded, whatever the name looks like', () => {
     const files = (names: string[], over: Partial<BotChatMessage> = {}) => message({ author: 'owner', text: '', attachments: names.map((name) => ({ name })), ...over })
-    const quoted = (names: string[], over?: Partial<BotChatMessage>) => { const of = files(names, over); return quoteLine(quoteOf(of), quotedFiles(of)) }
+    const quoted = (names: string[], over?: Partial<BotChatMessage>) => { const of = files(names, over); return quoteLine(quoteOf(of), quotedAs(of)) }
     for (const names of [['_draft_ (2).pdf'], ['__init__.py', '_draft_ (2).pdf'], ['notes *final*.md', '[v2] plan.docx'], ['1. plan.md'], ['`x`.txt', 'a.png']]) expect(quoted(names)).toBe(names.join(', '))
     // Cut in a name, it is the start of those names.
     expect(quoted(['__init__.py', `_draft_ ${'x'.repeat(200)}.pdf`])).toBe(`__init__.py, _draft_ ${'x'.repeat(138)}…`)
@@ -157,11 +157,24 @@ describe('a quote in plain words', () => {
     expect([quoted(['IMG 1.jpg']), quoted(['a.png', 'b.webp']), line('IMG_2041.jpg'), line('a.png, b.webp')]).toEqual(['photo', '2 photos', 'photo', '2 photos'])
     // A message with words of its own is quoted by those.
     expect(quoted(['a.pdf'], { text: 'Read **this** first' })).toBe('Read this first')
-    expect(quotedFiles(message({ text: 'Names\n\n_draft_.pdf', plainFrom: 0, attachments: [{ name: '_draft_.pdf' }] }))).toBe(0)
+    expect(quotedAs(message({ text: 'Names\n\n_draft_.pdf', plainFrom: 0, attachments: [{ name: '_draft_.pdf' }] }))).toBe('names')
+    // A picture beside an applet is not a picture alone: the computer names both.
+    const budget = message({ text: '[Applet: Budget]', plainFrom: 0, attachments: [{ name: 'chart.png' }], applets: [{ appletId: 'a1', revisionId: 'r1', title: 'Budget' } as NonNullable<BotChatMessage['applets']>[number]] })
+    expect(quoteLine({ id: 'm1', author: 'bot', text: 'Applet: Budget · chart.png' }, quotedAs(budget))).toBe('Applet: Budget · chart.png')
+  })
+
+  it('keeps a picture’s name that was written or selected as words', () => {
+    for (const text of ['logo.png', 'https://example.com/chart.png', 'a.png, b.png']) {
+      expect(quoteLine(quoteOf(message({ text })), quotedAs(message({ text })))).toBe(text)
+      expect(quoteLine({ id: 'm1', author: 'bot', text }, 'part')).toBe(text)
+    }
+    // The same quote, before and after its message is loaded.
+    const quote = { id: 'm1', author: 'bot' as const, text: 'logo.png' }
+    expect([quoteLine(quote), quoteLine(quote, 'words'), quoteLine(quote, 1), quoteLine(quote)]).toEqual(['photo', 'logo.png', 'photo', 'photo'])
   })
 
   it('shows them so in the chat, in a reply and above the message box', async () => {
-    show(computer([
+    const { container } = show(computer([
       message({ id: 'm1', seq: 1, author: 'owner', text: '', attachments: [{ name: '_draft_ (2).pdf' }] }),
       message({ id: 'm2', seq: 2, text: 'Which one is that?' }),
       message({ id: 'm3', seq: 3, author: 'owner', text: 'The newest.', replyTo: { id: 'm1', author: 'owner', text: '_draft_ (2).pdf' } }),
@@ -169,8 +182,12 @@ describe('a quote in plain words', () => {
       // Its message is not loaded: how the words look decides.
       message({ id: 'm5', seq: 5, author: 'owner', text: 'The old one.', replyTo: { id: 'm0', author: 'owner', text: '_old_ plan' } }),
     ]))
-    expect(await screen.findByRole('button', { name: 'Replying to your message: _draft_ (2).pdf' })).toBeInTheDocument()
+    expect((await screen.findByRole('button', { name: 'Replying to your message: _draft_ (2).pdf' })).textContent).toBe('_draft_ (2).pdf')
     expect(screen.getByRole('button', { name: 'Replying to your message: old plan' })).toBeInTheDocument()
+    fireEvent.click(within(container.querySelector<HTMLElement>('[data-message-id="m1"]')!).getByRole('button', { name: 'Reply' }))
+    const strip = container.querySelector('.bot-replying')!
+    expect(strip).toHaveAttribute('aria-label', 'Replying to your message: _draft_ (2).pdf')
+    expect(strip.textContent).toBe('_draft_ (2).pdf')
   })
 
   it('closes what the cut left open', () => {
