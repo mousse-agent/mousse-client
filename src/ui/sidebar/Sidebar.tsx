@@ -78,6 +78,7 @@ import {
 import { Sheet } from '../components/Sheet'
 import './sidebar.css'
 import { shownStatus } from '../../connection/lists'
+import { useProjectPlaces } from './projectPlaces'
 import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
 import { useBackLayer } from '../state/backLayers'
@@ -560,7 +561,10 @@ function FilterLines({ size = 24 }: { size?: number }) {
   )
 }
 
-/** What the filter button narrows the threads to: one project (merged id), one computer (node id), or both. */
+/** The filter's pick of the threads in no project, or in one that was removed. */
+const NO_PROJECT = 'none'
+
+/** What the filter button narrows the threads to: one project (merged id) or `NO_PROJECT`, one computer (node id), or both. */
 interface ThreadScope {
   projectId?: string
   nodeId?: string
@@ -585,7 +589,8 @@ function inScope(scope: ThreadScope, id: string, projectId: string | undefined):
 }
 
 function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
-  const keep = (thread: ListThread) => inScope(scope, thread.id, thread.projectId) && matchesThreadShow(thread, scope.show, scope.botId)
+  const projectOf = ({ projectId }: ListThread) => (projectId && model.projectNames.has(projectId) ? projectId : NO_PROJECT)
+  const keep = (thread: ListThread) => inScope(scope, thread.id, projectOf(thread)) && matchesThreadShow(thread, scope.show, scope.botId)
   const byProject = new Map<string, ListThread[]>()
   for (const [id, threads] of model.byProject) {
     const kept = threads.filter(keep)
@@ -593,8 +598,8 @@ function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
   }
   const threads = model.threads.filter(keep)
   const shownIds = new Set(threads.map((thread) => thread.id))
-  const hidden = model.hidden.filter((thread) => inScope(scope, thread.id, thread.projectId) && !shownIds.has(thread.id))
-  return { ...model, threads, settled: model.settled.filter(keep), hidden, byProject, standalone: scope.projectId ? [] : model.standalone.filter(keep) }
+  const hidden = model.hidden.filter((thread) => inScope(scope, thread.id, projectOf(thread)) && !shownIds.has(thread.id))
+  return { ...model, threads, settled: model.settled.filter(keep), hidden, byProject, standalone: model.standalone.filter(keep) }
 }
 
 /** The computers the rows name, once each, by name. */
@@ -639,12 +644,14 @@ function SheetOption({ selected, onClick, leading, title, detail, role = 'menuit
  * The filter button's sheet (the desktop's filter menu at phone size): Group by status on the Threads list, then pick a
  * project, and a computer when there are several.
  */
-function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers, bots, byStatus, onByStatus }: {
+function ThreadFilterSheet({ open, onClose, scope, onScope, projects, loose, computers, bots, byStatus, onByStatus }: {
   open: boolean
   onClose(): void
   scope: ThreadScope
   onScope(scope: ThreadScope): void
   projects: readonly ListProject[]
+  /** Some threads are in no project. */
+  loose: boolean
   computers: readonly { nodeId: string; name: string }[]
   bots: readonly { id: string; name: string }[]
   /** Set on the Threads list only: whether Group by status is on. */
@@ -689,6 +696,7 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
       <div className="m-options" role="menu" aria-label="Project">
         <h3 className="m-sheet__section">Project</h3>
         <SheetOption selected={!scope.projectId} onClick={() => onScope(without(scope, 'projectId'))} title="All projects" />
+        {loose && <SheetOption selected={scope.projectId === NO_PROJECT} onClick={() => onScope({ ...scope, projectId: NO_PROJECT })} title="No project" />}
         {projects.map((project) => (
           <SheetOption
             key={project.id}
@@ -788,7 +796,8 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
   const [byStatus, setByStatus] = useState(savedGroupByStatus)
   const [workingOpen, setWorkingOpen] = useState(savedWorkingOpen)
   const now = useNow()
-  const model = useMemo(() => scopedModel(sidebarModel(lists, query, order, now), scope), [lists, query, order, scope, now])
+  const found = useMemo(() => sidebarModel(lists, query, order, now), [lists, query, order, now])
+  const model = useMemo(() => scopedModel(found, scope), [found, scope])
   const places = useMemo((): ThreadPlaces => new Map([
     ...model.threads.map((thread) => [thread.id, 'listed'] as const),
     ...model.settled.map((thread) => [thread.id, 'archived'] as const),
@@ -845,12 +854,12 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
     .sort((a, b) => b.at - a.at)
   const [recentShown, setRecentShown] = useState(RECENT_PAGE)
   useEffect(() => setRecentShown(RECENT_PAGE), [tab, needle])
-  const allProjects = [...lists.projects].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+  const allProjects = useProjectPlaces(lists)
   const projects = allProjects.filter((project) => inScope(scope, project.id, project.id))
   // The computers the filter can pick: those the rows name (only when there are several).
   const computers = computerOf ? scopeComputers(lists.threads, computerOf) : []
   const scopeChips: { key: string; label: string; clear(): void }[] = [
-    ...(scope.projectId ? [{ key: 'project', label: model.projectNames.get(scope.projectId) ?? 'Project', clear: () => setScope((current) => without(current, 'projectId')) }] : []),
+    ...(scope.projectId ? [{ key: 'project', label: scope.projectId === NO_PROJECT ? 'No project' : model.projectNames.get(scope.projectId) ?? 'Project', clear: () => setScope((current) => without(current, 'projectId')) }] : []),
     ...(scope.nodeId ? [{ key: 'computer', label: computers.find((entry) => entry.nodeId === scope.nodeId)?.name ?? 'Computer', clear: () => setScope((current) => without(current, 'nodeId')) }] : []),
     ...(scope.botId
       ? [{ key: 'bot', label: lists.bots.find((bot) => bot.id === scope.botId)?.name ?? 'Bot', clear: () => setScope((current) => without(current, 'botId')) }]
@@ -959,6 +968,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
           scope={scope}
           onScope={(next) => { setScope(next); setFilterOpen(false) }}
           projects={allProjects}
+          loose={found.standalone.length > 0 || scope.projectId === NO_PROJECT}
           computers={computers}
           bots={lists.bots ?? []}
           {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
@@ -968,7 +978,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
         {tab === 'projects' && scopeChips.length > 0 && <ScopeChips chips={scopeChips} />}
         {tab === 'projects' && (
           <>
-            {projects.length === 0 && <p className="m-sb-empty">No projects yet.</p>}
+            {projects.length === 0 && !(scope.projectId === NO_PROJECT && model.standalone.length) && <p className="m-sb-empty">{searching ? `No threads match “${query.trim()}”.` : scope.projectId === NO_PROJECT ? 'No threads.' : 'No projects yet.'}</p>}
             {projects.map((project) => {
               const threads = model.byProject.get(project.id) ?? []
               if (searching && !threads.length && !project.name.toLowerCase().includes(query.trim().toLowerCase())) return null
@@ -990,7 +1000,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
               )
             })}
             {model.standalone.length > 0 && (
-              <Collapsible title="Recent chats" count={model.standalone.length} open={searching || standaloneOpen} onToggle={() => setStandaloneOpen((value) => !value)}>
+              <Collapsible title="Recent chats" count={model.standalone.length} open={searching || standaloneOpen || scope.projectId === NO_PROJECT} onToggle={() => setStandaloneOpen((value) => !value)}>
                 <div className="m-sb-children m-sb-children--flat">
                   {model.standalone.map((thread) => (
                     <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} last={isLastThread(lastThread, thread)} actions={rowActions} hasOptions={!!onThreadOptions && changes(thread.id)} />
