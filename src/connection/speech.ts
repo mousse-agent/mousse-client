@@ -40,7 +40,25 @@ export interface SpeechLocalModel {
    * (its first-use rule). Older computers do not say.
    */
   recommended?: boolean
+  /**
+   * For a model that comes as a download per language, which is listed once: its languages. `id`, `bytes` and `state` are
+   * then those of the one in use, else of one that is there, else of the one for that computer.
+   */
+  languages?: SpeechLanguage[]
 }
+
+/** One language of a local model, chosen, downloaded and deleted by its own id. */
+export interface SpeechLanguage {
+  id: string
+  language: string
+  /** What downloading it takes; 0 when a language that is there came in the same file. */
+  bytes: number
+  state: LocalModelState
+}
+
+/** `local` with each language as a model of its own, as every choice names it. */
+export const everyLocalModel = (local: readonly SpeechLocalModel[]): SpeechLocalModel[] =>
+  local.flatMap(({ languages, ...model }) => (languages ? languages.map(({ language, ...own }) => ({ ...model, ...own, label: `${model.label} ${language}` })) : [model]))
 
 export interface SpeechSelection {
   source: 'provider' | 'local'
@@ -340,6 +358,11 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+function languages(rows: readonly unknown[]): SpeechLanguage[] {
+  return rows.flatMap((row): SpeechLanguage[] =>
+    isObject(row) && typeof row.id === 'string' ? [{ id: row.id, language: text(row.language) || row.id, bytes: Number(row.bytes) || 0, state: state(row.state) }] : [])
+}
+
 function providerModels(value: unknown): SpeechProviderModel[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((row): SpeechProviderModel[] =>
@@ -531,6 +554,7 @@ export class LeafComputerSpeech implements ComputerSpeech {
                   bytes: Number(row.bytes) || 0,
                   state: state(row.state),
                   ...(row.recommended === true ? { recommended: true } : {}),
+                  ...(Array.isArray(row.languages) ? { languages: languages(row.languages) } : {}),
                 }]
               : [])
         : [],

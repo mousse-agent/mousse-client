@@ -14,11 +14,12 @@ import { readAloud, useReadAloud } from '../speech/readAloud'
 import { useRouter } from '../state/router'
 import { showToast } from '../toast/toastStore'
 import { deviceIcon } from './DevicesPage'
+import { LanguageRow } from './LanguageRow'
 import { OnlineProviders } from './OnlineProviders'
 import { Group, MenuRow, Row, SettingsPage, SwitchRow, Tile, type Choice } from './parts'
 import { PopMenu } from './PopMenu'
 import { isSelected } from './speechSetup'
-import { languageChoices, voiceMouse, voiceName } from './speechNames'
+import { familyInUse, LANGUAGE_CHOICES, voiceMouse, voiceName } from './speechNames'
 import { useSpeechSetup } from './useSpeechSetup'
 
 const THREAD = 'thread'
@@ -95,7 +96,7 @@ export function modelName(options: SpeechOptions): string | undefined {
   const { selection } = options
   if (!selection) return undefined
   const own = [...options.providers, ...(options.onlyWhenPicked ?? [])].find((model) => isSelected(selection, { source: 'provider', providerId: model.providerId, modelId: model.modelId }))
-  return own?.label ?? selection.label
+  return own?.label ?? familyInUse(options)?.label ?? selection.label
 }
 
 /** What a kind is set to on its computer, as its row says it. */
@@ -155,7 +156,7 @@ function ComputerVoice({ computer, runsOn, more }: { computer: Computer; runsOn?
     try { if (voiceValues().speed !== undefined) setVoiceValues({ speed: next }) } catch { /* kept as it was: the computer's changes */ }
     void setup?.configure({ speed: next })
   }
-  const language = dictation?.language !== undefined && dictation.selection ? languageChoices(dictation.selection.modelId, dictation.language) : undefined
+  const language = dictation?.selection ? dictation.language : undefined
   return (
     <>
       <VoiceCard computer={computer} options={reading} runsOn={runsOn} openModels={openModels('readAloud')} />
@@ -165,17 +166,19 @@ function ComputerVoice({ computer, runsOn, more }: { computer: Computer; runsOn?
       {known && (
         <Group label="Models">
           {dictation && <Row lead={<Tile icon={Mic} hue={5} />} name="Listening" value={listens.value} valueTone={listens.warn ? 'warning' : undefined} wholeName onClick={openModels('dictation')} />}
-          {language && (
+          {dictation && setup && <LanguageRow kind="dictation" options={dictation} view={view} setup={setup} />}
+          {language !== undefined && (
             <MenuRow
               lead={<Tile icon={Languages} hue={2} />}
               name="Language"
-              value={language.choices.find(({ id }) => id === language.picked)?.name ?? language.picked}
-              choices={language.choices}
-              picked={language.picked}
+              value={LANGUAGE_CHOICES.find(({ id }) => id === language)?.name ?? language}
+              choices={LANGUAGE_CHOICES}
+              picked={language}
               onPick={(id) => void setup?.configure({ language: id })}
             />
           )}
           {reading && <Row lead={<Tile icon={VolumeHigh} hue={3} />} name="Speaking" value={speaks.value} valueTone={speaks.warn ? 'warning' : undefined} wholeName onClick={openModels('readAloud')} />}
+          {reading && setup && <LanguageRow kind="readAloud" options={reading} view={view} setup={setup} />}
           {reading?.selection && (
             <MenuRow
               lead={<Tile icon={CircleGauge} hue={6} />}

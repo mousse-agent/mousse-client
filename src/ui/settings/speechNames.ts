@@ -1,5 +1,5 @@
 // Names for what a computer only gives ids of: its voices, the mouse each voice wears, the languages a model knows.
-import type { SpeechVoice } from '../../connection/speech'
+import type { SpeechLocalModel, SpeechOptions, SpeechVoice } from '../../connection/speech'
 import { BOT_COLOURS, type BotLook } from '../bots/look'
 
 /** Kokoro's ids say it all: `af_heart` is Heart, an American woman's voice. */
@@ -46,6 +46,10 @@ export function voiceMouse(id: string): BotLook {
 
 const CODES: Record<string, string> = { English: 'EN', French: 'FR', German: 'DE', Spanish: 'ES', Italian: 'IT', Portuguese: 'PT', Dutch: 'NL', Hindi: 'HI', Japanese: 'JA', Korean: 'KO', Chinese: 'ZH', Mandarin: 'ZH' }
 
+/** The model in use, when it comes as a download per language. */
+export const familyInUse = ({ local, selection }: SpeechOptions): SpeechLocalModel | undefined =>
+  selection?.source === 'local' ? local.find(({ languages }) => languages?.some(({ id }) => id === selection.modelId)) : undefined
+
 /** How many languages a model knows, or the one it does, from its description ("99 languages", "English voices"). */
 export function modelLanguages(description: string): { text: string; count: number } {
   const count = /^(\d+)\b[^,]*\blanguages\b/.exec(description)
@@ -55,17 +59,11 @@ export function modelLanguages(description: string): { text: string; count: numb
 }
 
 /** The languages dictation can be told to listen for (mousse/src/renderer/speech/speechPreferences.ts). */
-export const DICTATION_LANGUAGES: ReadonlyArray<{ id: string; name: string }> = [
+const DICTATION_LANGUAGES: ReadonlyArray<{ id: string; name: string }> = [
   { id: 'ar', name: 'Arabic' }, { id: 'zh', name: 'Chinese' }, { id: 'nl', name: 'Dutch' }, { id: 'en', name: 'English' },
   { id: 'fr', name: 'French' }, { id: 'de', name: 'German' }, { id: 'el', name: 'Greek' }, { id: 'it', name: 'Italian' },
   { id: 'ja', name: 'Japanese' }, { id: 'ko', name: 'Korean' }, { id: 'pl', name: 'Polish' }, { id: 'pt', name: 'Portuguese' },
   { id: 'es', name: 'Spanish' }, { id: 'vi', name: 'Vietnamese' },
 ]
-/** The small packs that cannot tell the language by themselves, and know these only. */
-const TINY = ['en', 'es', 'it', 'pt']
-
-/** What the Language menu offers for the model in use, and the one it shows for what is saved. */
-export function languageChoices(modelId: string, saved: string): { choices: Array<{ id: string; name: string }>; picked: string } {
-  if (modelId.startsWith('tinyasr')) return { choices: DICTATION_LANGUAGES.filter(({ id }) => TINY.includes(id)), picked: TINY.includes(saved) ? saved : 'en' }
-  return { choices: [{ id: 'auto', name: 'Auto' }, ...DICTATION_LANGUAGES], picked: saved }
-}
+/** What the Language menu offers for a model that is told the language, or finds it by itself. */
+export const LANGUAGE_CHOICES = [{ id: 'auto', name: 'Auto' }, ...DICTATION_LANGUAGES]
