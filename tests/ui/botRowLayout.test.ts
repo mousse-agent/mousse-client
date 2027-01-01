@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser } from 'playwright'
 import { createServer, type ViteDevServer } from 'vite'
+import { BOT_COLOUR_HEX, BOT_COLOURS } from '../../src/ui/bots/look'
 
 const ready = existsSync(chromium.executablePath()) || !!process.env.CI
 
@@ -66,7 +67,7 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     expect(light).toEqual({ rows, sideways: false })
   }, 90_000)
 
-  it('holds the head with both ears in its round face, awake and asleep: only the body meets the circle, which cuts it inside a rim', async () => {
+  it('holds the head with both ears in its round face, awake and asleep: only the body meets the circle, which cuts it', async () => {
     const page = await browser.newPage({ viewport: { width: 560, height: 800 }, deviceScaleFactor: 3, reducedMotion: 'reduce' })
     await page.goto(new URL('tests/fixtures/botRow/index.html?faces', server.resolvedUrls!.local[0]).href)
     await page.locator('.bot-face--round').first().waitFor({ timeout: 60_000 })
@@ -100,13 +101,37 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
       }
       return seen
     })
-    // As painted: a rim all round, and nothing of the body past it.
-    const painted: Record<string, { rim: number; spilled: number }> = {}
-    for (const state of ['idle', 'paused']) {
-      const box = (await page.locator(`.bot-face--round[data-kind="mouse"][data-state="${state}"]`).first().boundingBox())!
-      const room = 7
-      const shot = await page.screenshot({ clip: { x: box.x - room, y: box.y - room, width: box.width + room * 2, height: box.height + room * 2 } })
-      painted[state] = await page.evaluate(async ({ png, size }) => {
+    await page.close()
+    expect(faces).toHaveLength(48)
+    expect(faces.filter((face) => face.outside > 0)).toEqual([])
+    // Large enough to fill the circle, whose cut is then the body's only edge.
+    expect(faces.filter((face) => face.reach < 0.7 || !face.body)).toEqual([])
+  }, 90_000)
+
+  it.each(['dark', 'light'] as const)('fills the circle with one flat, solid tint of the bot’s own colour, with no rim and nothing past it (%s)', async (theme) => {
+    const page = await browser.newPage({ viewport: { width: 560, height: 240 }, deviceScaleFactor: 3, reducedMotion: 'reduce' })
+    await page.goto(new URL(`tests/fixtures/botRow/index.html?colours&${theme}`, server.resolvedUrls!.local[0]).href)
+    await page.locator('.bot-face--round').first().waitFor({ timeout: 60_000 })
+    await page.evaluate(() => Promise.all([...document.images].map((picture) => picture.decode())))
+    const faces = await page.locator('.bot-face--round').evaluateAll((all) => all.map((face) => {
+      const { x, y, width } = face.getBoundingClientRect()
+      return { name: `${(face as HTMLElement).dataset.colour} ${(face as HTMLElement).dataset.state}`, x, y, width }
+    }))
+    const withFaces = (await page.screenshot()).toString('base64')
+    await page.evaluate(async () => {
+      for (const part of document.querySelectorAll<HTMLElement>('.bot-face-clip, .bot-face-z')) part.style.visibility = 'hidden'
+      // Painted by the second frame from here.
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    })
+    const bare = (await page.screenshot()).toString('base64')
+    // Over another colour, as a pressed or open row puts one under it.
+    await page.evaluate(async () => {
+      document.documentElement.style.background = '#c02fd0'
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    })
+    const over = (await page.screenshot()).toString('base64')
+    const seen = await page.evaluate(async ({ shots, faces, hexes, scale }) => {
+      const read = async (png: string) => {
         const picture = new Image()
         picture.src = `data:image/png;base64,${png}`
         await picture.decode()
@@ -115,33 +140,27 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
         const context = canvas.getContext('2d', { willReadFrequently: true })!
         context.drawImage(picture, 0, 0)
         const { data } = context.getImageData(0, 0, picture.width, picture.height)
-        const middle = picture.width / 2
-        const scale = picture.width / size
-        /** How far a pixel is from the page's colour, which the corner shows. */
-        const off = (x: number, y: number) => Math.max(...[0, 1, 2].map((part) => Math.abs(data[(y * picture.width + x) * 4 + part]! - data[part]!)))
-        let spilled = 0
-        // Under the middle only: the z floats over the top right.
-        for (let y = Math.ceil(middle); y < picture.height; y++) for (let x = 0; x < picture.width; x++) {
-          if (Math.hypot(x + 0.5 - middle, y + 0.5 - middle) > 25 * scale && off(x, y) > 2) spilled++
+        return (x: number, y: number) => [0, 1, 2].map((part) => data[(y * picture.width + x) * 4 + part]!)
+      }
+      const [drawn, circle, over] = [await read(shots[0]!), await read(shots[1]!), await read(shots[2]!)]
+      const apart = (a: number[], b: number[]) => Math.max(...a.map((part, i) => Math.abs(part - b[i]!)))
+      const ground = circle(0, 0)
+      return faces.map(({ name, x, y, width }) => {
+        const hex = hexes[name.split(' ')[0]!]!
+        const tint = ground.map((part, i) => part * 0.74 + parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) * 0.26)
+        const [across, down, radius] = [(x + width / 2) * scale, (y + width / 2) * scale, (width / 2) * scale]
+        let [uneven, spilled] = [0, 0]
+        for (let py = Math.floor(down - radius - 12); py < down + radius + 12; py++) for (let px = Math.floor(across - radius - 12); px < across + radius + 12; px++) {
+          const far = Math.hypot(px + 0.5 - across, py + 0.5 - down)
+          if (far < radius - 1.5 && (apart(circle(px, py), tint) > 2 || apart(over(px, py), tint) > 2)) uneven++
+          // The z floats over the top right, so the whole face is looked at under the middle only.
+          if (far > radius + 1.5 && (apart(circle(px, py), ground) > 2 || (py > down && apart(drawn(px, py), ground) > 2))) spilled++
         }
-        // The faintest place on the rim's line, away from the z.
-        let rim = 255
-        for (let angle = 0; angle < 270; angle += 5) {
-          const [across, down] = [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)]
-          rim = Math.min(rim, Math.max(...[23, 23.5, 24].map((far) => off(Math.floor(middle + across * far * scale), Math.floor(middle + down * far * scale)))))
-        }
-        return { rim, spilled }
-      }, { png: shot.toString('base64'), size: box.width + room * 2 })
-    }
+        return { name, uneven, spilled }
+      })
+    }, { shots: [withFaces, bare, over], faces, hexes: BOT_COLOUR_HEX as Record<string, string>, scale: 3 })
     await page.close()
-    for (const face of Object.values(painted)) {
-      expect(face.spilled).toBe(0)
-      expect(face.rim).toBeGreaterThan(12)
-    }
-    expect(faces).toHaveLength(48)
-    expect(faces.filter((face) => face.outside > 0)).toEqual([])
-    // Large enough to fill the circle, whose cut is then the body's only edge.
-    expect(faces.filter((face) => face.reach < 0.7 || !face.body)).toEqual([])
+    expect(seen).toEqual(BOT_COLOURS.flatMap((colour) => ['idle', 'paused'].map((state) => ({ name: `${colour} ${state}`, uneven: 0, spilled: 0 }))))
   }, 90_000)
 
   /**

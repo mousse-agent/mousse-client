@@ -101,6 +101,7 @@ import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
 import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
 import { BotBoxBar } from './BotBoxBar'
+import { BubbleRoom } from '../components/BoxBar'
 import { JumpToLatest } from '../components/JumpToLatest'
 import { BotQuestions } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
@@ -2273,6 +2274,7 @@ export function BotChat({
           <div ref={composerArea} className="m-thread__composer bot-chat__composer">
             {tasksPill && onOpenTasks && <BotTasksButton botId={bot.id} tasks={bot.tasks} onOpen={onOpenTasks} />}
             {rows.length > 0 && <JumpToLatest news={unseen} shown={unseen || away} onClick={toEnd} />}
+            <BubbleRoom on={jobs.length > 0} conversation={transcript} land={land} />
             <BotBoxBar
               bot={bot}
               pinned={pinnedOff}

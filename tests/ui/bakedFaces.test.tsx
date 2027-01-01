@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { createElement } from 'react'
 import { fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYES, BOT_KINDS, type KnownBotLook } from '../../src/ui/bots/look'
+import { BOT_ACCESSORIES, BOT_COLOUR_HEX, BOT_COLOURS, BOT_EYES, BOT_KINDS, type KnownBotLook } from '../../src/ui/bots/look'
 import { BOT_FACE_STATES, BotFace } from '../../src/ui/bots/face/BotFace'
 import { LazyBotFace } from '../../src/ui/bots/face/LazyBotFace'
 import { allBakedFaces, BAKED_FACE_STATES, bakedFaceFile, bakedFaceLayers } from '../../src/ui/bots/face/bakedFaces'
@@ -53,7 +53,7 @@ describe('baked bot faces', () => {
     expect(view.container.querySelector('svg.bot-face-still')).not.toBeNull()
   })
 
-  it('stand in a round frame as the whole mouse, cut by the circle alone, with the z outside it', () => {
+  it('stand in a circle tinted with its colour as the whole mouse, cut by the circle alone, with the z outside it', () => {
     const view = render(createElement(LazyBotFace, { look: { colour: 'pink', accessory: 'none' }, state: 'paused', size: 48, view: 'head', round: true }))
     const frame = view.container.querySelector('.bot-face--round')!
     expect([...frame.querySelectorAll<HTMLImageElement>('.bot-face-clip img')].map((img) => new URL(img.src).pathname)).toEqual([
@@ -62,9 +62,10 @@ describe('baked bot faces', () => {
       '/bot-faces/full/mouse-paused-nose.webp'
     ])
     expect(frame.querySelector(':scope > .bot-face-z')).not.toBeNull()
-    // The flat face keeps the frame.
+    expect(frame.getAttribute('style')).toContain(`--bot-face-colour: ${BOT_COLOUR_HEX.pink}`)
+    // The flat face keeps the circle and its tint.
     fireEvent.error(frame.querySelector('img')!)
-    expect(view.container.querySelector('.bot-face--round > svg.bot-face-still')).not.toBeNull()
+    expect(view.container.querySelector('.bot-face--round > svg.bot-face-still')!.parentElement!.getAttribute('style')).toContain(`--bot-face-colour: ${BOT_COLOUR_HEX.pink}`)
   })
 
   it('stack the mouse as body, eyes, nose, whiskers from 56 px, accessory', () => {

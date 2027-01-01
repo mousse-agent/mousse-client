@@ -34,14 +34,13 @@
   100% { opacity: 0; transform: translate(6px, -10px) scale(1.1); }
 }
 
-/* In a round frame (the Bots list): a fine rim and a faint backing, with none of the chat header's shine. The circle
-   inside the rim cuts the body; the head and both ears fit in it. */
+/* In a circle (the Bots list): one flat tint of the bot's own colour, with no rim and none of the chat header's shine.
+   It is solid, so a pressed or open row does not change it. The circle cuts the body; the head and both ears fit in it. */
 .bot-face--round {
   border-radius: 50%;
-  background: color-mix(in srgb, var(--ui-ink) 4%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-ink) 12%, transparent);
+  background: color-mix(in srgb, var(--bot-face-colour) 26%, var(--app-window-bg));
 }
-.bot-face-clip { position: absolute; inset: 1px; overflow: hidden; border-radius: 50%; }
+.bot-face-clip { position: absolute; inset: 0; overflow: hidden; border-radius: 50%; }
 /* A full picture shows 4.2 of the shader's units, and the circle 3.36 of them, round the middle of the head and ears.
    Asleep or stuck the mouse's head tilts and one ear swings out, so that middle is further left. */
 .bot-face-clip > .bot-face-layers { inset: auto; top: 7.8%; left: -12.5%; width: 125%; height: 125%; }

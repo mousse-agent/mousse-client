@@ -1,7 +1,8 @@
 // The one bar above the message box in Chromium with the app's styles, holding everything a chat can put there at once:
 // closed it is one row in the box's own shape, open it lies over the conversation without moving it, every button is
-// whole, on top and big enough, and a toast lies exactly over the closed bar. Locally it runs when Playwright's
-// Chromium is installed (`npx playwright install chromium`); CI installs it.
+// whole, on top and big enough, and a toast lies exactly over the closed bar. Swiped aside by a real finger, background
+// work is a bubble clear of what else floats there. Locally it runs when Playwright's Chromium is installed
+// (`npx playwright install chromium`); CI installs it.
 import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser, type Page } from 'playwright'
@@ -15,7 +16,8 @@ function measure(page: Page) {
       const found = document.querySelector(selector)?.getBoundingClientRect()
       return found && { left: found.left, right: found.right, top: found.top, bottom: found.bottom, width: found.width, height: found.height }
     }
-    const buttons = [...document.querySelectorAll<HTMLElement>('.m-box-bar button')].filter((button) => button.getClientRects().length > 0)
+    // Shrink to a bubble is a swipe for a finger: its button shows only to a keyboard.
+    const buttons = [...document.querySelectorAll<HTMLElement>('.m-box-bar button:not(.m-box-bar__aside)')].filter((button) => button.getClientRects().length > 0)
     const card = document.querySelector('.m-box-bar__card')!
     const reach = card.getBoundingClientRect()
     return {
@@ -60,8 +62,8 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     await server?.close()
   }, 60_000)
 
-  const open = async (width: number, query = '') => {
-    const page = await browser.newPage({ viewport: { width, height: 720 }, reducedMotion: 'reduce' })
+  const open = async (width: number, query = '', touch = false) => {
+    const page = await browser.newPage({ viewport: { width, height: 720 }, reducedMotion: touch ? 'no-preference' : 'reduce', hasTouch: touch })
     await page.goto(new URL(`tests/fixtures/boxBar/index.html${query}`, server.resolvedUrls!.local[0]).href)
     await page.locator('.m-box-row').first().waitFor({ timeout: 60_000 })
     await page.evaluate(() => document.fonts.ready)
@@ -162,6 +164,136 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     expect(toast!.top - arrow.bottom).toBeLessThanOrEqual(14)
     // Solid: nothing of the bar shows through.
     expect(await page.locator('.m-toast').evaluate((element) => getComputedStyle(element).backgroundColor)).not.toMatch(/rgba|\/ 0?\./)
+    await page.close()
+  }, 90_000)
+
+  /** A finger on the row, moved `dx` px across in steps of a frame, and lifted. */
+  const swipe = async (page: Page, dx: number, steps = 12) => {
+    const box = (await page.locator('.m-box-bar__row').boundingBox())!
+    const cdp = await page.context().newCDPSession(page)
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (let step = 1; step <= steps; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + (dx * step) / steps, y }] })
+      await page.evaluate(() => new Promise(requestAnimationFrame))
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+  }
+  /** Once nothing moves but the rings. */
+  const settled = (page: Page) => page.evaluate(() => Promise.all(document.getAnimations().filter((each) => each.effect?.getComputedTiming().iterations !== Infinity).map((each) => each.finished)).then(() => undefined))
+  /** Each thing that floats over the box, where it is, and whether a finger on it or 19 px beside its middle hits it. */
+  const floating = (page: Page) => page.evaluate(() => {
+    return ['.m-box-bubble', '.m-to-latest', '.bot-tasks-pill'].flatMap((name) => {
+      const element = document.querySelector(name)
+      if (!element) return []
+      const { left, right, top, bottom } = element.getBoundingClientRect()
+      const x = (left + right) / 2, y = (top + bottom) / 2
+      const hit = [[0, 0], [-19, 0], [19, 0], [0, -19], [0, 19]].every(([dx, dy]) => element.contains(document.elementFromPoint(x + dx!, y + dy!)))
+      return [{ name, left, right, bottom, hit }]
+    })
+  })
+
+  it.each([['left', 320, ''], ['left', 412, '&pill=12'], ['right', 320, ''], ['right', 320, '&pill=12'], ['right', 360, '&pill=120'], ['right', 412, '']] as const)('swiped %s at %i px%s, work is a bubble on that side, clear of Go to latest, and its room is the conversation’s', async (side, width, pill) => {
+    const page = await open(width, `?work${pill}`, true)
+    await settled(page)
+    const before = await measure(page)
+    await swipe(page, side === 'left' ? -130 : 130)
+    await page.locator('.m-box-bubble').waitFor()
+    // From its first frame on, Go to latest is not under it.
+    const first = await page.evaluate(() => ['.m-box-bubble', '.m-to-latest'].map((name) => document.querySelector(name)!.getBoundingClientRect()).map(({ left, right }) => ({ left, right })))
+    expect(first[0]!.right <= first[1]!.left || first[0]!.left >= first[1]!.right).toBe(true)
+    // Nor is anything else, all the way in: what is drawn moves inside its button.
+    const clear = await page.evaluate(() => {
+      const coming = document.getAnimations().find((each) => (each as CSSAnimation).animationName === 'm-box-bubble-in')
+      if (!coming) return 'not coming'
+      coming.pause()
+      const drawn = [...document.querySelectorAll('.m-box-bubble__face, .m-box-bubble__count')]
+      const others = [...document.querySelectorAll('.m-to-latest, .bot-tasks-pill')].map((each) => each.getBoundingClientRect())
+      let over = 0
+      for (let at = 0; at < 220; at += 10) {
+        coming.currentTime = at
+        for (const { left, right } of drawn.map((each) => each.getBoundingClientRect())) if (others.some((other) => right > other.left && left < other.right)) over += 1
+      }
+      coming.play()
+      return over
+    })
+    expect(clear).toBe(0)
+    await settled(page)
+    expect(await page.locator('.m-box-bar').count()).toBe(0)
+    const places = await floating(page)
+    expect(places.map(({ name, hit }) => [name, hit])).toEqual([['.m-box-bubble', true], ['.m-to-latest', true], ...(pill ? [['.bot-tasks-pill', true]] : [])])
+    const [bubble, ...others] = places
+    for (const other of others) expect(bubble!.right <= other.left - 4 || bubble!.left >= other.right + 4, other.name).toBe(true)
+    const after = await page.evaluate(() => ({ chat: document.querySelector('#chat')!.clientHeight, box: document.querySelector('.m-composer')!.getBoundingClientRect().top, title: document.title }))
+    expect(after.chat - before.chat.height).toBeGreaterThanOrEqual(48)
+    expect(after.box).toBeCloseTo(before.box.top, 0)
+    expect(after.box - bubble!.bottom).toBeGreaterThanOrEqual(4)
+    if (side === 'left') expect(bubble!.left).toBeCloseTo(before.box.left, 0)
+    else if (!pill) expect(bubble!.right).toBeCloseTo(before.box.right, 0)
+    // The lift opened nothing, and a tap brings the row back.
+    expect(after.title).not.toBe('opened')
+    await page.locator('.m-box-bubble').tap()
+    await page.locator('.m-box-bar').waitFor()
+    expect(await page.locator('.m-box-bubble').count()).toBe(0)
+    await settled(page)
+    expect(await measure(page)).toMatchObject({ card: before.card, box: before.box })
+    await page.close()
+  }, 90_000)
+
+  it('draws nothing of Go to latest once it has faded, and hides it at once under the open list', async () => {
+    const page = await open(360, '', true)
+    const arrow = (act: string) => page.evaluate(`(async () => {
+      const arrow = document.querySelector('.m-to-latest')
+      const look = () => [getComputedStyle(arrow).visibility, Number(getComputedStyle(arrow).opacity)]
+      ${act}
+    })()`)
+    // See-through but still drawn, it left the conversation under it painted twice in WebView 124.
+    expect(await arrow(`arrow.toggleAttribute('data-hidden', true)
+      const fade = arrow.getAnimations()
+      for (const each of fade) { each.pause(); each.currentTime = 80 }
+      const [seen, opacity] = look()
+      for (const each of fade) each.finish()
+      return [seen, opacity > 0 && opacity < 1, ...look()]`)).toEqual(['visible', true, 'hidden', 0])
+    expect(await arrow(`arrow.removeAttribute('data-hidden')
+      const fade = arrow.getAnimations()
+      for (const each of fade) { each.pause(); each.currentTime = 8 }
+      const seen = look()[0]
+      for (const each of fade) each.finish()
+      document.querySelector('.m-box-bar__toggle').click()
+      await new Promise(requestAnimationFrame)
+      return [seen, look()[0]]`)).toEqual(['visible', 'hidden'])
+    await page.close()
+  }, 90_000)
+
+  it('follows the finger without drawing anything again, and a short swipe lets the row go back to its place', async () => {
+    const page = await open(360, '?work', true)
+    await page.evaluate(() => {
+      const changes: string[] = Object.assign(window, { changes: [] as string[] }).changes
+      new MutationObserver((all) => { for (const { type, attributeName, target } of all) changes.push(`${type} ${attributeName} ${(target as Element).className}`) })
+        .observe(document.querySelector('.m-thread')!, { subtree: true, childList: true, attributes: true })
+    })
+    await swipe(page, -60, 20)
+    const changes = await page.evaluate(() => (window as unknown as { changes: string[] }).changes)
+    // The running times tick once a second by themselves (text, not counted here).
+    expect([...new Set(changes)]).toEqual(['attributes style m-box-bar__card'])
+    expect(await page.locator('.m-box-bubble').count()).toBe(0)
+    expect(await page.locator('.m-box-bar__card').getAttribute('style')).toBe('')
+    expect(await page.title()).not.toBe('opened')
+    await page.close()
+  }, 90_000)
+
+  it('has a button in the row’s place for a keyboard, and gives the focus to what comes', async () => {
+    const page = await open(360, '?work')
+    await page.locator('.m-box-row__words').focus()
+    await page.keyboard.press('Tab')
+    const button = page.getByRole('button', { name: 'Shrink to a bubble' })
+    expect(await button.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(36)
+    await page.keyboard.press('Enter')
+    const bubble = page.getByRole('button', { name: 'Show background work: 3 running' })
+    expect(await bubble.evaluate((element) => element === document.activeElement && (element as HTMLElement).dataset.side)).toBe('left')
+    await page.keyboard.press('Enter')
+    expect(await page.evaluate(() => document.activeElement?.className)).toBe('m-box-row__words')
     await page.close()
   }, 90_000)
 })

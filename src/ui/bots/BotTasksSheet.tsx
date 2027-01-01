@@ -71,12 +71,13 @@ export function BotTasksButton({ botId, tasks, onOpen }: {
     <button
       type="button"
       className="bot-tasks-pill"
+      data-wide={open > 99 || undefined}
       aria-label={`Checklist, ${progress}`}
       title={`Checklist · ${progress}`}
       onClick={onOpen}
     >
       <RowTodo size={15} aria-hidden />
-      <span className="bot-tasks-pill__count">{open}</span>
+      <span className="bot-tasks-pill__count">{open > 99 ? '99+' : open}</span>
     </button>
   )
 }

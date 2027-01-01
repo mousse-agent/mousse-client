@@ -38,6 +38,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &steerReadMs=8000  (a steered message waits that long before the running reply reads it, as while a command runs)
  *   &steerWaitsFor=npm+test  (with it, a waiting steer says it waits for that command, and Send now ends the wait)
  *   &tickMs=600  (a reply writes its next words that often, 60 by default, so one can be watched for longer)
+ *   &workMs=3000  (what the redesign thread runs in the background changes that often, then ends, and more starts)
  *   &longReply=6  (a message sent is answered with a reply of that many long parts, to measure one as it grows)
  *   &latencyMs=600  (each call to the computer takes that long; 250 by default)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
