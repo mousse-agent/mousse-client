@@ -14,7 +14,7 @@ import { ReportButton } from '../reports/ReportButton'
 import { SecretShareChip, SecretSharesContext } from '../bots/SecretShareChip'
 import { plainErrorMessage } from '../lib/plainError'
 import { showToast } from '../toast/toastStore'
-import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
+import { BoxedRowsContext, LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
 import { HEADLINE_MS, useHeldStep } from './heldStep'
 import { SoftSwap } from './SoftSwap'
@@ -93,6 +93,7 @@ import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem, useNow } from './ToolCards'
 import { Collapse } from '../components/Collapse'
+import { GlideFold } from '../components/GlideFold'
 import { Spinner as LoadingSpinner } from '../components/primitives'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
 import { STEER_ROW_PREFIX, steerRowKey, steerWaitWords } from '../lib/steersOnTheWay'
@@ -848,7 +849,7 @@ function TurnProgressRow({ replies, phase, waiting, now, run, nested, open, onOp
         )}
       </div>
       {rows.length > 0 && (
-        <Collapse open={shown}>
+        <GlideFold open={shown}>
           <div
             ref={scrollRef}
             className="m-tl-group-scroll"
@@ -859,13 +860,15 @@ function TurnProgressRow({ replies, phase, waiting, now, run, nested, open, onOp
           >
             <div ref={rowsRef} className="m-tl-group">
               <LiveRunBodyContext.Provider value>
-                {rows.map((item) => (
-                  <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
-                ))}
+                <BoxedRowsContext.Provider value>
+                  {rows.map((item) => (
+                    <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
+                  ))}
+                </BoxedRowsContext.Provider>
               </LiveRunBodyContext.Provider>
             </div>
           </div>
-        </Collapse>
+        </GlideFold>
       )}
       <span ref={statusRef} className="m-sr-only" role="status" />
     </div>
@@ -1315,7 +1318,7 @@ const TurnView = memo(function TurnView({
               else
                 rows.push(
                   ...segments.slice(0, first).map((segment) => drawSegment(segment, false)),
-                  <Collapse key={`${id}-worked-fold`} open={isOpen({ items })}>{segments.slice(first, last + 1).map((segment) => drawSegment(segment, false))}</Collapse>,
+                  <GlideFold key={`${id}-worked-fold`} open={isOpen({ items })}><div className="m-tl-fold">{segments.slice(first, last + 1).map((segment) => drawSegment(segment, false))}</div></GlideFold>,
                   ...segments.slice(last + 1).map((segment) => drawSegment(segment, false)),
                 )
               if (openedAnswer(index))

@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Type @ in a Group to find your own bots that are not in it yet. Tap one to add it, and it is tagged once it is there.
 - A bot's whole name typed out in a Group now tags it too, as it does for a person.
 - Tap any bot in a Group to open its settings. For somebody else's bot you see what it can do and who can use it.
+- In a thread, tap Worked for and its steps open right below it. The line you tapped no longer jumps off the screen.
 - While an agent works, its line says more: what it just ran, what it waits for, and a countdown before it tries again.
 - That line stays long enough to read and changes softly, so it no longer flickers when the agent is quick.
 - When you switch a thread's model, the note about it stands right under your message, above the agent's work.

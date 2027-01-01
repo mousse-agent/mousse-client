@@ -709,7 +709,6 @@ export class FakeSession implements ComputerSession {
       const moment = moments[0]
       if (!moment) {
         clearInterval(this.streams.get(threadId))
-        this.turnNow.delete(threadId)
         answer()
         return this.stream(threadId, assistantId, replyFor(text))
       }

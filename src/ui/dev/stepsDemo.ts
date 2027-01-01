@@ -38,13 +38,15 @@ export function stepsDemoBotChat(messages: readonly BotChatMessage[], count: num
         { icon: 'memory', text: 'remembered', highlight: 'you like the early bus' },
       ],
     },
-    { id: 'sd-3', at: minutesAgo(6), author: 'owner', kind: 'text', text: 'Good. Make your texts bigger and copy my lake photos over while I pack.', chips: [], replyTo: { id: 'sd-2', author: 'bot', text: `${PLAN.replace(/\s+/g, ' ').slice(0, 159)}…` } },
+    { id: 'sd-3', at: minutesAgo(6), author: 'owner', kind: 'text', text: 'Good. Make your texts bigger and copy my lake photos over while I pack.', chips: [] },
     {
       id: 'sd-4', at: minutesAgo(6), author: 'bot', kind: 'notice', systemLine: true, chips: [],
       text: 'Text size: 14 → 16\nFollow the system theme: On → Off',
       cards: [{ type: 'settings', undo: true, changes: [{ name: 'Text size', from: '14', to: '16' }, { name: 'Follow the system theme', from: 'On', to: 'Off' }] }],
     },
     { id: 'sd-5', at: minutesAgo(5), author: 'bot', kind: 'text', workedMs: 4000, text: 'The text is bigger now. The photos are on their way, and I’ll tell you when they are all there.', chips: [{ icon: 'edit', text: 'changed', highlight: 'two settings' }], cards: [{ type: 'watcher', watcherId: 'w-photos', title: 'Copy the lake photos', command: 'rsync -a --stats camera/lake/ photos/lake/', started: true }] },
+    { id: 'sd-5q', at: minutesAgo(4), author: 'owner', kind: 'text', text: 'Is there a later bus back?', chips: [], replyTo: { id: 'sd-2', author: 'bot', text: `${PLAN.replace(/\s+/g, ' ').slice(0, 159)}…` } },
+    { id: 'sd-5a', at: minutesAgo(4), author: 'bot', kind: 'text', workedMs: 2000, text: 'Yes, one at 19:10. It stops at the station too.', chips: [{ icon: 'web', text: 'read a page', highlight: 'example.com' }] },
     {
       id: 'sd-6', at: minutesAgo(2), author: 'bot', kind: 'text', workedMs: 3000, text: 'All 214 lake photos are copied.', chips: [],
       cards: [{ type: 'watcher', watcherId: 'w-photos', title: 'Copy the lake photos', command: 'rsync -a --stats camera/lake/ photos/lake/', result: { status: 'done', tail: 'Number of files: 214\nTotal file size: 1.9G bytes\nCopied in 2m 41s' } }],
