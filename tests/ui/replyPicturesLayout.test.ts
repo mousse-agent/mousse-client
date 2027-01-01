@@ -70,6 +70,8 @@ describe.skipIf(!ready)('pictures in a reply', () => {
     await page.evaluate(() => (window as unknown as { showPictures(): void }).showPictures())
     const tall = page.locator('button.bot-image').nth(2)
     await tall.waitFor({ timeout: 60_000 })
+    // Before it has arrived, a tap on it opens nothing.
+    await expect.poll(() => tall.evaluate((picture) => picture.querySelector('img')?.naturalWidth ?? 0), { timeout: 60_000 }).toBeGreaterThan(0)
     // Only its top is in view.
     const top = () => tall.evaluate((picture) => Math.round(picture.getBoundingClientRect().top))
     await tall.evaluate((picture) => window.scrollBy(0, picture.getBoundingClientRect().top - 440))
