@@ -27,7 +27,7 @@ const faces = (['mouse', 'mousse'] as const).flatMap((kind) => BOT_FACE_STATES.f
 ))))
 
 createRoot(document.getElementById('root')!).render(
-  new URLSearchParams(location.search).has('faces') ? <div>{faces}</div> : <div style={{ padding: '0 16px', background: 'var(--app-window-bg)' }}>
+  new URLSearchParams(location.search).has('faces') ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, padding: 16 }}>{faces}</div> : <div style={{ padding: '0 16px', background: 'var(--app-window-bg)' }}>
     <Sidebar lists={{ projects: [], threads: [], chats: [], bots, status: {}, receivedAt: 0 }} tab="chats" order="recent" selectedBotId="open" computerOf={(id) => computers[id]} onOpenThread={() => {}} onOpenChat={() => {}} onOpenBot={() => {}} />
   </div>,
 )

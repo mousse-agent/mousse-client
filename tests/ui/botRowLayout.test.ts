@@ -65,8 +65,8 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     expect(light).toEqual({ rows, sideways: false })
   }, 90_000)
 
-  it('holds the head with both ears in its round face, awake and asleep: only the body meets the circle', async () => {
-    const page = await browser.newPage({ viewport: { width: 400, height: 800 }, reducedMotion: 'reduce' })
+  it('holds the head with both ears in its round face, awake and asleep: only the body meets the circle, which cuts it inside a rim', async () => {
+    const page = await browser.newPage({ viewport: { width: 560, height: 800 }, deviceScaleFactor: 3, reducedMotion: 'reduce' })
     await page.goto(new URL('tests/fixtures/botRow/index.html?faces', server.resolvedUrls!.local[0]).href)
     await page.locator('.bot-face--round').first().waitFor({ timeout: 60_000 })
     const faces = await page.evaluate(async () => {
@@ -99,7 +99,44 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
       }
       return seen
     })
+    // As painted: a rim all round, and nothing of the body past it.
+    const painted: Record<string, { rim: number; spilled: number }> = {}
+    for (const state of ['idle', 'paused']) {
+      const box = (await page.locator(`.bot-face--round[data-kind="mouse"][data-state="${state}"]`).first().boundingBox())!
+      const room = 7
+      const shot = await page.screenshot({ clip: { x: box.x - room, y: box.y - room, width: box.width + room * 2, height: box.height + room * 2 } })
+      painted[state] = await page.evaluate(async ({ png, size }) => {
+        const picture = new Image()
+        picture.src = `data:image/png;base64,${png}`
+        await picture.decode()
+        const canvas = document.createElement('canvas')
+        ;[canvas.width, canvas.height] = [picture.width, picture.height]
+        const context = canvas.getContext('2d', { willReadFrequently: true })!
+        context.drawImage(picture, 0, 0)
+        const { data } = context.getImageData(0, 0, picture.width, picture.height)
+        const middle = picture.width / 2
+        const scale = picture.width / size
+        /** How far a pixel is from the page's colour, which the corner shows. */
+        const off = (x: number, y: number) => Math.max(...[0, 1, 2].map((part) => Math.abs(data[(y * picture.width + x) * 4 + part]! - data[part]!)))
+        let spilled = 0
+        // Under the middle only: the z floats over the top right.
+        for (let y = Math.ceil(middle); y < picture.height; y++) for (let x = 0; x < picture.width; x++) {
+          if (Math.hypot(x + 0.5 - middle, y + 0.5 - middle) > 25 * scale && off(x, y) > 2) spilled++
+        }
+        // The faintest place on the rim's line, away from the z.
+        let rim = 255
+        for (let angle = 0; angle < 270; angle += 5) {
+          const [across, down] = [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)]
+          rim = Math.min(rim, Math.max(...[23, 23.5, 24].map((far) => off(Math.floor(middle + across * far * scale), Math.floor(middle + down * far * scale)))))
+        }
+        return { rim, spilled }
+      }, { png: shot.toString('base64'), size: box.width + room * 2 })
+    }
     await page.close()
+    for (const face of Object.values(painted)) {
+      expect(face.spilled).toBe(0)
+      expect(face.rim).toBeGreaterThan(12)
+    }
     expect(faces).toHaveLength(48)
     expect(faces.filter((face) => face.outside > 0)).toEqual([])
     // Large enough to fill the circle, whose cut is then the body's only edge.
