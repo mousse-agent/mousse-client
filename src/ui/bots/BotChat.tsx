@@ -42,6 +42,7 @@ import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
+import { Shine } from '../components/Shine'
 import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
 import { failedOnItsWay, isTakenBack, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
@@ -104,6 +105,7 @@ import { BubbleRoom } from '../components/BoxBar'
 import { JumpToLatest } from '../components/JumpToLatest'
 import { BotQuestions } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
+import { BotReminderRows, BotRemindersToggle } from './BotReminderRows'
 import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
@@ -145,7 +147,7 @@ import type { SecformField } from './secform'
 import { botMessageFrom, type BotMessageFrom } from './botMessages'
 import { messageKey, useWriting, withWriting } from './botWriting'
 import { loadBotDetail } from './botDetailStore'
-import { isRowCard, rowKeyOf } from './reminderRows'
+import { reminderEntries } from './reminderRows'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import { LazyBotFace } from './face/LazyBotFace'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from './look'
@@ -155,6 +157,7 @@ import { botFindText, useBotChatFind } from './useBotChatFind'
 import { DayLine } from './DayLine'
 import './bots.css'
 import { Collapse } from '../components/Collapse'
+import { GlideFold } from '../components/GlideFold'
 import { dismissToast, PLAIN_TOAST_MS, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
 
@@ -358,7 +361,7 @@ function TypingBubble({ bot, offline, status, starts }: { bot: ListBot; offline:
           ) : (
             <span className={`bot-typing-row${still ? ' is-still' : ''}`}>
               <span className="bot-typing-dots" aria-hidden><i /><i /><i /></span>
-              <span className="bot-typing-status" title={words}>{words}</span>
+              <span className="bot-typing-status" title={words}>{words}{!still && <Shine words={words} />}</span>
             </span>
           )}
         </div>
@@ -543,6 +546,9 @@ const Message = memo(function Message({
 }: MessageProps) {
   const [stepsOpen, setStepsOpen] = useState(false)
   const cards = row.cards?.length ? row.cards : undefined
+  // The reminders it set, changed, removed or listed: one line where its time worked stands, which then shows under them.
+  const reminders = useMemo(() => reminderEntries(cards), [cards])
+  const [remindersOpen, setRemindersOpen] = useState(false)
   const applets = row.applets?.length ? row.applets : undefined
   const message = useMemo(() => ({ ...row, text: shownText(row) }), [row])
 
@@ -644,6 +650,18 @@ const Message = memo(function Message({
   const copySource = from ? from.message : cards ? row.text : message.text
   const faceLook = sender?.look ?? DEFAULT_BOT_LOOK
   const displayName = from ? senderName(from, sender) : bot.name
+  const stepsList = <BotSteps chips={steps} onOpenThread={onOpenThread} />
+  const worked = steps.length > 0 && (
+    <button
+      type="button"
+      className="bot-worked"
+      aria-expanded={stepsOpen}
+      onClick={() => setStepsOpen((open) => !open)}
+    >
+      {message.workedMs === undefined ? 'Steps' : formatWorkedFor(message.workedMs)}
+      <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
+    </button>
+  )
   const react = onReact && !message.systemLine ? (emoji: string | null) => onReact(message.id, emoji) : undefined
 
   return (
@@ -744,22 +762,19 @@ const Message = memo(function Message({
         {!!unique.length && <BotOtherFiles files={unique} images={images} bots={bots} botId={bot.id} message={message} />}
         <SameFileLinks files={sameAbove} onShow={onShow} />
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
-        <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
-        {(steps.length > 0 || message.cut) && (
+        {reminders.length === 0 && <Collapse open={stepsOpen}>{stepsList}</Collapse>}
+        {(reminders.length > 0 || worked || message.cut) && (
           <div className="bot-bubble-foot">
-            {steps.length > 0 && (
-              <button
-                type="button"
-                className="bot-worked"
-                aria-expanded={stepsOpen}
-                onClick={() => setStepsOpen((open) => !open)}
-              >
-                {message.workedMs === undefined ? 'Steps' : formatWorkedFor(message.workedMs)}
-                <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
-              </button>
-            )}
+            {reminders.length > 0 ? <BotRemindersToggle entries={reminders} open={remindersOpen} onToggle={() => setRemindersOpen((open) => !open)} /> : worked}
             {message.cut && <span className="bot-cut-mark">Stopped{onRetry && <>{' · '}<button type="button" onClick={onRetry}>Retry</button></>}</span>}
           </div>
+        )}
+        {reminders.length > 0 && (
+          <GlideFold open={remindersOpen}>
+            <BotReminderRows bots={bots} botId={bot.id} entries={reminders} />
+            {worked}
+            <GlideFold open={stepsOpen}>{stepsList}</GlideFold>
+          </GlideFold>
         )}
         {reaction && (
           <BotReactionBadge emoji={reaction} phase={reactionPhase} disabled={reactionPhase === 'sending'}
@@ -1301,9 +1316,8 @@ export function BotChat({
     }
   }, [bot.id, bots, put, announce])
 
-  // The bot's automations and reminders, for the rows in its chat: read again for a new row, and as the bot changes.
-  const rowKeys = [...new Set(chat?.messages.flatMap((message) => (message.cards ?? []).filter(isRowCard).map(rowKeyOf)))].join('\n')
-  useEffect(() => { if (rowKeys) void loadBotDetail(bots, bot.id, rowKeys.split('\n')) }, [rowKeys, bot.id, bots, changeKey])
+  // The bot's automations and reminders are read for the rows open in its chat, and again as the bot changes.
+  useEffect(() => { void loadBotDetail(bots, bot.id) }, [bot.id, bots, changeKey])
 
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!followed.current || !chatRef.current?.hasMore) return false

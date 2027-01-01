@@ -75,10 +75,12 @@ import { LiveRunBodyContext, RecoveredFailuresContext, useOfflineComputer, useTi
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
 import { Collapse } from '../components/Collapse'
+import { Shine } from '../components/Shine'
 import { useSubagentProviderId } from '../lib/subagentProvider'
 
-export function Shimmer({ active, children, className = '' }: { active: boolean; children: ReactNode; className?: string }) {
-  return <span className={`m-tl-shimmer${active ? ' m-tl-shimmer--active' : ''} ${className}`.trim()}>{children}</span>
+/** A line's words, swept by a bright band while `active`. `children` draws them where they are more than the plain words. */
+export function Shimmer({ active, words, children = words, className = '' }: { active: boolean; words: string; children?: ReactNode; className?: string }) {
+  return <span className={`m-tl-shimmer${active ? ' m-tl-shimmer--active' : ''} ${className}`.trim()}>{children}{active && <Shine words={words} />}</span>
 }
 
 export function Spinner({ size = 14 }: { size?: number }) {
@@ -214,7 +216,7 @@ export function ToolRow({
             {icon}
           </ToolStateIcon>
         ))}
-      <Shimmer active={animating && shimmer} className={`m-tl-row__label${detail ? '' : ' m-tl-row__label--alone'}${loud ? ' m-tl-row__label--error' : ''}`}>
+      <Shimmer active={animating && shimmer} words={label} className={`m-tl-row__label${detail ? '' : ' m-tl-row__label--alone'}${loud ? ' m-tl-row__label--error' : ''}`}>
         <span title={labelTitle}>{label}</span>
       </Shimmer>
       {detail && <span className={`m-tl-row__detail${detailMono ? ' m-tl-mono' : ''}${detailFile ? ' m-tl-row__file' : ''}`} title={detail}>{detail}</span>}
@@ -839,7 +841,7 @@ function QuickActionCard({ tool, state }: { tool: ChatToolCall; state: ToolState
       header={
         <>
           <KindIcon size={16} className="m-tl-card__icon" />
-          <Shimmer active={state === 'running'} className="m-tl-card__label">New quick action</Shimmer>
+          <Shimmer active={state === 'running'} words="New quick action" className="m-tl-card__label" />
           <span className="m-tl-card__detail">{name}</span>
           {state === 'done' && (rejected ? <X size={14} className="m-tl-mark m-tl-mark--warn" /> : <Check size={14} className="m-tl-mark m-tl-mark--ok" />)}
           {state === 'error' && <StatusMark state="error" />}

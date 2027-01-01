@@ -503,7 +503,7 @@ function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
         <div className="m-tl-chrome m-tl-row" data-testid="chat-item" data-role="system" data-animating={compacting || undefined}>
           <div className="m-tl-row__header">
             <span className="m-tl-row__icon">{compacting ? <Spinner size={16} /> : running ? <WifiOff size={16} /> : <Check size={16} />}</span>
-            <Shimmer active={compacting} className="m-tl-row__label m-tl-row__label--alone">{compacting ? 'Compacting context…' : running ? `Was compacting when ${offline} went offline` : item.text.trim().split('\n')[0] || 'Context compacted'}</Shimmer>
+            <Shimmer active={compacting} words={compacting ? 'Compacting context…' : running ? `Was compacting when ${offline} went offline` : item.text.trim().split('\n')[0] || 'Context compacted'} className="m-tl-row__label m-tl-row__label--alone" />
           </div>
         </div>
       )
@@ -786,7 +786,7 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
           {headline && (
             <div className="m-tl-live__thought" title={headlineTitle}>
               <span className="m-tl-icon"><ThinkingIcon size={18} /></span>
-              <Shimmer active className="m-tl-live__headline">{headline}</Shimmer>
+              <Shimmer active words={headline} className="m-tl-live__headline" />
             </div>
           )}
           {progress && (
