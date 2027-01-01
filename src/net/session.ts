@@ -93,9 +93,9 @@ export interface SessionLink {
   /**
    * The settled result of an earlier call by its request id (`rpc.result.get`; an engine link's `result.get`), without
    * sending its params again. `method` is the call's. The computer answers `outcome_uncertain` when it can't account
-   * for the call (never received, or still running).
+   * for the call (never received, or still running there; an engine link waits up to `deadlineMs` for one that runs).
    */
-  rpcResult?(id: string, method: string): Promise<unknown>
+  rpcResult?(id: string, method: string, deadlineMs?: number): Promise<unknown>
   /**
    * A bot's file read whole in one stream on the bulk lane (`mousse.blob` `botFile`), from a computer whose `net.info`
    * says `botFileBlob`. Refused `rate_limited` while two such reads already run; `too_large` past `maxBytes`.

@@ -91,4 +91,20 @@ describe('the outbox keeps the app going for its sends with files', () => {
     endUpload('k1')
     expect(uploadSummary().count).toBe(0)
   })
+
+  it('says what else keeps the app going, without asking to notify, and a message goes first', async () => {
+    const out = sink()
+    const stop = startUploadKeepAlive(out)
+    const words = { title: 'Sending your changes', text: 'Your computer is working on it' }
+    const release = holdUpload('commit.node', words)
+    expect(out.log).toEqual([{ count: 1, sent: 0, total: 0, words }])
+    const sent = holdUpload('m1')
+    expect(uploadSummary()).toEqual({ count: 1, sent: 0, total: 0 })
+    sent()
+    expect(uploadSummary()).toEqual({ count: 1, sent: 0, total: 0, words })
+    release()
+    await vi.advanceTimersByTimeAsync(KEEP_ALIVE_LINGER_MS)
+    expect(out.log.at(-1)).toBe('hide')
+    stop()
+  })
 })

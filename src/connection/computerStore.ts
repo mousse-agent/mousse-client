@@ -10,7 +10,9 @@ import { isComputerAccessLoss, isLinkDown, isUnreachable, LinkDownError } from '
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type BotSendOptions, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
-import { ThreadBrowserWatch } from './threadPanels'
+import { ThreadBrowserWatch, type ThreadPanelsApi } from './threadPanels'
+import { THREAD_GIT_READS, type ThreadGitApi } from './threadGit'
+import { CommitRuns } from './commitRuns'
 import { NetError } from '../net/errors'
 import { isTakenBack, Outbox, type OutboxItem } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
@@ -435,6 +437,16 @@ export class ComputerStore {
     delayNow: () => (this.current.link === 'open' ? undefined : 'offline'),
   })
 
+  /** Commits on their way to a push or a pull request: they go on over the next link, whatever is on screen. */
+  readonly commits: CommitRuns = new CommitRuns({
+    git: async (signal) => {
+      const { git } = await this.whenOpen(false, signal, true)
+      if (!git) throw new Error('This computer no longer takes commits from the phone.')
+      return git
+    },
+    hold: () => holdUpload(`commit.${this.options.nodeId}`, { title: 'Sending your changes', text: 'Your computer is working on it' }),
+  })
+
   /**
    * The holds that keep the app going while sends with files wait in the outbox or go (`holdUpload`), by each item's
    * key: the same key its bytes are reported by, so one message counts once.
@@ -724,6 +736,7 @@ export class ComputerStore {
     this.threadChanges.dispose()
     this.answers.cancelAll()
     this.secrets.cancelAll()
+    this.commits.dropAll()
     this.abortThreadSends()
     this.outbox.clear(new LinkDownError())
     this.listeners.clear()
@@ -875,11 +888,7 @@ export class ComputerStore {
   bots(): ComputerBots | undefined {
     if (!this.latestSession()?.bots) return undefined
     this.botsApi ??= liveApi<ComputerBots>(
-      {
-        latest: () => this.latestSession(),
-        whenOpen: () => this.whenOpen(),
-        openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
-      },
+      this.source(),
       (session) => session.bots,
       this.outbox,
       {
@@ -915,6 +924,29 @@ export class ComputerStore {
       get: (target, prop) => (prop === 'follow' ? follow : prop === 'onVoiceAsk' ? onVoiceAsk : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
     })
     return this.botsView
+  }
+
+  private gitApi?: ThreadGitApi
+  private changesApi?: Pick<ThreadPanelsApi, 'changedFiles' | 'changedFile'>
+
+  /** Git of the threads' folders, the same object across reconnects: reads wait for the link, a choice of files does not. */
+  git(): ThreadGitApi | undefined {
+    if (!this.latestSession()?.git) return undefined
+    return (this.gitApi ??= liveApi<ThreadGitApi>(this.source(), (session) => session.git, this.outbox, {}, (name) => THREAD_GIT_READS.has(name)))
+  }
+
+  /** What the threads changed, read over whichever link is open. */
+  changes(): Pick<ThreadPanelsApi, 'changedFiles' | 'changedFile'> | undefined {
+    if (!this.latestSession()?.panels) return undefined
+    return (this.changesApi ??= liveApi<Pick<ThreadPanelsApi, 'changedFiles' | 'changedFile'>>(this.source(), (session) => session.panels, this.outbox, {}, () => true))
+  }
+
+  private source() {
+    return {
+      latest: () => this.latestSession(),
+      whenOpen: () => this.whenOpen(),
+      openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
+    }
   }
 
   private speechApi?: ComputerSpeech
@@ -975,11 +1007,7 @@ export class ComputerStore {
    */
   private botBrowsers(): BotBrowsers {
     if (this.browsersApi) return this.browsersApi
-    const source = {
-      latest: () => this.latestSession(),
-      whenOpen: () => this.whenOpen(),
-      openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
-    }
+    const source = this.source()
     const calls = liveApi<BotBrowsers>(source, (session) => session.bots?.browsers, this.outbox, {}, (name) => BOT_BROWSER_READS.has(name))
     this.browsersApi = {
       offered: () => calls.offered(),
@@ -1181,6 +1209,7 @@ export class ComputerStore {
     this.clearOutbox('This computer removed this phone.', undefined, handedOver)
     this.answers.cancelAll()
     this.secrets.cancelAll()
+    this.commits.dropAll()
     this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', listsError: undefined, unreachable: undefined, grant: this.grant })
   }
 

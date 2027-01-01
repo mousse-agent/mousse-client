@@ -171,18 +171,19 @@ describe('a thread’s page', () => {
 
   it('lists the thread’s changes and shows a file’s diff, a step back at a time', async () => {
     renderApp({ signedIn: true, routes: pageAt('changes') })
-    const files = await screen.findByRole('list', { name: 'Changed files' })
-    expect(screen.getByText(/2 files/)).toBeInTheDocument()
-    fireEvent.click(within(files).getByRole('button', { name: /app\.css/ }))
+    // It opens on what is not committed; the whole thread's changes are a tab away.
+    expect(await screen.findByText('1 of 1 file chosen')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'This thread' }))
+    expect(await screen.findByText(/2 files/)).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('list', { name: 'Changed files' })).getByRole('button', { name: /app\.css/ }))
     const diff = await screen.findByRole('region', { name: 'Changes in app.css' })
     expect(heading()).toBe('app.css')
     expect(diff.querySelector('[data-kind="del"] .m-diff__text')?.textContent).toBe('  z-index: 10;')
     expect(diff.querySelector('[data-kind="add"] .m-diff__text')?.textContent).toBe('  z-index: 20;')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
-    // Uncommitted changes are a tab away.
-    fireEvent.click(screen.getByRole('tab', { name: 'Uncommitted' }))
-    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Changed files' })).getAllByRole('button')).toHaveLength(1))
+    // Back at the tab it was opened from.
+    expect(screen.getByText(/2 files/)).toBeInTheDocument()
   })
 
   it('shows the thread’s pull request with its checks and comments', async () => {

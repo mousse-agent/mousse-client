@@ -121,6 +121,7 @@ import CpuIcon from '@hugeicons/core-free-icons/CpuIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import GitPullRequestDraftIcon from '@hugeicons/core-free-icons/GitPullRequestDraftIcon'
+import MinusSignIcon from '@hugeicons/core-free-icons/MinusSignIcon'
 import GitPullRequestClosedIcon from '@hugeicons/core-free-icons/GitPullRequestClosedIcon'
 import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon'
 import GitCommitIcon from '@hugeicons/core-free-icons/GitCommitIcon'
@@ -295,6 +296,7 @@ export const BrowserTab = /* @__PURE__ */ createIcon('BrowserTab', BrowserIcon)
 export const Circle = /* @__PURE__ */ createIcon('Circle', CircleIcon)
 export const CircleDotDashed = /* @__PURE__ */ createIcon('CircleDotDashed', CircleDotDashedIcon)
 export const CircleGauge = /* @__PURE__ */ createIcon('CircleGauge', CircleGaugeIcon)
+export const Minus = /* @__PURE__ */ createIcon('Minus', MinusSignIcon)
 export const CircleMinus = /* @__PURE__ */ createIcon('CircleMinus', MinusSignCircleIcon)
 export const CircleX = /* @__PURE__ */ createIcon('CircleX', CancelCircleIcon)
 export const Coins = /* @__PURE__ */ createIcon('Coins', Coins01Icon)

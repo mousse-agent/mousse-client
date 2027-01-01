@@ -1,0 +1,89 @@
+/* The commit on a thread's Changes page: its card at the foot (the bar above a message box, as is) and its sheet. */
+
+/* The list scrolls under it, fading into the page. */
+.m-changes__foot { position: relative; z-index: 1; flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 8px max(8px, var(--safe-bottom)); box-sizing: border-box; }
+.m-changes__foot::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 100%;
+  height: 28px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--app-window-bg), transparent);
+}
+.m-files__body:has(+ .m-changes__foot) .m-files__list { padding-bottom: 28px; }
+
+/* A file's tick, apart from its row: the row opens the diff. */
+.m-changes__file { display: flex; align-items: stretch; }
+.m-changes__file > .m-files__row { flex: 1; min-width: 0; padding-left: 4px; }
+.m-changes__tick { flex: none; display: flex; align-items: center; justify-content: center; width: 48px; border: 0; border-radius: 12px; background: none; -webkit-tap-highlight-color: transparent; }
+.m-changes__tick > span { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 7px; background: var(--ui-fill-strong); box-shadow: inset 0 0 0 1.5px var(--ui-line-strong); transition: background-color 120ms ease; }
+.m-changes__tick:is([aria-checked='true'], [aria-checked='mixed']) > span { background: var(--accent); box-shadow: none; color: var(--ui-on-accent); }
+.m-changes__tick:disabled { opacity: 0.45; }
+.m-changes__tick:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
+.m-changes__file[data-left-out] > .m-files__row > :is(.m-files__name, .m-diff__counts, .m-diff__status) { opacity: 0.5; }
+.m-changes__summary { display: flex; align-items: center; gap: 8px; min-height: 40px; max-width: 760px; margin: 0 auto; padding: 0 12px 0 22px; }
+.m-changes__summary > p { flex: 1; min-width: 0; margin: 0; font-size: 13px; color: var(--text-secondary); }
+.m-changes__summary > button { flex: none; min-height: 40px; padding: 0 10px; border: 0; border-radius: 10px; background: none; color: var(--accent-text); font: inherit; font-size: 13px; font-weight: 600; }
+.m-changes__summary > button:active { background: var(--ui-pressed); }
+.m-changes__summary > button:disabled { opacity: 0.5; }
+.m-diff__status[data-status='conflict'] { color: var(--status-waiting); background: color-mix(in srgb, var(--status-waiting) 16%, transparent); }
+
+/* ---------- The sheet ---------- */
+.m-commit__message { position: relative; flex: none; }
+.m-commit__message > textarea {
+  display: block;
+  width: 100%;
+  min-height: 84px;
+  max-height: 34vh;
+  box-sizing: border-box;
+  padding: 11px 50px 11px 14px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 16px;
+  outline: none;
+  resize: none;
+  background: var(--ui-inset);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 16px; /* 16px keeps iOS from zooming on focus. */
+  line-height: 22px;
+  field-sizing: content;
+}
+.m-commit__message > textarea:focus { border-color: var(--accent); }
+.m-commit__message > textarea::placeholder { color: var(--ui-faint); }
+.m-commit__message > .m-icon-button { position: absolute; top: 1px; right: 2px; color: var(--accent-text); }
+
+.m-commit__reach { flex: none; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--ui-line-strong); border-radius: 16px; }
+.m-commit__reach > button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 7px 14px; border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; -webkit-tap-highlight-color: transparent; }
+.m-commit__reach > button + button { border-top: 1px solid var(--ui-line); }
+.m-commit__reach > button:active:not(:disabled) { background: var(--ui-pressed); }
+.m-commit__reach > button[aria-checked='true'] { background: var(--accent-tint); }
+.m-commit__reach > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 15px; }
+.m-commit__reach i { flex: none; width: 20px; height: 20px; box-sizing: border-box; border: 1.5px solid var(--ui-line-strong); border-radius: 50%; transition: border-width 120ms ease; }
+.m-commit__reach [aria-checked='true'] i { border: 6px solid var(--accent); }
+.m-commit__reach span { min-width: 0; }
+.m-commit__reach :is(b, small) { display: block; overflow-wrap: anywhere; }
+.m-commit__reach b { font-size: 15px; line-height: 20px; font-weight: 550; }
+.m-commit__reach small { font-size: 13px; line-height: 17px; color: var(--text-secondary); }
+.m-commit__reach > button:disabled b { color: var(--text-secondary); }
+.m-commit__reach > button:disabled i { opacity: 0.5; }
+.m-commit__hint { margin: 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.m-commit__why { display: block; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.m-commit__steps { margin: 0; padding: 0; list-style: none; }
+.m-commit__steps > li { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 16px; color: var(--text-primary); transition: color 160ms ease; }
+.m-commit__steps > li > span:first-child { flex: none; display: grid; place-items: center; width: 28px; height: 28px; color: var(--accent-text); }
+.m-commit__steps > [data-state='later'] { color: var(--text-secondary); }
+.m-commit__steps > [data-state='later'] > span:first-child::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-fill-strong); }
+.m-commit__steps > [data-state='done'] > span:first-child { color: var(--success); }
+.m-commit__steps > [data-state='failed'] > span:first-child { color: var(--danger-text); }
+
+.m-commit__done { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0 0 8px; text-align: center; color: var(--text-secondary); font-size: 14px; }
+.m-commit__done > b { font-size: 18px; line-height: 24px; font-weight: 600; color: var(--text-primary); }
+/* The mouse hops in, on a glow of the accent. */
+.m-commit__mouse { position: relative; margin-bottom: 4px; animation: m-commit-hop 620ms cubic-bezier(0.3, 1.6, 0.5, 1); }
+.m-commit__mouse::before { content: ''; position: absolute; inset: 52% -12% -6%; border-radius: 50%; background: radial-gradient(closest-side, rgba(var(--accent-rgb), 0.38), transparent); }
+@keyframes m-commit-hop { from { transform: translateY(24px) scale(0.84); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-commit__mouse { animation: none; }
+  .m-commit__reach i, .m-commit__steps > li, .m-changes__tick > span { transition: none; }
+}

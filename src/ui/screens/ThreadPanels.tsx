@@ -14,7 +14,7 @@ import type { ThreadPanelsApi } from '../../connection/threadPanels'
 import { GitHubPanel } from '../github/GitHubPanel'
 import { TerminalPanel } from './TerminalPanel'
 import { FilesPanel } from './FilesPanel'
-import { BrowserPanel, ChangesPanel, SideChatsPanel } from './ThreadPanelViews'
+import { BrowserPanel, ChangesPanel, SideChatsPanel, type ChangesApi } from './ThreadPanelViews'
 import { ActionsPanel } from './ActionsPanel'
 
 export type { ThreadPanelKind, ThreadPanelView }
@@ -94,7 +94,9 @@ export interface ThreadPanelPageProps {
   /** In Pull request: one, or an issue, a link in the thread names, shown in place of the thread's own. */
   pullRequest?: LinkedPullRequest
   offers: PanelOffers
-  /** The computer's reads behind Changes and Browser. */
+  /** The computer's reads behind Changes, over whichever link is open. */
+  changes?: ChangesApi
+  /** And behind Browser. */
   panels?: ThreadPanelsApi
   /** Its pull requests and issues. */
   github?: GitHubApi
@@ -116,7 +118,7 @@ export interface ThreadPanelPageProps {
   closing?: boolean
 }
 
-export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, offers, panels, github, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, onPageLink, closing }: ThreadPanelPageProps) {
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, offers, changes, panels, github, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, onPageLink, closing }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
   // A panel's Back goes to the list of panels, as Android's back does; the list's Back goes to the thread.
   const toPanels = <IconButton label="Back to panels" onClick={() => onShow('choose')}><ChevronLeft size={22} /></IconButton>
@@ -144,8 +146,13 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
     content = <SideChatsPanel nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} bar={bar} onOpenThread={onOpenThread} />
   } else if (view === 'actions' && typeof offers.actions !== 'string') {
     content = <ActionsPanel nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} bar={bar} closing={closing} terminals={offers.terminal === true} onOpenTerminal={() => onShow('terminal')} onOpenThread={onOpenThread} />
-  } else if (panels && view === 'changes') {
-    content = <ChangesPanel panels={panels} threadId={threadId} file={file} bar={bar} onOpen={(opened) => onStep({ file: opened })} />
+  } else if (changes && view === 'changes') {
+    content = (
+      <ChangesPanel
+        panels={changes} nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} computerName={computerName ?? 'your computer'} file={file} bar={bar}
+        onOpen={(opened) => onStep({ file: opened })} onPullRequest={() => onShow('pullRequest')} onClose={onClose}
+      />
+    )
   } else if (github && view === 'pullRequest') {
     content = (
       <GitHubPanel
