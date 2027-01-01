@@ -8,6 +8,7 @@ import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionGitHub } from './github'
+import { SessionThreadGit } from './threadGit'
 import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
@@ -385,6 +386,7 @@ export class RealComputerSession implements ComputerSession {
   readonly files?: ThreadFiles
   readonly panels?: SessionThreadPanels
   readonly github?: SessionGitHub
+  readonly git?: SessionThreadGit
   readonly quickActions?: QuickActionsApi
   readonly usageLimits?: UsageLimitsApi
   readonly linkPreviews?: LinkPreviewsApi
@@ -448,6 +450,7 @@ export class RealComputerSession implements ComputerSession {
       this.files = new SessionFiles(this.leaf)
       this.panels = new SessionThreadPanels(this.leaf)
       this.github = new SessionGitHub(this.leaf)
+      this.git = new SessionThreadGit(this.leaf)
       // The phone method's reply may come in pages, put together here.
       this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
       this.usageLimits = new SessionUsageLimits(

@@ -16,7 +16,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Keeps the app running while messages with pictures or files go up, so leaving the app does not stop them: a
+ * Keeps the app running while messages with pictures or files go up (or a commit goes on to its pull request), so
+ * leaving the app does not stop them: a
  * foreground service (type dataSync) with a "Sending" notification that shows how far they have come. Without it
  * Android freezes the app soon after it leaves the screen, and the send stalls until the person comes back.
  *
@@ -70,13 +71,13 @@ class MousseUploadService : Service() {
         stopSelf()
     }
 
-    /** What the notification says: how many messages, and how far their bytes have gone up. */
-    data class State(val count: Int, val sent: Long, val total: Long) {
-        fun put(intent: Intent): Intent = intent.putExtra("count", count).putExtra("sent", sent).putExtra("total", total)
+    /** What the notification says: how many messages, and how far their bytes have gone up, or words of its own. */
+    data class State(val count: Int, val sent: Long, val total: Long, val title: String? = null, val text: String? = null) {
+        fun put(intent: Intent): Intent = intent.putExtra("count", count).putExtra("sent", sent).putExtra("total", total).putExtra("title", title).putExtra("text", text)
 
         companion object {
             fun from(intent: Intent?): State =
-                State(intent?.getIntExtra("count", 1) ?: 1, intent?.getLongExtra("sent", 0) ?: 0, intent?.getLongExtra("total", 0) ?: 0)
+                State(intent?.getIntExtra("count", 1) ?: 1, intent?.getLongExtra("sent", 0) ?: 0, intent?.getLongExtra("total", 0) ?: 0, intent?.getStringExtra("title"), intent?.getStringExtra("text"))
         }
     }
 
@@ -136,7 +137,7 @@ class MousseUploadService : Service() {
             val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
                 PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             }
-            val title = if (state.count > 1) "Sending ${state.count} messages" else "Sending a message"
+            val title = state.title ?: if (state.count > 1) "Sending ${state.count} messages" else "Sending a message"
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_upload)
                 .setContentTitle(title)
@@ -150,7 +151,7 @@ class MousseUploadService : Service() {
                 val percent = ((state.sent.coerceIn(0, state.total) * 100) / state.total).toInt()
                 builder.setContentText("${megabytes(state.sent)} of ${megabytes(state.total)}").setProgress(100, percent, false)
             } else {
-                builder.setContentText("Waiting for the connection").setProgress(0, 0, true)
+                builder.setContentText(state.text ?: "Waiting for the connection").setProgress(0, 0, true)
             }
             return builder.build()
         }

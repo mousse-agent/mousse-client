@@ -125,6 +125,15 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   reached the computer starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
   background (`uploadKeepAlive`: on Android a foreground service with a "Sending" notification, during which the
   engine keeps its connections as on screen).
+- **Commits.** `store.commits` (`src/connection/commitRuns.ts`) takes a thread's changes to a commit, a push and a pull
+  request, as far as the person chose. The run is the store's, not the screen's: it goes on with its sheet closed, in
+  another thread, and over the next link. Each step has one key until it is answered. When the answer gets lost the
+  computer is first asked what came of it (`result.get`), and only a step it never heard of is sent again, for up to 10
+  minutes. The files are read again right before each send: the commit takes what the page showed, or nothing. A
+  message the person began waits in the store while the page is left. The app keeps running in the background
+  meanwhile, as for a send with files. A run ends with the app: the
+  step under way finishes on the computer, and Changes shows what is left. Choosing files is not queued: it fails at
+  once while the link is down.
 - **Dictation.** `store.speech()` is the same object across reconnects. A recording is sent while it is made and its
   words come back meanwhile (`src/connection/recordingSender.ts`, the same file as the desktop's). The phone keeps all
   of the sound until it has the text. When the link breaks, the computer goes on with what it holds, and the phone makes
@@ -175,7 +184,7 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
 Home shows no box above its lists: each row of a computer that can't be reached carries the offline mark, and
 Settings › Devices says why, with Retry (`ConnectionNotice`). With nothing saved to list, Home itself says why.
 
-Bot chats follow this. These screens still key on `view.session` or show their own error and move over next:
+Bot chats and a thread's Changes follow this. These screens still key on `view.session` or show their own error and move over next:
 
 - Files, the Files panel and downloads, terminals and the Browser panel.
 - Read aloud: it holds `store.speech()`, but a drop still ends what it reads with its own error.
