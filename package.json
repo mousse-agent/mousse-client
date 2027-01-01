@@ -23,15 +23,15 @@
   },
   "dependencies": {
     "@aparajita/capacitor-secure-storage": "^7.1.6",
-    "@capacitor/android": "^7.4.3",
+    "@capacitor/android": "^7.6.11",
     "@capacitor/app": "^7.1.0",
     "@capacitor/barcode-scanner": "^2.2.6",
     "@capacitor/browser": "^7.0.2",
     "@capacitor/camera": "^7.0.5",
     "@capacitor/clipboard": "^7.0.4",
-    "@capacitor/core": "^7.4.3",
+    "@capacitor/core": "^7.6.11",
     "@capacitor/filesystem": "^7.1.9",
-    "@capacitor/ios": "^7.4.3",
+    "@capacitor/ios": "^7.6.11",
     "@capacitor/local-notifications": "^7.0.7",
     "@capacitor/network": "^7.0.4",
     "@capacitor/preferences": "^7.0.2",
@@ -53,7 +53,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.4.3",
+    "@capacitor/cli": "^7.6.11",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.1.0",
     "@types/node": "^22.10.2",
