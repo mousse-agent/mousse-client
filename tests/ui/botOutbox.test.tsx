@@ -31,7 +31,7 @@ describe('bot chat and the outbox', () => {
     void outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: '', attachments: [{ name: 'clip.mp4', mime: 'video/mp4' }] }, async () => undefined)
     const bots = { ...stubBots(), chat: () => new Promise<never>(() => {}) }
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
-    expect(screen.getByText(/clip\.mp4/)).toBeInTheDocument()
+    expect(document.querySelector('.bot-file-card__name')).toHaveTextContent('clip.mp4')
     expect(screen.queryByText('Loading messages…')).not.toBeInTheDocument()
   })
 
@@ -44,7 +44,7 @@ describe('bot chat and the outbox', () => {
     await screen.findByText('Hello there')
     const rows = [...document.querySelectorAll('[data-message-id^="pending:"]')].map((row) => row.getAttribute('data-message-id'))
     expect(rows).toEqual(['pending:k1', 'pending:k2'])
-    expect(screen.getByText(/plan\.pdf/)).toBeInTheDocument()
+    expect(document.querySelector('.bot-file-card__name')).toHaveTextContent('plan.pdf')
     expect(screen.queryByText('to another bot')).not.toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Waiting to send' })).toBeInTheDocument()
   })
