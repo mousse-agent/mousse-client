@@ -400,6 +400,9 @@ button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: po
 .bot-image-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border-radius: 8px; font-size: var(--bot-meta); line-height: 20px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); text-decoration: none; vertical-align: middle; }
 .bot-image-link.is-blocked { padding-inline: 0; background: none; opacity: .75; }
 .bot-image-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A picture from the web that can't be shown: its box opens its address. */
+.bot-image .bot-image__open { color: var(--accent-text); }
+a.bot-image.is-failed { text-decoration: none; }
 a.bot-image-link:active { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
 
 /* First load state. */
@@ -675,6 +678,12 @@ button.bot-rail__step:focus-visible { outline: 2px solid var(--accent); outline-
   background: color-mix(in srgb, var(--text-secondary) 6%, transparent);
 }
 .bot-card-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+/* A card of the bot's own HTML (BotHtmlCard.tsx): its frame takes no touch, and a layout wider than the chat scrolls. */
+.bot-html { font-size: var(--bot-text); }
+.bot-html-scroll { overflow: auto hidden; }
+.bot-html iframe { display: block; width: 100%; border: 0; background: transparent; pointer-events: none; }
+.bot-html-words { margin: 0; line-height: var(--chat-line-height); white-space: pre-line; overflow-wrap: anywhere; }
+.bot-html-show { margin-top: 6px; padding: 6px 0; border: 0; background: none; color: var(--accent-text); font-size: var(--bot-meta); font-weight: 500; }
 .bot-facts-rows { margin: 0; display: flex; flex-direction: column; gap: 5px; }
 .bot-facts-row { display: flex; gap: 10px; font-size: 13.5px; line-height: 1.4; }
 .bot-facts-row dt { flex: none; width: 34%; max-width: 120px; color: var(--text-secondary); font-weight: 500; overflow-wrap: anywhere; }

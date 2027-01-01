@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.
+- Cards a bot designs itself, like a weather card or a timetable, now show in its chat on the phone.
 - An applet goes on where you left it on the computer, and your agent or bot sees what you do in it on the phone.
 - Type @ in a Group to find your own bots that are not in it yet. Tap one to add it, and it is tagged once it is there.
 - A bot's whole name typed out in a Group now tags it too, as it does for a person.

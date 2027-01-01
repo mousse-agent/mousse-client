@@ -63,4 +63,22 @@ describe.skipIf(!ready)('pictures in a reply', () => {
     expect(await layout(page)).toEqual(waiting)
     await page.close()
   }, 90_000)
+
+  it('leave the chat where it was once one opened large is closed', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 500 } })
+    await page.goto(new URL('tests/fixtures/replyPictures/index.html', server.resolvedUrls!.local[0]).href)
+    await page.evaluate(() => (window as unknown as { showPictures(): void }).showPictures())
+    const tall = page.locator('button.bot-image').nth(2)
+    await tall.waitFor({ timeout: 60_000 })
+    // Only its top is in view.
+    const top = () => tall.evaluate((picture) => Math.round(picture.getBoundingClientRect().top))
+    await tall.evaluate((picture) => window.scrollBy(0, picture.getBoundingClientRect().top - 440))
+    const before = await top()
+    await page.mouse.click(40, before + 20)
+    await page.getByRole('button', { name: 'Close image' }).click()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    expect(await top()).toBe(before)
+    expect(await tall.evaluate((picture) => picture === document.activeElement)).toBe(true)
+    await page.close()
+  }, 90_000)
 })
