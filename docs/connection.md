@@ -85,9 +85,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice. An action fails at once
   while the link is down; a send goes through the outbox.
 - **Applets.** What is done in an applet is saved on its computer (`store.applets()`, a bot's through its message), and
-  the phone keeps a copy while the app runs (`src/ui/applets/appletStates.ts`). A save waits for the link like a read,
-  the newest one only. It is read again when the applet starts and when the person comes back to the app. What the
-  computer missed goes only when nobody changed it there since, so a save never undoes what was done on another device.
+  the phone keeps a copy while the app runs (`src/ui/applets/appletStates.ts`). The phone looks at the computer's state
+  when the applet starts, when the person comes back to the app, when the link comes back, and before each save. It
+  writes over only what it has seen: an applet used on another device since starts again from there. A save acts only on
+  a link open now and is never sent again by itself (`replay: false`); what was lost goes after the next look.
 - **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
   their order and tries a send that could not reach the computer again with the same key. All a person sends to one
   thread (words, pictures and files, steers, a new thread's first message) goes through `store.sendToThread` as one

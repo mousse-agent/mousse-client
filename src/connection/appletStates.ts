@@ -1,7 +1,7 @@
 // What a person did in an applet, kept on the applet's computer, where its other devices and the agent see it too:
 // `routed.applets.state.get` and `routed.applets.state.save` (mousse/src/shared/bridge/routed.ts) for a thread's. A
 // bot's goes through its message (`ComputerBots.appletState`).
-import type { SessionLink } from '../net/session'
+import type { RpcOptions, SessionLink } from '../net/session'
 import { routedCall } from './terminals'
 
 export interface AppletId { appletId: string; revisionId: string }
@@ -13,6 +13,12 @@ export interface ThreadAppletStates {
   saveAppletState(threadId: string, applet: AppletId, state: unknown): Promise<void>
 }
 
+/**
+ * How a save goes: now or not at all, and never again by itself on another path. One that arrived late would undo what
+ * was done on another device meanwhile.
+ */
+export const appletSaveOptions = (): RpcOptions => ({ idem: crypto.randomUUID(), replay: false, notAfter: Date.now() + 5_000 })
+
 export class SessionAppletStates implements ThreadAppletStates {
   constructor(private readonly link: Pick<SessionLink, 'rpc'>) {}
 
@@ -21,6 +27,6 @@ export class SessionAppletStates implements ThreadAppletStates {
   }
 
   async saveAppletState(threadId: string, { appletId, revisionId }: AppletId, state: unknown): Promise<void> {
-    await routedCall(this.link, 'applets.state.save', { threadId, appletId, revisionId, state }, { idem: crypto.randomUUID() })
+    await routedCall(this.link, 'applets.state.save', { threadId, appletId, revisionId, state }, appletSaveOptions())
   }
 }

@@ -424,6 +424,8 @@ interface MessageProps {
   allBots: readonly ListBot[]
   bots: ComputerBots
   message: BotChatMessage
+  /** For a message with applets: the link to the computer is open. */
+  linked?: boolean
   marks?: OwnerMarks
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
@@ -505,6 +507,7 @@ const Message = memo(function Message({
   allBots,
   bots,
   message: row,
+  linked,
   marks,
   quote,
   starts,
@@ -722,6 +725,7 @@ const Message = memo(function Message({
             loadSource={bots.appletSource ? () => bots.appletSource!(bot.id, message.id, applet) : undefined}
             place={bots.appletState && bots.saveAppletState ? {
               key: sourceKey,
+              link: linked,
               read: () => bots.appletState!(bot.id, message.id, applet),
               save: (state) => bots.saveAppletState!(bot.id, message.id, applet, state),
             } : undefined}
@@ -2194,6 +2198,7 @@ export function BotChat({
                       allBots={allBots}
                       bots={bots}
                       message={message}
+                      linked={message.applets?.length ? live : undefined}
                       marks={marks.get(message.id)}
                       pending={sending}
                       localFiles={sending ? pendingFiles.get(message.id) : undefined}

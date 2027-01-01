@@ -913,8 +913,7 @@ export class ComputerStore {
           }
         },
       },
-      // What was done in an applet waits for the link too (see `applets`).
-      (name, args) => isBotRead(name, args) || name === 'saveAppletState',
+      isBotRead,
     )
     const bots = this.botsApi
     // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads. A chat that is
@@ -946,12 +945,12 @@ export class ComputerStore {
   private appletsApi?: ThreadAppletStates
 
   /**
-   * What was done in the threads' applets, read and saved over whichever link is open. A save waits for the link like a
-   * read: only the newest state of an applet waits, and the applet's screen looks at the computer's first (`appletStates.ts`).
+   * What was done in the threads' applets, read and saved over whichever link is open. Like every action, a save acts
+   * only on a link open now; what could not be saved waits with the applet (`appletStates.ts`).
    */
   applets(): ThreadAppletStates | undefined {
     if (!this.latestSession()?.applets) return undefined
-    return (this.appletsApi ??= liveApi<ThreadAppletStates>(this.source(), (session) => session.applets, this.outbox, {}, () => true))
+    return (this.appletsApi ??= liveApi<ThreadAppletStates>(this.source(), (session) => session.applets, this.outbox, {}, (name) => name === 'appletState'))
   }
 
   private source() {

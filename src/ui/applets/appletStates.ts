@@ -1,13 +1,17 @@
 // What a person did in each applet. It is kept on the applet's computer, so the agent can see it and the applet goes on
-// where it was left on any device; the phone holds a copy for as long as the app runs. An applet used on two devices
-// keeps what was done last: the phone looks at the computer's again each time the applet starts or the person comes back
-// to the app, and never writes over something there it has not seen.
+// where it was left on any device; the phone holds a copy for as long as the app runs. The phone looks at the computer's
+// each time the applet starts, the person comes back to the app, the link comes back, and before it saves. What was done
+// on another device since stays; only what the phone has seen is written over.
 
 /** Where an applet's state is kept. */
 export interface AppletPlace {
   /** Names the applet there: its computer and thread or bot, the applet and its revision. */
   key: string
+  /** Another value once the link to the computer is back: what waited here is sent then. */
+  link?: unknown
+  /** Waits for the link for a while. */
   read(): Promise<unknown>
+  /** Acts on a link open now, and is never sent again by itself: by then somebody may have gone on elsewhere. */
   save(state: unknown): Promise<void>
 }
 
@@ -15,6 +19,8 @@ interface Kept {
   state: unknown
   /** What the computer had when last read or saved there, as JSON; absent while it was never reached. */
   there?: string
+  /** What was on its way there last, as JSON: when its answer is lost, it may have got there. */
+  sent?: string
   /** `state` is not on the computer yet. */
   unsaved?: true
 }
@@ -22,14 +28,18 @@ interface Kept {
 const MAX = 32
 /** Saves of one applet are at least this far apart: a slider changes its state many times a second. */
 export const APPLET_SAVE_EVERY_MS = 300
+/** The most one save carries, as JSON (the computer's `REMOTE_APPLET_SAVE_BYTES`). A larger state stays on this phone. */
+const SAVE_LIMIT = 40 * 1024
 const kept = new Map<string, Kept>()
-const saving = new Set<string>()
+const syncing = new Map<string, Promise<void>>()
+const followers = new Map<string, Set<() => void>>()
 const json = (state: unknown) => JSON.stringify(state ?? null)
 
-function put(key: string, value: Kept): void {
+function put(key: string, value: Kept): Kept {
   kept.delete(key)
   kept.set(key, value)
   while (kept.size > MAX) kept.delete(kept.keys().next().value!)
+  return value
 }
 
 /** What the applet starts from. */
@@ -42,47 +52,63 @@ export function dropAppletStates(which: (key: string) => boolean): void {
   for (const key of [...kept.keys()]) if (which(key)) kept.delete(key)
 }
 
+/** Told when the computer's state takes the place of the phone's, so an applet running here starts again from it. */
+export function followAppletState(key: string, changed: () => void): () => void {
+  const told = followers.get(key) ?? new Set()
+  followers.set(key, told.add(changed))
+  return () => {
+    told.delete(changed)
+    if (!told.size) followers.delete(key)
+  }
+}
+
 /** The person changed something in the applet. Without a `place` it stays on this phone. */
 export function changeAppletState(key: string, state: unknown, place?: AppletPlace): void {
-  const there = kept.get(key)?.there
-  put(key, { state, ...(there === undefined ? {} : { there }), ...(place ? { unsaved: true as const } : {}) })
-  if (place) void send(place)
+  put(key, { ...kept.get(key), state, ...(place ? { unsaved: true as const } : {}) })
+  // One under way takes this along. What fails stays here, for the next change, start or link.
+  if (place && !syncing.has(key)) syncAppletState(place).catch(() => undefined)
 }
 
-/** Reads the computer's state again. True when it is another than the phone's, so an applet running here starts again from it. */
-export async function refreshAppletState(place: AppletPlace): Promise<boolean> {
-  const before = kept.get(place.key)
-  const state = await place.read()
-  // Used or saved here meanwhile: that is the newest.
-  if (kept.get(place.key) !== before) return false
-  const there = json(state)
-  // Not saved yet because the computer was away, and nobody changed it there since.
-  if (before?.unsaved && before.there === there) {
-    void send(place)
-    return false
-  }
-  put(place.key, { state, there })
-  return json(before?.state) !== there
-}
-
-/** Sends what is not on the computer yet, one at a time and the newest last. What fails goes with the next change or start. */
-async function send(place: AppletPlace): Promise<void> {
+/** Brings the phone and the computer together, one at a time per applet; fails when the computer can't be reached. */
+export function syncAppletState(place: AppletPlace): Promise<void> {
   const { key } = place
-  if (saving.has(key)) return
-  saving.add(key)
-  try {
-    for (let at = kept.get(key); at?.unsaved; at = kept.get(key)) {
-      // The computer was away when the applet started: what it has, nobody here has seen, so it stays.
-      if (at.there === undefined && json(await place.read()) !== 'null') return
-      await place.save(at.state)
-      const now = kept.get(key)
-      if (!now) return
-      put(key, now === at ? { state: at.state, there: json(at.state) } : { ...now, there: json(at.state) })
-      await new Promise((resolve) => setTimeout(resolve, APPLET_SAVE_EVERY_MS))
+  const before = syncing.get(key)
+  // The one under way may have looked already.
+  if (before) return before.then(() => syncAppletState(place))
+  const run = sync(place).finally(() => syncing.delete(key))
+  syncing.set(key, run)
+  return run
+}
+
+async function sync(place: AppletPlace): Promise<void> {
+  const { key } = place
+  let failed = false
+  for (;;) {
+    const state = await place.read()
+    const there = json(state)
+    const at = kept.get(key)
+    // Seen before, or the phone's own: never reached until now, it can only be known when nothing was done there.
+    const known = at?.there === undefined ? there === 'null' : there === at.there || there === at.sent
+    if (!at?.unsaved || !known) {
+      put(key, { state, there })
+      if (json(at?.state) !== there) followers.get(key)?.forEach((changed) => changed())
+      return
     }
-  } catch {
-    // Kept on the phone.
-  } finally {
-    saving.delete(key)
+    const sent = json(at.state)
+    if (sent.length > SAVE_LIMIT) return
+    const going = put(key, { ...at, there, sent })
+    try {
+      if (sent !== there) await place.save(at.state)
+    } catch (error) {
+      // Once more, from what is there now: the link dropped, and the save may have got there or not.
+      if (failed) throw error
+      failed = true
+      continue
+    }
+    const now = kept.get(key)
+    if (!now) return
+    put(key, now === going ? { state: at.state, there: sent } : { ...now, there: sent })
+    await new Promise((resolve) => setTimeout(resolve, APPLET_SAVE_EVERY_MS))
+    if (!kept.get(key)?.unsaved) return
   }
 }

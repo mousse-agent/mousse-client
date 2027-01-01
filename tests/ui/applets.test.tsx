@@ -8,6 +8,7 @@ import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
 import { OPENING_MS, OpeningContext, useOpening } from '../../src/ui/lib/readingPlace'
 import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
+import { APPLET_SAVE_EVERY_MS } from '../../src/ui/applets/appletStates'
 import { ThreadPicturesContext } from '../../src/ui/timeline/replyImageSources'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 
@@ -133,22 +134,33 @@ describe('in-response applets', () => {
   })
 
   it('goes on from what its computer has, saves what is done there, and starts again when that changed elsewhere', async () => {
-    const at = { held: { income: '5000' } as unknown }
-    const places = {
+    const at = { held: { income: '5000' } as unknown, away: false }
+    const reach = () => { if (at.away) throw new Error('away') }
+    const placesOn = (link: number) => ({
       prefix: 'pc', computer: 'PC',
       appletPlace: ({ appletId, revisionId }: { appletId: string; revisionId: string }) => ({
         key: `pc\nt1\n${appletId}/${revisionId}`,
-        read: async () => at.held,
-        save: async (state: unknown) => { at.held = state },
+        link,
+        read: async () => { reach(); return at.held },
+        save: async (state: unknown) => { reach(); at.held = state },
       }),
-    }
+    })
     const saves = { ...source, js: 'window.mousseApplet.saveState({})' }
-    render(<ThreadPicturesContext.Provider value={places}><Timeline items={[reply('kept', { source: saves })]} display={idle} active={false} /></ThreadPicturesContext.Provider>)
+    const items = [reply('kept', { source: saves })]
+    const chat = (link: number) => <ThreadPicturesContext.Provider value={placesOn(link)}><Timeline items={items} display={idle} active={false} /></ThreadPicturesContext.Provider>
+    const { rerender } = render(chat(1))
     const card = screen.getByRole('region', { name: 'Applet: Budget' })
     const doc = () => card.querySelector('iframe')?.getAttribute('srcdoc') ?? ''
     await vi.waitFor(() => expect(doc()).toContain('"income":"5000"'))
     post(card.querySelector('iframe')!, 'state', { income: '7000' })
     await vi.waitFor(() => expect(at.held).toEqual({ income: '7000' }))
+
+    at.away = true
+    post(card.querySelector('iframe')!, 'state', { income: '8000' })
+    await new Promise((resolve) => setTimeout(resolve, 2 * APPLET_SAVE_EVERY_MS))
+    at.away = false
+    rerender(chat(2))
+    await vi.waitFor(() => expect(at.held).toEqual({ income: '8000' }))
 
     at.held = { income: '9000' }
     fireEvent(document, new Event('visibilitychange'))

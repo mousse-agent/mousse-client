@@ -66,6 +66,7 @@ export function ThreadPicturesProvider({ session, threadId, computerName, applet
       ...(applets ? {
         appletPlace: (applet: AppletId) => ({
           key: `${prefix}${applet.appletId}/${applet.revisionId}`,
+          link: session,
           read: () => applets.appletState(threadId, applet),
           save: (state: unknown) => applets.saveAppletState(threadId, applet, state),
         }),

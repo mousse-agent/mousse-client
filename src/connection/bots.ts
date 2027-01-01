@@ -8,8 +8,9 @@
 // (`BotsNotSharedError`).
 import { asFileStart, type FileStart } from './fileStart'
 import { sha256 } from '../net/crypto'
+import type { RpcOptions } from '../net/session'
 import { APPLET_SOURCE_LIMIT, APPLET_STATE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
-import type { AppletId } from './appletStates'
+import { appletSaveOptions, type AppletId } from './appletStates'
 import type { AppletSubmission } from './types'
 import { FollowedBot, REJOIN_BOT_MESSAGES, type BotChatShown } from './followedBot'
 import type { LiveViews } from './liveViews'
@@ -2201,7 +2202,7 @@ async function streamPages(
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean }) => Promise<unknown>
+type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean; notAfter?: number }) => Promise<unknown>
 
 function refusalOf(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(str(value.error) ?? 'The computer refused the request.')
@@ -2611,9 +2612,9 @@ export class SessionBots implements ComputerBots {
     return message
   }
 
-  private async call(method: string, params: Record<string, unknown>, mutating: boolean): Promise<unknown> {
+  private async call(method: string, params: Record<string, unknown>, mutating: boolean, options: RpcOptions | undefined = mutating ? { idem: crypto.randomUUID() } : undefined): Promise<unknown> {
     try {
-      const value = await this.rpc(method, params, mutating ? { idem: crypto.randomUUID() } : undefined)
+      const value = await this.rpc(method, params, options)
       refusalOf(value)
       return value
     } catch (error) {
@@ -3335,7 +3336,7 @@ export class SessionBots implements ComputerBots {
   }
 
   async saveAppletState(botId: string, messageId: string, { appletId, revisionId }: AppletId, state: unknown): Promise<void> {
-    await this.call('bots.applets.state.save', { botId, messageId, appletId, revisionId, state }, true)
+    await this.call('bots.applets.state.save', { botId, messageId, appletId, revisionId, state }, true, appletSaveOptions())
   }
 
   async removeSchedule(botId: string, scheduleId: string): Promise<BotDetail> {

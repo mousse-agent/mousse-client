@@ -79,19 +79,20 @@ describe('bot applets and files on the wire', () => {
   it('reads what was done in an applet in pages, and saves it under the message that shows it', async () => {
     const state = { board: 'x'.repeat(50 * 1024) }
     const json = new TextEncoder().encode(JSON.stringify({ state }))
-    const calls: Array<[string, Record<string, unknown>, boolean]> = []
+    const calls: Array<[string, Record<string, unknown>, boolean | undefined]> = []
     let hash = 'h1'
     const bots = new SessionBots(async (method, params, options) => {
-      calls.push([method, params, !!options?.idem])
+      calls.push([method, params, options?.replay])
       if (method === 'bots.applets.state.save') return { saved: true }
       const offset = (params.offset as number | undefined) ?? 0
       return { size: json.length, offset, hash: offset ? hash : 'h1', dataB64: b64(json.subarray(offset, offset + 40 * 1024)) }
     })
     expect(await bots.appletState('bot-1', 'm1', REF)).toEqual(state)
     const ids = { botId: 'bot-1', messageId: 'm1', appletId: 'chart', revisionId: 'rev-1' }
-    expect(calls).toEqual([['bots.applets.state.get', ids, false], ['bots.applets.state.get', { ...ids, offset: 40 * 1024 }, false]])
+    expect(calls).toEqual([['bots.applets.state.get', ids, undefined], ['bots.applets.state.get', { ...ids, offset: 40 * 1024 }, undefined]])
     await bots.saveAppletState('bot-1', 'm1', REF, { board: 'o' })
-    expect(calls.at(-1)).toEqual(['bots.applets.state.save', { ...ids, state: { board: 'o' } }, true])
+    // Never sent again by itself: late, it would undo what was done elsewhere since.
+    expect(calls.at(-1)).toEqual(['bots.applets.state.save', { ...ids, state: { board: 'o' } }, false])
     // Saved again between two pages.
     hash = 'h2'
     await expect(bots.appletState('bot-1', 'm1', REF)).rejects.toThrow()

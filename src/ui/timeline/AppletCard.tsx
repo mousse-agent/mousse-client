@@ -15,7 +15,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { APPLET_STATE_LIMIT } from '../../connection/applets'
 import type { ChatApplet } from '../../connection/types'
 import { APPLET_APPEARANCE, APPLET_EVENT, appletDocument } from '../applets/appletDocument'
-import { appletState, appletStateKnown, changeAppletState, refreshAppletState, type AppletPlace } from '../applets/appletStates'
+import { appletState, appletStateKnown, changeAppletState, followAppletState, syncAppletState, type AppletPlace } from '../applets/appletStates'
 import { readAppletAppearance } from '../applets/appearance'
 import { OpeningContext, staysAt, wordsBelow } from '../lib/readingPlace'
 import { scrollerOf } from '../lib/scrollerOf'
@@ -473,28 +473,27 @@ export const AppletCard = memo(function AppletCard({ applet, place, loadSource, 
   }, [wanted, source, loadSource, sourceKey, unreadable])
 
   // What was done in it, perhaps on another device, is read before it first starts, and looked at again each time it
-  // starts or the person comes back to the app. A page that never saves anything starts at once.
+  // starts, the person comes back to the app or the link comes back. A page that never saves anything starts at once.
   const saves = !!place && !!source?.js.includes('saveState')
   const placeNow = useRef(place)
   placeNow.current = place
   const placeKey = place?.key
+  const link = place?.link
   const [looked, setLooked] = useState<string>()
   useEffect(() => {
     if (!wanted || !saves) return undefined
     let current = true
-    const look = () => void refreshAppletState(placeNow.current!).catch(() => false).then((changed) => {
-      if (!current) return
-      if (changed) setGeneration((value) => value + 1)
-      setLooked(placeKey)
-    })
+    const look = () => void syncAppletState(placeNow.current!).catch(() => undefined).then(() => { if (current) setLooked(placeKey) })
     const back = () => { if (document.visibilityState !== 'hidden') look() }
+    const unfollow = followAppletState(placeKey!, () => setGeneration((value) => value + 1))
     look()
     document.addEventListener('visibilitychange', back)
     return () => {
       current = false
+      unfollow()
       document.removeEventListener('visibilitychange', back)
     }
-  }, [wanted, saves, placeKey])
+  }, [wanted, saves, placeKey, link])
   const ready = !saves || looked === placeKey || appletStateKnown(placeKey!)
 
   function start() {
