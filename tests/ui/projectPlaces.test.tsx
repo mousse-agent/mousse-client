@@ -13,7 +13,7 @@ const ids = (projects: readonly ListProject[]) => projects.map(({ id }) => id).j
 describe('the places of projects', () => {
   const projects = [project('a', 0), project('b', 1), project('c', 2), project('d', 3), project('p', 4, { pinned: true })]
   const counts = (of: Record<string, number>) => (id: string) => of[id] ?? 0
-  const NONE: ProjectPlaces = { rows: [], countedAt: 0 }
+  const NONE: ProjectPlaces = { rows: [], sortedAt: 0 }
   const DAY = 24 * 60 * 60_000
   const order = (places: ProjectPlaces) => places.rows.map(({ id }) => id.replace('\u001f', '/')).join(' ')
   const of = (computer: string, ...names: string[]) => names.map((name, index) => project(mergedKey(computer, name), index))
@@ -22,19 +22,37 @@ describe('the places of projects', () => {
     expect(ids(inPlaces(projects, withProjects(NONE, projects, counts({ b: 2, c: 5, d: 2 }))))).toBe('p c b d a')
   })
 
-  it('stay until they are counted again, and a new one goes last until nobody looks', () => {
-    const first = withProjects(NONE, projects.slice(0, 3), counts({ a: 1, b: 3, c: 5 }), 1_000)
-    expect(withProjects(first, projects.slice(0, 3), counts({ a: 9 }))).toBe(first)
-    const more = withProjects(first, projects, counts({ a: 9, d: 4 }))
-    expect(ids(inPlaces(projects, more))).toBe('p c b a d')
-    const then = counts({ a: 9, d: 4 })
-    const left = unwatched(more, projects, then, 2_000)
-    expect(ids(inPlaces(projects, left))).toBe('p c d b a')
-    expect(unwatched(left, projects, then, 2_000)).toBe(left)
-    // A day later by what there is then.
-    const day = unwatched(left, projects, then, 1_000 + DAY)
-    expect(ids(inPlaces(projects, day))).toBe('p a d c b')
-    expect(unwatched(day, projects, then, 2_000 + DAY)).toBe(day)
+  it('stay while somebody looks, and are sorted once a day when nobody does, a new one before that', () => {
+    const three = projects.slice(0, 3)
+    const first = withProjects(NONE, three, counts({ a: 1, b: 3, c: 5 }), 1_000)
+    expect(withProjects(first, three, counts({ a: 9 }))).toBe(first)
+    // The first order was made of what was known at the start: it is made again once.
+    const then = counts({ a: 1, b: 6, c: 5 })
+    const second = unwatched(first, three, then, 2_000)
+    expect(order(second)).toBe('b c a')
+    // From then on by the day.
+    const now = counts({ a: 9, b: 6, d: 7 })
+    const counted = unwatched(second, three, now, 3_000)
+    expect(order(counted)).toBe('b c a')
+    expect(unwatched(counted, three, now, 3_000)).toBe(counted)
+    expect(order(unwatched(counted, three, now, 2_000 + DAY))).toBe('a b c')
+    // A new one goes last, until the list is left.
+    const more = withProjects(counted, projects, now)
+    expect(ids(inPlaces(projects, more))).toBe('p b c a d')
+    expect(ids(inPlaces(projects, unwatched(more, projects, now, 4_000)))).toBe('p a d b c')
+  })
+
+  it('go by the last count of a computer that has not answered when the day is over', () => {
+    const [a, b] = [of('first', 'a'), of('second', 'b')]
+    const had = counts({ [mergedKey('first', 'a')]: 2, [mergedKey('second', 'b')]: 5 })
+    const has = counts({ [mergedKey('first', 'a')]: 2 })
+    let places = unwatched(withProjects(NONE, [...a, ...b], had, 1_000), [...a, ...b], had, 1_000)
+    // Its threads were archived. The next day a thread is opened before it answers, and one after.
+    places = unwatched(withProjects(places, a, has), a, has, 1_000 + DAY)
+    places = unwatched(withProjects(places, [...a, ...b], has), [...a, ...b], has, 2_000 + DAY)
+    expect(order(places)).toBe('second/b first/a')
+    // The day after, again before it answers.
+    expect(order(unwatched(withProjects(places, a, has), a, has, 1_000 + 2 * DAY))).toBe('first/a second/b')
   })
 
   it('are kept for a computer that is away, among the others by what it had, and not for a removed project', () => {
@@ -69,8 +87,10 @@ describe('the Projects view', () => {
 
   it('has the busiest project on top, and moves it only once the app was left a day later', () => {
     vi.useFakeTimers({ now: Date.parse('2027-01-02T10:00:00Z'), toFake: ['Date'] })
-    const { rerender, unmount } = render(sidebar(lists([quiet, ...busy])))
+    const given = lists([quiet, ...busy])
+    const { rerender, unmount } = render(sidebar(given))
     expect(shown()).toBe('busy quiet empty')
+    hide('hidden'); hide('visible')
     const turned = lists([quiet, thread('q2', 'quiet'), thread('q3', 'quiet'), ...busy])
     rerender(sidebar(turned))
     hide('hidden'); hide('visible')
@@ -86,7 +106,7 @@ describe('the Projects view', () => {
     expect(shown()).toBe('quiet busy empty')
   })
 
-  it('is counted again when a thread opens over it too, by what the computers answered since it started', () => {
+  it('is sorted when a thread opens over it too, by what the computers answered since it started', () => {
     vi.useFakeTimers({ now: Date.parse('2027-01-02T10:00:00Z'), toFake: ['Date'] })
     render(sidebar(lists([quiet, ...busy]))).unmount()
     vi.setSystemTime(Date.parse('2027-01-03T10:00:01Z'))
