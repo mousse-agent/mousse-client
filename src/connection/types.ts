@@ -8,6 +8,7 @@ import type { FolderList } from './folders'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
 import type { GitHubApi } from './github'
+import type { ThreadGitApi } from './threadGit'
 import type { ThreadPanelsApi } from './threadPanels'
 import type { QuickActionsApi } from './quickActions'
 import type { UsageLimitsApi } from './usageLimits'
@@ -1002,6 +1003,8 @@ export interface ComputerSession {
   readonly panels?: ThreadPanelsApi
   /** Pull requests and issues of a thread, read and changed by the computer with its GitHub login. */
   readonly github?: GitHubApi
+  /** Git of a thread's folder: what is not committed, and committing, pushing and opening a pull request. */
+  readonly git?: ThreadGitApi
   /** A project's quick actions, behind a thread's Actions panel. */
   readonly quickActions?: QuickActionsApi
   /** The computer's provider limits, read from the computer itself (`usage.limits`), with or without bots. */

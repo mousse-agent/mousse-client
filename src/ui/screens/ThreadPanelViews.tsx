@@ -14,7 +14,11 @@ import { OpenTabButton, useTabOps, useTabRow } from '../browser/BrowserTabs'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
-import { GitCompare, Globe, MessagesSquare, RefreshCw } from '../components/icons'
+import type { UncommittedFile } from '../../connection/threadGit'
+import { CommitCard, useCommitRun } from '../changes/CommitCard'
+import { useWorkingFiles, type Working } from '../changes/useWorkingFiles'
+import { ConnectionNotice } from '../components/ConnectionNotice'
+import { Check, GitCompare, Globe, MessagesSquare, Minus, RefreshCw } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
 import { diffLines } from '../lib/lineDiff'
 import { agoWords } from '../usage/usage'
@@ -65,8 +69,11 @@ const loading = (label: string) => <div className="m-loading m-loading--late"><S
 
 // ------------------------------------------------------------------------------------------------ Changes
 
+/** The computer's reads of a thread's changes. */
+export type ChangesApi = Pick<ThreadPanelsApi, 'changedFiles' | 'changedFile'>
+
 const STATUS_MARK: Record<ChangedFile['status'], string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', typechange: 'T', untracked: 'U' }
-const SCOPES: Array<{ value: ReviewScopeKind; label: string }> = [
+const SCOPES: Array<{ value: ReviewScopeKind | ''; label: string }> = [
   { value: 'thread', label: 'This thread' },
   { value: 'worktree', label: 'Uncommitted' },
 ]
@@ -86,7 +93,7 @@ function why(side: ChangedFileSides['original']): string | undefined {
 }
 
 /** One file's diff: its hunks, each line with its old and new numbers. */
-function FileDiff({ panels, threadId, scope, file }: { panels: ThreadPanelsApi; threadId: string; scope: ReviewScopeKind; file: Pick<ChangedFile, 'path' | 'oldPath'> }) {
+function FileDiff({ panels, threadId, scope, file }: { panels: ChangesApi; threadId: string; scope: ReviewScopeKind; file: Pick<ChangedFile, 'path' | 'oldPath'> }) {
   const read = useMemo(() => () => panels.changedFile(threadId, scope, file), [panels, threadId, scope, file])
   const { value, error, reload } = useRead(read, 'Couldn’t read this file’s changes.')
   const hunks = useMemo(() => {
@@ -96,7 +103,7 @@ function FileDiff({ panels, threadId, scope, file }: { panels: ThreadPanelsApi; 
     return diffLines(before, after) ?? null
   }, [value])
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
-  if (error) return <Failed icon={<GitCompare size={28} aria-hidden="true" />} message={error} onRetry={reload} />
+  if (error && !value) return <Failed icon={<GitCompare size={28} aria-hidden="true" />} message={error} onRetry={reload} />
   if (!value) return loading('Loading the diff')
   const reason = why(value.original) ?? why(value.modified)
   if (reason) return <Empty icon={<GitCompare size={28} aria-hidden="true" />}>{reason}</Empty>
@@ -121,21 +128,120 @@ function FileDiff({ panels, threadId, scope, file }: { panels: ThreadPanelsApi; 
   )
 }
 
-export function ChangesPanel({ panels, threadId, file, bar, onOpen }: { panels: ThreadPanelsApi; threadId: string; file?: string; bar: PanelBar; onOpen(path: string): void }) {
-  const [scope, setScope] = useState<ReviewScopeKind>('thread')
-  const read = useMemo(() => () => panels.changedFiles(threadId, scope), [panels, threadId, scope])
-  const { value, error, reload } = useRead<ChangedFiles>(read, 'Couldn’t read the thread’s changes.')
+const CHANGE_MARK: Record<UncommittedFile['change'], string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', conflict: '!' }
+
+/** A changed file's row, which opens its diff. */
+function FileRow({ path, status, mark, binary, additions, deletions, onOpen }: { path: string; status: string; mark: string; binary: boolean; additions: number; deletions: number; onOpen(path: string): void }) {
+  return (
+    <button type="button" className="m-files__row" onClick={() => onOpen(path)}>
+      <span className="m-diff__status" data-status={status} aria-label={status}>{mark}</span>
+      <span className="m-files__name">
+        {path.slice(path.lastIndexOf('/') + 1)}
+        {path.includes('/') && <small className="m-diff__folder">{path.slice(0, path.lastIndexOf('/'))}</small>}
+      </span>
+      {binary ? <small className="m-diff__folder">binary</small> : <Counts additions={additions} deletions={deletions} />}
+    </button>
+  )
+}
+
+/** The files that are not committed, each with whether the next commit takes it. */
+function UncommittedList({ working, committing, onOpen }: { working: Working; committing: boolean; onOpen(path: string): void }) {
+  const { files, truncated } = working.files!
+  const locked = committing || working.folder?.agentWorking === true
+  const chosen = files.filter((file) => file.included !== 'no').length
+  const all = files.every((file) => file.included === 'yes')
+  return (
+    <>
+      <div className="m-changes__summary">
+        <p role="status">{chosen} of {files.length} {files.length === 1 ? 'file' : 'files'} chosen{truncated ? ' · more than shown' : ''}</p>
+        <button type="button" disabled={locked} onClick={() => working.tick('all', !all)}>{all ? 'Untick all' : 'Tick all'}</button>
+      </div>
+      <ul className="m-files__list" aria-label="Changed files">
+        {files.map((item) => (
+          <li key={item.path} className="m-changes__file" data-left-out={item.included === 'no' || undefined}>
+            <button
+              type="button" className="m-changes__tick" role="checkbox" aria-checked={item.included === 'partial' ? 'mixed' : item.included === 'yes'}
+              aria-label={`Commit ${item.path}`} disabled={locked || item.change === 'conflict'}
+              // Some of it was picked on the computer: a tap takes the rest in too.
+              onClick={() => working.tick(item.path, item.included !== 'yes')}
+            >
+              <span>{item.included === 'yes' ? <Check size={15} strokeWidth={2.4} aria-hidden="true" /> : item.included === 'partial' ? <Minus size={15} strokeWidth={2.4} aria-hidden="true" /> : null}</span>
+            </button>
+            <FileRow {...item} status={item.change} mark={CHANGE_MARK[item.change]} binary={item.binary || item.tooLarge} onOpen={onOpen} />
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+export interface ChangesPanelProps {
+  panels: ChangesApi
+  nodeId: string
+  threadId: string
+  threadTitle: string
+  computerName: string
+  file?: string
+  bar: PanelBar
+  onOpen(path: string): void
+  onPullRequest(): void
+  /** Back to the thread. */
+  onClose(): void
+}
+
+/**
+ * The thread's changed files and each one's diff. With a computer that takes commits from a phone, the files not
+ * committed yet have ticks, and the card at the foot says what is next: commit, push, pull request (changes/CommitCard).
+ */
+export function ChangesPanel({ panels, nodeId, threadId, threadTitle, computerName, file, bar, onOpen, onPullRequest, onClose }: ChangesPanelProps) {
+  const computer = useComputer(nodeId)
+  const { store, lists, link } = computer
+  const linked = link === 'open'
+  const git = store.git()
+  const agent = lists?.status[threadId]?.state
+  const run = useCommitRun(store, threadId)
+  const working = useWorkingFiles(git, threadId, { linked, agent, run })
+  const [scope, setScope] = useState<ReviewScopeKind>()
+  // It opens on what is not committed, when there is any to commit from here; then it stays where the person put it.
+  if (!scope && (file || working.offered === false || working.files || working.error)) setScope(!file && working.files?.files.length ? 'worktree' : 'thread')
+  const ticks = scope === 'worktree' && working.offered === true
+
+  const read = useMemo(() => (scope && !ticks ? () => panels.changedFiles(threadId, scope).then((result) => ({ ...result, scope })) : undefined), [panels, threadId, scope, ticks])
+  const { value: listed, error, reload } = useRead<ChangedFiles & { scope: ReviewScopeKind }>(read, 'Couldn’t read the thread’s changes.')
+  // The agent stopped, or the link is back: read again behind what shows.
+  const moment = `${linked} ${agent}`
+  const shownAt = useRef(moment)
+  useEffect(() => {
+    if (shownAt.current === moment) return
+    shownAt.current = moment
+    if (linked) reload()
+  }, [moment, linked, reload])
+
   // The file's entry, for a rename's old name; a file opened from a route alone has none.
-  const entry = useMemo(() => (file ? value?.files.find((item) => item.path === file) ?? { path: file } : undefined), [file, value])
+  const files: readonly Pick<ChangedFile, 'path' | 'oldPath'>[] | undefined = ticks ? working.files?.files : listed?.files
+  const oldPath = file ? files?.find((item) => item.path === file)?.oldPath : undefined
+  const entry = useMemo(() => (file ? { path: file, ...(oldPath ? { oldPath } : {}) } : undefined), [file, oldPath])
+  const value = listed?.scope === scope ? listed : undefined
   const name = file ? file.slice(file.lastIndexOf('/') + 1) : 'Changes'
   const subtitle = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined
-  const refresh = !file ? <IconButton label="Refresh" onClick={reload}><RefreshCw size={18} /></IconButton> : null
+  const refreshAll = () => {
+    working.refresh(true)
+    reload()
+  }
+  const refresh = !file ? <IconButton label="Refresh" onClick={refreshAll}><RefreshCw size={18} /></IconButton> : null
+  const icon = <GitCompare size={28} aria-hidden="true" />
 
   let body: ReactNode
-  if (entry) body = <FileDiff panels={panels} threadId={threadId} scope={scope} file={entry} />
-  else if (error) body = <Failed icon={<GitCompare size={28} aria-hidden="true" />} message={error} onRetry={reload} />
+  if (entry && scope) body = <FileDiff panels={panels} threadId={threadId} scope={scope} file={entry} />
+  else if (!scope) body = loading('Loading changes')
+  else if (ticks) {
+    if (working.files?.files.length) body = <UncommittedList working={working} committing={run?.state === 'running' && run.steps[run.at] === 'commit'} onOpen={onOpen} />
+    else if (working.files) body = <Empty icon={icon}>{working.folder?.isRepo === false ? 'This folder isn’t in Git, so there is nothing to commit.' : 'Nothing uncommitted.'}</Empty>
+    else if (working.error) body = <Failed icon={icon} message={working.error} onRetry={refreshAll} />
+    else body = loading('Loading changes')
+  } else if (error && !value) body = <Failed icon={icon} message={error} onRetry={reload} />
   else if (!value) body = loading('Loading changes')
-  else if (!value.files.length) body = <Empty icon={<GitCompare size={28} aria-hidden="true" />}>{value.unavailable ?? (scope === 'thread' ? 'This thread changed no files.' : 'Nothing uncommitted.')}</Empty>
+  else if (!value.files.length) body = <Empty icon={icon}>{value.unavailable ?? (scope === 'thread' ? 'This thread changed no files.' : 'Nothing uncommitted.')}</Empty>
   else {
     const additions = value.files.reduce((sum, item) => sum + item.additions, 0)
     const deletions = value.files.reduce((sum, item) => sum + item.deletions, 0)
@@ -143,18 +249,7 @@ export function ChangesPanel({ panels, threadId, file, bar, onOpen }: { panels: 
       <>
         <p className="m-diff__summary">{value.files.length} {value.files.length === 1 ? 'file' : 'files'} <Counts additions={additions} deletions={deletions} />{value.truncated ? ' · more than shown' : ''}</p>
         <ul className="m-files__list" aria-label="Changed files">
-          {value.files.map((item) => (
-            <li key={item.path}>
-              <button type="button" className="m-files__row" onClick={() => onOpen(item.path)}>
-                <span className="m-diff__status" data-status={item.status} aria-label={item.status}>{STATUS_MARK[item.status]}</span>
-                <span className="m-files__name">
-                  {item.path.slice(item.path.lastIndexOf('/') + 1)}
-                  {item.path.includes('/') && <small className="m-diff__folder">{item.path.slice(0, item.path.lastIndexOf('/'))}</small>}
-                </span>
-                {item.binary ? <small className="m-diff__folder">binary</small> : <Counts additions={item.additions} deletions={item.deletions} />}
-              </button>
-            </li>
-          ))}
+          {value.files.map((item) => <li key={item.path}><FileRow {...item} mark={STATUS_MARK[item.status]} onOpen={onOpen} /></li>)}
         </ul>
       </>
     )
@@ -162,10 +257,17 @@ export function ChangesPanel({ panels, threadId, file, bar, onOpen }: { panels: 
   return (
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title={name} subtitle={subtitle} trailing={<>{refresh}{bar.trailing}</>} />
+      <ConnectionNotice name={computerName} view={computer} onRetry={() => store.retry()} />
       {!file && (
-        <div className="m-panel__scopes"><Segmented label="Which changes" options={SCOPES} value={scope} onChange={(next: ReviewScopeKind) => setScope(next)} /></div>
+        <div className="m-panel__scopes"><Segmented label="Which changes" options={SCOPES} value={scope ?? ''} onChange={(next) => { if (next) setScope(next) }} /></div>
       )}
       <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'} data-overscroll="">{body}</div>
+      {git && working.offered && (
+        <CommitCard
+          store={store} git={git} nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} computerName={computerName}
+          working={working} hidden={file !== undefined} onPullRequest={onPullRequest} onAsked={onClose}
+        />
+      )}
     </div>
   )
 }

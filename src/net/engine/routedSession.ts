@@ -324,13 +324,15 @@ export class RoutedSessionLink implements SessionLink {
   }
 
   /**
-   * An earlier call's result by its id (`result.get`), without sending its params again. Only a call that goes as itself
-   * (a bot call) is asked for so; a routed call's reply would need its routed twin's id.
+   * An earlier call's result by its id (`result.get`), without sending its params again: of a call that goes as itself (a
+   * bot call), or one named by its routed name. Another call's reply would need its routed twin's id.
    */
-  async rpcResult(id: string, method: string): Promise<unknown> {
+  async rpcResult(id: string, method: string, deadlineMs?: number): Promise<unknown> {
     this.require(method)
-    if (!isPassthroughMethod(method)) throw new NetError('outcome_uncertain')
-    return this.client.rpcResult(id, { method })
+    const routed = method.startsWith('routed.')
+    if (!routed && !isPassthroughMethod(method)) throw new NetError('outcome_uncertain')
+    const value = await this.client.rpcResult(id, { method, ...(deadlineMs ? { deadlineMs } : {}) })
+    return routed ? this.unwrap(value) : value
   }
 
   /** A bot's file in one stream (`mousse.blob` `botFile`); a third at once is refused `rate_limited`. */

@@ -244,11 +244,13 @@ function LocalRow({ model, state, selected, onSelect, onDownload, onCancel }: {
 }) {
   const downloaded = state.status === 'downloaded'
   const size = formatModelSize(model.bytes)
+  // A model that comes per language starts with this one; the others are in Settings, Voice.
+  const language = model.languages?.find(({ id }) => id === model.id)?.language
   return (
     <div className={`m-speech-model${selected ? ' m-option--selected' : ''}`} data-downloaded={downloaded || undefined}>
       <button type="button" role="radio" aria-checked={selected} aria-disabled={!downloaded} className="m-speech-model__main" onClick={() => downloaded && onSelect()}>
         <span className="m-option__body">
-          <span className="m-option__title">{model.label}</span>
+          <span className="m-option__title">{language ? `${model.label} ${language}` : model.label}</span>
           <span className="m-option__detail">{model.parameters} parameters · {size} · {model.license}</span>
           <span className="m-option__detail">{downloaded ? model.description : `${model.description}. Download it to use it.`}</span>
           {state.status === 'error' && <span className="m-speech-model__error">{state.message}</span>}

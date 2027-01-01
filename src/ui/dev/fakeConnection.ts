@@ -62,6 +62,7 @@ import type { ThreadPicture } from '../../connection/threadPictures'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { FakeTerminals } from './fakeTerminals'
+import { FakeThreadGit } from './fakeThreadGit'
 import { FakeFiles } from './fakeFiles'
 import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
@@ -412,6 +413,8 @@ export class FakeSession implements ComputerSession {
   /** The threads' changes, pull request and browser. */
   readonly panels: FakeThreadPanels
   readonly github: FakeGitHub
+  /** What the threads have to commit, and their branches. */
+  readonly git: FakeThreadGit
   /** The projects' quick actions: the phone app's project has one of each kind. */
   readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
@@ -467,6 +470,8 @@ export class FakeSession implements ComputerSession {
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
     this.github = new FakeGitHub(opts.latencyMs)
+    this.git = new FakeThreadGit(opts.latencyMs, (threadId) => this.isActive(threadId), this.github)
+    this.panels.uncommitted = (threadId, path) => this.git.sides(threadId, path)
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     if (opts.manyThreads && nodeId === 'node-studio') this.background.addLongListWork()

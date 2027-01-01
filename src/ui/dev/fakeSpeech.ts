@@ -1,6 +1,7 @@
 // A computer's speech models for the fake connection: the dev preview and UI tests use it to show
 // the first-use chooser, model downloads, dictation and read aloud without a desktop.
 import {
+  everyLocalModel,
   SpeechError,
   type ComputerSpeech,
   type LocalModelState,
@@ -9,6 +10,7 @@ import {
   type SpeechConnection,
   type SpeakOptions,
   type SpeechKind,
+  type SpeechLanguage,
   type SpeechLocalModel,
   type SpeechOptions,
   type SpeechProviderModel,
@@ -37,13 +39,21 @@ const LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
 /** More of what a computer lists, for the demo (`speechSet`): one of every sort of row the models page has. */
 const more = (id: string, label: string, description: string, megabytes: number): Omit<SpeechLocalModel, 'state'> =>
   ({ id, label, description, parameters: '', license: '', homepage: '', bytes: megabytes * 1_000_000 })
+/** The languages of a model that comes as a download for each. */
+const perLanguage = (model: string, megabytes: number, languages: Record<string, string>): SpeechLanguage[] =>
+  Object.entries(languages).map(([code, language]) => ({ id: `${model}-${code}`, language, bytes: megabytes * 1_000_000, state: { status: 'not-downloaded' } }))
+const TINYASR = perLanguage('tinyasr', 35, {
+  en: 'English', hi: 'Hindi', ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', bn: 'Bengali', mr: 'Marathi', gu: 'Gujarati', pa: 'Punjabi', ur: 'Urdu',
+  es: 'Spanish', it: 'Italian', pt: 'Portuguese', fr: 'French', de: 'German', ru: 'Russian', uk: 'Ukrainian', ar: 'Arabic', 'ar-eg': 'Arabic (Egypt)', ja: 'Japanese', ko: 'Korean',
+  'zh-hans': 'Chinese (Simplified)', 'zh-hant': 'Chinese (Traditional)', vi: 'Vietnamese', th: 'Thai', tr: 'Turkish', pl: 'Polish',
+})
 const MORE_LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
   dictation: [
     more('parakeet-unified-en-0.6b', 'Parakeet Unified English', 'English with punctuation', 663), more('parakeet-tdt-0.6b-v3', 'Parakeet TDT 0.6B v3', '25 European languages', 670),
     more('whisper-small', 'Whisper Small', '99 languages', 252), more('whisper-base', 'Whisper Base', '99 languages', 80),
-    more('cohere-transcribe-2-nano', 'Cohere Transcribe 2 Nano', '14 languages', 285), more('tinyasr-en-es-it-pt', 'TinyASR', '4 languages, smallest download', 34), more('moonshine-tiny', 'Moonshine Tiny', 'English, fastest', 32),
+    more('cohere-transcribe-2-nano', 'Cohere Transcribe 2 Nano', '14 languages', 285), { ...more('tinyasr-en', 'TinyASR', '73 languages', 35), languages: TINYASR }, more('moonshine-tiny', 'Moonshine Tiny', 'English, fastest', 32),
   ],
-  readAloud: [more('supertonic-3', 'Supertonic 3', '31 languages', 399), more('phonon-31m', 'Phonon 31M', 'English voices', 162), more('pocket-tts-en', 'Pocket TTS English', 'English voices', 180)],
+  readAloud: [more('supertonic-3', 'Supertonic 3', '31 languages', 399), more('phonon-31m', 'Phonon 31M', 'English voices', 162), { ...more('pocket-tts-en', 'Pocket TTS', '7 languages', 180), languages: perLanguage('pocket-tts', 180, { en: 'English', fr: 'French', de: 'German', es: 'Spanish', it: 'Italian', pt: 'Portuguese', nl: 'Dutch' }) }],
 }
 const MORE_PROVIDERS: Record<SpeechKind, SpeechProviderModel[]> = {
   dictation: ['Whisper Large v3 Turbo', 'Whisper Large v3'].map((label) => ({ providerId: 'speech-groq', providerLabel: 'Groq', modelId: label.toLowerCase().replace(/ /g, '-'), label })),
@@ -61,7 +71,7 @@ const KEY_MODELS: Record<string, Partial<Record<SpeechKind, string[]>>> = {
   'speech-deepgram': { dictation: ['Nova 3'], readAloud: ['Aura 2'] },
 }
 /** Models told which language to listen for. */
-const TAKES_LANGUAGE = /^(whisper|cohere|tinyasr)/
+const TAKES_LANGUAGE = /^(whisper|cohere)/
 
 export const FAKE_TRANSCRIPT = 'Dictated on the phone'
 
@@ -150,12 +160,28 @@ export class FakeComputerSpeech implements ComputerSpeech {
       ...(kind === 'dictation' && used && TAKES_LANGUAGE.test(used) ? { language: this.language } : {}),
       ...(kind === 'readAloud' && this.processingCues !== undefined ? { processingCues: this.processingCues } : {}),
       providers: this.providers[kind],
-      local: this.local[kind].map((model) => ({
+      local: this.local[kind].map((listed) => this.shown(listed, used)).map((model) => ({
         ...model,
-        state: this.states[model.id] ?? { status: 'not-downloaded' },
+        state: this.stateOf(model.id),
         ...(kind === 'dictation' && model.id === this.recommendedDictation ? { recommended: true } : {}),
       })),
     }
+  }
+
+  private stateOf(id: string): LocalModelState {
+    return this.states[id] ?? { status: 'not-downloaded' }
+  }
+
+  /** A model that comes per language, by the language in use, else one that is there. */
+  private shown(model: Omit<SpeechLocalModel, 'state'>, used: string | undefined): Omit<SpeechLocalModel, 'state'> {
+    const languages = model.languages?.map((entry) => ({ ...entry, state: this.stateOf(entry.id) }))
+    const own = languages?.find(({ id }) => id === used) ?? languages?.find(({ state }) => state.status === 'downloaded')
+    return { ...model, ...(own ? { id: own.id } : {}), ...(languages ? { languages } : {}) }
+  }
+
+  /** A model or a language by its id. */
+  private find(kind: SpeechKind, id: string): SpeechLocalModel | undefined {
+    return everyLocalModel(this.local[kind].map((model) => ({ ...model, state: this.stateOf(model.id) }))).find((entry) => entry.id === id)
   }
 
   async choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection> {
@@ -165,14 +191,14 @@ export class FakeComputerSpeech implements ComputerSpeech {
       if (!model) throw new SpeechError('invalid', 'That model is no longer offered by the providers on this computer.')
       return (this.selections[kind] = { source: 'provider', providerId: model.providerId, modelId: model.modelId, label: `${model.providerLabel} · ${model.label}` })
     }
-    const model = this.local[kind].find((entry) => entry.id === choice.modelId)
+    const model = this.find(kind, choice.modelId)
     if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
     if (this.states[model.id]?.status !== 'downloaded') throw new SpeechError('unavailable', `${model.label} is not downloaded on this computer yet.`)
     return (this.selections[kind] = { source: 'local', modelId: model.id, label: model.label })
   }
 
   async download(kind: SpeechKind, modelId: string, options: { onState?: (state: LocalModelState) => void; signal?: AbortSignal } = {}): Promise<LocalModelState> {
-    const model = this.local[kind].find((entry) => entry.id === modelId)
+    const model = this.find(kind, modelId)
     if (!model) throw new SpeechError('invalid', 'This computer does not offer that model.')
     const stop = new AbortController()
     options.signal?.addEventListener('abort', () => stop.abort(), { once: true })

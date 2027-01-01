@@ -3,6 +3,7 @@
 import { resetSpeechRouting } from '../../connection/routedSpeech'
 import {
   type ComputerSpeech,
+  everyLocalModel,
   type LocalModelState,
   type SpeechChoice,
   type SpeechConfig,
@@ -47,7 +48,19 @@ const isLink = (error: unknown): boolean =>
 const share = (state: LocalModelState): number =>
   state.status === 'downloading' && state.totalBytes > 0 ? Math.min(1, state.receivedBytes / state.totalBytes) : 0
 
+/** `local` with the model or language `id` in `state`. */
+const withState = (local: readonly SpeechLocalModel[], id: string, state: LocalModelState): SpeechLocalModel[] =>
+  local.map((model) => ({
+    ...model,
+    ...(model.id === id ? { state } : {}),
+    ...(model.languages ? { languages: model.languages.map((entry) => (entry.id === id ? { ...entry, state } : entry)) } : {}),
+  }))
+
 interface Following {
+  /** Asked for on this phone, not only seen running: started again when it stopped with the link, and used when it is the first model. */
+  mine: boolean
+  /** Whether the model is there once it is over. */
+  there: Promise<boolean>
   /** Asked to stop: how it ends is no news. */
   stopped?: boolean
 }
@@ -58,6 +71,8 @@ export class SpeechSetup {
   private readonly following = new Map<string, Following>()
   /** The newest read of each kind: an older answer that comes later changes nothing. */
   private asked: Record<SpeechKind, number> = { dictation: 0, readAloud: 0 }
+  /** The language picked last of each kind: one picked before it that is downloaded later is not used. */
+  private readonly language: Partial<Record<SpeechKind, string>> = {}
   private askedConnections = 0
 
   constructor(private readonly speech: ComputerSpeech) {}
@@ -97,7 +112,7 @@ export class SpeechSetup {
       const options = await this.speech.options(kind)
       if (mine !== this.asked[kind]) return
       this.set({ [kind]: options, problem: undefined })
-      for (const model of options.local) if (model.state.status === 'downloading') void this.follow(kind, model, false)
+      for (const model of everyLocalModel(options.local)) if (model.state.status === 'downloading') void this.follow(kind, model, false)
     } catch (error) {
       if (mine !== this.asked[kind] || isLink(error)) return
       this.set({ problem: errorMessage(error) })
@@ -169,6 +184,14 @@ export class SpeechSetup {
     }
   }
 
+  /** Uses one language of a model that comes per language, downloaded first when it is not there. Another model chosen meanwhile stays chosen. */
+  async useLanguage(kind: SpeechKind, model: SpeechLocalModel): Promise<void> {
+    this.language[kind] = model.id
+    const before = this.view[kind]?.selection?.modelId
+    if (model.state.status !== 'downloaded' && !(await this.follow(kind, model, true))) return
+    if (this.language[kind] === model.id && this.view[kind]?.selection?.modelId === before) await this.choose(kind, { source: 'local', modelId: model.id }, model.label)
+  }
+
   /** Downloads a model on the computer. The first model it ever has is used at once; another waits for a tap. */
   download(kind: SpeechKind, model: SpeechLocalModel): void {
     void this.follow(kind, model, true)
@@ -181,11 +204,20 @@ export class SpeechSetup {
     this.set({ downloads })
   }
 
-  /** Stays with one download until it is over, also through a link that drops: started again when it stopped with the link. */
-  private async follow(kind: SpeechKind, model: SpeechLocalModel, mine: boolean): Promise<void> {
-    if (this.following.has(model.id)) return
-    const following: Following = {}
+  /** Whether the model is there in the end. One followed already is not followed twice. */
+  private follow(kind: SpeechKind, model: SpeechLocalModel, mine: boolean): Promise<boolean> {
+    let following = this.following.get(model.id)
+    if (following) {
+      following.mine ||= mine
+      return following.there
+    }
+    following = { mine, there: Promise.resolve(false) }
     this.following.set(model.id, following)
+    return (following.there = this.stay(kind, model, following))
+  }
+
+  /** Stays with one download until it is over, also through a link that drops. */
+  private async stay(kind: SpeechKind, model: SpeechLocalModel, following: Following): Promise<boolean> {
     this.progress(model.id, share(model.state))
     let state: LocalModelState = { status: 'not-downloaded' }
     let failure: string | undefined
@@ -204,17 +236,18 @@ export class SpeechSetup {
         if (!isLink(error) || ++lost > LINK_TRIES) { failure = isLink(error) ? NOT_CONNECTED : errorMessage(error); break }
       }
       await new Promise((resolve) => setTimeout(resolve, LOOK_AGAIN_MS))
-      const found = await this.speech.options(kind).then((options) => options.local.find((entry) => entry.id === model.id)?.state, () => undefined)
-      if (following.stopped || found?.status === 'downloaded' || (found?.status === 'not-downloaded' && !mine)) { state = found ?? state; break }
+      const found = await this.speech.options(kind).then((options) => everyLocalModel(options.local).find((entry) => entry.id === model.id)?.state, () => undefined)
+      if (following.stopped || found?.status === 'downloaded' || (found?.status === 'not-downloaded' && !following.mine)) { state = found ?? state; break }
     }
     this.following.delete(model.id)
     const before = this.view[kind]
-    if (before) this.patch(kind, { local: before.local.map((entry) => (entry.id === model.id ? { ...entry, state } : entry)) })
+    if (before) this.patch(kind, { local: withState(before.local, model.id, state) })
     this.progress(model.id, null)
     if (failure && !following.stopped) this.tell(`${model.label}: ${failure}`)
     await this.readKind(kind)
     const now = this.view[kind]
-    if (state.status === 'downloaded' && mine && now && !now.selection && !now.runsElsewhere) await this.choose(kind, { source: 'local', modelId: model.id }, model.label)
+    if (state.status === 'downloaded' && following.mine && now && !now.selection && !now.runsElsewhere) await this.choose(kind, { source: 'local', modelId: model.id }, model.label)
+    return state.status === 'downloaded'
   }
 
   async cancel(kind: SpeechKind, model: SpeechLocalModel): Promise<void> {
@@ -228,14 +261,16 @@ export class SpeechSetup {
     }
   }
 
+  /** Deletes a model's files: of one that comes per language, every language that is there. */
   async remove(kind: SpeechKind, model: SpeechLocalModel): Promise<void> {
     if (!this.speech.remove) return
     const now = this.view[kind]
-    const used = isSelected(now?.selection, { source: 'local', modelId: model.id })
+    const ids = model.languages?.filter(({ state }) => state.status === 'downloaded').map(({ id }) => id) ?? [model.id]
+    const used = ids.some((modelId) => isSelected(now?.selection, { source: 'local', modelId }))
     await this.change(
       kind,
-      { local: (now?.local ?? []).map((entry) => (entry.id === model.id ? { ...entry, state: { status: 'not-downloaded' } } : entry)), ...(used ? { selection: null } : {}) },
-      () => this.speech.remove!(kind, model.id),
+      { local: ids.reduce((local, id) => withState(local, id, { status: 'not-downloaded' }), now?.local ?? []), ...(used ? { selection: null } : {}) },
+      async () => { for (const id of ids) await this.speech.remove!(kind, id) },
     )
   }
 }
