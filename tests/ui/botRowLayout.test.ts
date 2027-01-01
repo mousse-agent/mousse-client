@@ -144,37 +144,39 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     expect(faces.filter((face) => face.reach < 0.7 || !face.body)).toEqual([])
   }, 90_000)
 
-  it('shows the whole head in the glass of the chat header in every state, and the glass cuts the body inside its rim', async () => {
-    const page = await browser.newPage({ viewport: { width: 900, height: 1400 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
-    await page.goto(new URL('tests/fixtures/botRow/index.html?header', server.resolvedUrls!.local[0]).href)
-    await page.locator('.bot-header__glass').first().waitFor({ timeout: 60_000 })
+  /**
+   * The bots of `?header` or `?page` in what frames each one's face, as painted: how far the head and the body reach from
+   * the frame's middle, and the face's edges from there. `cut` names the pictures that end in a straight line.
+   */
+  async function framed(screen: 'header' | 'page', frame: string) {
+    const page = await browser.newPage({ viewport: { width: 1720, height: 1400 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+    await page.goto(new URL(`tests/fixtures/botRow/index.html?${screen}`, server.resolvedUrls!.local[0]).href)
+    await page.locator(frame).first().waitFor({ timeout: 60_000 })
     // Without the pill, badge and z, which cover some of the face.
     await page.addStyleTag({ content: '.bot-header__name, .bot-header__status, .bot-sticker, .bot-face-z { visibility: hidden !important }' })
-    const cut = await page.evaluate(async () => {
+    const cut = await page.evaluate(async (frame) => {
       const canvas = document.createElement('canvas')
       const context = canvas.getContext('2d', { willReadFrequently: true })!
       const seen: string[] = []
-      for (const face of document.querySelectorAll<HTMLElement>('.bot-header .bot-face')) {
-        for (const picture of face.querySelectorAll('img')) {
-          await picture.decode()
-          const side = canvas.width = canvas.height = picture.naturalWidth
-          context.drawImage(picture, 0, 0)
-          const { data } = context.getImageData(0, 0, side, side)
-          const drawn = (x: number, y: number) => data[(y * side + x) * 4 + 3]! >= 60
-          // Something drawn right at the picture's top or sides goes on past it: a straight cut.
-          for (let at = 0; at < side; at++) if (drawn(at, 0) || drawn(0, at) || drawn(side - 1, at)) { seen.push(new URL(picture.src).pathname); break }
-        }
+      for (const picture of document.querySelectorAll<HTMLImageElement>(`${frame} .bot-face img`)) {
+        await picture.decode()
+        const side = canvas.width = canvas.height = picture.naturalWidth
+        context.drawImage(picture, 0, 0)
+        const { data } = context.getImageData(0, 0, side, side)
+        const drawn = (x: number, y: number) => data[(y * side + x) * 4 + 3]! >= 60
+        // Something drawn right at the picture's top or sides goes on past it: a straight cut.
+        for (let at = 0; at < side; at++) if (drawn(at, 0) || drawn(0, at) || drawn(side - 1, at)) { seen.push(new URL(picture.src).pathname); break }
       }
       return [...new Set(seen)]
-    })
+    }, frame)
     const withFaces = (await page.screenshot()).toString('base64')
-    await page.evaluate(async () => {
-      for (const face of document.querySelectorAll<HTMLElement>('.bot-face')) face.style.visibility = 'hidden'
+    await page.evaluate(async (frame) => {
+      for (const face of document.querySelectorAll<HTMLElement>(`${frame} .bot-face`)) face.style.visibility = 'hidden'
       // Painted by the second frame from here.
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-    })
+    }, frame)
     const without = (await page.screenshot()).toString('base64')
-    const faces = await page.evaluate(async ({ shots, scale }) => {
+    const faces = await page.evaluate(async ({ shots, scale, frame }) => {
       const [face, empty] = await Promise.all(shots.map(async (png) => {
         const picture = new Image()
         picture.src = `data:image/png;base64,${png}`
@@ -185,28 +187,43 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
         context.drawImage(picture, 0, 0)
         return context.getImageData(0, 0, picture.width, picture.height)
       })) as [ImageData, ImageData]
-      return [...document.querySelectorAll<HTMLElement>('.bot-header__glass')].map((glass) => {
-        const box = glass.getBoundingClientRect()
+      return [...document.querySelectorAll<HTMLElement>(frame)].map((element) => {
+        const box = element.getBoundingClientRect()
         const [x, y] = [(box.left + box.width / 2) * scale, (box.top + box.height / 2) * scale]
-        const { kind, state, accessory } = glass.querySelector<HTMLElement>('.bot-face')!.dataset
-        let [head, body] = [0, 0]
-        // What the face paints, as far as 12 px past the glass: how far its head and its body reach from the middle.
+        const { kind, state, accessory } = element.querySelector<HTMLElement>('.bot-face')!.dataset
+        let [head, body, left, top, right, foot] = [0, 0, 0, 0, 0, 0]
+        // As far as 12 px past the frame.
         const room = Math.round((box.width / 2 + 12) * scale)
         for (let down = -room; down < room; down++) for (let across = -room; across < room; across++) {
           const at = (Math.round(y + down) * face.width + Math.round(x + across)) * 4
           if (Math.max(...[0, 1, 2].map((part) => Math.abs(face.data[at + part]! - empty.data[at + part]!))) <= 8) continue
           const far = Math.hypot(across + 0.5, down + 0.5) / scale
-          if (down < 12 * scale) head = Math.max(head, far)
+          // The head ends about a sixth of the frame under its middle.
+          if (down < (box.width * scale) / 6) head = Math.max(head, far)
           else body = Math.max(body, far)
+          ;[left, top, right, foot] = [Math.max(left, -across / scale), Math.max(top, -down / scale), Math.max(right, (across + 1) / scale), Math.max(foot, (down + 1) / scale)]
         }
-        return { face: `${kind} ${state} ${accessory}`, head, body }
+        return { face: `${kind} ${state} ${accessory}`, head, body, left, top, right, foot }
       })
-    }, { shots: [withFaces, without], scale: 2 })
+    }, { shots: [withFaces, without], scale: 2, frame })
     await page.close()
-    expect(cut).toEqual([])
     expect(faces).toHaveLength(40)
+    return { cut, faces }
+  }
+
+  it('shows the whole head in the glass of the chat header in every state, and the glass cuts the body inside its rim', async () => {
+    const { cut, faces } = await framed('header', '.bot-header__glass')
+    expect(cut).toEqual([])
     // The glass is 76 px with a 1 px rim. The ears keep off it, and the body goes on down to it.
     expect(faces.filter((face) => face.head > 36 || face.head < 25)).toEqual([])
     expect(faces.filter((face) => face.body > 37.8 || face.body < 36)).toEqual([])
+  }, 90_000)
+
+  it('shows the whole head at the top of the bot’s own page in every state, in the same 48 px, and ends the body at the face’s foot', async () => {
+    const { cut, faces } = await framed('page', '.bot-page__face')
+    expect(cut).toEqual([])
+    expect(faces.filter((face) => Math.max(face.left, face.top, face.right) > 24 || face.head < 16)).toEqual([])
+    // The face is 40 px in the middle of its 48 px, so its foot is 20 px under the middle.
+    expect(faces.filter((face) => Math.abs(face.foot - 20) > 0.6)).toEqual([])
   }, 90_000)
 })
