@@ -80,6 +80,11 @@ export function replyDemoBotChat(messages: readonly BotChatMessage[], minutesAgo
     { seq: 0, id: 'r-mocks-answer', at: minutesAgo(9), author: 'bot', kind: 'text', text: 'Here are two ways the morning list could look. I kept both short.', chips: [] },
     { seq: 0, id: 'r-receipts', at: minutesAgo(8), author: 'owner', kind: 'text', text: 'Add receipts from shops to the bills pile too.', chips: [], replyTo: { id: 'r-plan', author: 'bot', text: PLAN_LINES[0]! } },
     { seq: 0, id: 'r-parcel', at: minutesAgo(6), author: 'owner', kind: 'text', text: '> Your parcel from the post office is waiting at the front desk.\n\nWhich parcel was that?', chips: [] },
+    // Replies to files and to pictures alone: the computer sends their names as the quote's words, marks of Markdown and all.
+    { seq: 0, id: 'r-files', at: minutesAgo(5), author: 'bot', kind: 'text', text: '', chips: [], attachments: [{ name: '[draft] menu *new*.pdf', mime: 'application/pdf', path: 'out/menu.pdf' }, { name: 'prices ~old~, march.csv', mime: 'text/csv', path: 'out/prices.csv' }] },
+    { seq: 0, id: 'r-files-reply', at: minutesAgo(4), author: 'owner', kind: 'text', text: 'Print the menu, please.', chips: [], replyTo: { id: 'r-files', author: 'bot', text: '[draft] menu *new*.pdf, prices ~old~, march.csv' } },
+    { seq: 0, id: 'r-pictures', at: minutesAgo(3), author: 'owner', kind: 'text', text: '', chips: [], attachments: [{ name: 'Front window.png', mime: 'image/png', image: true, path: 'inbox/window.png' }, { name: 'Back yard.png', mime: 'image/png', image: true, path: 'inbox/yard.png' }] },
+    { seq: 0, id: 'r-pictures-reply', at: minutesAgo(2), author: 'bot', kind: 'text', text: 'Both are sharp enough to print.', chips: [], replyTo: { id: 'r-pictures', author: 'owner', text: 'Front window.png, Back yard.png' } },
   ]
   return [...early, ...messages, ...late].map((message, index) => ({ ...message, seq: index + 1 }))
 }
