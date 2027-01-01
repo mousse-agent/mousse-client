@@ -425,6 +425,23 @@ describe('An @ for one of their own bots that is not in the Group', () => {
     expect(rows()).toEqual(['Add Nutmeg, Your bot · not in this Group yet'])
   })
 
+  it('moves none of them either as a second computer answers later', async () => {
+    const { studio, own } = setup(), laptop = computer(atlas(), 'Laptop', 'laptop'), answer = held<unknown>()
+    own.bots.push({ mousseBotId: 'm4', name: 'Pixel', about: '', joined: false })
+    laptop.by.set('list', () => answer.promise)
+    await open(() => [studio.connect(), laptop.connect()])
+    fireEvent.focus(box())
+    await wait()
+    put('@pi')
+    const first = rows()
+    expect(first).toHaveLength(2)
+    answer.done({ ...await laptop.own(), roles: structuredClone(atlas().roles), pending: [] })
+    await wait()
+    expect(rows()).toEqual(first)
+    put('@pip')
+    expect(rows()).toHaveLength(2)
+  })
+
   it('opens what adds it, with the bot and the channel chosen, and names it where it was asked for once it is there', async () => {
     const { studio, came } = await open()
     fireEvent.focus(box())
@@ -514,8 +531,17 @@ describe('An @ for one of their own bots that is not in the Group', () => {
     fireEvent.focus(box())
     put('@')
     await wait()
-    expect(rows().filter(row => row.startsWith('Add '))).toEqual([])
+    const added = () => rows().filter(row => row.startsWith('Add '))
+    expect(added()).toEqual([])
     expect(studio.calls).toEqual([])
+    // Nor does one that was listed stay as the box is closed.
+    put('')
+    fireEvent.click(button('Write privately'))
+    await wait()
+    put('@')
+    expect(added()).toEqual([PIP])
+    fireEvent.click(button('Write privately'))
+    expect([rows().length > 0, added()]).toEqual([true, []])
   })
 })
 

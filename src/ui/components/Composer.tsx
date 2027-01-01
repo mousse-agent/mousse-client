@@ -836,7 +836,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const likely = useMemo(() => (naming ? likeliestNames(nameable, naming.query) : []), [nameable, naming?.query, naming?.start])
   const late = useRef<{ for?: string; rows: readonly Nameable[] }>({ rows: [] })
   const listFor = naming && !dismissed ? `${naming.start} ${naming.query}` : undefined
-  if (late.current.for !== listFor || !likely.length) late.current = { for: listFor, rows: names?.toAdd ?? [] }
+  const listed = likely.length || (naming && likeliestNames(late.current.rows, naming.query).length)
+  if (late.current.for !== listFor || !listed || !names?.toAdd?.length) late.current = { for: listFor, rows: names?.toAdd ?? [] }
   const toAdd = late.current.rows
 
   const suggestions = useMemo((): Suggestion[] => {
