@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot changes Mousse's settings for you, its chat says what changed, and Undo puts it back.
 - Sending a message to a bot while you read further up keeps your place. Tap Go to latest to see the answer.
 - A message you reply to is quoted in plain words, without stars and web addresses.
+- A reply to a message of files alone quotes their names exactly as they are. Pictures alone are quoted as photos.
 - Reminders a bot sets or changes are now one small line under its reply. Tap it for names and times, and a name for more.
 - Files in a bot's chat are small cards that show how each file starts. Swipe sideways when there are several.
 - Commit, push and open a pull request from a thread's Changes, in one go. The message is written for you.

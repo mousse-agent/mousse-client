@@ -112,7 +112,7 @@ import { keepInPlace } from '../lib/keepInPlace'
 import { firstRow, OpeningContext, useOpening } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { useTopRoom } from '../hooks/useTopRoom'
-import { quoteLine } from './quoteWords'
+import { quotedFiles, quoteLine } from './quoteWords'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps, WorkedToggle } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
@@ -271,12 +271,12 @@ const QUOTE_FINDING_HINT_MS = 300
 
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
 
-function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string }) {
+function QuoteLine({ quote, files, botName }: { quote: BotChatQuote; files?: number; botName: string }) {
   return (
     <>
       <Reply size={14} className="bot-quote-mark" aria-hidden />
       {quote.author === 'bot' && <strong>{botName}</strong>}
-      <span>{quoteLine(quote)}</span>
+      <span>{quoteLine(quote, files)}</span>
     </>
   )
 }
@@ -284,9 +284,10 @@ function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string })
 /**
  * What a message replies to, one line above it: the message the reply carried (`replyTo`), or the quote its text opens
  * with (`words`, from another app or an older phone), or both: then the quoted words, shown from that message. Tapping
- * it shows the message it came from (`source`, when the message says so).
+ * it shows the message it came from (`source`, when the message says so). `files`: what the message it replies to says of
+ * its files (`quotedFiles`).
  */
-function ReplyQuote({ quote, words, source, from, botName, onShow }: { quote?: BotChatQuote; words?: string; source?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
+function ReplyQuote({ quote, files, words, source, from, botName, onShow }: { quote?: BotChatQuote; files?: number; words?: string; source?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
   const text = words?.replace(/\s+/g, ' ').trim()
   const id = words && (source ?? quoteSource(words))
   // A leading selection can come from a different message than the whole-message reply.
@@ -299,9 +300,10 @@ function ReplyQuote({ quote, words, source, from, botName, onShow }: { quote?: B
     )
   }
   const shown = text ? { ...quote, text } : quote
+  const named = text ? undefined : files
   return (
-    <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => onShow({ id: quote.id, text: words ?? quote.text, from })} aria-label={`Replying to ${quoteOwner(shown, botName)}: ${quoteLine(shown)}`}>
-      <QuoteLine quote={shown} botName={botName} />
+    <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => onShow({ id: quote.id, text: words ?? quote.text, from })} aria-label={`Replying to ${quoteOwner(shown, botName)}: ${quoteLine(shown, named)}`}>
+      <QuoteLine quote={shown} files={named} botName={botName} />
     </button>
   )
 }
@@ -433,6 +435,8 @@ interface MessageProps {
   marks?: OwnerMarks
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
+  /** What the message this one answers says of its files (`quotedFiles`), when it is loaded and has no words. */
+  filesQuoted?: number
   /** The first of its group: the face and name, and the group's space above it. */
   starts: boolean
   pending?: boolean
@@ -491,7 +495,7 @@ const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
-  a.message === b.message && a.linked === b.linked && a.marks === b.marks && a.quote === b.quote &&
+  a.message === b.message && a.linked === b.linked && a.marks === b.marks && a.quote === b.quote && a.filesQuoted === b.filesQuoted &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend && a.writing === b.writing &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
@@ -514,6 +518,7 @@ const Message = memo(function Message({
   linked,
   marks,
   quote,
+  filesQuoted,
   starts,
   pending,
   repeats,
@@ -590,7 +595,7 @@ const Message = memo(function Message({
         title={pending ? undefined : botFullTime(message.at)}
       >
         <SwipeReplyMark />
-        {(quoted || reply) && <ReplyQuote quote={message.replyTo} words={reply?.quote} source={sourceOf(0)} from={message.id} botName={bot.name} onShow={onShowQuote} />}
+        {(quoted || reply) && <ReplyQuote quote={message.replyTo} files={filesQuoted} words={reply?.quote} source={sourceOf(0)} from={message.id} botName={bot.name} onShow={onShowQuote} />}
         <div className="bot-you-line">
           {/* Shown only on focus (keyboard, screen reader) or a mouse's hover; a long press selects instead. */}
           {!pending && onReply && (
@@ -686,7 +691,7 @@ const Message = memo(function Message({
             <SelectMessageButton id={row.id} className="bot-reply-button" />
           </span>
         )}
-        {quoted && <ReplyQuote quote={message.replyTo} from={message.id} botName={bot.name} onShow={onShowQuote} />}
+        {quoted && <ReplyQuote quote={message.replyTo} files={filesQuoted} from={message.id} botName={bot.name} onShow={onShowQuote} />}
         {/* Bot reply pictures sit above the words, like a messenger image message. */}
         {images && (
           <div className="bot-message-media">
@@ -1476,6 +1481,9 @@ export function BotChat({
     return { rows: withNotes(shaped.rows, notes), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes])
 
+  // The loaded messages without words of their own, by what their quote is: the names of their files.
+  const wordless = useMemo(() => new Map(messages.flatMap((message) => { const files = quotedFiles(message); return files === undefined ? [] : [[message.id, files] as const] })), [messages])
+
   const writing = useWriting(followedChat.lines, messages)
   const written = useMemo(() => new Set(writing.map(({ id }) => id)), [writing])
   const shown = useMemo<BotChatRow[]>(
@@ -2070,9 +2078,10 @@ export function BotChat({
   const typingStarts = !(lastRow?.kind === 'message' && lastRow.message.author === 'bot')
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
   const renderImage = useBotImageRenderer(bots, bot.id)
+  const replyingFiles = replying && wordless.get(replying.id)
   const replyStrip = replying && (
-    <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
-      <QuoteLine quote={replying} botName={bot.name} />
+    <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying, replyingFiles)}`}>
+      <QuoteLine quote={replying} files={replyingFiles} botName={bot.name} />
       <button type="button" aria-label="Don't reply to this message" onPointerDown={(event) => event.preventDefault()} onClick={() => setReplying(undefined)}><X size={14} aria-hidden /></button>
     </div>
   )
@@ -2234,6 +2243,7 @@ export function BotChat({
                       found={find.open && find.currentMessageId === message.id}
                       newest={isWriting || message.id === newestReply}
                       quote={quote}
+                      filesQuoted={quote ? wordless.get(message.replyTo!.id) : undefined}
                       starts={place.starts}
                       writing={isWriting}
                       onReply={sending || isWriting ? undefined : reply}
