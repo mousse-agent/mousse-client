@@ -132,6 +132,26 @@ describe('Settings › Voice', () => {
     expect(speech.selections.dictation?.modelId).toBe('tinyasr-ta')
   })
 
+  it('uses a language picked while the computer already downloads it', async () => {
+    setSpeechComputer('node-studio')
+    const { connection } = renderApp({ signedIn: true, speechSet: true, routes: VOICE })
+    const speech = await studio(connection)
+    speech.states['tinyasr-en'] = { status: 'downloaded' }
+    speech.states['tinyasr-hi'] = { status: 'downloading', receivedBytes: 17, totalBytes: 34 }
+    speech.selections.dictation = { source: 'local', modelId: 'tinyasr-en', label: 'TinyASR English' }
+    let end!: () => void
+    const download = vi.spyOn(speech, 'download').mockImplementation((_kind, id) => new Promise((resolve) => { end = () => resolve((speech.states[id] = { status: 'downloaded' })) }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Listening/ }))
+    await screen.findByRole('button', { name: 'TinyASR, in use' })
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Language Hindi 50%' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Language' })).getByRole('button', { name: 'Hindi' }))
+    await act(async () => end())
+    expect(await screen.findByRole('button', { name: 'Language Hindi' })).toBeInTheDocument()
+    expect(speech.selections.dictation?.modelId).toBe('tinyasr-hi')
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
   it('finds a language among the models, and a tap downloads that one', async () => {
     const { connection } = renderApp({ signedIn: true, speechSet: true, routes: models('dictation') })
     const speech = await studio(connection)
