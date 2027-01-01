@@ -16,6 +16,7 @@ import { AlsoInChannel, countReplies, firstNew, NewReplies, ParentStrip, Replies
 import type { ChatDoor } from './ChannelPrivacy'
 import { forgetUnsettled } from './permissionCalls'
 import { forgetPrivate, OtherDrafts, usePrivateBox, type Privacy } from './PrivateBox'
+import { useBotsToAdd } from './useBotsToAdd'
 import { draftBody, draftPicks, forgetDraftSync, useLockedDraft } from './privateDraftSync'
 import { lockOf, setLock } from './privateStore'
 import { groupQuestionsOf } from './GroupQuestionCard'
@@ -274,6 +275,8 @@ type ChatProps = {
 /** What the channel's own list and the replies to a message share. */
 type Chat = Pick<ChatProps, 'group' | 'channel' | 'request' | 'longBody' | 'unbounded'> & Required<Pick<ChatProps, 'takesFiles' | 'writable' | 'takes' | 'quiet'>> & {
   slot: string
+  /** What works in the Group. */
+  from?: Pick<Privacy, 'directory' | 'features'>
   history: ChannelHistory
   state: ChannelState
   /** The last read was refused: no posting until a later read shows the channel again. */
@@ -464,7 +467,7 @@ export function ChannelChat({ group, channel, request, takesFiles = false, hear,
   const speech = useSpeechOffComputer()
   // A channel no longer readable stops what is read aloud of it.
   useEffect(() => { if (refusedNow) playback.stop() }, [refusedNow])
-  const chat: Chat = { group, channel, request, slot, history, state, takesFiles, writable, takes, quiet, longBody, unbounded, refused: refusedNow, outgoing, writtenAs, reactions, answers, toBox, goneBot, replyTo }
+  const chat: Chat = { group, channel, request, slot, history, state, takesFiles, writable, takes, quiet, longBody, unbounded, refused: refusedNow, outgoing, writtenAs, reactions, answers, toBox, goneBot, replyTo, from: privacy }
   return (
     <SpeechProvider speech={refusedNow ? undefined : speech} scope={`group:${slot}`}>
       <ChatPane chat={chat} speech={speech} placeholder={placeholder} lead={lead} onTop={() => !covered.current} about={about} replies={repliesUnder}
@@ -505,7 +508,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   /** Closes what lies over it, as its box is asked for. */
   toFront?(): void
 } & Pick<ChatProps, 'privacy' | 'door' | 'holding'>) {
-  const { group, channel, request, slot, history, state, takesFiles, writable, takes, quiet, longBody, unbounded, refused, writtenAs, reactions, goneBot, replyTo, toBox } = chat
+  const { group, channel, request, slot, history, state, takesFiles, writable, takes, quiet, longBody, unbounded, refused, writtenAs, reactions, goneBot, replyTo, toBox, from } = chat
   const { copy, answers } = state, { groupId } = group, { channelId } = channel
   const parentId = at?.messageId, list = parentId ?? MAIN_LIST, box = parentId === undefined ? slot : repliesBox(slot, parentId)
   const timeline = useRef<HTMLDivElement>(null)
@@ -619,11 +622,11 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
       return true
     },
   } : undefined
-  // Not everybody sees a reply, so only the channel's own box calls them all.
-  const nameable = useBoxNames(group, channel, secret.locked ? 'bots' : at ? 'people' : 'everyone', rows)
-
   // The message whose words are in the box now, in place of a new one.
   const edit = editingIn(box), place: Place = { group, channel, request, box }, dock = useKeyboardBack(!!edit)
+  const own = useBotsToAdd({ from, group, channel, text, named: picks.get(box) ?? [], on: canPost && !edit && !secret.locked })
+  // Not everybody sees a reply, so only the channel's own box calls them all.
+  const nameable = useBoxNames(group, channel, secret.locked ? 'bots' : at ? 'people' : 'everyone', rows, own)
   const [started, setStarted] = useState<string>()
   function change(message: ChannelMessage) {
     quoted.current = { id: message.messageId, until: Date.now() + 2000, first: true }
@@ -897,6 +900,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
             oneRow
             away={!!edit}
           />
+          {own.sheet}
           </>}
         </div>
       )}

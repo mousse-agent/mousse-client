@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import type { ComputerView } from '../../connection/computerStore'
 import type { Computer } from '../../connection/types'
 import { isLimited, mayWrite } from '../../net/accessByPerson'
-import { operationId, type Session } from './contract'
+import { operationId, type JoinableBot, type Session } from './contract'
 import { canKeep, keep, keptAdds, letGo, setAllAside, setAside, takeBack, type KeptAdd } from './keptAdds'
 import { EARLIER_ACCESS, NOT_IN_GROUP, type AddCode, type AddInput, type AddState, type GroupBotsLink, type Pending, type Place } from './ownerComputer'
 import { codeOf } from './problems'
@@ -63,26 +63,31 @@ export function useOwnerComputers(): readonly OwnerComputer[] {
 
 /**
  * Those of them a bot can be added through in this Group. One that says it isn't in it is left out: each is asked at every
- * look at the Group, since it may have joined it meanwhile. `offered` once one has answered. A call that failed is no such
- * word, and is told of where the bots are shown.
+ * look at the Group, since it may have joined it meanwhile, and again once other bots are `here`. `offered` once one has
+ * answered. A call that failed is no such word, and is told of where the bots are shown. `bots`: those it can add now.
  */
-export function useGroupComputers({ groupId, memberId }: Place, ready: boolean) {
+export function useGroupComputers({ groupId, memberId }: Place, ready: boolean, here = '') {
   const computers = useOwnerComputers()
-  const [said, setSaid] = useState<ReadonlyMap<GroupBotsLink, { memberId: string; inIt: boolean }>>(new Map())
+  const [said, setSaid] = useState<ReadonlyMap<GroupBotsLink, { memberId: string; here: string; inIt: boolean; bots: readonly JoinableBot[] }>>(new Map())
   const asking = useRef(new Map<GroupBotsLink, string>())
+  const about = JSON.stringify([memberId, here])
   useEffect(() => {
     if (!ready) return
     for (const { link } of computers) {
-      if (!link || asking.current.get(link) === memberId) continue
-      asking.current.set(link, memberId)
-      void link.list({ groupId, memberId }).then(() => true, reason => codeOf(reason) !== NOT_IN_GROUP)
-        .then(inIt => setSaid(before => new Map(before).set(link, { memberId, inIt })))
+      if (!link || asking.current.get(link) === about) continue
+      asking.current.set(link, about)
+      void link.list({ groupId, memberId }).then(({ bots }) => ({ inIt: true, bots: bots.filter(one => !one.joined) }), reason => ({ inIt: codeOf(reason) !== NOT_IN_GROUP, bots: [] }))
+        .then(word => { if (asking.current.get(link) === about) setSaid(before => new Map(before).set(link, { memberId, here, ...word })) })
     }
-  }, [computers, ready, groupId, memberId])
+  }, [computers, ready, groupId, memberId, about])
   return useMemo(() => {
-    const inIt = ({ link }: OwnerComputer) => { const word = link && said.get(link); return word?.memberId === memberId ? word.inIt : undefined }
-    return { computers: computers.filter(one => inIt(one) !== false), offered: computers.some(inIt) }
-  }, [computers, said, memberId])
+    const word = ({ link }: OwnerComputer) => { const word = link && said.get(link); return word?.memberId === memberId ? word : undefined }
+    return {
+      computers: computers.filter(one => word(one)?.inIt !== false), offered: computers.some(one => word(one)?.inIt),
+      // Not as they were before one came or went.
+      bots: computers.flatMap(computer => { const now = word(computer); return now?.here === here ? now.bots.map(bot => ({ computer, bot })) : [] }),
+    }
+  }, [computers, said, memberId, here])
 }
 
 /** An add that was asked for, once. What was chosen for it is not kept: it is never sent again. */

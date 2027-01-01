@@ -102,16 +102,16 @@ it('sends whom one picked by ID, marks them in the box, and names nobody by a ch
   expect(named(chat)[1]).toEqual({ text: '@Leo', mentions: [] })
 })
 
-it('names a person whose whole name is typed, in its own letters, and a bot only by a pick', async () => {
+it('names a person or a bot whose whole name is typed, in its own letters', async () => {
   const chat = worldChat()
   await chat.open()
   type('@lee, @sam')
   box().setSelectionRange(3, 3)
   type(' @scout ')
-  expect([box().value, marked()]).toEqual(['@Lee, @Sam @scout ', ['Lee', 'Sam']])
+  expect([box().value, marked()]).toEqual(['@Lee, @Sam @Scout ', ['Lee', 'Sam', 'Scout']])
   send()
   await chat.settle()
-  expect(named(chat)).toEqual([{ text: '@Lee, @Sam @scout', mentions: [], people: [LEE, SAM] }])
+  expect(named(chat)).toEqual([{ text: '@Lee, @Sam @Scout', mentions: [SCOUT], people: [LEE, SAM] }])
   // A pasted name is a word.
   put('@Lee look')
   send()
@@ -148,7 +148,7 @@ it('takes a whole name for a pick when it is sent with the list still open', asy
   send()
   await chat.settle()
   expect(named(chat)).toEqual([{ text: 'Thanks @Lee', mentions: [], people: [LEE] }])
-  // A bot goes to work, so not one of those. Nor after the list was closed.
+  // A bot too, but nobody once the list was closed.
   type('Thanks @scout')
   send()
   await chat.settle()
@@ -156,7 +156,7 @@ it('takes a whole name for a pick when it is sent with the list still open', asy
   fireEvent.keyDown(box(), { key: 'Escape' })
   send()
   await chat.settle()
-  expect(named(chat).slice(1)).toEqual([{ text: 'Thanks @scout', mentions: [] }, { text: 'Thanks @lee', mentions: [] }])
+  expect(named(chat).slice(1)).toEqual([{ text: 'Thanks @Scout', mentions: [SCOUT] }, { text: 'Thanks @lee', mentions: [] }])
 })
 
 it('goes on through a second word, and does not name again who is named', async () => {

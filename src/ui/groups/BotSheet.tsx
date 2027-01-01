@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -307,6 +307,7 @@ export function AddYourBot({ computers, ...props }: Omit<Parameters<typeof AddBo
   const [nodeId, setNodeId] = useState(() => {
     const asked = askedComputer(signInOf(session), { groupId: group.groupId, memberId: group.myMemberId })
     if (asked) return asked
+    if (props.first) return props.first.nodeId
     const connected = computers.filter(one => one.link)
     return connected.length === 1 ? connected[0]!.nodeId : undefined
   })
@@ -334,9 +335,11 @@ export function AddYourBot({ computers, ...props }: Omit<Parameters<typeof AddBo
  * Adds one of this person's own bots, through the computer it is on: which, what for, who can use it, and where. New
  * abilities start at Only me. The person confirms on that computer, and only it says that the bot was added.
  */
-function AddBotSheet({ directory, computer, offered, group, roles: listing, channels, done, onBack, onClose }: {
+function AddBotSheet({ directory, computer, offered, group, roles: listing, channels, first, done, onBack, onClose }: {
   directory: Directory; computer: OwnerComputer; /** The Group gives its roles now. */ offered: boolean; group: GroupInfo; roles: RolesRead
   channels: Pick<ChannelInfo, 'channelId' | 'name' | 'isGeneral'>[]
+  /** The bot it opens with, and where that one is to go. */
+  first?: { nodeId: string; mousseBotId: string; channelId: string }
   done(): void; /** To the choice of computers, where there is one. */ onBack?(): void; onClose(): void
 }) {
   const { groupId, myMemberId: memberId } = group
@@ -357,6 +360,16 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const open = isOpen(add)
   // The ID that what is filled in here was sent under.
   const [sentAs, setSentAs] = useState<string>()
+  const wanted = useRef(first?.nodeId === nodeId ? first : undefined)
+  useLayoutEffect(() => {
+    const at = wanted.current, bot = list?.bots.find(one => one.mousseBotId === at?.mousseBotId)
+    if (!at || !list) return
+    wanted.current = undefined
+    // One that is here, or on its way, says so in the list.
+    if (!bot || bot.joined || isOpen(asks.of(bot.mousseBotId))) return
+    setOpened({ bot, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion, past: pastOf(bot.mousseBotId) })
+    setChannelId(at.channelId)
+  }, [list])
   const there = opened && list?.bots.find(one => one.mousseBotId === opened.bot.mousseBotId)
   // One that was sent stays as it was sent. Else it may have gone, or be here already.
   const sent = open && add?.opId === sentAs
