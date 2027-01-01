@@ -152,10 +152,13 @@ const check = (name: string, state: PullRequestCheck['state'], minutes = 0): Pul
   name, state, workflowName: 'CI', url: `${PULL}/checks`, job: `job-${name}`, run: 'run-1', ...(minutes ? { startedAt: ago(230), completedAt: ago(230 - minutes) } : {}),
 })
 const CHECKS = [check('unit tests', 'failing', 3), check('android build', 'pending'), check('typecheck', 'passing'), check('lint', 'passing'), check('web build', 'passing'), check('licences', 'passing'), check('ios build', 'skipped')]
+/** As a computer counts them: one that was skipped is among the passed. */
 const countsOf = (checks: readonly PullRequestCheck[]) => {
   const count = (state: PullRequestCheck['state']) => checks.filter((entry) => entry.state === state).length
-  return { passed: count('passing'), failed: count('failing'), pending: count('pending'), waiting: 0, total: checks.length }
+  return { passed: count('passing') + count('skipped'), failed: count('failing'), pending: count('pending'), waiting: 0, total: checks.length }
 }
+/** The two pages with files and commits of their own number; the others have a few. */
+const isLong = ({ number }: GitHubTarget) => number === 412 || number === 2931
 
 const BODY = `Swipe right in a thread to open its panels: files, changes, terminal and the pull request, as they sit beside a thread on the computer.
 
@@ -389,8 +392,8 @@ export class FakeGitHub implements GitHubApi {
     return this.answer('checkLog', threadId, () => ({ step: 'Run npm test', lines: LOG, truncated: true, none: null }))
   }
 
-  files(threadId: string, _target: GitHubTarget, { commit }: { commit?: string } = {}): Promise<PullRequestFiles> {
-    return this.answer('files', threadId, () => ({ headSha: HEAD, files: commit ? LISTED.slice(3, 6) : demoFlag('prBig') ? Array.from({ length: 24 }, (_, copy) => LISTED.map((file) => ({ ...file, path: `packages/part-${copy + 1}/${file.path}` }))).flat() : LISTED, truncated: false }))
+  files(threadId: string, target: GitHubTarget, { commit }: { commit?: string } = {}): Promise<PullRequestFiles> {
+    return this.answer('files', threadId, () => ({ headSha: HEAD, files: commit ? LISTED.slice(3, 6) : !isLong(target) ? LISTED.slice(0, 3) : demoFlag('prBig') ? Array.from({ length: 24 }, (_, copy) => LISTED.map((file) => ({ ...file, path: `packages/part-${copy + 1}/${file.path}` }))).flat() : LISTED, truncated: false }))
   }
 
   file(threadId: string, _target: GitHubTarget, { path }: { path: string }): Promise<PullRequestFileContent> {
@@ -403,9 +406,10 @@ export class FakeGitHub implements GitHubApi {
     })
   }
 
-  commits(threadId: string): Promise<PullRequestCommits> {
+  commits(threadId: string, target?: GitHubTarget): Promise<PullRequestCommits> {
+    const own = !target || isLong(target) ? COMMITS : COMMITS.slice(0, 1)
     return this.answer('commits', threadId, () => ({
-      commits: COMMITS.map(([sha, title, minutes, checks]) => ({ sha: shaOf(sha), title, body: title.startsWith('Leave') ? 'A wide table or a code block keeps its own swipe.' : '', author: AUTHOR, committedAt: ago(minutes), checks })).reverse(), total: COMMITS.length, before: null,
+      commits: own.map(([sha, title, minutes, checks]) => ({ sha: shaOf(sha), title, body: title.startsWith('Leave') ? 'A wide table or a code block keeps its own swipe.' : '', author: AUTHOR, committedAt: ago(minutes), checks })).reverse(), total: own.length, before: null,
     }))
   }
 }

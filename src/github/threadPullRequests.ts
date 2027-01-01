@@ -15,6 +15,8 @@ export interface ThreadPullRequest {
   state?: GitPullRequestInfo['state']
   isDraft?: true
   checkCounts?: CheckCounts
+  /** When the computer asked GitHub for this. */
+  askedAt?: number
 }
 
 /** The most the computer keeps for a thread (past it the oldest leaves), and the one it is linked to when that is not among them. */
@@ -59,6 +61,7 @@ function entryOf(value: unknown): ThreadPullRequest | undefined {
     ...(state ? { state } : {}),
     ...(state && value.isDraft === true ? { isDraft: true as const } : {}),
     ...(counts ? { checkCounts: counts } : {}),
+    ...(state && isCount(value.askedAt) ? { askedAt: value.askedAt } : {}),
   }
 }
 
@@ -77,11 +80,16 @@ export function identityOf({ url, nameWithOwner, number }: ThreadPullRequest): {
 export const isSamePullRequest = (entry: ThreadPullRequest, other: { host: string; nameWithOwner: string; number: number }): boolean =>
   entry.number === other.number && entry.nameWithOwner.toLowerCase() === other.nameWithOwner.toLowerCase() && webUrl(entry.url)?.host.toLowerCase() === other.host.toLowerCase()
 
-/** The list, with the one on screen standing as its page says: a page read again, or merged from here, is ahead of the thread's row. */
+/**
+ * The list, with the one on screen standing as its page says: a page read again, or merged from here, is ahead of the
+ * thread's row. A row heard of after the page was read keeps its own, but for a merge, which nothing undoes.
+ */
 export function asShown(entries: readonly ThreadPullRequest[], page: GitPullRequestInfo & { identity: { host: string; nameWithOwner: string } }): ThreadPullRequest[] {
-  return entries.map((entry) => isSamePullRequest(entry, { ...page.identity, number: page.number }) ? {
+  const counts = countsOf(page.checkCounts)
+  const isAhead = (entry: ThreadPullRequest) => page.state !== 'merged' && page.askedAt !== undefined && (entry.askedAt ?? 0) > page.askedAt
+  return entries.map((entry) => isSamePullRequest(entry, { ...page.identity, number: page.number }) && !isAhead(entry) ? {
     number: entry.number, url: entry.url, nameWithOwner: entry.nameWithOwner, title: page.title, state: page.state,
-    ...(page.isDraft ? { isDraft: true as const } : {}), ...(page.checkCounts.total ? { checkCounts: page.checkCounts } : {}),
+    ...(page.isDraft ? { isDraft: true as const } : {}), ...(counts ? { checkCounts: counts } : {}),
   } : entry)
 }
 
