@@ -716,7 +716,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 4px + var(--m-toast-space, 0px)); transition: bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1); right: 8px; display: inline-flex; align-items: center; gap: 4px; height: 40px; padding: 0 13px 0 11px; border-radius: 999px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
 .bot-tasks-pill > svg { color: var(--accent-text); }
 .bot-tasks-pill:active { background-color: var(--ui-pressed); }
-.bot-tasks-pill ~ .m-to-latest { right: 74px; }
+.bot-tasks-pill ~ :is(.m-to-latest, .m-box-bubble[data-side='right']) { right: 74px; }
+.bot-tasks-pill[data-wide] ~ :is(.m-to-latest, .m-box-bubble[data-side='right']) { right: 84px; }
 /* At the end of the chat the last message stays clear of the pill (40px tall, 4px above the composer);
    BotChat.tsx keeps a chat that was at its end pinned there when the pill appears. */
 .bot-transcript[data-tasks-pill] { padding-bottom: 64px; }

@@ -153,7 +153,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
   // Out of reach, none of it is known to still run: the jobs stay, with no ring turning and no time counting up.
-  const jobs = useMemo(() => (offline ? background.jobs.map((job) => ({ ...job, working: false, since: undefined })) : background.jobs), [offline, background.jobs])
+  const jobs = useMemo(() => (offline ? background.jobs.map((job) => ({ ...job, working: false, since: undefined, ...(job.working ? { stateWord: 'computer offline' } : {}) })) : background.jobs), [offline, background.jobs])
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()

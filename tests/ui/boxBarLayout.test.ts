@@ -194,12 +194,15 @@ describe.skipIf(!ready)('the bar above the message box on a phone', () => {
     })
   })
 
-  it.each([['left', 320, ''], ['left', 412, '&pill'], ['right', 320, ''], ['right', 320, '&pill'], ['right', 412, '']] as const)('swiped %s at %i px%s, work is a bubble on that side, clear of Go to latest, and its room is the conversation’s', async (side, width, pill) => {
+  it.each([['left', 320, ''], ['left', 412, '&pill=12'], ['right', 320, ''], ['right', 320, '&pill=12'], ['right', 360, '&pill=120'], ['right', 412, '']] as const)('swiped %s at %i px%s, work is a bubble on that side, clear of Go to latest, and its room is the conversation’s', async (side, width, pill) => {
     const page = await open(width, `?work${pill}`, true)
     await settled(page)
     const before = await measure(page)
     await swipe(page, side === 'left' ? -130 : 130)
     await page.locator('.m-box-bubble').waitFor()
+    // From its first frame on, Go to latest is not under it.
+    const first = await page.evaluate(() => ['.m-box-bubble', '.m-to-latest'].map((name) => document.querySelector(name)!.getBoundingClientRect()).map(({ left, right }) => ({ left, right })))
+    expect(first[0]!.right <= first[1]!.left || first[0]!.left >= first[1]!.right).toBe(true)
     await settled(page)
     expect(await page.locator('.m-box-bar').count()).toBe(0)
     const places = await floating(page)

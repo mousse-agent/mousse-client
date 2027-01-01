@@ -187,12 +187,11 @@ button.m-box-row__words:active { background: var(--ui-pressed); }
   background-image: var(--ui-sheen);
   box-shadow: var(--ui-raised-shadow);
   color: var(--text-primary);
-  transition: opacity 160ms ease, transform 160ms ease, translate 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 160ms ease, transform 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-tap-highlight-color: transparent;
 }
-/* Beside work put aside on its side, which is beside a bot's checklist pill (bots.css). */
+/* Beside work put aside on its side, at once, so the two never lie over each other. */
 .m-thread__composer:has(> .m-box-bubble[data-side='right'], > .m-thread__box > .m-box-bubble[data-side='right']) .m-to-latest { translate: -52px 0; }
-.bot-tasks-pill ~ .m-box-bubble[data-side='right'] { right: 74px; }
 .m-to-latest::after { content: ''; position: absolute; inset: -5px; }
 .m-to-latest:active { background-color: var(--ui-pressed); }
 .m-to-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

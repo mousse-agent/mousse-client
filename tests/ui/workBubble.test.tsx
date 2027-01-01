@@ -25,9 +25,9 @@ const bubble = () => document.querySelector<HTMLElement>('.m-box-bubble')
 const count = () => bubble()?.querySelector('.m-box-bubble__count')?.textContent
 
 /** A pointer event at `x`, `y`, `ms` after the finger came down. jsdom has no PointerEvent and stamps events itself. */
-function touch(on: Element, type: string, x: number, y = 20, ms = 0) {
+function touch(on: Element, type: string, x: number, y = 20, ms = 0, pointerId = 1) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })
-  for (const [name, value] of Object.entries({ pointerId: 1, isPrimary: true, timeStamp: 1000 + ms })) Object.defineProperty(event, name, { value })
+  for (const [name, value] of Object.entries({ pointerId, isPrimary: pointerId === 1, timeStamp: 1000 + ms })) Object.defineProperty(event, name, { value })
   fireEvent(on, event)
 }
 
@@ -66,7 +66,7 @@ describe('a swipe on the background work', () => {
     expect(onOpen).toHaveBeenCalledOnce()
   })
 
-  it('leaves the row where it is when it is short, turns back, goes up or is cut off, and a tap still opens it', async () => {
+  it('leaves the row where it is when it is short, turns back, goes up or is cut off, and the next tap opens it', () => {
     const onOpen = vi.fn()
     render(<BoxBar items={[backgroundItem({ jobs: [job('npm test')], threadId: 't', onOpen })]} />)
     const card = document.querySelector<HTMLElement>('.m-box-bar__card')!
@@ -76,11 +76,30 @@ describe('a swipe on the background work', () => {
     swipe(across(-120), 'pointercancel')
     expect(bubble()).toBeNull()
     expect(card.style.transform + card.style.opacity + card.style.willChange).toBe('')
+    // A lift that the browser made no click of, and a tap right after it.
+    const words = row()!.querySelector('button')!
+    touch(words, 'pointerdown', 200)
+    touch(words, 'pointermove', 170, 20, 16)
+    touch(words, 'pointerup', 170, 20, 32)
     onOpen.mockClear()
-    // The swipes' own clicks are dropped for a moment only.
-    await new Promise((resolve) => setTimeout(resolve, 320))
-    fireEvent.click(row()!.querySelector('button')!)
+    touch(words, 'pointerdown', 200, 20, 60)
+    touch(words, 'pointerup', 200, 20, 90)
+    fireEvent.click(words)
     expect(onOpen).toHaveBeenCalledOnce()
+  })
+
+  it('is no swipe any more once a second finger comes down, anywhere', () => {
+    render(<><p>Elsewhere</p><BoxBar items={[backgroundItem({ jobs: [job('npm test')], threadId: 't' })]} /></>)
+    const on = document.querySelector('[data-swipe]')!
+    for (const second of [on, screen.getByText('Elsewhere')]) {
+      touch(on, 'pointerdown', 200)
+      touch(on, 'pointermove', 90, 20, 100)
+      touch(second, 'pointerdown', 40, 20, 110, 2)
+      touch(on, 'pointermove', 60, 20, 120)
+      touch(on, 'pointerup', 60, 20, 130)
+      expect(bubble()).toBeNull()
+      expect(document.querySelector<HTMLElement>('.m-box-bar__card')!.style.transform).toBe('')
+    }
   })
 
   it('goes by how far and how fast it ends', () => {
@@ -111,7 +130,7 @@ describe('a swipe on the background work', () => {
     expect(on().parentElement!.style.transform).toBe('')
   })
 
-  it('puts nothing else out of place when the work ends under the finger', () => {
+  it('puts nothing else out of place when something comes, or the work ends, under the finger', () => {
     const work = backgroundItem({ jobs: [job('npm test')], threadId: 't' })
     const { rerender } = render(<BoxBar items={[work]} />)
     const on = document.querySelector<HTMLElement>('[data-swipe]')!
@@ -119,8 +138,14 @@ describe('a swipe on the background work', () => {
     touch(on, 'pointermove', 120, 20, 16)
     expect(document.querySelector<HTMLElement>('.m-box-bar__card')!.style.transform).toBe('translate3d(-72px, 0, 0)')
     rerender(<BoxBar items={[work, question]} />)
-    rerender(<BoxBar items={[question]} />)
+    // The question leads the card now: it is in its place at once, and the finger moves nothing more.
     expect(document.querySelector<HTMLElement>('.m-box-bar__card')!.style.transform).toBe('')
+    touch(on, 'pointermove', 60, 20, 32)
+    touch(on, 'pointerup', 60, 20, 48)
+    expect(document.querySelector<HTMLElement>('.m-box-bar__card')!.style.transform + on.style.transform).toBe('')
+    expect(bubble()).toBeNull()
+    rerender(<BoxBar items={[question]} />)
+    expect(screen.getByText('Question')).toBeVisible()
   })
 
   it('waits for the row to go before the bubble comes, and keeps the choice when the work ends meanwhile', () => {

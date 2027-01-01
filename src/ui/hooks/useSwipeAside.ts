@@ -1,7 +1,7 @@
 // Swipe a row to either side to put it aside (background work above the message box, components/BoxBar.tsx). It follows
 // the finger, and let go far enough, or flung, it goes on to that side and fades. The finger moves it through its style,
 // not through React, and only by transform and opacity: a frame of it costs no render, no layout and no paint.
-import { useCallback, useEffect, useRef, type PointerEvent } from 'react'
+import { useCallback, useLayoutEffect, useRef, type PointerEvent as RowPointerEvent } from 'react'
 import { prefersReducedMotion } from '../lib/transitions'
 import type { BubbleSide } from '../lib/workBubble'
 
@@ -41,6 +41,8 @@ interface Swipe {
   /** Where the finger was `SPEED_MS` or more ago, for its speed, and the place that comes after it. */
   before: { x: number; at: number }
   next: { x: number; at: number }
+  /** Stops listening for another finger. */
+  stop(): void
 }
 
 const drawn = (dx: number, width: number) => ({ transform: `translate3d(${dx}px, 0, 0)`, opacity: Math.max(0.35, 1 - Math.abs(dx) / (width || 1)) })
@@ -50,46 +52,62 @@ function letGo({ style }: HTMLElement): void {
 }
 
 /**
- * The handlers for the row; none of them does anything while there is no row (`on`). `moved` names what the finger
- * moves, from the row it is on, and `onAside` runs once that is out of sight.
+ * The handlers for the row. `rows` says what is listed with it, and is empty while there is none to swipe: nothing
+ * happens then. `moved` names what the finger moves, from the row it is on, and `onAside` runs once that is out of sight.
  */
-export function useSwipeAside(on: boolean, moved: (row: HTMLElement) => HTMLElement, onAside: (side: BubbleSide) => void) {
+export function useSwipeAside(rows: string, moved: (row: HTMLElement) => HTMLElement, onAside: (side: BubbleSide) => void) {
   const swipe = useRef<Swipe>()
   /** It is on its way out: finishes that at once. */
   const leaving = useRef<() => void>()
+  /** Lets the row be tapped again after a swipe's own click. */
+  const tappable = useRef<() => void>()
   const latest = useRef({ moved, onAside })
   latest.current = { moved, onAside }
 
-  const back = useCallback((animated: boolean) => {
-    const moves = swipe.current?.moves, dx = swipe.current?.dx ?? 0
+  /** The finger is done with the row: what it moved, and how far out that is. */
+  const end = useCallback(() => {
+    const from = swipe.current
     swipe.current = undefined
-    if (!moves) return
-    letGo(moves.element)
-    if (animated && !prefersReducedMotion()) moves.element.animate?.([drawn(dx, moves.width), { transform: 'none', opacity: 1 }], { duration: RETURN_MS, easing: EASE })
+    from?.stop()
+    return from
   }, [])
+  const back = useCallback((animated: boolean) => {
+    const from = end()
+    if (!from?.moves) return
+    const { element, width } = from.moves
+    letGo(element)
+    if (animated && !prefersReducedMotion()) element.animate?.([drawn(from.dx, width), { transform: 'none', opacity: 1 }], { duration: RETURN_MS, easing: EASE })
+  }, [end])
 
-  // The work ended, or the screen went, under the finger: what it moved can hold something else now.
-  useEffect(() => {
-    if (!on) return undefined
+  // Something came to the bar or went from it under the finger, or the screen went: what the finger moved can hold
+  // something else now, and that is never out of its place.
+  useLayoutEffect(() => {
+    if (!rows) return undefined
     return () => {
       back(false)
       leaving.current?.()
     }
-  }, [on, back])
+  }, [rows, back])
 
   return {
-    onPointerDown(event: PointerEvent<HTMLElement>) {
-      if (!on || leaving.current || swipe.current?.moves || event.isPrimary === false || event.button !== 0) return
+    onPointerDown(event: RowPointerEvent<HTMLElement>) {
+      tappable.current?.()
+      if (!rows || leaving.current || event.isPrimary === false || event.button !== 0) return
+      // One whose end never came (a mouse let go elsewhere).
+      back(false)
       const at = { x: event.clientX, at: event.timeStamp }
-      swipe.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, far: 0, before: at, next: at }
+      // A second finger, anywhere, makes it no swipe.
+      const other = (down: PointerEvent) => { if (down.pointerId !== event.pointerId) back(true) }
+      document.addEventListener('pointerdown', other, true)
+      swipe.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, far: 0, before: at, next: at, stop: () => document.removeEventListener('pointerdown', other, true) }
     },
-    onPointerMove(event: PointerEvent<HTMLElement>) {
+    onPointerMove(event: RowPointerEvent<HTMLElement>) {
       const from = swipe.current
       if (!from || from.pointer !== event.pointerId) return
       const dx = event.clientX - from.x
       if (!from.moves) {
         const down = Math.abs(event.clientY - from.y)
-        if (down > START_PX && down >= Math.abs(dx)) { swipe.current = undefined; return }
+        if (down > START_PX && down >= Math.abs(dx)) { end(); return }
         if (Math.abs(dx) <= START_PX) return
         // The row keeps the finger, also when a part of it is drawn anew.
         try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* It follows while the finger is on it. */ }
@@ -110,19 +128,20 @@ export function useSwipeAside(on: boolean, moved: (row: HTMLElement) => HTMLElem
       from.moves.element.style.transform = transform
       from.moves.element.style.opacity = `${opacity}`
     },
-    onPointerUp(event: PointerEvent<HTMLElement>) {
+    onPointerUp(event: RowPointerEvent<HTMLElement>) {
       const from = swipe.current
       if (!from || from.pointer !== event.pointerId) return
-      if (!from.moves) { swipe.current = undefined; return }
-      // The lift's click lands on the row: it must not open it.
+      if (!from.moves) { end(); return }
+      // The lift's click, if it comes, lands on the row: it must not open it. The next tap does.
       const row = event.currentTarget
       const drop = (click: Event) => { click.preventDefault(); click.stopPropagation() }
       row.addEventListener('click', drop, { capture: true, once: true })
-      setTimeout(() => row.removeEventListener('click', drop, { capture: true }), 300)
+      tappable.current = () => row.removeEventListener('click', drop, { capture: true })
+      setTimeout(tappable.current, 300)
       const ms = event.timeStamp - from.before.at
       const side = swipedAside(from.dx, ms > 0 ? (event.clientX - from.before.x) / ms : 0, from.far)
       if (!side) { back(true); return }
-      swipe.current = undefined
+      end()
       const { element, width } = from.moves
       const out = prefersReducedMotion() ? undefined : element.animate?.(
         [drawn(from.dx, width), { transform: `translate3d(${from.dx + (side === 'left' ? -56 : 56)}px, 0, 0)`, opacity: 0 }],
@@ -140,7 +159,7 @@ export function useSwipeAside(on: boolean, moved: (row: HTMLElement) => HTMLElem
       if (out) out.onfinish = done
       else done()
     },
-    onPointerCancel(event: PointerEvent<HTMLElement>) {
+    onPointerCancel(event: RowPointerEvent<HTMLElement>) {
       if (swipe.current?.pointer === event.pointerId) back(true)
     },
   }

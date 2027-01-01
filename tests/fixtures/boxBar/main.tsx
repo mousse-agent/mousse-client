@@ -1,7 +1,7 @@
 // The bar above the message box with a bot chat's worst pile in it, over a real message box, for the layout test in
 // tests/ui/boxBarLayout.test.ts. `?light` for the light theme; `?toast` for a reaction's toast; `?failed` for a long
 // error in front; `?held` for what the bots hold alone; `?pinned` for a long error of a bot that Show leads to; `?work`
-// for background work alone, and `?work&pill` with a bot's checklist pill beside Go to latest.
+// for background work alone, and `?work&pill=12` with a bot's checklist pill of 12 beside Go to latest.
 import { useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../src/ui/theme/tokens.css'
@@ -13,6 +13,8 @@ import { backgroundItem } from '../../../src/ui/components/BackgroundWork'
 import { Composer } from '../../../src/ui/components/Composer'
 import { CircleHelp, Pause, Stop, VolumeHigh } from '../../../src/ui/components/icons'
 import { JumpToLatest } from '../../../src/ui/components/JumpToLatest'
+import { BotTasksButton } from '../../../src/ui/bots/BotTasksSheet'
+import { setBotChecklistHidden } from '../../../src/ui/bots/botChecklistSetting'
 import { BotChainHoldNotice } from '../../../src/ui/bots/BotChainHoldNotice'
 import { ToastHost, useToastFloor } from '../../../src/ui/toast/ToastHost'
 import { showToast } from '../../../src/ui/toast/toastStore'
@@ -20,6 +22,8 @@ import type { BackgroundJob } from '../../../src/connection/backgroundWork'
 
 const query = new URLSearchParams(location.search)
 if (query.has('light')) document.documentElement.dataset.theme = 'light'
+
+setBotChecklistHidden('b', false)
 
 const now = Date.now()
 const jobs = ['Check the nightly build and write down what broke', 'npm test', 'Deploy log'].map((title, index): BackgroundJob => ({ key: title, kind: 'command', title, working: true, since: now - 60_000 * (index + 1) } as BackgroundJob))
@@ -53,7 +57,7 @@ function Page() {
       <div className="m-thread">
         <div className="m-thread__scroll" id="chat"><p>Words of the conversation.</p></div>
         <div ref={dock} className="m-thread__composer">
-          {query.has('pill') && <button type="button" className="bot-tasks-pill"><Stop size={18} /><span>12</span></button>}
+          {query.has('pill') && <BotTasksButton botId="b" tasks={Array.from({ length: Number(query.get('pill')) }, (_, id) => ({ id: `${id}`, text: 'Do it', status: 'pending' }))} onOpen={() => undefined} />}
           <JumpToLatest shown onClick={() => undefined} />
           <BoxBar items={items} />
           <Composer active={false} placeholder="Message" onSend={() => true} onStop={() => undefined} oneRow />

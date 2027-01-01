@@ -99,7 +99,7 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
   // Toasts lie over the closed bar and above the open one, however tall it is.
   const listed = expanded ? rows.map((item) => item.key).join('\n') : ''
   useLayoutEffect(() => { toastFloorMoved() }, [listed])
-  const swipe = useSwipeAside(rows.some((item) => item.bubble), swiped, putWorkAside)
+  const swipe = useSwipeAside(rows.some((item) => item.bubble) ? rows.map((item) => item.key).join('\n') : '', swiped, putWorkAside)
   const bubble = away?.bubble && (
     // A tap leaves the focus where it is, so a keyboard that is up stays up.
     <button type="button" className="m-box-bubble" data-side={side} aria-label={`Show ${away.bubble.label}`} onPointerDown={(event) => event.preventDefault()}
