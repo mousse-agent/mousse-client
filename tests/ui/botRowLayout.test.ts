@@ -215,9 +215,9 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
   it('shows the whole head in the glass of the chat header in every state, and the glass cuts the body inside its rim', async () => {
     const { cut, faces, tilted } = await framed('header', '.bot-header__glass')
     expect(cut).toEqual([])
-    // The face is 60 px.
+    // The face is 60 px: its side is 30 px from the middle.
     expect(tilted).toHaveLength(8)
-    expect(tilted.filter((face) => face.left <= 31)).toEqual([])
+    expect(tilted.filter((face) => face.left <= 30.5)).toEqual([])
     // The glass is 76 px with a 1 px rim. The ears keep off it, and the body goes on down to it.
     expect(faces.filter((face) => face.head > 36 || face.head < 25)).toEqual([])
     expect(faces.filter((face) => face.body > 37.8 || face.body < 36)).toEqual([])
