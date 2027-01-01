@@ -21,7 +21,7 @@ let asks = 0
 /** The rows open now, by bot: one list for each reply whose reminders are open. */
 const openRows = new WeakMap<ComputerBots, Map<string, Set<readonly string[]>>>()
 
-const listsOf = (bots: ComputerBots, botId: string) => openRows.get(bots)?.get(botId) ?? new Set<readonly string[]>()
+const rowsOpen = (bots: ComputerBots, botId: string) => new Set([...(openRows.get(bots)?.get(botId) ?? [])].flat())
 
 const readOf = (bots: ComputerBots, botId: string) => reads.get(bots)?.get(botId) ?? EMPTY
 
@@ -32,15 +32,21 @@ function put(bots: ComputerBots, botId: string, read: BotDetailRead): void {
   for (const listener of [...listeners]) listener()
 }
 
-/** What a change on the computer answered: the bot's detail as it is now. */
-export function putBotDetail(bots: ComputerBots, botId: string, detail: BotDetail): void {
+/** What a change on the computer answered: the bot's detail as it is now. `asked`: the rows open when it was asked for. */
+export function putBotDetail(bots: ComputerBots, botId: string, detail: BotDetail, asked: Iterable<string> = []): void {
   const read = readOf(bots, botId)
-  put(bots, botId, { ...read, detail, changes: read.changes + 1 })
+  put(bots, botId, { ...read, detail, covers: new Set([...read.covers, ...asked]), changes: read.changes + 1 })
+}
+
+/** Shows what a change just asked for from a row answers, in every row open now: also when their own read had failed. */
+export async function showBotChange(bots: ComputerBots, botId: string, change: Promise<BotDetail>): Promise<void> {
+  const asked = rowsOpen(bots, botId)
+  putBotDetail(bots, botId, await change, asked)
 }
 
 /** Reads the detail again for the rows that are open, if any is. A failed read leaves what was shown. */
 export async function loadBotDetail(bots: ComputerBots, botId: string): Promise<void> {
-  const covers = new Set([...listsOf(bots, botId)].flat())
+  const covers = rowsOpen(bots, botId)
   if (!covers.size) return
   const before = readOf(bots, botId).changes
   const asked = ++asks

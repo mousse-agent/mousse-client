@@ -11,17 +11,30 @@ const ready = existsSync(chromium.executablePath()) || !!process.env.CI
 interface Held extends Window { held: Animation[]; kept: Array<[Element, number]> }
 
 /** Taps the fold of message `index` and stops what plays at its first frame. How far anything on screen jumped by then. */
-async function tap(page: Page, index: number) {
-  return page.evaluate(async (index) => {
+async function tap(page: Page, index: number, button = 'button') {
+  return page.evaluate(async ({ index, button }) => {
     const view = window as unknown as Held
     const seen = () => [...document.querySelectorAll('article > p, article > button, article > time')].map((element): [Element, number] => [element, element.getBoundingClientRect().top])
     const before = seen().filter(([, top]) => top > -20 && top < 700)
     view.held = []
-    document.querySelectorAll('article')[index]!.querySelector('button')!.click()
+    document.querySelectorAll('article')[index]!.querySelector<HTMLElement>(button)!.click()
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
     return Math.max(...before.map(([element, top]) => Math.abs(element.getBoundingClientRect().top - top)))
-  }, index)
+  }, { index, button })
 }
+/** How much (px) of an element of message 11 shows, and where its top is, past every box around it that clips. */
+const showing = (page: Page, name: string) => page.evaluate((name) => {
+  const element = document.querySelectorAll('article')[11]!.querySelector(name)!
+  let { top, bottom } = element.getBoundingClientRect()
+  const at = Math.round(top)
+  for (let box = element.parentElement; box; box = box.parentElement) {
+    if (getComputedStyle(box).overflowY === 'visible') continue
+    const edge = box.getBoundingClientRect()
+    top = Math.max(top, edge.top)
+    bottom = Math.min(bottom, edge.bottom)
+  }
+  return { at, height: Math.round(Math.max(0, bottom - top)) }
+}, name)
 /** Puts what plays at `ms`. */
 const at = (page: Page, ms: number) => page.evaluate((ms) => { for (const animation of (window as unknown as Held).held) animation.currentTime = ms }, ms)
 /** Lets it end. How far anything moved from its last frame. */
@@ -104,6 +117,34 @@ describe.skipIf(!ready)('a fold in a conversation', () => {
     expect(await tap(page, 2)).toBeLessThan(1)
     expect(await finish(page)).toBeLessThan(1)
     expect(await state(page)).toMatchObject({ rows: 0, playing: 0 })
+    await page.close()
+  }, 60_000)
+
+  it('one inside another folds away in sight: the outer one does not cut it, nor what stands below it, at its new edge', async () => {
+    const page = await open()
+    for (const button of ['button', '.inner']) {
+      await tap(page, 11, button)
+      await finish(page)
+    }
+    const step = await showing(page, '.step')
+    const last = await showing(page, '.last')
+    expect([step.height, last.height]).toEqual([120, 30])
+    expect(await tap(page, 11, '.inner')).toBeLessThan(1)
+    expect([await showing(page, '.step'), await showing(page, '.last')]).toEqual([step, last])
+    await at(page, 80)
+    expect((await showing(page, '.last')).height).toBe(30)
+    const half = (await showing(page, '.step')).height
+    expect(half).toBeGreaterThan(0)
+    expect(half).toBeLessThan(120)
+    await finish(page)
+    expect(await page.locator('.step').count()).toBe(0)
+    expect(await state(page)).toEqual({ rows: 4, fromEnd: 0, playing: 0 })
+    // Two that change at once: nothing jumps, and both end shut.
+    await tap(page, 10)
+    await finish(page)
+    await page.evaluate(() => { (window as unknown as Held).held = []; for (const index of [10, 11]) document.querySelectorAll('article')[index]!.querySelector('button')!.click() })
+    await finish(page)
+    expect(await state(page)).toEqual({ rows: 0, fromEnd: 0, playing: 0 })
     await page.close()
   }, 60_000)
 

@@ -5,7 +5,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExt
 import { BOT_CHANGE_UNCONFIRMED, isUncertainOutcome, type BotDetail, type ComputerBots } from '../../connection/bots'
 import { GlideFold } from '../components/GlideFold'
 import { ChevronDown, Clock, Pause, Play, X } from '../components/icons'
-import { loadBotDetail, putBotDetail, useBotDetail } from './botDetailStore'
+import { loadBotDetail, showBotChange, useBotDetail } from './botDetailStore'
 import {
   cancelLater, cancelStage, changeText, COUNTDOWN_MS, reminderSummary, rowKeyOf, rowOf, rowTime, saysEachChange, subscribeCancels, undoCancel,
   type ReminderEntry, type ReminderRow,
@@ -100,12 +100,14 @@ const ReminderRowItem = memo(function ReminderRowItem({ bots, botId, entry, each
   const undo = useRef<HTMLButtonElement>(null)
   const pressed = useRef(false)
   useLayoutEffect(() => {
+    // The same reminder's row under another reply folds away too: nothing acts on it while it can still be undone.
+    if (undoing) setOpen(false)
     if (undoing && pressed.current) undo.current?.focus({ preventScroll: true })
     pressed.current = false
   }, [undoing])
 
   /** A step on the computer: what it answers shows, and when it is refused the row says why. */
-  const step = (change: Promise<BotDetail>) => change.then((value) => putBotDetail(bots, botId, value), (cause: unknown) => {
+  const step = (change: Promise<BotDetail>) => showBotChange(bots, botId, change).catch((cause: unknown) => {
     setFailed(isUncertainOutcome(cause) ? BOT_CHANGE_UNCONFIRMED : cause instanceof Error ? cause.message : 'Something went wrong.')
     void loadBotDetail(bots, botId)
     throw cause
@@ -118,7 +120,6 @@ const ReminderRowItem = memo(function ReminderRowItem({ bots, botId, entry, each
   }
   const cancel = () => {
     setFailed(undefined)
-    setOpen(false)
     pressed.current = item.current?.contains(document.activeElement) ?? false
     if (card.type === 'reminder') {
       cancelLater(key, {
@@ -171,7 +172,7 @@ const ReminderRowItem = memo(function ReminderRowItem({ bots, botId, entry, each
             {live && (
               <div className="bot-reminder-row__actions">
                 {card.type === 'automation' && (
-                  <button type="button" disabled={busy || !row.scheduleId} aria-label={`${paused ? 'Resume' : 'Pause'} ${row.title}`} onClick={() => togglePause(row.scheduleId!)}>
+                  <button type="button" disabled={busy || undoing || !row.scheduleId} aria-label={`${paused ? 'Resume' : 'Pause'} ${row.title}`} onClick={() => togglePause(row.scheduleId!)}>
                     {paused ? <Play size={16} aria-hidden /> : <Pause size={16} aria-hidden />}{paused ? 'Resume' : 'Pause'}
                   </button>
                 )}

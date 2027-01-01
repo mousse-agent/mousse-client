@@ -185,6 +185,39 @@ describe('reminder rows under a bot’s reply', () => {
     expect(row()).toHaveAttribute('data-state', 'on')
   })
 
+  it('the same automation under another reply has nothing to press while it can be undone, and stays folded after', async () => {
+    const { bots, calls } = computer([run()])
+    render(<>{[1, 2].map((reply) => <BotReminderRows key={reply} entries={reminderEntries([AUTOMATION])} bots={bots} botId="b1" />)}</>)
+    await pass()
+    await openRow(row(1))
+    expect(button('Pause', row(1))).toBeEnabled()
+    await press('Cancel')
+    for (const item of rows()) {
+      expect(item).toHaveTextContent('Cancelled')
+      expect(name(item)).toHaveAttribute('aria-expanded', 'false')
+      expect(button('Resume', item)).toBeNull()
+    }
+    await pass(UNDO_MS)
+    expect(calls.map(([method]) => method)).toEqual(['bots.schedules.setPaused', 'bots.schedules.remove'])
+    for (const item of rows()) {
+      expect(item).toHaveAttribute('data-state', 'gone')
+      expect(name(item)).toHaveAttribute('aria-expanded', 'false')
+    }
+  })
+
+  it('a Cancel that worked shows as cancelled although the row could not be read before', async () => {
+    const due = fromNow(120)
+    const { bots } = computer([], [{ id: 'rem_1', text: 'Call Ravi', dueAt: due }])
+    const get = vi.spyOn(bots, 'get').mockRejectedValue(new Error('offline'))
+    await show(bots, [reminder('Call Ravi', due)])
+    expect(get).toHaveBeenCalledTimes(1)
+    await press('Cancel')
+    await pass(UNDO_MS)
+    expect(row()).toHaveAttribute('data-state', 'gone')
+    expect(time()).toMatch(/^cancelled · /)
+    expect(button('Cancel')).toBeNull()
+  })
+
   it('counts down within the hour, and says the time it goes off', async () => {
     const due = new Date(T0 + 95_000).toISOString()
     const later = new Date(T0 + 2 * 3_600_000).toISOString()

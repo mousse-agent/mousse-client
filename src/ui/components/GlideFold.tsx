@@ -48,8 +48,12 @@ export class GlideFold extends Component<Props, { drawn: boolean }> {
     const root = this.root.current
     if (!before || !root) return
     this.stop()
+    // Two that change at once: the first is put at its end, and this one plays.
+    playing?.end()
     if (typeof ResizeObserver === 'undefined' || (!this.props.open && !glides(root))) return this.end()
     playing = this
+    // It clips only while it plays: settled, a fold inside it slides what stands past its new edge.
+    root.toggleAttribute('data-playing', true)
     // Called once the change is laid out and the view has landed where it goes (useFollowEnd's observer is older, so it
     // runs first), before anything is painted.
     this.observer = new ResizeObserver(() => {
@@ -66,6 +70,7 @@ export class GlideFold extends Component<Props, { drawn: boolean }> {
   private stop() {
     this.observer?.disconnect()
     for (const animation of this.animations.splice(0)) animation.cancel()
+    this.root.current?.removeAttribute('data-playing')
     if (playing === this) playing = undefined
   }
 
@@ -86,7 +91,9 @@ export class GlideFold extends Component<Props, { drawn: boolean }> {
     const grown = before.shown - shown
     const moved = before.top - root.getBoundingClientRect().top
     const play = (element: Element, frames: Keyframe[], easing = EASE) => {
-      this.animations.push(element.animate(frames, { duration: GLIDE_MS, easing, fill: 'both' }))
+      const animation = element.animate(frames, { duration: GLIDE_MS, easing, fill: 'both' })
+      this.animations.push(animation)
+      return animation
     }
     const slide = (element: Element, from: number, to: number) => {
       if (from !== to) play(element, [{ transform: `translateY(${from}px)` }, { transform: `translateY(${to}px)` }])
@@ -109,8 +116,7 @@ export class GlideFold extends Component<Props, { drawn: boolean }> {
     slide(clip, before.shown - height, shown - height)
     const content = clip.firstElementChild!
     slide(content, height - before.shown, height - shown)
-    play(content, [{ opacity: height > 0 ? before.shown / height : 0 }, { opacity: open ? 1 : 0 }], 'ease')
-    this.animations.at(-1)!.onfinish = () => this.end()
+    play(content, [{ opacity: height > 0 ? before.shown / height : 0 }, { opacity: open ? 1 : 0 }], 'ease').onfinish = () => this.end()
   }
 
   render() {
