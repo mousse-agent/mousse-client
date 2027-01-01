@@ -1,3 +1,4 @@
+import type { ThreadPullRequest } from '../github/threadPullRequests'
 import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
 import type { ThreadSecretShares } from './threadSecretShares'
@@ -128,8 +129,8 @@ export interface ListThread {
   sideChat?: boolean
   /** A side chat's parent thread, whose Side chats panel lists it. */
   sideOf?: string
-  /** How many pull requests the thread is linked to (`threadPullRequestsOf` on the desktop), for its row. */
-  prCount?: number
+  /** The pull requests it came with or made, oldest first, each as its computer last heard from GitHub. */
+  pullRequests?: ThreadPullRequest[]
   /** The provider instance its model was picked from (`modelOverride`), for its row's provider mark. */
   provider?: string
   /** When the thread deletes itself (ISO time), from computers that list it. */

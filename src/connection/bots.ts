@@ -29,6 +29,7 @@ import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareReques
 import { endUpload, reportUpload, startUpload } from './uploadProgress'
 import type { HandedFilePiece } from './handedFiles'
 import { pictureSizes, type PictureSizes } from './pictureSizes'
+import { webImageAddress } from './webImageAddress'
 import { sentQuoteSource, type SentQuoteSource } from './quoteSources'
 import { Gate, readInOrder, restOffsets } from './pagedRead'
 
@@ -225,8 +226,18 @@ export interface BotProgressCard {
 export interface BotRemoteGalleryCard {
   type: 'gallery'
   title?: string
-  /** `path`: its place in the bot's files folder, where a picture too large for `index` is read. */
-  files: Array<{ name: string; caption?: string; index?: number; path?: string }>
+  /**
+   * `path`: its place in the bot's files folder, where a picture too large for `index` is read. `web`: the address of
+   * one from the web instead, which the bot's computer reads (`webPicture`).
+   */
+  files: Array<{ name: string; caption?: string; index?: number; path?: string; web?: string }>
+}
+
+/** A card of the bot's own HTML, drawn still on a closed page (BotHtmlCard.tsx). */
+export interface BotHtmlCard {
+  type: 'html'
+  title?: string
+  html: string
 }
 
 /** What a bot's turn did to an automation or reminder its message shows. Absent on a card: it only listed it. */
@@ -488,6 +499,7 @@ export type BotFileAccessChange =
   | { access: { path: string; access: BotFileAccessLevel } }
 
 export type RemoteBotCard =
+  | BotHtmlCard
   | BotOfferCard
   | BotSandboxCard
   | BotFactsCard
@@ -861,6 +873,14 @@ export class BotsUnsupportedError extends Error {
 
 export const isBotsUnsupported = (error: unknown): boolean => error instanceof BotsUnsupportedError
 
+/** The bot's computer read a picture from the web and could not hand it over: asking again at once changes nothing. */
+export class WebPictureError extends Error {
+  constructor(reason: unknown) {
+    super(reason === 'web_not_picture' ? 'This address holds no picture.' : reason === 'web_too_large' ? 'This picture is too large to show here.' : 'The website didn’t give this picture.')
+    this.name = 'WebPictureError'
+  }
+}
+
 /** The computer lets this phone use none of its bots (it turned the phone off): every bot call is refused. */
 export class BotsNotSharedError extends Error {
   constructor() {
@@ -1088,6 +1108,13 @@ export interface ComputerBots {
    * (`bots.chat.file` version 2: a WebP of a few pages); whole from an older one. Only a PNG, JPEG, GIF or WebP.
    */
   filePicture?(botId: string, path: string, width: number): Promise<BotFile>
+  /**
+   * The picture at the web address `src` that message `messageId` of the bot shows (`bots.chat.webPicture`). The bot's
+   * computer reads it and hands it over, so its website never learns of this phone; it reads only what that message
+   * shows, over `https:`. `width`: drawn about that many device pixels wide, by a computer that can. Throws
+   * `BotsUnsupportedError` for an older computer.
+   */
+  webPicture?(botId: string, messageId: string, src: string, options?: BotWebPictureOptions): Promise<BotFile>
   /**
    * Whether this computer hands over a bot's file in one stream (`net.info.botFileBlob`), from what is known now:
    * false until its `net.info` is in. A read for the person (`file` with `first`) then takes the stream.
@@ -1598,6 +1625,9 @@ function parseQuestion(value: unknown): BotChatQuestion | undefined {
 
 const reminderDid = (did: unknown): { did?: BotReminderDid } => (did === 'set' || did === 'removed' ? { did } : {})
 
+/** The most a card's own HTML holds: what all of a message's cards may take together (the desktop's `MAX_CARDS_JSON_BYTES`). */
+const MAX_CARD_HTML = 24 * 1024
+
 function parseCard(value: unknown): RemoteBotCard | undefined {
   if (!isObject(value) || typeof value.type !== 'string') return undefined
   const title = str(value.title)
@@ -1624,9 +1654,13 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
           ...(str(file.caption) ? { caption: file.caption as string } : {}),
           ...(typeof file.index === 'number' && Number.isSafeInteger(file.index) && file.index >= 0 ? { index: file.index } : {}),
           ...(isBotFileRef(file.path) ? { path: file.path } : {}),
+          ...(typeof file.web === 'string' && webImageAddress(file.web) ? { web: file.web } : {}),
         }
         : undefined)
     return files.length ? { type: 'gallery', ...(title ? { title } : {}), files } : undefined
+  }
+  if (value.type === 'html' && str(value.html) && (value.html as string).length <= MAX_CARD_HTML) {
+    return { type: 'html', ...(title ? { title } : {}), html: value.html as string }
   }
   if (value.type === 'automation' && str(value.jobId) && str(value.name) && typeof value.label === 'string') {
     return {
@@ -2140,6 +2174,12 @@ export interface BotReadOptions {
   signal?: AbortSignal
 }
 
+/** How a picture from the web is read: how wide it is drawn, and, for one the person waits on, ahead of others. */
+export interface BotWebPictureOptions extends BotReadOptions {
+  width?: number
+  onProgress?: (received: number, size: number) => void
+}
+
 /** The `net.info` version from which a computer hands over a bot's file in one stream (`mousse.blob` `botFile`). */
 export const BOT_FILE_BLOB_VERSION = 1
 
@@ -2203,6 +2243,12 @@ const BOT_LARGE_FILE_VERSION = 3
 const BOT_FILE_PICTURES_VERSION = 2
 /** `bots.chat.attachment` version 2: `width` reads the picture drawn that wide (the desktop's `BOT_ATTACHMENT_WIDTH_VERSION`). */
 const BOT_ATTACHMENT_WIDTH_VERSION = 2
+/** The largest picture from the web a computer keeps (the desktop's `WEB_PICTURE_MAX_BYTES`). */
+const MAX_WEB_PICTURE_BYTES = 8 * 1024 * 1024
+/** The longest address of one it takes. */
+const MAX_WEB_PICTURE_ADDRESS = 4096
+/** A computer that could not read one is asked what it can do again after this long, at most. */
+const WEB_PICTURES_AGAIN_MS = 60_000
 /** The widths, in device pixels, a computer draws a picture at (the desktop's `BOT_FILE_MIN_WIDTH` and `BOT_FILE_MAX_WIDTH`). */
 const BOT_FILE_MIN_WIDTH = 64
 const BOT_FILE_MAX_WIDTH = 4096
@@ -2435,6 +2481,7 @@ const GONE: Record<string, string> = {
   'bots.actions.answer': 'This action is gone.',
   'bots.chat.attachment': 'This picture is gone.',
   'bots.chat.file': 'This file is gone.',
+  'bots.chat.webPicture': 'This picture is gone.',
   'bots.applets.get': 'This applet is gone.',
   'bots.chat.react': 'This message is gone.',
 }
@@ -2531,6 +2578,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     const free = reason === 'stage_no_room' ? named('freeBytes') : undefined
     return new Error(free !== undefined ? `The computer has only ${botSizeText(free)} free. Free up some space there, then send it again.` : BOT_SEND_REFUSALS[reason])
   }
+  if (code === 'conflict' && method === 'bots.chat.webPicture') return new WebPictureError(reason)
   if (code === 'conflict') return new Error(method === 'bots.chat.attachment' ? 'This file can’t be shown here.' : 'The computer couldn’t do this now. It may have changed meanwhile.')
   if (code === 'bad_request') return new Error('The computer didn’t accept this request.')
   return error
@@ -2572,6 +2620,8 @@ export class SessionBots implements ComputerBots {
 
   /** The computer's whole `net.info` answer, once in. */
   private netInfoKnown?: Record<string, unknown>
+  /** When `net.info` was last asked for. */
+  private infoAt = 0
 
   get streamsFiles(): boolean {
     const version = this.netInfoKnown?.botFileBlob
@@ -2591,6 +2641,7 @@ export class SessionBots implements ComputerBots {
     if (this.info) return this.info
     const probe = this.rpc('net.info', {}).then((value) => (this.netInfoKnown = isObject(value) ? value : {}))
     this.info = probe
+    this.infoAt = Date.now()
     probe.catch(() => { if (this.info === probe) this.info = undefined })
     return probe
   }
@@ -3287,21 +3338,47 @@ export class SessionBots implements ComputerBots {
   async filePicture(botId: string, path: string, width: number): Promise<BotFile> {
     if ((await this.botVersion('bots.chat.file')) < BOT_FILE_PICTURES_VERSION) return this.file(botId, path, IMAGE_TYPES)
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
-    const wide = Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH))
+    return this.drawnPicture('bots.chat.file', { botId, path }, MAX_BOT_READ_BYTES, { width })
+  }
+
+  async webPicture(botId: string, messageId: string, src: string, options: BotWebPictureOptions = {}): Promise<BotFile> {
+    const address = webImageAddress(src)
+    if (!address || address.length > MAX_WEB_PICTURE_ADDRESS) throw new Error('This picture can’t be shown here.')
+    // A versions read that failed says nothing of this computer: it throws, so the picture is asked for again. One from
+    // before `net.info` refuses it.
+    let refused = false
+    const asked = async () => (await this.botVersions().catch((error: unknown): Record<string, unknown> => {
+      if (!(error instanceof NetError && error.code === 'forbidden')) throw error
+      refused = true
+      return {}
+    }))['bots.chat.webPicture']
+    let version = await asked()
+    // It may have been updated since it was asked. Every picture that waits takes the newer answer, whichever asked for it.
+    if (version === undefined && !refused) {
+      if (Date.now() - this.infoAt > WEB_PICTURES_AGAIN_MS) this.info = undefined
+      version = await asked()
+    }
+    if (!(typeof version === 'number' && version >= 1)) throw new BotsUnsupportedError()
+    return this.drawnPicture('bots.chat.webPicture', { botId, messageId, src: address }, MAX_WEB_PICTURE_BYTES, { ...options, width: version >= BOT_FILE_PICTURES_VERSION ? options.width : undefined })
+  }
+
+  /** A picture read page by page with `method`, drawn about `width` device pixels wide when given. */
+  private async drawnPicture(method: string, params: Record<string, unknown>, limit: number, { width, onProgress, first }: BotWebPictureOptions): Promise<BotFile> {
+    const wide = width === undefined ? {} : { width: Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH)) }
     // A picture already that small comes as the file itself: only a page that says `thumb` is a drawing.
     let drawn = false
     const read = await readPages(
       async (offset) => {
-        const page = await this.call('bots.chat.file', { botId, path, width: wide, ...(offset ? { offset } : {}) }, false)
+        const page = await this.call(method, { ...params, ...wide, ...(offset ? { offset } : {}) }, false)
         if (!offset && isObject(page) && isObject(page.thumb)) drawn = true
         return page
       },
-      MAX_BOT_READ_BYTES,
-      `This file is larger than ${Math.round(MAX_BOT_READ_BYTES / 1024 / 1024)} MB. Open it on the computer.`,
+      limit,
+      `This file is larger than ${Math.round(limit / 1024 / 1024)} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
       (mime) => (mime && IMAGE_TYPES.has(mime) ? undefined : 'This file can’t be shown here.'),
-      undefined,
-      { gate: this.pages },
+      onProgress,
+      { gate: this.pages, ...(first ? { first } : {}) },
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes, ...(drawn ? { drawn: true as const } : {}) }
   }

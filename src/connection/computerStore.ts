@@ -290,7 +290,7 @@ const OLD_NEWS_MS = 3_000
  * bot action needs the link open at the moment it is asked for (see `liveApi`).
  */
 const BOT_READS: ReadonlySet<string> = new Set([
-  'chat', 'get', 'memory', 'attachment', 'attachmentPicture', 'file', 'folder', 'filePicture', 'fileInfo', 'filePieces', 'appletSource', 'appletState', 'canReact', 'fileLimit', 'models', 'talkUsage', 'folders',
+  'chat', 'get', 'memory', 'attachment', 'attachmentPicture', 'file', 'folder', 'filePicture', 'webPicture', 'fileInfo', 'filePieces', 'appletSource', 'appletState', 'canReact', 'fileLimit', 'models', 'talkUsage', 'folders',
   'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'newBotChoices', 'newBotHost',
 ])
 /**

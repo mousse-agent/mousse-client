@@ -5,8 +5,9 @@ import { fullDate, shownName } from '../../github/activityLogic'
 import type { IssueLabel } from '../../github/issues'
 import { issueBadge, pullRequestBadge, type PullRequestCheckRowTone } from '../../github/panelLogic'
 import { avatarAddress } from '../../github/text'
-import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleX, Clock, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, type IconComponent } from '../components/icons'
+import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleX, Clock, type IconComponent } from '../components/icons'
 import { ListRow, Spinner } from '../components/primitives'
+import { PULL_REQUEST_ICONS } from '../components/pullRequestIcons'
 import { Sheet } from '../components/Sheet'
 import { agoWords } from '../usage/usage'
 
@@ -28,11 +29,9 @@ export function LabelChip({ label }: { label: Pick<IssueLabel, 'name' | 'color'>
   return <span className="m-gh-label" style={color ? { '--label': color } as CSSProperties : undefined}>{label.name}</span>
 }
 
-const STATE_ICONS: Record<string, IconComponent> = { Open: GitPullRequest, Draft: GitPullRequestDraft, Merged: GitMerge, Closed: GitPullRequestClosed }
-
 export function StateChip({ page }: { page: GitHubPage }) {
   const { label, tone } = isIssue(page) ? issueBadge(page) : pullRequestBadge(page)
-  const Icon = isIssue(page) ? (page.state === 'open' ? CircleAlert : CircleCheck) : STATE_ICONS[label]!
+  const Icon = isIssue(page) ? (page.state === 'open' ? CircleAlert : CircleCheck) : PULL_REQUEST_ICONS[pullRequestBadge(page).label]
   return <span className="m-gh-state" data-tone={tone}><Icon size={14} strokeWidth={2} aria-hidden="true" />{label}</span>
 }
 

@@ -5,6 +5,7 @@ import type { GitFolder, Uncommitted } from '../../connection/threadGit'
 import { panelMessage } from '../../connection/threadPanels'
 import { isUnreachable } from '../../connection/types'
 import { pullRequestBadge } from '../../github/panelLogic'
+import { checksOf } from '../../github/threadPullRequests'
 import type { GitPullRequestInfo, GitPullRequestLookup } from '../../github/types'
 
 export const STEPS: readonly CommitStep[] = ['commit', 'push', 'pullRequest']
@@ -62,11 +63,9 @@ export function nextStep(folder: GitFolder, { files }: Uncommitted, lookup: GitP
 }
 
 /** How a pull request stands, in a line: "Open · checks are running". */
-export function foundWords({ checkCounts: { failed, pending, waiting, total }, ...pullRequest }: GitPullRequestInfo): string {
-  const { label } = pullRequestBadge(pullRequest)
-  if (pullRequest.state !== 'open' || !total) return label
-  const checks = failed ? `${plural(failed, 'check')} failed` : pending > waiting ? 'checks are running' : waiting ? 'checks wait for approval' : 'checks passed'
-  return `${label} · ${checks}`
+export function foundWords(pullRequest: GitPullRequestInfo): string {
+  const checks = pullRequest.state === 'open' ? checksOf(pullRequest.checkCounts) : undefined
+  return [pullRequestBadge(pullRequest).label, checks?.words].filter(Boolean).join(' · ')
 }
 
 /** Its checks still run, so how it stands moves on by itself. */

@@ -8,6 +8,7 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeGitHub } from '../../src/ui/dev/fakeGitHub'
 import { draftOf, saveDraft } from '../../src/ui/github/drafts'
 import { GitHubText, RemarkPageContext } from '../../src/ui/github/GitHubText'
+import { ThreadPullRequests } from '../../src/ui/github/ThreadPullRequests'
 import { forgetPages } from '../../src/ui/github/usePage'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -248,5 +249,65 @@ describe('the words of a comment', () => {
     expect([...box.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['https://user-images.githubusercontent.com/1/a.gif'])
     expect(within(box).getByRole('link', { name: 'spy' })).toHaveAttribute('href', 'https://evil.example/a.png')
     expect(box.querySelector('video')?.getAttribute('src')).toContain('https://private-user-images.githubusercontent.com/1/a.mp4')
+  })
+})
+
+describe('a thread with several pull requests', () => {
+  it('says how they stand over the one that shows, and opens another over it', async () => {
+    await open()
+    const others = screen.getByRole('button', { name: /^4 pull requests in this thread/ })
+    expect(others).toHaveTextContent('1 open · 1 draft · 2 merged')
+    fireEvent.click(others)
+    const rows = () => within(sheet()).getAllByRole('button').filter((row) => row.textContent?.includes('#'))
+    // Newest first, by repository; the one on screen is marked.
+    expect(rows().map((row) => row.textContent)).toEqual([
+      'Panels: bigger touch targets#415 · Draft · checks passed', 'Thread panels on the phone#412 · Open · 1 check failed', 'A list of panels over the thread#409 · Merged',
+      'Open pull request links in the Pull request panel#2931 · Merged',
+    ])
+    expect(within(rows()[1]!).getByLabelText('On screen')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'mousse-agent/mousse' })).toContainElement(rows()[3]!)
+    fireEvent.click(rows()[3]!)
+    expect(await screen.findByRole('heading', { level: 2, name: 'Open pull request links in the Pull request panel' })).toBeInTheDocument()
+    // Back returns to the one it was opened from.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    press('Back')
+    expect(await screen.findByRole('heading', { level: 2, name: 'Thread panels on the phone' })).toBeInTheDocument()
+  })
+
+  it('the one on screen only closes the list', async () => {
+    const { github } = await open()
+    fireEvent.click(screen.getByRole('button', { name: /^4 pull requests in this thread/ }))
+    const reads = github.calls.length
+    fireEvent.click(within(sheet()).getByRole('button', { name: /Thread panels on the phone/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(github.calls).toHaveLength(reads)
+  })
+
+  it('has the one on screen as its page says, ahead of the thread’s row', async () => {
+    const page = await new FakeGitHub().own('t-redesign')
+    vi.spyOn(FakeGitHub.prototype, 'own').mockResolvedValue({ ...page, title: 'Thread panels, at last', state: 'merged' })
+    renderApp({ signedIn: true, routes: ROUTES })
+    const others = await screen.findByRole('button', { name: /^4 pull requests in this thread/ })
+    expect(others).toHaveTextContent('1 draft · 3 merged')
+    fireEvent.click(others)
+    expect(within(sheet()).getByRole('button', { name: /Thread panels, at last/ })).toHaveTextContent('#412 · Merged')
+  })
+
+  it('opens one with the same number in a repository of the same name on another host', () => {
+    const onOpen = vi.fn()
+    const entry = (host: string) => ({ number: 7, url: `https://${host}/acme/garden/pull/7`, nameWithOwner: 'acme/garden', title: `On ${host}` })
+    render(<ThreadPullRequests entries={[entry('github.com'), entry('code.acme.example')]} shown={{ host: 'github.com', nameWithOwner: 'Acme/Garden', number: 7 }} onOpen={onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: /^2 pull requests in this thread/ }))
+    fireEvent.click(within(sheet()).getByRole('button', { name: /On code/ }))
+    expect(onOpen).toHaveBeenCalledWith({ host: 'code.acme.example', nameWithOwner: 'acme/garden', number: 7, url: 'https://code.acme.example/acme/garden/pull/7' })
+  })
+
+  it('lists them where the thread’s branch has none', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-landing', panel: 'pullRequest' as const }] })
+    expect(await screen.findByText('This thread’s branch has no pull request.')).toBeInTheDocument()
+    const list = screen.getByRole('region', { name: 'From this thread' })
+    expect(within(list).getAllByRole('button').map((row) => row.textContent)).toEqual(['A bolder headline#88 · Closed', 'Shorter words on the landing page#87 · Merged'])
+    fireEvent.click(within(list).getByRole('button', { name: /A bolder headline/ }))
+    expect(await screen.findByRole('heading', { level: 2, name: 'A bolder headline' })).toBeInTheDocument()
   })
 })

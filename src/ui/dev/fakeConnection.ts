@@ -67,7 +67,7 @@ import { FakeThreadGit } from './fakeThreadGit'
 import { FakeFiles } from './fakeFiles'
 import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
-import { FakeGitHub } from './fakeGitHub'
+import { FakeGitHub, fakeThreadPullRequests } from './fakeGitHub'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground, type FakeBlocker } from './fakeBackground'
@@ -528,6 +528,7 @@ export class FakeSession implements ComputerSession {
         ...this.threadMenu.expiryOf(thread.id),
         ...this.threadMenu.muteHideOf(thread.id),
         ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {}),
+        ...(fakeThreadPullRequests(thread.id) ? { pullRequests: fakeThreadPullRequests(thread.id) } : {}),
         ...(thread.id === BLOCKED_THREAD_ID && this.blocked ? { setupFailure: { reason: BLOCKED_REASON, at: this.blocked.at, retryable: true } } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.

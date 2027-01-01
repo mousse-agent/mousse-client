@@ -125,19 +125,24 @@ describe('lists from the desktop', () => {
     expect(lists.threads.map((thread) => [thread.parentId, thread.sideChat])).toEqual([['t1', undefined], [undefined, true], [undefined, undefined]])
   })
 
-  it("reads a thread's pull request count and its model's provider", () => {
+  it("reads a thread's pull requests and its model's provider", () => {
     const base = desktopLists()
     const row = base.threads[0]
-    const pr = (number: number) => ({ number, url: `https://github.com/o/r/pull/${number}`, nameWithOwner: 'o/r' })
+    const pr = (number: number, over = {}) => ({ number, url: `https://github.com/o/r/pull/${number}`, nameWithOwner: 'o/r', ...over })
+    const counts = { passed: 1, failed: 1, pending: 0, waiting: 0, total: 2 }
     const lists = parseLists({
       ...base,
       threads: [
-        { ...row, id: 'a', pullRequests: [pr(1), pr(2)], pullRequest: { url: pr(3).url }, modelOverride: { instanceId: 'claude', name: 'Opus' } },
-        { ...row, id: 'b', pullRequests: [pr(1)], pullRequest: { url: pr(1).url }, modelOverride: { llmProvider: 'codex' } },
+        { ...row, id: 'a', pullRequests: [pr(1), pr(2, { title: ' Two ', state: 'open', isDraft: true, checkCounts: counts, askedAt: 5 })], pullRequest: { ...pr(3), headRefName: 'three' }, modelOverride: { instanceId: 'claude', name: 'Opus' } },
+        { ...row, id: 'b', pullRequests: [pr(1, { state: 'merged' }), pr(2, { url: 'javascript:alert(1)' }), pr(3, { nameWithOwner: 'r' }), { number: '4' }, null], pullRequest: pr(1), modelOverride: { llmProvider: 'codex' } },
         { ...row, id: 'c' },
       ],
     }, 5)!
-    expect(lists.threads.map((thread) => [thread.prCount, thread.provider])).toEqual([[3, 'claude'], [1, 'codex'], [undefined, undefined]])
+    expect(lists.threads.map((thread) => [thread.pullRequests, thread.provider])).toEqual([
+      [[pr(1), pr(2, { title: 'Two', state: 'open', isDraft: true, checkCounts: counts }), pr(3)], 'claude'],
+      // The list knows more of one than its link does, and what is no whole pull request is left out.
+      [[pr(1, { state: 'merged' })], 'codex'], [undefined, undefined],
+    ])
   })
 
   it('follows the lists: the whole state, then what changed, and the whole state again after a restart', async () => {
