@@ -17,8 +17,8 @@ import type { ChatApplet } from '../../connection/types'
 import { APPLET_APPEARANCE, APPLET_EVENT, appletDocument } from '../applets/appletDocument'
 import { appletState, appletStateKnown, changeAppletState, followAppletState, syncAppletState, type AppletPlace } from '../applets/appletStates'
 import { readAppletAppearance } from '../applets/appearance'
+import { useNearView } from '../applets/nearView'
 import { OpeningContext, staysAt, wordsBelow } from '../lib/readingPlace'
-import { scrollerOf } from '../lib/scrollerOf'
 import { PULLED_EVENT } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 import { useTimelineActions } from './context'
@@ -29,11 +29,6 @@ export const APPLET_HEIGHT = { initial: 320, min: 32, max: 540 } as const
 /** Events a frame may post per second, and the longest event, as the desktop's bootstrap allows. */
 const EVENTS_PER_SECOND = 30
 const EVENT_MAX_CHARS = 65_536
-
-/** An applet starts this far (a share of the screen) before it scrolls into view, so it is drawn when it arrives. */
-const START_MARGIN = '100% 0px'
-/** And stops once this far out of view, so a long thread does not keep every applet it passed running. */
-const STOP_MARGIN = '300% 0px'
 
 /** Applets the person stopped in this app run. One starts again only on a tap. */
 const stopped = new Set<string>()
@@ -99,7 +94,7 @@ function writeList(name: string, list: Iterable<string>): void {
 
 let guard: { starting: Set<string>; held: Set<string> } | undefined
 /** The freeze guard, read once per app start: applets left starting last time are held from now on. */
-function freezeGuard() {
+export function freezeGuard() {
   if (guard) return guard
   const held = new Set(readList(HELD_KEY))
   for (const key of readList(STARTING_KEY)) held.add(key)
@@ -115,7 +110,7 @@ export function resetAppletFreezeGuard(): void {
 }
 
 /** Notes that `key` is starting. Returns what notes it started safely, which also lets it start by itself again. */
-function markStarting(key: string): (safe: boolean) => void {
+export function markStarting(key: string): (safe: boolean) => void {
   const { starting, held } = freezeGuard()
   starting.add(key)
   writeList(STARTING_KEY, starting)
@@ -361,7 +356,7 @@ function AppletView({ applet, kept, children, onRestart, onStop, onClose }: {
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)
-      opener?.focus()
+      opener?.focus({ preventScroll: true })
     }
   }, [])
   return createPortal(
@@ -409,8 +404,7 @@ export const AppletCard = memo(function AppletCard({ applet, place, loadSource, 
   // Runs whenever it is near the screen or open large; off after a Stop, an error, or when it may have frozen the app.
   const [on, setOn] = useState(() => !stopped.has(key) && !freezeGuard().held.has(key))
   const held = freezeGuard().held.has(key)
-  // Without IntersectionObserver (an old webview, tests) every applet is near.
-  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined')
+  const [near, setNear] = useNearView(section)
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
   const [generation, setGeneration] = useState(0)
@@ -429,26 +423,6 @@ export const AppletCard = memo(function AppletCard({ applet, place, loadSource, 
     if (heightKnown.current) setNear(true)
     // Only as it is first drawn.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // Near the screen: a screen ahead of it to start, three screens away to stop, so a reader scrolling back and forth
-  // a little does not restart it.
-  useEffect(() => {
-    const node = section.current
-    if (!node || typeof IntersectionObserver === 'undefined') return undefined
-    const root = scrollerOf(node)
-    const start = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setNear(true)
-    }, { root, rootMargin: START_MARGIN })
-    const stop = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) setNear(false)
-    }, { root, rootMargin: STOP_MARGIN })
-    start.observe(node)
-    stop.observe(node)
-    return () => {
-      start.disconnect()
-      stop.disconnect()
-    }
   }, [])
 
   // A source read from a computer is read when the applet first starts.

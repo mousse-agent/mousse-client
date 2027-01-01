@@ -226,7 +226,8 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     close.current?.focus()
-    return () => opener?.focus()
+    // Focus goes back to what opened it, which may be partly out of view: the chat under it stays where it is.
+    return () => opener?.focus({ preventScroll: true })
   }, [])
   // The images either side load in the background.
   useEffect(() => {

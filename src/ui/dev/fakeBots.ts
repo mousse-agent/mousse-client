@@ -7,6 +7,7 @@ import type { HeardPart } from '../../connection/heardReply'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { reminderDemoBotChat, reminderDemoCount, reminderDemoReminders, reminderDemoRuns } from './reminderDemo'
 import { stepsDemoBotChat, stepsDemoCount } from './stepsDemo'
+import { demoWebPicture, picturesDemoBotChat, picturesDemoCount } from './picturesDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { NetError } from '../../net/errors'
@@ -30,6 +31,7 @@ import type {
   BotOpenedServer,
   BotFile,
   BotReadOptions,
+  BotWebPictureOptions,
   BotAttachmentImage,
   BotChatMessage,
   BotChatPage,
@@ -124,6 +126,9 @@ function initialBots(): FakeBot[] {
   // `?stepsDemo`: it ends with replies that show what the bot did for them (stepsDemo.ts).
   const steps = stepsDemoCount()
   if (steps !== undefined) bots[0]!.messages = stepsDemoBotChat(bots[0]!.messages, steps, minutesAgo)
+  // `?picturesDemo`: it ends with pictures from the web and cards of its own HTML (picturesDemo.ts).
+  const pictures = picturesDemoCount()
+  if (pictures !== undefined) bots[0]!.messages = picturesDemoBotChat(bots[0]!.messages, pictures, minutesAgo)
   return bots
 }
 
@@ -780,6 +785,11 @@ export class FakeBots implements ComputerBots {
 
   async filePicture(botId: string, path: string): Promise<BotFile> {
     return { ...(await this.file(botId, path)), drawn: true }
+  }
+
+  async webPicture(botId: string, _messageId: string, src: string, options: BotWebPictureOptions = {}): Promise<BotFile> {
+    this.find(botId)
+    return demoWebPicture(src, () => Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)), options.width)
   }
 
   async fileInfo(botId: string, path: string): Promise<BotFileInfo> {

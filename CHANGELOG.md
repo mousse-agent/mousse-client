@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
+- Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.
+- Cards a bot designs itself, like a weather card or a timetable, now show in its chat on the phone.
 - An applet goes on where you left it on the computer, and your agent or bot sees what you do in it on the phone.
 - Type @ in a Group to find your own bots that are not in it yet. Tap one to add it, and it is tagged once it is there.
 - A bot's whole name typed out in a Group now tags it too, as it does for a person.
@@ -20,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot changes Mousse's settings for you, its chat says what changed, and Undo puts it back.
 - Sending a message to a bot while you read further up keeps your place. Tap Go to latest to see the answer.
 - A message you reply to is quoted in plain words, without stars and web addresses.
+- A reply to a message of files alone quotes their names exactly as they are. Pictures alone are quoted as photos.
 - Reminders a bot sets or changes are now one small line under its reply. Tap it for names and times, and a name for more.
 - Files in a bot's chat are small cards that show how each file starts. Swipe sideways when there are several.
 - Commit, push and open a pull request from a thread's Changes, in one go. The message is written for you.

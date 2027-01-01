@@ -16,6 +16,7 @@ import type {
 import type { LinkState } from '../../connection/computerStore'
 import type { LiveState } from '../../net/liveReader'
 import { botMessageFrom } from './botMessages'
+import { cardHtmlText } from './cardHtml'
 import { botGroupTime } from './messageGroups'
 import { reminderAtText } from './reminderRows'
 import { guardTextCharacters } from './textGuard'
@@ -76,6 +77,7 @@ export function plainCard(card: RemoteBotCard): string {
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')
+  if (card.type === 'html') return [...head, cardHtmlText(card.html)].filter(Boolean).join('\n') || 'A drawing'
   if (card.type === 'progress') return `${card.done} of ${card.total} · ${card.label}${card.note ? `\n${card.note}` : ''}`
   return [...head, ...card.files.map((file) => `${file.name}${file.caption ? ` (${file.caption})` : ''}`)].join('\n')
 }
