@@ -331,6 +331,17 @@ describe('reminder rows under a bot’s reply', () => {
     expect(get).toHaveBeenCalledTimes(1)
   })
 
+  it('two changes on the bot’s page answered the wrong way round show what the last one left', async () => {
+    const { bots } = computer([run(), run({ id: 's2', jobId: 'job-2' })])
+    const first = await bots.removeSchedule('b1', 's1')
+    const second = await bots.removeSchedule('b1', 's2')
+    let answer = (_value: typeof first) => {}
+    const slow = showBotChange(bots, 'b1', new Promise((resolve) => { answer = resolve }))
+    expect((await showBotChange(bots, 'b1', Promise.resolve(second))).runs).toEqual([])
+    answer(first)
+    expect((await slow).runs).toEqual([])
+  })
+
   it('a change answered while the detail is read is not undone by that read', async () => {
     const { bots } = computer([run()])
     await show(bots, [AUTOMATION])

@@ -35,15 +35,18 @@ function put(bots: ComputerBots, botId: string, read: BotDetailRead): void {
 /**
  * Shows what a change, asked for just now, answers: the bot's detail as it is after it. It covers the rows open now, also
  * when their own read had failed. When something asked for later shows by then, that stays and the detail is read again:
- * this answer may be older than a reminder set since.
+ * this answer may be older than a reminder set since. Returns what shows.
  */
 export async function showBotChange(bots: ComputerBots, botId: string, change: Promise<BotDetail>): Promise<BotDetail> {
   const asked = ++asks
   const open = rowsOpen(bots, botId)
   const detail = await change
   const read = readOf(bots, botId)
-  if (read.asked > asked) void loadBotDetail(bots, botId)
-  else put(bots, botId, { detail, covers: new Set([...read.covers, ...open]), changes: read.changes + 1, asked })
+  if (read.asked > asked) {
+    void loadBotDetail(bots, botId)
+    return read.detail ?? detail
+  }
+  put(bots, botId, { detail, covers: new Set([...read.covers, ...open]), changes: read.changes + 1, asked })
   return detail
 }
 
