@@ -7,8 +7,14 @@ import { lexAllWords } from '../timeline/markdownLexer'
 
 /** A quote is kept at this many characters, its last one "…" when it was cut. */
 const CUT_AT = 160
+/** A file's name as far as its ending: words with no mark of Markdown but "_", and no list item or heading. */
+const NAME = '(?![-+#] )[^*`~<>|,\\[\\]\\\\]+'
 /** Names of files alone, as a message of files is quoted: text, not Markdown (`__init__.py` is not bold). */
-const FILE_NAMES = /^[\p{L}\p{N}_.][\p{L}\p{N}_. ()-]*\.\w+(?:, [\p{L}\p{N}_.][\p{L}\p{N}_. ()-]*\.\w+)*$/u
+const FILE_NAMES = new RegExp(`^${NAME}\\.\\w+(?:, ${NAME}\\.\\w+)*$`, 'u')
+/** The same, cut within a name. */
+const CUT_NAMES = new RegExp(`^(?:${NAME}\\.\\w+, )+${NAME}…$`, 'u')
+/** Words between "_", as no file is named: "Read __this__ in notes.md" is a sentence. */
+const UNDERLINED = /(?:^|[\s(])(_{1,3})[^_\s,](?:[^,]*?[^_\s,])?\1(?=[\s,;:!?)]|$)/u
 
 function wordsOf(tokens: Token[] | undefined): string {
   return (tokens ?? []).map((token) => {
@@ -39,8 +45,7 @@ export function quoteLine(quote: BotChatQuote): string {
   const text = quote.text.replace(/\s+/g, ' ').trim()
   const cut = text.length >= CUT_AT && text.endsWith('…')
   let line = text
-  // (A list of them that was cut ends within a name.)
-  if (!FILE_NAMES.test(cut ? text.slice(0, Math.max(0, text.lastIndexOf(', '))) : text)) {
+  if (!(cut ? CUT_NAMES : FILE_NAMES).test(text) || UNDERLINED.test(text)) {
     // A list item keeps its number.
     const written = (cut ? closed(text.slice(0, -1)) : text).replace(/^(\d{1,9})([.)])(?= )/, '$1\\$2')
     line = wordsOf(lexAllWords(written)).replace(/\s+/g, ' ').trim()

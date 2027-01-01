@@ -15,6 +15,12 @@ import { keepTouch, PULLED_EVENT } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 import { glidesIn } from '../components/GlideFold'
 
+/** What a view scrolls beside its content, its last child. One with room to spare has no scroll height to tell it from. */
+function spaceAround(view: HTMLElement, content: HTMLElement): number {
+  if (view.scrollHeight > view.clientHeight) return view.scrollHeight - content.offsetHeight
+  return content.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop + (parseFloat(getComputedStyle(view).paddingBottom) || 0)
+}
+
 /** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
 export const END_SLACK = 2
 
@@ -150,7 +156,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   const unfolded = useRef(false)
   /** Where the end was when the view last landed on it. */
   const landed = useRef(0)
-  /** What the view scrolls beside `content` (its padding, a spacer), read while no fold plays. */
+  /** `spaceAround` the content, read while no fold moves it. */
   const around = useRef<number>()
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
@@ -174,10 +180,12 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     }
     // While a fold glides, what it moves makes the view's scroll height longer than it ends: the end is where the
     // content's own height puts it, so a reply that grows meanwhile does not throw the view there and back.
-    const height = content.current?.offsetHeight
-    const gliding = around.current !== undefined && height !== undefined && glidesIn(element)
-    if (!gliding && height !== undefined) around.current = element.scrollHeight - height
-    element.scrollTop = gliding ? height + around.current! - element.clientHeight : element.scrollHeight
+    const inner = content.current
+    if (inner && around.current !== undefined && glidesIn(element)) element.scrollTop = inner.offsetHeight + around.current - element.clientHeight
+    else {
+      if (inner) around.current = spaceAround(element, inner)
+      element.scrollTop = element.scrollHeight
+    }
     landed.current = element.scrollTop
   }, [scroller, content, setFollowing])
   const toEnd = useCallback(() => {

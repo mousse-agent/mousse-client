@@ -140,7 +140,11 @@ describe('a quote in plain words', () => {
     expect(line('**1. Take the bus.** [Timetable](https://example.com/bus): `8:10`')).toBe('1. Take the bus. Timetable: 8:10')
     expect(line('2. Pack for wind & rain')).toBe('2. Pack for wind & rain')
     expect(line('I have 3 * 4 apples')).toBe('I have 3 * 4 apples')
-    for (const names of ['__init__.py, my_notes.md', '__init__.py, my notes.md', '_draft_ (2).pdf', `__init__.py, __main__.py, ${'x'.repeat(133)}…`]) expect(line(names)).toBe(names)
+    for (const names of ['__init__.py, my_notes.md', "__init__.py, Mia's notes (2).md", '-draft-.md, __init__.py', `__init__.py, __main__.py, ${'x'.repeat(133)}…`]) expect(line(names)).toBe(names)
+    // A sentence that ends in a file's name, or was cut after one, is no list of files.
+    expect(line('Read __this__ in notes.md')).toBe('Read this in notes.md')
+    expect(line('- _First_, look at notes.md')).toBe('First, look at notes.md')
+    expect(line(`See notes.md, **then** [the instructions](https://example.com/${'x'.repeat(110)}…`)).toBe('See notes.md, then the instructions…')
   })
 
   it('closes what the cut left open', () => {

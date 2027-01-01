@@ -1,4 +1,5 @@
 // A conversation that follows its end, with a fold in each message, for glideFoldLayout.test.ts. `?tall`: folds taller than the view.
+// `?short`: few messages, which fill the view only with a fold open.
 // Each fold ends with one of its own.
 import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -7,6 +8,7 @@ import { useFollowEnd } from '../../../src/ui/hooks/useFollowEnd'
 import '../../../src/ui/theme/tokens.css'
 import '../../../src/ui/theme/app.css'
 
+const MESSAGES = new URLSearchParams(location.search).has('short') ? 8 : 12
 const ROWS = new URLSearchParams(location.search).has('tall') ? 40 : 4
 
 function Inner() {
@@ -41,7 +43,7 @@ function Page() {
   useFollowEnd(scroller, content)
   return (
     <div ref={scroller} className="m-thread__scroll" style={{ height: 700, overflowY: 'auto', overflowAnchor: 'none', scrollPaddingTop: 80 }}>
-      <div ref={content}>{Array.from({ length: 12 }, (_, index) => <Message key={index} index={index} />)}</div>
+      <div ref={content}>{Array.from({ length: MESSAGES }, (_, index) => <Message key={index} index={index} />)}</div>
     </div>
   )
 }

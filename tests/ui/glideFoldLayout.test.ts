@@ -81,7 +81,7 @@ describe.skipIf(!ready)('a fold in a conversation', () => {
       }
     })
     await page.goto(new URL(`tests/fixtures/glideFold/index.html${query}`, server.resolvedUrls!.local[0]).href)
-    await page.locator('article').nth(11).waitFor({ timeout: 60_000 })
+    await page.locator('article').nth(query === '?short' ? 7 : 11).waitFor({ timeout: 60_000 })
     return page
   }
 
@@ -101,20 +101,29 @@ describe.skipIf(!ready)('a fold in a conversation', () => {
     await page.close()
   }, 60_000)
 
-  it('goes on without a jump when the conversation grows meanwhile', async () => {
-    const page = await open()
-    await tap(page, 11)
-    await at(page, 40)
-    const moved = await page.evaluate(async () => {
+  it.each([
+    { view: 'one that scrolls', search: '', index: 11, opening: 10, closing: 10 },
+    // Folded, this one has room to spare: what is added then moves nothing.
+    { view: 'one that scrolls only while it is open', search: '?short', index: 7, opening: 10, closing: 0 }
+  ])('goes on without a jump when the conversation grows meanwhile: $view', async ({ search, index, opening, closing }) => {
+    const page = await open(search)
+    const grow = () => page.evaluate(async () => {
       const [line, last] = ['button', 'time'].map((name) => [...document.querySelectorAll<HTMLElement>(`article > ${name}`)].at(-1)!)
       const before = line!.getBoundingClientRect().top
       last!.style.height = `${last!.offsetHeight + 10}px`
       await new Promise((done) => setTimeout(done, 80))
-      return before - line!.getBoundingClientRect().top
+      return Math.round(before - line!.getBoundingClientRect().top)
     })
-    expect(Math.round(moved)).toBe(10)
-    expect(await finish(page)).toBeLessThan(1)
-    expect(await state(page)).toMatchObject({ rows: 4, fromEnd: 0 })
+    const scrolls = () => page.evaluate(() => { const view = document.querySelector('.m-thread__scroll')!; return view.scrollHeight > view.clientHeight })
+    expect(await scrolls()).toBe(!search)
+    for (const moved of [opening, closing]) {
+      await tap(page, index)
+      await at(page, 40)
+      expect(await grow()).toBe(moved)
+      expect(await finish(page)).toBeLessThan(1)
+      expect(await state(page)).toMatchObject({ fromEnd: 0 })
+      expect(await scrolls()).toBe(moved > 0)
+    }
     await page.close()
   }, 60_000)
 
