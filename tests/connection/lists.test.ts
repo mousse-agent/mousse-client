@@ -139,7 +139,7 @@ describe('lists from the desktop', () => {
       ],
     }, 5)!
     expect(lists.threads.map((thread) => [thread.pullRequests, thread.provider])).toEqual([
-      [[pr(1), pr(2, { title: 'Two', state: 'open', isDraft: true, checkCounts: counts }), pr(3)], 'claude'],
+      [[pr(1), pr(2, { title: 'Two', state: 'open', isDraft: true, checkCounts: counts, askedAt: 5 }), pr(3)], 'claude'],
       // The list knows more of one than its link does, and what is no whole pull request is left out.
       [[pr(1, { state: 'merged' })], 'codex'], [undefined, undefined],
     ])
