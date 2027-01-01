@@ -319,7 +319,7 @@ describe('chat', () => {
         act(() => take())
         expect(working()).toHaveLength(3)
         const live = screen.getByTestId('turn-live')
-        expect(live).toHaveTextContent('Thinking')
+        expect(live).toHaveTextContent('Starting…')
         expect(row.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
         expect(live.closest('.m-tl-turn')).toBe(row.closest('.m-tl-turn'))
         const turns = document.querySelectorAll('.m-tl-turn')

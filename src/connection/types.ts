@@ -363,6 +363,17 @@ export interface TurnEnd {
  */
 export type TurnSetupStep = 'folder' | 'check' | 'worktree' | 'restore' | 'snapshot'
 
+/**
+ * What a running turn does that its phase does not say (the desktop's TurnStep, without its setup): its agent is being
+ * set up, the model has sent nothing yet, or reasons without showing it, `command` goes on in the background and the
+ * reply waits for it, or a failed request is tried again.
+ */
+export type TurnStep =
+  | { kind: 'starting' | 'waiting' | 'reasoning' }
+  | { kind: 'command'; command: string }
+  /** `until`: when it is tried again, on this phone's clock. */
+  | { kind: 'retrying'; until?: number }
+
 /** The desktop's turn phase (shared/types.ts TurnPhase). */
 export type TurnPhase =
   | 'idle'
@@ -514,6 +525,8 @@ export interface ThreadDisplayState {
    * `preparing`, with phase `queued`), such as making a new thread's worktree.
    */
   setup?: TurnSetupStep
+  /** What the running turn does that its phase does not say, as the computer last said. */
+  step?: TurnStep
   /** Why the running turn has not taken its waiting steers yet, once the computer has said. */
   steerWait?: SteerWait
   /** The queued messages the running turn's agent has and has not answered yet (`turn.state`'s `steersTaken`). */

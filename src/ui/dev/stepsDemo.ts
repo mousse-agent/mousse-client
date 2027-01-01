@@ -4,6 +4,7 @@
 // Made-up words only.
 //   ?signedIn&stepsDemo&screen=bot:node-studio:bot-inbox
 import type { BotChatMessage } from '../../connection/bots'
+import type { ChatItem, TurnPhase, TurnStep } from '../../connection/types'
 
 /** How many earlier replies with steps the chat has; undefined when the demo is off. */
 export function stepsDemoCount(): number | undefined {
@@ -51,4 +52,53 @@ export function stepsDemoBotChat(messages: readonly BotChatMessage[], count: num
   )
   const kept = messages.filter((message) => message.at < added[0]!.at)
   return [...kept, ...added].map((message, index) => ({ ...message, seq: index + 1 }))
+}
+
+/** One moment of a made-up turn: what its items and its state are from `at` (ms) on. */
+export interface LiveMoment { at: number; phase: TurnPhase; step?: TurnStep; change?(list: ChatItem[]): void }
+
+/**
+ * With `?stepsDemo`, a message sent in a thread is worked on for some seconds before the answer comes: the model changed,
+ * a thought, fast commands side by side, one that fails, a failed request tried again, and a wait for a build.
+ *   ?signedIn&stepsDemo&screen=thread:node-studio:t-redesign
+ */
+export function liveStepsDemo(turnId: string, now: number): LiveMoment[] | undefined {
+  if (stepsDemoCount() === undefined) return undefined
+  const item = (id: string, over: Partial<ChatItem>): ChatItem => ({ id: `${turnId}-${id}`, role: 'assistant', text: '', createdAt: now + 2, status: 'streaming', turnId, ...over })
+  const call = (id: string, name: string, input: Record<string, unknown>) => (list: ChatItem[]) => {
+    list.push(item(id, { role: 'tool', kind: 'tool', tool: { name, title: name, summary: '', details: [], input }, createdAt: Date.now() }))
+  }
+  const end = (id: string, output?: string) => (list: ChatItem[]) => {
+    const found = list.find((entry) => entry.id === `${turnId}-${id}`)
+    if (!found) return
+    found.status = 'done'
+    if (found.tool) found.tool = { ...found.tool, output: output ?? 'ok' }
+  }
+  const think = (id: string, text: string) => (list: ChatItem[]) => {
+    const found = list.find((entry) => entry.id === `${turnId}-${id}`)
+    if (found) found.text = text
+    else list.push(item(id, { kind: 'thinking', text, createdAt: Date.now() }))
+  }
+  const and = (...changes: Array<(list: ChatItem[]) => void>) => (list: ChatItem[]) => changes.forEach((change) => change(list))
+  const headline = '**Finding what moved in the header**\n\nThe title stands two pixels lower than the icons beside it.'
+  return [
+    { at: 0, phase: 'queued', change: (list) => { list.push(item('switch', { role: 'system', kind: 'handoff', status: 'done', handoff: { status: 'Model changed', from: 'Claude Opus 5.6 · High', to: 'Claude Haiku 5.5' } })) } },
+    { at: 900, phase: 'thinking', step: { kind: 'waiting' } },
+    { at: 2400, phase: 'thinking', change: think('t1', headline.slice(0, 60)) },
+    { at: 2900, phase: 'thinking', change: think('t1', headline) },
+    { at: 3900, phase: 'tool_running', change: and(end('t1'), call('c1', 'Bash', { command: 'git log --oneline -5 src/header' })) },
+    { at: 4100, phase: 'tool_running', change: and(end('c1'), call('c2', 'Read', { file_path: 'src/header/Header.tsx' })) },
+    { at: 4250, phase: 'tool_running', change: and(end('c2'), call('c3', 'Read', { file_path: 'src/header/header.css' })) },
+    { at: 4400, phase: 'tool_running', change: and(end('c3'), call('c4', 'Grep', { pattern: 'line-height' })) },
+    { at: 4600, phase: 'tool_running', change: and(end('c4'), call('c5', 'Bash', { command: 'npm run lint' }), call('c6', 'Bash', { command: 'npm test -- header' })) },
+    { at: 7000, phase: 'tool_running', change: end('c5') },
+    { at: 8000, phase: 'thinking', change: end('c6', 'Exit code 1\n1 failed') },
+    { at: 9400, phase: 'thinking', step: { kind: 'retrying', until: now + 9400 + 4000 } },
+    { at: 13_400, phase: 'thinking', step: { kind: 'waiting' } },
+    { at: 14_200, phase: 'thinking', change: think('t2', '**Giving the title the icons’ line height**\n\nThen the build shows whether anything else moved.') },
+    { at: 15_600, phase: 'tool_running', change: and(end('t2'), call('c7', 'Edit', { file_path: 'src/header/header.css', old_string: 'line-height: 22px', new_string: 'line-height: 20px' })) },
+    { at: 16_300, phase: 'thinking', change: end('c7') },
+    { at: 17_600, phase: 'thinking', step: { kind: 'command', command: 'npm run build' } },
+    { at: 20_600, phase: 'streaming' },
+  ]
 }

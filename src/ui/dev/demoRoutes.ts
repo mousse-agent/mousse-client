@@ -8,6 +8,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
 /**
  * Dev-only deep links for the fake connection, used for screenshots:
  *   ?signedIn&screen=thread:node-studio:t-redesign
+ *   &stepsDemo  (a message sent there is worked on for some seconds: a thought, fast commands, a retry, a wait for a build)
  *   &sendMs=3000  (the computer takes that long to take a thread's message, to see it on its way)
  *   ?signedIn&screen=new:node-studio
  *   &manyProjects  (each computer has 14 projects, for a long Project sheet)

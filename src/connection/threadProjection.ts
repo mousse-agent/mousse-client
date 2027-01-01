@@ -1,7 +1,7 @@
 // Turns a thread's live view (`net/liveReader.ts`) into the phone's chat items: the thread as the computer's own window
 // has it, then the same events that window gets.
 import type { LiveChange } from '../net/live'
-import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, SteerWait, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
+import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, SteerWait, ThreadDisplayState, TurnPhase, TurnSetupStep, TurnStep } from './types'
 import { sentByAgent } from './mousseNotices'
 import { splitQuoteNote } from './quoteSources'
 import { foldItems, imagesOf, pendingQuestionsOf, toChatItem } from './timelineItems'
@@ -14,6 +14,27 @@ const SETUP_STEPS = new Set<TurnSetupStep>(['folder', 'check', 'worktree', 'rest
 function setupStepOf(turn: Record<string, unknown>): TurnSetupStep | undefined {
   const what = turn.phase === 'queued' && isObject(turn.step) && turn.step.kind === 'preparing' ? turn.step.what : undefined
   return typeof what === 'string' && SETUP_STEPS.has(what as TurnSetupStep) ? (what as TurnSetupStep) : undefined
+}
+
+/** When the phone first saw each retry, by thread and by the state that said it (its `updatedAt`), kept longer than any wait. */
+const retriesSeen = new Map<string, number>()
+const RETRY_KEPT_MS = 10 * 60_000
+
+/**
+ * The step a running turn's state shows. A retry's wait is sent as a duration, so the phone counts it down on its own
+ * clock from when it first saw that state: the same one read again (the thread opened anew) does not start over.
+ */
+function turnStepOf(turn: Record<string, unknown>, threadId: string, now = Date.now()): TurnStep | undefined {
+  const step = isObject(turn.step) ? turn.step : {}
+  if (step.kind === 'starting' || step.kind === 'waiting' || step.kind === 'reasoning') return { kind: step.kind }
+  if (step.kind === 'command') return { kind: 'command', command: typeof step.command === 'string' ? step.command : '' }
+  if (step.kind !== 'retrying') return undefined
+  if (typeof step.delayMs !== 'number' || !(step.delayMs > 0)) return { kind: 'retrying' }
+  for (const [key, at] of retriesSeen) if (now - at > RETRY_KEPT_MS) retriesSeen.delete(key)
+  const key = JSON.stringify([threadId, turn.updatedAt, step])
+  const seen = retriesSeen.get(key) ?? now
+  retriesSeen.set(key, seen)
+  return { kind: 'retrying', until: seen + step.delayMs }
 }
 
 const STEER_WAITS = new Set<SteerWait['kind']>(['tool', 'approval', 'compaction', 'turn_end'])
@@ -171,6 +192,8 @@ export class ThreadProjection {
   runId?: string
   /** The turn's setup step shown now (`turn.state`'s step `preparing`). */
   setup?: TurnSetupStep
+  /** What the running turn does that its phase does not say (`turn.state`'s other steps). */
+  step?: TurnStep
   /** What the turn's waiting steers wait for, and the steers its agent has and has not answered yet. */
   steerWait?: SteerWait
   steersTaken?: string[]
@@ -326,6 +349,7 @@ export class ThreadProjection {
       ...(this.phase === 'failed' && this.failedRunId ? { failedRunId: this.failedRunId } : {}),
       ...(this.runId ? { runId: this.runId } : {}),
       ...(this.setup ? { setup: this.setup } : {}),
+      ...(this.step ? { step: this.step } : {}),
       ...(this.steerWait ? { steerWait: this.steerWait } : {}),
       ...(this.steersTaken ? { steersTaken: this.steersTaken } : {}),
       questions: this.questions,
@@ -365,6 +389,7 @@ export class ThreadProjection {
       case 'turn.started':
         this.active = true
         this.setup = undefined
+        this.step = undefined
         this.steerWait = undefined
         this.steersTaken = undefined
         this.pause = undefined
@@ -374,6 +399,7 @@ export class ThreadProjection {
       case 'turn.completed':
         this.active = false
         this.setup = undefined
+        this.step = undefined
         this.steerWait = undefined
         this.steersTaken = undefined
         this.pause = undefined
@@ -384,6 +410,7 @@ export class ThreadProjection {
       case 'turn.aborted':
         this.active = false
         this.setup = undefined
+        this.step = undefined
         this.steerWait = undefined
         this.steersTaken = undefined
         this.pause = undefined
@@ -404,6 +431,7 @@ export class ThreadProjection {
         this.runId = this.active && typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined
         // A turn still being set up says what it does once that takes a moment; any later state ends it.
         this.setup = setupStepOf(data)
+        this.step = this.active ? turnStepOf(data, this.threadId) : undefined
         this.steerWait = this.active ? steerWaitOf(data.steerWait) : undefined
         this.steersTaken = this.active && idsOf(data.steersTaken).length ? idsOf(data.steersTaken) : undefined
         return true

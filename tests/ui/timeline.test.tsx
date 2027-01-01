@@ -437,7 +437,10 @@ describe('timeline', () => {
     expect(within(row).getAllByTestId('tool-bash')).toHaveLength(2)
   })
 
-  it('keeps the live thought headline mounted when a new empty or markdown-only thought arrives', () => {
+  it('keeps the live thought headline mounted when a new empty or markdown-only thought arrives', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    // (A headline stays long enough to read.)
+    const read = () => act(async () => { await vi.advanceTimersByTimeAsync(1100) })
     const firstThought: ChatItem = { id: 't1', role: 'assistant', kind: 'thinking', text: 'Checking the store', createdAt: at + 1000, status: 'done' }
     const { rerender } = render(<Timeline items={[items[0], firstThought]} display={{ questions: [], phase: 'streaming' }} active />)
     const live = screen.getByTestId('turn-live')
@@ -474,6 +477,7 @@ describe('timeline', () => {
         active
       />,
     )
+    await read()
     expect(live.querySelector('.m-tl-live__thought')).toBe(line)
     expect(line).toHaveTextContent('Reading the tests')
 
@@ -502,6 +506,7 @@ describe('timeline', () => {
       />,
     )
     expect(screen.getByTestId('turn-live').querySelector('.m-tl-live__thought')).toBeNull()
+    vi.useRealTimers()
   })
 
   it('keeps the work before an approval as a group line while the turn waits on the person', () => {
@@ -944,10 +949,13 @@ describe('timeline', () => {
       openOlder()
       expect(lines()).toEqual(['Worked for 5s', 'Continued for 4s', expect.stringMatching(/^Working/)])
       for (const text of ['Here is the plan.', 'The review is in.', 'Looking at the last one.']) expect(screen.getByText(text)).toBeInTheDocument()
-      // The commands of the finished runs stay behind their lines.
-      expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+      // The commands of the finished runs stay behind their lines; the live row says what the run at work did last.
+      const live = screen.getByTestId('turn-live')
+      const behind = () => screen.queryAllByText(/npm test/).filter((words) => !live.contains(words))
+      expect(screen.getByTestId('turn-progress')).toHaveTextContent('Rannpm test')
+      expect(behind()).toHaveLength(0)
       fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
-      expect(screen.getAllByText(/npm test/)).toHaveLength(1)
+      expect(behind()).toHaveLength(1)
     })
 
     it('folds a turn whose prompt is further up than the messages the phone has, and keeps what is open when it comes', () => {
