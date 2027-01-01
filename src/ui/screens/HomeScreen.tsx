@@ -654,11 +654,12 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     return true
   }, [chat, session, showPanel])
   // One in such a page opens over it, so Back returns to that page.
+  const openPullRequest = useCallback((picked: LinkedPullRequest) => router.push({ name: 'thread', nodeId, threadId, panel: 'pullRequest', pullRequest: picked }), [router, nodeId, threadId])
   const openPageLink = useCallback((href: string): boolean => {
     const linked = parseGitHubPageUrl(href)
-    if (linked) router.push({ name: 'thread', nodeId, threadId, panel: 'pullRequest', pullRequest: { ...linked, url: href } })
+    if (linked) openPullRequest({ ...linked, url: href })
     return linked !== undefined
-  }, [router, nodeId, threadId])
+  }, [openPullRequest])
   // A linked pull request the computer can't show (an older Mousse, a refusal, no answer) opens in the browser, unless
   // its panel was left meanwhile. The page closes once the browser took it, and only while that opening (the route's
   // object stands for it) is still the route on top, as the stack is then: not one shown since, even by a pane mounted
@@ -717,6 +718,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           path={swipePage.shown?.path}
           file={swipePage.shown?.file}
           pullRequest={swipePage.shown?.pullRequest}
+          pullRequests={thread?.pullRequests}
           offers={offers}
           {...(changes ? { changes } : {})}
           {...(session?.panels ? { panels: session.panels } : {})}
@@ -728,6 +730,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           onOpenThread={openThread}
           onOpenInBrowser={openInBrowser}
           onPageLink={openPageLink}
+          onPullRequest={openPullRequest}
           closing={!panel}
         />
       </ErrorBoundary>

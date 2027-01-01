@@ -9,6 +9,7 @@ import { withPullRequestAnswer } from '../../github/headerLogic'
 import type { IssueDetail, IssueLabel } from '../../github/issues'
 import type { PageActivity, RemarkCode, RemarkThread } from '../../github/remarks'
 import type { GitPullRequestLookup, PullRequestCheck, PullRequestCheckLog, PullRequestComment, PullRequestDetail, PullRequestMergeMethod, PullRequestReview } from '../../github/types'
+import type { ThreadPullRequest } from '../../github/threadPullRequests'
 import { diffLines } from '../lib/lineDiff'
 
 const REPOSITORY = 'mousse-agent/mousse-client'
@@ -209,6 +210,20 @@ const pull = (): PullRequestDetail => ({
 })
 
 /** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
+/** The pull requests of the demo threads, as their rows list them. */
+export function fakeThreadPullRequests(threadId: string): ThreadPullRequest[] | undefined {
+  const entry = (number: number, title: string, state: ThreadPullRequest['state'], failed = 0, pending = 0, over: Partial<ThreadPullRequest> = {}): ThreadPullRequest => ({
+    number, url: `https://${HOST}/${over.nameWithOwner ?? REPOSITORY}/pull/${number}`, nameWithOwner: REPOSITORY, title, ...(state ? { state } : {}), checkCounts: { passed: 4 - failed - pending, failed, pending, waiting: 0, total: 4 }, ...over,
+  })
+  switch (threadId) {
+    case 't-redesign': return [entry(2931, 'Open pull request links in the Pull request panel', 'merged', 0, 0, { nameWithOwner: 'mousse-agent/mousse' }), entry(409, 'A list of panels over the thread', 'merged'), entry(412, 'Thread panels on the phone', 'open', 1), entry(415, 'Panels: bigger touch targets', 'open', 0, 0, { isDraft: true })]
+    case 't-relay': return [entry(2950, 'Wait longer between tries after a dropped link', 'open', 0, 2, { nameWithOwner: 'mousse-agent/mousse' })]
+    case 't-voices': return [entry(2938, 'Fetch a voice when it is first picked', 'open', 0, 0, { nameWithOwner: 'mousse-agent/mousse' })]
+    case 't-landing': return [entry(87, 'Shorter words on the landing page', 'merged', 0, 0, { nameWithOwner: 'mousse-agent/website' }), entry(88, 'A bolder headline', 'closed', 0, 0, { nameWithOwner: 'mousse-agent/website' })]
+    default: return undefined
+  }
+}
+
 const linked = (): PullRequestDetail => {
   const url = `https://${HOST}/mousse-agent/mousse/pull/2931`
   const checks = [check('typecheck', 'passing'), check('test', 'passing')]

@@ -8,6 +8,7 @@ import { botTest, newCommitsLine, type ActivityThread } from '../../github/activ
 import { askText, jobsToRead, openItems, type AskSubject } from '../../github/ask'
 import type { PullRequestCommit } from '../../github/files'
 import { countText } from '../../github/headerLogic'
+import type { ThreadPullRequest } from '../../github/threadPullRequests'
 import type { PullRequestCheckLog } from '../../github/types'
 import { CircleCheck, CircleX, Comment, ExternalLink, Eye, GitBranch, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Link2, MoreVertical, Pencil, RefreshCw, Terminal, Wrench } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
@@ -26,6 +27,7 @@ import { Head, MergeStrip, PickerSheet, type Picker } from './Head'
 import { MenuSheet, PhotosContext, type MenuItem } from './parts'
 import { RemarkBody, RemarkMenu } from './Remarks'
 import { Timeline } from './Timeline'
+import { PullRequestRows, ThreadPullRequests } from './ThreadPullRequests'
 import { usePage, type PageActions } from './usePage'
 import { ignore, ViewerContext, type Remark, type Viewer } from './viewer'
 import '../theme/github.css'
@@ -44,6 +46,10 @@ export interface GitHubPanelProps {
   bar: { leading: ReactNode; trailing: ReactNode }
   /** One a link names; without it, the pull request of the thread's branch. */
   linked?: LinkedPullRequest
+  /** Every pull request the thread came with or made, oldest first. */
+  mine?: readonly ThreadPullRequest[]
+  /** Shows one of them, over the one that shows. */
+  onPullRequest?(picked: LinkedPullRequest): void
   /** The file whose diff shows. */
   file?: string
   /** Shows a file's diff: a step of its own, or in place of the one that shows. */
@@ -59,7 +65,7 @@ export interface GitHubPanelProps {
 
 type Tab = 'overview' | 'files' | 'commits'
 
-export function GitHubPanel({ api, nodeId, threadId, bar, linked, file, onFile, onBack, onLink, onCantShow, onAsked }: GitHubPanelProps) {
+export function GitHubPanel({ api, nodeId, threadId, bar, linked, mine, onPullRequest, file, onFile, onBack, onLink, onCantShow, onAsked }: GitHubPanelProps) {
   const { read, actions } = usePage(api, nodeId, threadId, linked)
   // One the computer never showed goes to the browser, once per opening. Where a link can't open without a tap, or the
   // browser didn't take it, the panel says why and offers it.
@@ -72,7 +78,7 @@ export function GitHubPanel({ api, nodeId, threadId, bar, linked, file, onFile, 
   if (read.state === 'ready' && actions) {
     return (
       <MarkdownWebLinkOpener.Provider value={onLink}>
-        <Page {...{ api, nodeId, threadId, bar, file, onFile, onBack, onAsked, read, actions }} />
+        <Page {...{ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, onBack, onAsked, read, actions }} />
       </MarkdownWebLinkOpener.Provider>
     )
   }
@@ -80,20 +86,21 @@ export function GitHubPanel({ api, nodeId, threadId, bar, linked, file, onFile, 
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title={linked ? `#${linked.number}` : 'Pull request'} subtitle={linked?.nameWithOwner} trailing={bar.trailing} />
       <div className="m-files__body" data-overscroll="">
-        {read.state === 'loading' ? <div className="m-loading m-loading--late"><Spinner label="Loading the page" /></div> : (
+        {read.state === 'loading' ? <div className="m-loading m-loading--late"><Spinner label="Loading the page" /></div> : <>
           <div className="m-files__state" role={failed ? 'alert' : undefined}>
             <GitPullRequest size={28} aria-hidden="true" />
             <p>{read.state === 'failed' ? read.message : 'This thread’s branch has no pull request.'}</p>
             {linked && <Button icon={<ExternalLink size={16} />} onClick={() => (onCantShow ? onCantShow(linked.url) : void openLink(linked.url))}>Open in browser</Button>}
             {read.state !== 'ready' && <Button variant="ghost" onClick={read.retry}>{read.state === 'none' ? 'Look again' : 'Try again'}</Button>}
           </div>
-        )}
+          {!linked && onPullRequest && mine?.length ? <section className="m-gh-others" aria-label="From this thread"><h2>From this thread</h2><PullRequestRows entries={mine} onPick={onPullRequest} /></section> : null}
+        </>}
       </div>
     </div>
   )
 }
 
-function Page({ api, nodeId, threadId, bar, file, onFile, onBack, onAsked, read, actions }: Omit<GitHubPanelProps, 'linked' | 'onCantShow' | 'onLink'> & { read: Extract<ReturnType<typeof usePage>['read'], { state: 'ready' }>; actions: PageActions }) {
+function Page({ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, onBack, onAsked, read, actions }: Omit<GitHubPanelProps, 'linked' | 'onCantShow' | 'onLink'> & { read: Extract<ReturnType<typeof usePage>['read'], { state: 'ready' }>; actions: PageActions }) {
   const { page, newer, stale } = read
   const pull = isIssue(page) ? undefined : page
   const [tab, setTab] = useState<Tab>('overview')
@@ -156,6 +163,7 @@ function Page({ api, nodeId, threadId, bar, file, onFile, onBack, onAsked, read,
           <div className="m-screen m-panel m-gh" {...(file ? { inert: '' } : {})}>
             <TopBar leading={bar.leading} title={`#${page.number}`} subtitle={page.identity.nameWithOwner} trailing={<><IconButton label="More" onClick={() => setSheet('menu')}><MoreVertical size={20} /></IconButton>{bar.trailing}</>} />
             <div className="m-gh-scroll" data-overscroll="">
+              {mine && onPullRequest && <ThreadPullRequests entries={mine} shown={{ ...page.identity, number: page.number }} onOpen={onPullRequest} />}
               <Head page={page} onPick={setPicker} />
               {newer && <div className="m-gh-newer"><span>{newCommitsLine(pull!, newer)}</span><Button onClick={() => { setCommit(undefined); actions.showNewer() }}>Show</Button></div>}
               {stale && <Notice tone="info">{stale}</Notice>}

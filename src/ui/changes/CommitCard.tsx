@@ -9,7 +9,8 @@ import { pullRequestBadge } from '../../github/panelLogic'
 import type { GitPullRequestInfo } from '../../github/types'
 import { BakedBotFace } from '../bots/face/BotFace'
 import { BOX_RANK, BoxAction, BoxBar, BoxRow, type BoxBarItem, type BoxRowProps } from '../components/BoxBar'
-import { ArrowUp, Check, CircleAlert, GitCommit, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Loader2, Star, X } from '../components/icons'
+import { ArrowUp, Check, CircleAlert, GitCommit, GitPullRequest, Loader2, Star, X } from '../components/icons'
+import { PULL_REQUEST_ICONS } from '../components/pullRequestIcons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { returnToComposer } from '../lib/composerPrefs'
@@ -22,8 +23,6 @@ import './commit.css'
 
 /** What the person looks at, by thread: an end they see is not told them again by a toast. */
 const looking = new Map<string, 'card' | 'sheet'>()
-
-const PULL_REQUEST_ICONS = { Open: GitPullRequest, Draft: GitPullRequestDraft, Merged: GitMerge, Closed: GitPullRequestClosed }
 
 /** The step the next thing to do starts with, when it is one of the three. */
 const firstStep = (next: NextStep | undefined): CommitStep | undefined =>

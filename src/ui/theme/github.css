@@ -47,6 +47,19 @@
 .m-gh-strip__do { display: flex; flex-wrap: wrap; gap: 8px; }
 .m-gh-strip__do:empty { display: none; }
 .m-gh-strip__do > .m-button { flex: 1 1 0; min-height: 44px; white-space: nowrap; }
+/* The thread's pull requests: how many over the one that shows, and their list. */
+.m-gh-mine { display: flex; align-items: center; gap: 10px; width: calc(100% - 32px); min-height: 44px; margin: 12px 16px 0; padding: 6px 12px 6px 14px; border: 0; border-radius: 14px; background: var(--ui-fill); color: var(--text-primary); text-align: left; font-size: 14px; }
+.m-gh-mine:active { background: var(--ui-pressed); }
+.m-gh-mine > svg { flex: none; color: var(--ui-faint); }
+.m-gh-mine > span { flex: 1; min-width: 0; }
+.m-gh-mine small { display: block; color: var(--text-secondary); font-size: 12.5px; }
+.m-gh-pulls__repository, .m-gh-others > h2 { margin: 0; padding: 10px 16px 4px; color: var(--text-secondary); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.m-gh-pulls__icon[data-tone='passing'] { color: var(--success); }
+.m-gh-pulls__icon[data-tone='failing'] { color: var(--danger); }
+.m-gh-pulls__icon[data-tone='done'] { color: var(--accent-text); }
+.m-gh-pulls .m-row__detail [data-tone='failing'] { color: var(--danger-text); }
+.m-gh-pulls .m-row__detail [data-tone='waiting'] { color: var(--status-waiting); }
+.m-gh-pulls .m-row__detail [data-tone='pending'] { color: var(--status-running); }
 .m-gh-newer { display: flex; align-items: center; gap: 10px; margin: 12px 16px 0; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--accent-tint); font-size: 14px; }
 .m-gh-newer > span { flex: 1; }
 .m-gh-newer .m-button { min-height: 40px; }

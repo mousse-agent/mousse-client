@@ -8,6 +8,7 @@ import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerSystem } from '../../connection/accountComputers'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
+import { pullRequestsMark, type ThreadPullRequest } from '../../github/threadPullRequests'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { BotBoundary } from '../bots/BotBoundary'
 import { Mascot } from '../bots/Mascot'
@@ -24,11 +25,11 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDotDashed,
+  CircleX,
   EyeOff,
   Folder,
   FolderOpen,
   GitBranch,
-  GitPullRequest,
   Loader2,
   MessageSquarePlus,
   Monitor,
@@ -44,6 +45,7 @@ import {
 } from '../components/icons'
 import { Button, SearchField, SectionHeading } from '../components/primitives'
 import { ProviderIcon } from '../components/providerIcons'
+import { PULL_REQUEST_ICONS } from '../components/pullRequestIcons'
 import { LONG_PRESS_MS, SELECT_PRESS_MS, useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
 import { SWIPE_COMMIT_PX, useSwipe, type SwipeHandlers } from '../hooks/useSwipe'
 import {
@@ -214,6 +216,21 @@ interface ThreadRowProps {
   hasOptions: boolean
 }
 
+const CHECK_MARKS = { failing: CircleX, pending: Clock, waiting: Clock, passing: undefined }
+
+/** A thread's pull requests: how many, the one that may still need something by its icon, and checks that need a look. */
+function PullRequestCount({ entries }: { entries: readonly ThreadPullRequest[] }) {
+  const { badge, checks, words } = pullRequestsMark(entries)
+  const Icon = PULL_REQUEST_ICONS[badge?.label ?? 'Open']
+  const Mark = checks && CHECK_MARKS[checks]
+  return (
+    <span className="m-sb-card__prs" role="img" aria-label={words}>
+      {Mark && <Mark size={13} strokeWidth={1.8} data-checks={checks} aria-hidden="true" />}
+      <Icon size={14} strokeWidth={1.5} data-tone={badge?.tone} aria-hidden="true" />{entries.length}
+    </span>
+  )
+}
+
 const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, last, now, computerName, computerOffline, selected, showHidden = false, actions, hasOptions, holdSelects, swipes }: ThreadRowProps & {
   projectName?: string
   /** The project's picture from its computer, when it has one. */
@@ -250,7 +267,7 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
   const tone = status ? STATUS_TONES[status.state] : undefined
   const secret = !!status?.secret
   const hiddenText = showHidden ? hiddenLabel(thread, 'short', now) : undefined
-  const third = secret || !!computer || !!thread.worktree || !!thread.prCount || !!hiddenText
+  const third = secret || !!computer || !!thread.worktree || !!thread.pullRequests || !!hiddenText
   return (
     <div className="m-sb-swipe" data-thread={thread.id}>
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
@@ -290,11 +307,7 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
             {hiddenText && <span className="m-sb-card__hidden"><EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />{hiddenText}</span>}
             {computer && <ComputerMark computer={computer} />}
             {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
-            {!!thread.prCount && (
-              <span className="m-sb-card__prs" aria-label={`${thread.prCount} pull ${thread.prCount === 1 ? 'request' : 'requests'}`}>
-                <GitPullRequest size={14} strokeWidth={1.5} aria-hidden="true" />{thread.prCount}
-              </span>
-            )}
+            {thread.pullRequests && <PullRequestCount entries={thread.pullRequests} />}
           </span>
         )}
       </span>
