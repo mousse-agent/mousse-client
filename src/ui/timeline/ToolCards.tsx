@@ -71,10 +71,11 @@ import { answeredApproval } from './approvalPrompt'
 import { SentAttachments } from './SentFiles'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from './mousseTools'
 import { CodeBlock, Markdown } from './Markdown'
-import { LiveRunBodyContext, RecoveredFailuresContext, useOfflineComputer, useTimelineActions } from './context'
+import { BoxedRowsContext, LiveRunBodyContext, RecoveredFailuresContext, useOfflineComputer, useTimelineActions } from './context'
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
 import { Collapse } from '../components/Collapse'
+import { GlideFold } from '../components/GlideFold'
 import { Shine } from '../components/Shine'
 import { useSubagentProviderId } from '../lib/subagentProvider'
 
@@ -204,6 +205,7 @@ export function ToolRow({
   const [ownOpen, setOwnOpen] = useState(defaultOpen)
   const open = controlled ?? ownOpen
   const expandable = !!children
+  const Fold = useContext(BoxedRowsContext) ? Collapse : GlideFold
   const loud = failed && !animating && !recovered
   const quiet = failed && !animating && recovered
   const header = (
@@ -244,7 +246,7 @@ export function ToolRow({
       ) : (
         <div className="m-tl-row__header">{header}</div>
       )}
-      {expandable && <Collapse open={open}><div className="m-tl-row__body">{children}</div></Collapse>}
+      {expandable && <Fold open={open}><div className="m-tl-row__body">{children}</div></Fold>}
     </div>
   )
 }
@@ -629,7 +631,7 @@ function ToolCard({ header, children, error = false, animating = false, defaultO
       ) : (
         <div className="m-tl-card__header">{header}</div>
       )}
-      {expandable && <Collapse open={open}><div className="m-tl-card__body">{children}</div></Collapse>}
+      {expandable && <Collapse open={open}><div className="m-tl-card__body"><BoxedRowsContext.Provider value>{children}</BoxedRowsContext.Provider></div></Collapse>}
     </div>
   )
 }
@@ -1044,7 +1046,7 @@ export function ToolGroup({ title, summary, icon, count, failed = 0, live, initi
           atEndRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4
         }}
       >
-        <div className="m-tl-group">{children}</div>
+        <div className="m-tl-group"><BoxedRowsContext.Provider value>{children}</BoxedRowsContext.Provider></div>
       </div>
     </ToolRow>
   )

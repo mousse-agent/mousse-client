@@ -263,6 +263,22 @@ export interface BotWatcherCard {
   watcherId: string
   title: string
   command: string
+  /** It had just started: its result comes with a later message. Older computers don't say so. */
+  started?: true
+  /** How it ended ("Done", "Stopped"), with the last lines it wrote. */
+  result?: { status: string; tail?: string }
+}
+
+/**
+ * What a bot changed in Mousse's settings when its owner asked: the computer's own line, with Undo. `undo`: the owner can
+ * still take it back (`undoSettings`). `undone`: they did, apart from the settings in `left`, changed again since.
+ */
+export interface BotSettingsCard {
+  type: 'settings'
+  changes: Array<{ name: string; from: string; to: string }>
+  undo?: true
+  undone?: true
+  left?: string[]
 }
 
 /** What became of an offered message, as the device it is for said (`bots.offers.outcome`). */
@@ -481,6 +497,7 @@ export type RemoteBotCard =
   | BotAutomationCard
   | BotReminderCard
   | BotWatcherCard
+  | BotSettingsCard
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'
 
@@ -1101,6 +1118,8 @@ export interface ComputerBots {
    * request may have reached the computer but its answer was lost.
    */
   react?(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
+  /** Puts back the settings a bot changed (`BotSettingsCard`): its message, as it reads from then on. */
+  undoSettings?(botId: string, messageId: string): Promise<BotChatMessage>
   /** About → Models: the models it runs on by level (`bots.model.get`, Full control only). Absent where not offered. */
   models?(botId: string): Promise<BotModelsRead>
   /**
@@ -1650,7 +1669,18 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
     }
   }
   if (value.type === 'watcher' && str(value.watcherId) && str(value.title) && typeof value.command === 'string') {
-    return { type: 'watcher', watcherId: value.watcherId as string, title: value.title as string, command: value.command }
+    const result = isObject(value.result) && str(value.result.status)
+      ? { status: value.result.status as string, ...(str(value.result.tail) ? { tail: value.result.tail as string } : {}) }
+      : undefined
+    return { type: 'watcher', watcherId: value.watcherId as string, title: value.title as string, command: value.command, ...(value.started === true ? { started: true as const } : {}), ...(result ? { result } : {}) }
+  }
+  if (value.type === 'settings') {
+    const changes = listOf(value.changes, (change) =>
+      isObject(change) && str(change.name) && typeof change.from === 'string' && typeof change.to === 'string' ? { name: change.name as string, from: change.from, to: change.to } : undefined)
+    const left = listOf(value.left, str)
+    return changes.length
+      ? { type: 'settings', changes, ...(value.undo === true ? { undo: true as const } : {}), ...(value.undone === true ? { undone: true as const } : {}), ...(left.length ? { left } : {}) }
+      : undefined
   }
   return undefined
 }
@@ -2612,6 +2642,13 @@ export class SessionBots implements ComputerBots {
 
   async canReact(): Promise<boolean> {
     return (await this.botVersion('bots.chat.react')) >= 1
+  }
+
+  async undoSettings(botId: string, messageId: string): Promise<BotChatMessage> {
+    const value = await this.call('bots.settings.undo', { botId, messageId, ...BOT_PERSON }, true)
+    const message = isObject(value) ? parseBotMessage(value.message) : undefined
+    if (!message) throw new Error('The computer sent an unexpected answer to bots.settings.undo.')
+    return message
   }
 
   async react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage> {

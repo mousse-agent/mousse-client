@@ -4,6 +4,7 @@
 import type { TurnSetupStep } from '../../connection/types'
 import { startingLabel } from './format'
 import { ThinkingIcon } from './icons'
+import { Shimmer } from './ToolCards'
 
 export function StartingLine({ setup }: { setup?: TurnSetupStep | undefined }) {
   return (
@@ -12,7 +13,7 @@ export function StartingLine({ setup }: { setup?: TurnSetupStep | undefined }) {
         <div className="m-tl-live__text">
           <div className="m-tl-progress-line" role="status" data-kind="starting">
             <span className="m-tl-icon"><ThinkingIcon size={18} active /></span>
-            <span className="m-tl-progress-line__label">{startingLabel(setup)}</span>
+            <Shimmer active words={startingLabel(setup)} className="m-tl-progress-line__label" />
           </div>
         </div>
       </div>

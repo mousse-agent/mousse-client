@@ -5,6 +5,7 @@ import {
   answerTitle,
   answerViews,
   describeTurnProgress,
+  groupTurns,
   diffLines,
   diffStats,
   editDiff,
@@ -16,6 +17,7 @@ import {
   mcpArgs,
   mcpTitle,
   plainResultText,
+  progressWords,
   searchLabels,
   searchResults,
   segmentReplies,
@@ -243,7 +245,7 @@ describe('timeline format', () => {
 
   it('says what a running turn does now', () => {
     const bash = item('b', { kind: 'tool', role: 'tool', status: 'streaming', tool: tool('Bash', { input: { command: 'npm test\nmore' } }) })
-    expect(describeTurnProgress([bash], 'tool_running', false)).toEqual({ kind: 'running-tool', label: 'Running Bash…', detail: 'npm test', tool: 'Bash' })
+    expect(describeTurnProgress([bash], 'tool_running', false)).toEqual({ kind: 'running-tool', label: 'Running Bash…', detail: 'npm test more', tool: 'Bash' })
     const empty = item('e', { kind: 'tool', role: 'tool', status: 'streaming', tool: tool('Read', { input: {} }) })
     expect(describeTurnProgress([empty], 'tool_running', false)?.label).toBe('Preparing Read…')
     const spawning = item('s', { kind: 'tool', role: 'tool', status: 'streaming', tool: tool('Task', { input: {} }) })
@@ -251,16 +253,57 @@ describe('timeline format', () => {
     expect(describeTurnProgress([spawning, { ...spawning, id: 's2' }, bash], 'tool_running', false)?.label).toBe('Starting 2 subagents…')
     // A thought being written is part of the live row's run: the row says Thinking.
     expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toEqual({ kind: 'thinking', label: 'Thinking…' })
-    expect(describeTurnProgress([], 'queued', false)?.label).toBe('Thinking…')
+    expect(describeTurnProgress([], 'queued', false)?.label).toBe('Starting…')
     // A turn not started yet says what the computer's setup does, as the desktop; a new thread's first turn reads
     // Starting until then, and the reply's own progress once it has any.
     expect(describeTurnProgress([], 'queued', false, { setup: 'worktree' })).toEqual({ kind: 'starting', label: 'Creating worktree…' })
     expect(describeTurnProgress([], 'queued', false, { setup: 'snapshot', starting: true })?.label).toBe('Taking snapshot…')
     expect(describeTurnProgress([], undefined, false, { starting: true })?.label).toBe('Starting…')
     expect(describeTurnProgress([], 'queued', false, { starting: true })?.label).toBe('Starting…')
-    expect(describeTurnProgress([], 'thinking', false, { starting: true })?.label).toBe('Thinking…')
+    expect(describeTurnProgress([], 'thinking', false, { starting: true })?.label).toBe('Waiting…')
     expect(describeTurnProgress([bash], 'tool_running', false, { starting: true })?.label).toBe('Running Bash…')
     expect(describeTurnProgress([bash], 'tool_running', true)).toBeNull()
+  })
+
+  it('says what a call did until something new starts, and what runs beside one', () => {
+    const call = (id: string, name: string, input: Record<string, unknown>, extra: Partial<ChatItem> = {}) => item(id, { kind: 'tool', role: 'tool', tool: tool(name, { input, output: 'ok' }), ...extra })
+    const bash = call('b', 'Bash', { command: "bash -lc 'npm test'" })
+    expect(describeTurnProgress([bash], 'thinking', false)).toEqual({ kind: 'ran-tool', label: 'Ran', detail: 'npm test', tool: 'Bash' })
+    expect(describeTurnProgress([{ ...bash, status: 'error' }], 'thinking', false)).toMatchObject({ kind: 'failed-tool', label: 'Failed', detail: 'npm test' })
+    expect(describeTurnProgress([call('r', 'Read', { file_path: '/home/me/garden/notes.md' })], 'thinking', false)).toMatchObject({ label: 'Read', detail: 'notes.md' })
+    expect(describeTurnProgress([call('g', 'Generic', { q: 1 }, { tool: tool('Generic', { rawName: 'lookup', input: { q: 1 } }) })], 'thinking', false)?.label).toBe('Used lookup')
+    expect(describeTurnProgress([call('m', 'Mcp', { query: 'lake' }, { tool: tool('Mcp', { rawName: 'web_search', server: 'mousse', input: { query: 'lake' }, output: 'ok' }) })], 'thinking', false)).toMatchObject({ label: 'Searched the web', detail: 'lake', tool: 'Mousse' })
+    // One that was stopped part way did not do it.
+    for (const name of ['Edit', 'Bash']) expect(describeTurnProgress([call('i', name, { command: 'make', file_path: 'a.ts' }, { tool: tool(name, { input: { command: 'make', file_path: 'a.ts' }, interrupted: true }) })], 'thinking', false)?.label).toBe('Thinking…')
+    // Text after it, or a thought, is what the turn does now.
+    expect(describeTurnProgress([bash, item('a', { kind: 'message', text: 'All' , status: 'streaming' })], 'streaming', false)?.label).toBe('Writing…')
+    expect(describeTurnProgress([bash], 'thinking', false, { step: { kind: 'reasoning' } })?.label).toBe('Thinking…')
+    const running = (id: string) => call(id, 'Bash', { command: `run ${id}` }, { status: 'streaming' })
+    expect(describeTurnProgress([running('1'), running('2'), running('3')], 'tool_running', false)).toMatchObject({ label: 'Running Bash…', detail: 'run 3', more: 2 })
+  })
+
+  it('says what the turn waits for', () => {
+    const now = 1_000_000
+    const at = (step: Parameters<typeof describeTurnProgress>[3]) => describeTurnProgress([], 'thinking', false, step, now)
+    expect(at({ step: { kind: 'starting' } })?.label).toBe('Starting…')
+    expect(at({ step: { kind: 'waiting' } })?.label).toBe('Waiting…')
+    expect(at({ step: { kind: 'command', command: "bash -lc 'npm run build'" } })).toEqual({ kind: 'command', label: 'Waiting for', detail: 'npm run build' })
+    expect(at({ step: { kind: 'retrying', until: now + 11_200 } })).toEqual({ kind: 'retrying', label: 'Retrying in 12s…', until: now + 11_200 })
+    expect([at({ step: { kind: 'retrying', until: now } }), at({ step: { kind: 'retrying' } })].map((progress) => progress?.label)).toEqual(['Retrying…', 'Retrying…'])
+    // The answer to a steer it has read is waited for, not written yet.
+    expect(describeTurnProgress([item('a', { kind: 'message', text: 'Hi' }), item('s', { role: 'user', kind: 'message', text: 'And now?', steered: true })], 'streaming', false)?.label).toBe('Waiting…')
+    // A screen reader hears no countdown.
+    expect([at({ step: { kind: 'retrying', until: now + 5000 } }), at({ step: { kind: 'waiting' } }), at({ step: { kind: 'command', command: 'make' } }), null].map(progressWords)).toEqual(['Retrying', 'Waiting', 'Waiting for make', ''])
+  })
+
+  it('puts a model switch stamped just before its prompt in that prompt’s turn', () => {
+    const prompt = (id: string) => item(id, { role: 'user', kind: 'message', text: id, turnId: `run-${id}` })
+    const change = (turnId: string, transfer?: 'fork') => item('sw', { role: 'system', kind: 'handoff', turnId, handoff: { status: 'Model changed', to: 'Opus', ...(transfer ? { transfer } : {}) } })
+    const turns = (items: ChatItem[]) => groupTurns(items).map((turn) => [turn.user?.id, ...turn.replies.map(({ id }) => id)])
+    expect(turns([prompt('a'), change('run-b'), prompt('b')])).toEqual([['a'], ['b', 'sw']])
+    expect(turns([change('run-b'), prompt('b'), item('r', {})])).toEqual([['b', 'sw', 'r']])
+    expect(turns([prompt('a'), change('run-a'), prompt('b')])).toEqual([['a', 'sw'], ['b']])
+    expect(turns([prompt('a'), change('run-b', 'fork'), prompt('b')])).toEqual([['a', 'sw'], ['b']])
   })
 
   it('reads a subagent report with its line breaks and as one plain line', () => {

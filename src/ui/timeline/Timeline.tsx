@@ -3,7 +3,7 @@
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
 import { memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref, type RefObject } from 'react'
-import type { ChatApplet, ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
+import type { ChatApplet, ChatItem, PendingQuestions, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { activeMs, type WaitSpan } from './activeTime'
@@ -14,8 +14,10 @@ import { ReportButton } from '../reports/ReportButton'
 import { SecretShareChip, SecretSharesContext } from '../bots/SecretShareChip'
 import { plainErrorMessage } from '../lib/plainError'
 import { showToast } from '../toast/toastStore'
-import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
+import { BoxedRowsContext, LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
+import { HEADLINE_MS, useHeldStep } from './heldStep'
+import { SoftSwap } from './SoftSwap'
 import {
   answerViews,
   describeTurnProgress,
@@ -37,7 +39,10 @@ import {
   isWorkNotice,
   liveRunOf,
   liveThoughtText,
+  isModelSwitch,
   plainResultText,
+  progressThinks,
+  progressWords,
   recoveredFailures,
   EARLIER_NOTE_ID,
   isPartial,
@@ -58,6 +63,7 @@ import {
   type FoldRow,
   type Segment,
   type Turn,
+  type TurnNow,
   type TurnSection,
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, RowSubagent, SteerIcon, X } from './icons'
@@ -87,6 +93,7 @@ import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem, useNow } from './ToolCards'
 import { Collapse } from '../components/Collapse'
+import { GlideFold } from '../components/GlideFold'
 import { Spinner as LoadingSpinner } from '../components/primitives'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
 import { STEER_ROW_PREFIX, steerRowKey, steerWaitWords } from '../lib/steersOnTheWay'
@@ -698,18 +705,20 @@ function FinishedLabel({ durationMs, end, continued }: { durationMs?: number; en
  *
  * - Line 1, while the run has a thought: the thinking icon and the latest thought's headline, shimmering, cut at the
  *   row's width.
- * - Line 2: what the turn does now (`describeTurnProgress`), and "· 1 failed" while a call of the run failed and
- *   nothing has got past it. Thinking shows the pulsing brain; a running tool its own icon, pulsing; anything else
- *   three small dots.
+ * - Line 2: what the turn does now (`describeTurnProgress`), how many more calls run beside it, and "· 1 failed" while
+ *   a call of the run failed and nothing has got past it. Thinking shows the pulsing brain and its words shimmer; a
+ *   running tool its own icon, pulsing, and still once it finished; anything else three small dots.
+ * - Both lines change no faster than they can be read (`useHeldStep`), with a soft swap. A screen reader hears the step
+ *   from a hidden line, without a retry's countdown.
  * - A chevron (or a tap on the lines) opens the run's rows under it, in the box a group uses, which keeps its newest
  *   row in view as rows arrive.
  */
-function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, onOpenChange }: {
+function TurnProgressRow({ replies, phase, waiting, now, run, nested, open, onOpenChange }: {
   replies: ChatItem[]
   phase?: string
   waiting: boolean
-  /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
-  start?: { setup?: TurnSetupStep; starting?: boolean }
+  /** What the computer says of the turn beside its phase. */
+  now?: TurnNow
   run?: ChatItem[]
   nested: Map<string, ChatItem[]>
   /** Whether the current run's steps show; kept by the turn per run, so the next run starts closed. */
@@ -718,7 +727,17 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
 }) {
   // Out of reach, the turn may be over: the line says nothing it does now, and the steps it had stay to open.
   const offline = useOfflineComputer() !== undefined
-  const progress = offline ? undefined : describeTurnProgress(replies, phase, waiting, start)
+  const described = offline ? null : describeTurnProgress(replies, phase, waiting, now)
+  // What the lines show is a moment behind when it changes faster than it can be read; what is announced is not.
+  const { shown: progress } = useHeldStep(described)
+  // A countdown draws this row again each second, and nothing else.
+  const [, tick] = useState(0)
+  const until = described?.until
+  useEffect(() => {
+    if (until === undefined) return
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [until])
   const rows = run ?? []
   const runKey = rows[0]?.id
   const hasThinking = rows.some((item) => item.kind === 'thinking')
@@ -743,7 +762,9 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
   if (latestHeadline) {
     lastHeadlineRef.current = { runKey, headline: latestHeadline, title: liveThoughtText(thought?.text) || latestHeadline }
   }
-  const headline = hasThinking && !offline ? (latestHeadline || lastHeadlineRef.current.headline) : ''
+  const written = hasThinking && !offline ? (latestHeadline || lastHeadlineRef.current.headline) : ''
+  const { shown: heldHeadline, since: headlineSince } = useHeldStep(written ? { kind: 'headline', label: '', detail: written } : null, HEADLINE_MS)
+  const headline = heldHeadline?.detail
   const headlineTitle = latestHeadline ? (liveThoughtText(thought?.text) || latestHeadline) : lastHeadlineRef.current.title
   // While the turn runs, a failure nothing has got past yet counts, as it will if the turn ends there.
   const failed = useMemo(() => {
@@ -776,8 +797,10 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
     observer.observe(list)
     return () => observer.disconnect()
   }, [shown])
+  const statusRef = useRef<HTMLSpanElement>(null)
+  useCalmWords(statusRef, progressWords(described))
   if (!progress && !headline && !shown) return room ? <div className="m-tl-live" style={{ height: room }} aria-hidden /> : null
-  const thinking = progress?.kind === 'thinking' || progress?.kind === 'starting' || progress?.kind === 'finishing'
+  const thinking = !!progress && progressThinks(progress)
   const toggle = rows.length ? () => onOpenChange(!shown) : undefined
   return (
     <div className="m-tl-live" data-testid="turn-live">
@@ -786,21 +809,27 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
           {headline && (
             <div className="m-tl-live__thought" title={headlineTitle}>
               <span className="m-tl-icon"><ThinkingIcon size={18} /></span>
-              <Shimmer active words={headline} className="m-tl-live__headline" />
+              <SoftSwap id={String(headlineSince)} className="m-tl-live__words"><Shimmer active words={headline} className="m-tl-live__headline" /></SoftSwap>
             </div>
           )}
           {progress && (
-            <div className="m-tl-progress-line" role="status" data-testid="turn-progress" data-kind={progress.kind}>
-              {thinking ? (
-                <span className="m-tl-icon"><ThinkingIcon size={18} active /></span>
-              ) : progress.tool ? (
-                <ToolIcon name={progress.tool} state="running" />
-              ) : (
-                <span className="m-tl-dots" aria-hidden><span /><span /><span /></span>
-              )}
-              <span className="m-tl-progress-line__label">{progress.label}</span>
-              {progress.detail && <span className="m-tl-progress-line__detail">{progress.detail}</span>}
-              {failed > 0 && <span className="m-tl-row__failed m-tl-live__failed">· {failed} failed</span>}
+            <div className="m-tl-progress-line" data-testid="turn-progress" data-kind={progress.kind}>
+              <SoftSwap id={thinking ? 'thinking' : progress.tool ?? 'dots'} className="m-tl-live__icon">
+                {thinking ? (
+                  <span className="m-tl-icon"><ThinkingIcon size={18} active /></span>
+                ) : progress.tool ? (
+                  <ToolIcon name={progress.tool} state={progress.kind === 'ran-tool' ? 'done' : progress.kind === 'failed-tool' ? 'failed' : 'running'} />
+                ) : (
+                  <span className="m-tl-dots" aria-hidden><span /><span /><span /></span>
+                )}
+              </SoftSwap>
+              {/* A countdown changes its number in place. */}
+              <SoftSwap id={progress.kind === 'retrying' ? 'retrying' : `${progress.label} ${progress.detail ?? ''}`} className="m-tl-live__words">
+                {thinking ? <Shimmer active words={progress.label} className="m-tl-progress-line__label" /> : <span className={`m-tl-progress-line__label${progress.kind === 'failed-tool' ? ' m-tl-row__failed' : ''}`}>{progress.label}</span>}
+                {progress.detail && <span className="m-tl-progress-line__detail">{progress.detail}</span>}
+              </SoftSwap>
+              {!!progress.more && <span className="m-tl-live__more">+{progress.more} running</span>}
+              {failed > 0 && progress.kind !== 'failed-tool' && <span className="m-tl-row__failed m-tl-live__failed">· {failed} failed</span>}
             </div>
           )}
         </div>
@@ -820,7 +849,7 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
         )}
       </div>
       {rows.length > 0 && (
-        <Collapse open={shown}>
+        <GlideFold open={shown}>
           <div
             ref={scrollRef}
             className="m-tl-group-scroll"
@@ -831,16 +860,39 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
           >
             <div ref={rowsRef} className="m-tl-group">
               <LiveRunBodyContext.Provider value>
-                {rows.map((item) => (
-                  <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
-                ))}
+                <BoxedRowsContext.Provider value>
+                  {rows.map((item) => (
+                    <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
+                  ))}
+                </BoxedRowsContext.Provider>
               </LiveRunBodyContext.Provider>
             </div>
           </div>
-        </Collapse>
+        </GlideFold>
       )}
+      <span ref={statusRef} className="m-sr-only" role="status" />
     </div>
   )
+}
+
+/** How often the live row's hidden line speaks at most: a step that changes sooner is said once this has passed. */
+const SPEAK_EVERY_MS = 2000
+
+/** Writes `words` into the live region `ref`, the latest at most once every `SPEAK_EVERY_MS`. It draws nothing anew. */
+function useCalmWords(ref: RefObject<HTMLElement | null>, words: string): void {
+  const spokeAt = useRef(-Infinity)
+  useEffect(() => {
+    const region = ref.current
+    if (!region || region.textContent === words) return
+    const say = () => {
+      region.textContent = words
+      if (words) spokeAt.current = performance.now()
+    }
+    const wait = words ? spokeAt.current + SPEAK_EVERY_MS - performance.now() : 0
+    if (wait <= 0) return say()
+    const timer = window.setTimeout(say, wait)
+    return () => window.clearTimeout(timer)
+  }, [ref, words])
 }
 
 function EditSummary({ replies }: { replies: ChatItem[] }) {
@@ -930,7 +982,7 @@ const TurnView = memo(function TurnView({
   asking,
   hideEnd = false,
   unfold,
-  start,
+  now,
   readIn,
   folds,
   running,
@@ -949,8 +1001,8 @@ const TurnView = memo(function TurnView({
   hideEnd?: boolean
   /** Set anew when the view is sent to a message of this turn (`itemId`): the Worked line opens if it is behind it. */
   unfold?: Unfold
-  /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
-  start?: { setup?: TurnSetupStep; starting?: boolean }
+  /** What the computer says of the running turn beside its phase. */
+  now?: TurnNow
   /** Whether the reader, away from the end, has this turn (its element) on screen, from its item `from` on. */
   readIn: (turn: HTMLElement | null, from?: string) => boolean
   /** Changes when the view is sent to the latest: a turn left open for its reader folds then. */
@@ -965,7 +1017,9 @@ const TurnView = memo(function TurnView({
   const lined = !!turn.user || partial
   // Mousse's line that a Stop or a restart cut a run off shows nothing itself: the Worked line reads it.
   const ends = useMemo(() => turn.replies.filter((item) => item.turnEnd), [turn.replies])
-  const replies = useMemo(() => turn.replies.filter((item) => !item.turnEnd && item.id !== EARLIER_NOTE_ID).map(withTool), [turn.replies])
+  // What the turn runs on comes before its work: over its Working line from the start, not a row under it.
+  const modelSwitch = turn.user && turn.replies.find(isModelSwitch)
+  const replies = useMemo(() => turn.replies.filter((item) => !item.turnEnd && item !== modelSwitch && item.id !== EARLIER_NOTE_ID).map(withTool), [turn.replies, modelSwitch])
   const { flow, nested } = useMemo(() => nestUnderTasks(replies), [replies])
   const cutOff = endedBadly || ends.length > 0
   // Where the run at work starts: what the turn said before it is finished.
@@ -1174,6 +1228,7 @@ const TurnView = memo(function TurnView({
     <RecoveredFailuresContext.Provider value={recovered}>
       <div ref={element} className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} unfold={unfold} />}
+        {modelSwitch && <HandoffRow item={modelSwitch} />}
         {partial && <ReplyItem item={turn.replies[0]!} live={false} />}
         {behind.length > 0 && (
           <WorkStatus
@@ -1245,7 +1300,7 @@ const TurnView = memo(function TurnView({
                     replies={sections[index]!.items}
                     phase={phase}
                     waiting={waiting}
-                    {...(start ? { start } : {})}
+                    {...(now ? { now } : {})}
                     run={liveRun?.items}
                     nested={nested}
                     open={!!liveRunKey && openRuns.has(liveRunKey)}
@@ -1263,7 +1318,7 @@ const TurnView = memo(function TurnView({
               else
                 rows.push(
                   ...segments.slice(0, first).map((segment) => drawSegment(segment, false)),
-                  <Collapse key={`${id}-worked-fold`} open={isOpen({ items })}>{segments.slice(first, last + 1).map((segment) => drawSegment(segment, false))}</Collapse>,
+                  <GlideFold key={`${id}-worked-fold`} open={isOpen({ items })}><div className="m-tl-fold">{segments.slice(first, last + 1).map((segment) => drawSegment(segment, false))}</div></GlideFold>,
                   ...segments.slice(last + 1).map((segment) => drawSegment(segment, false)),
                 )
               if (openedAnswer(index))
@@ -1542,6 +1597,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   // one that waits on the person or on a usage limit still goes on.
   const betweenTurns = !waiting && !display.pause && !!lastTurn?.replies.some((item) => item.compactionManual && item.status === 'streaming')
   const turnRuns = active && !betweenTurns
+  const { setup, step } = display
+  const turnNow = useMemo<TurnNow | undefined>(() => (setup || step || starting ? { ...(setup ? { setup } : {}), ...(step ? { step } : {}), ...(starting ? { starting } : {}) } : undefined), [setup, step, starting])
   // Under a message still on its way nothing says how the run before it ended.
   const ended = !turnRuns && !lastTurn?.user?.sending
   const stoppedAfterLast = display.phase === 'stopped' && ended
@@ -1575,7 +1632,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 phase={last && turnRuns ? display.phase : undefined}
                 waiting={last && turnRuns && waiting}
                 asking={last && turnRuns ? display.questions : undefined}
-                {...(last && turnRuns && (display.setup || starting) ? { start: { ...(display.setup ? { setup: display.setup } : {}), starting } } : {})}
+                {...(last && turnRuns && turnNow ? { now: turnNow } : {})}
                 hideEnd={last && stoppedAfterLast}
                 unfold={unfolded.get(turn.key)}
                 readIn={readIn}

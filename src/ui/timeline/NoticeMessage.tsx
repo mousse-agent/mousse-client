@@ -12,7 +12,7 @@ import { Bell, Bot, ChevronDown, Info, MessageSquare, Terminal } from './icons'
 import { Markdown } from './Markdown'
 import { foldRepeats, noticeRows, type NoticeIcon, type NoticePart, type NoticeRow } from './mousseContent'
 import '../theme/notices.css'
-import { Collapse } from '../components/Collapse'
+import { GlideFold } from '../components/GlideFold'
 import { ProviderIcon } from '../components/providerIcons'
 import { useListedSubagentProviderId } from '../lib/subagentProvider'
 
@@ -107,7 +107,7 @@ function OpenableRow({ mark, text, label, open, onToggle, children }: { mark: Re
         <span className="m-notice__text">{text}</span>
         {onToggle && <ChevronDown size={14} className="m-notice__chevron" aria-hidden />}
       </button>
-      <Collapse open={open}>{children}</Collapse>
+      <GlideFold open={open}>{children}</GlideFold>
     </div>
   )
 }

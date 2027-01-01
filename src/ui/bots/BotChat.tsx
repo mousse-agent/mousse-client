@@ -109,11 +109,12 @@ import { BotReminderRows, BotRemindersToggle } from './BotReminderRows'
 import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
 import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
-import { formatWorkedFor } from '../timeline/format'
 import { firstRow, OpeningContext, useOpening } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { useTopRoom } from '../hooks/useTopRoom'
-import { BotSteps } from './BotSteps'
+import { quoteLine } from './quoteWords'
+import { BotSettingsLine } from './BotSettingsLine'
+import { BotSteps, WorkedToggle } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { waitingRows } from './BotWaiting'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -125,6 +126,7 @@ import {
   botExchanges,
   chatRows,
   chatPauseLine,
+  endedCommand,
   liveResumeLine,
   namesLine,
   plainCards,
@@ -156,7 +158,6 @@ import { useMotionScale } from './motion'
 import { botFindText, useBotChatFind } from './useBotChatFind'
 import { DayLine } from './DayLine'
 import './bots.css'
-import { Collapse } from '../components/Collapse'
 import { GlideFold } from '../components/GlideFold'
 import { dismissToast, PLAIN_TOAST_MS, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
@@ -269,7 +270,6 @@ const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame((
 const QUOTE_FINDING_HINT_MS = 300
 
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
-const quoteLine = (quote: BotChatQuote) => (quote.gone ? 'This message was removed.' : quote.text || 'Files')
 
 function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string }) {
   return (
@@ -639,29 +639,18 @@ const Message = memo(function Message({
 
   const label = botMessageLabel(message)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
-  // A background command the reply started is one of its steps, not a card in the transcript (as on the computer).
-  const commands = cards?.filter((card) => card.type === 'watcher') ?? []
-  const steps = commands.length
-    ? [...message.chips, ...commands.map((card): BotChip => ({ icon: 'schedule', text: 'ran in the background', highlight: card.title, ...(card.command ? { title: card.command } : {}) }))]
-    : message.chips
+  // A background command that ended is one of its steps, not a card in the transcript (as on the computer).
+  const commands = cards?.filter(endedCommand)
+  const steps = message.chips
+  const hasSteps = steps.length > 0 || !!commands?.length
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
   const speechText = message.systemLine ? '' : botSpeechText(row)
   const copySource = from ? from.message : cards ? row.text : message.text
   const faceLook = sender?.look ?? DEFAULT_BOT_LOOK
   const displayName = from ? senderName(from, sender) : bot.name
-  const stepsList = <BotSteps chips={steps} onOpenThread={onOpenThread} />
-  const worked = steps.length > 0 && (
-    <button
-      type="button"
-      className="bot-worked"
-      aria-expanded={stepsOpen}
-      onClick={() => setStepsOpen((open) => !open)}
-    >
-      {message.workedMs === undefined ? 'Steps' : formatWorkedFor(message.workedMs)}
-      <ChevronRight size={13} className={`bot-worked__chevron${stepsOpen ? ' is-open' : ''}`} aria-hidden />
-    </button>
-  )
+  const worked = hasSteps && <WorkedToggle brief={!reminders.length} ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />
+  const stepsFold = hasSteps && <GlideFold open={stepsOpen}><BotSteps chips={steps} commands={commands} onOpenThread={onOpenThread} /></GlideFold>
   const react = onReact && !message.systemLine ? (emoji: string | null) => onReact(message.id, emoji) : undefined
 
   return (
@@ -762,20 +751,19 @@ const Message = memo(function Message({
         {!!unique.length && <BotOtherFiles files={unique} images={images} bots={bots} botId={bot.id} message={message} />}
         <SameFileLinks files={sameAbove} onShow={onShow} />
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
-        {reminders.length === 0 && <Collapse open={stepsOpen}>{stepsList}</Collapse>}
         {(reminders.length > 0 || worked || message.cut) && (
           <div className="bot-bubble-foot">
             {reminders.length > 0 ? <BotRemindersToggle entries={reminders} open={remindersOpen} onToggle={() => setRemindersOpen((open) => !open)} /> : worked}
             {message.cut && <span className="bot-cut-mark">Stopped{onRetry && <>{' · '}<button type="button" onClick={onRetry}>Retry</button></>}</span>}
           </div>
         )}
-        {reminders.length > 0 && (
+        {reminders.length > 0 ? (
           <GlideFold open={remindersOpen}>
             <BotReminderRows bots={bots} botId={bot.id} entries={reminders} />
             {worked}
-            <GlideFold open={stepsOpen}>{stepsList}</GlideFold>
+            {stepsFold}
           </GlideFold>
-        )}
+        ) : stepsFold}
         {reaction && (
           <BotReactionBadge emoji={reaction} phase={reactionPhase} disabled={reactionPhase === 'sending'}
             {...(react ? { onRemove: () => react(null) } : {})} />
@@ -925,6 +913,9 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
+
+/** How close to the end (px) a chat still counts as at it when a message is sent, as on the computer. */
+const SENT_SLACK = 40
 
 const NO_MESSAGES: BotChatMessage[] = []
 const NO_ROWS: BotChatRow[] = []
@@ -1254,6 +1245,14 @@ export function BotChat({
     letGo.current?.()
     followToEnd()
   }, [followToEnd])
+  /**
+   * After a send the chat goes to its end when it was there already, or a little above it. Someone who reads further up
+   * keeps their place, as on the computer: what they sent, and the answer, are a tap on Go to latest away.
+   */
+  const followSent = useCallback(() => {
+    const element = scroller.current
+    if (!element || following.current || element.scrollHeight - element.scrollTop - element.clientHeight <= SENT_SLACK) toEnd()
+  }, [following, toEnd])
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true, copy?: string) => {
@@ -1315,6 +1314,15 @@ export function BotChat({
       botFailure(errorText(failure))
     }
   }, [bot.id, bots, put, announce])
+
+  /** Puts back the settings the bot changed in message `id`, which then says so. */
+  const undoSettings = useCallback(async (id: string) => {
+    try {
+      put([await bots.undoSettings!(bot.id, id)])
+    } catch (failure) {
+      botFailure(errorText(failure))
+    }
+  }, [bot.id, bots, put])
 
   // The bot's automations and reminders are read for the rows open in its chat, and again as the bot changes.
   useEffect(() => { void loadBotDetail(bots, bot.id) }, [bot.id, bots, changeKey])
@@ -1666,7 +1674,7 @@ export function BotChat({
     if (files.length) setOwnFiles((current) => new Map(current).set(admission.clientRequestId, files))
     setReplying(undefined)
     setError(undefined)
-    toEnd()
+    followSent()
     const sending = bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files, { ...options, after: chatRef.current && (chatRef.current.messages.at(-1)?.seq ?? 0) })
     const unsent = (failure: unknown) => {
       failedSend.current = admission
@@ -1721,7 +1729,7 @@ export function BotChat({
       unsent(failure)
       return false
     }
-  }, [bot.id, bots, put, outbox, nodeId, forgetFiles, toEnd])
+  }, [bot.id, bots, put, outbox, nodeId, forgetFiles, followSent])
 
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
@@ -2179,6 +2187,8 @@ export function BotChat({
                         </details>
                       ) : row.secretShare ? (
                         <SecretShareChip share={secretShares.get(row.secretShare)} onRevoke={revokeShare} />
+                      ) : row.settings ? (
+                        <BotSettingsLine id={row.id} card={row.settings} {...(live && bots.undoSettings ? { onUndo: undoSettings } : {})} />
                       ) : (
                         <SystemLine row={row} />
                       )}

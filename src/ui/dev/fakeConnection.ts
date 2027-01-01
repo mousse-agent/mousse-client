@@ -51,6 +51,7 @@ import { isSteerNotReady, isUncertain, replyGone } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
 import { FakeSecretRequests, FakeThreadSecretShares, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
+import { liveStepsDemo } from './stepsDemo'
 import { demoLongReply, LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
@@ -700,16 +701,32 @@ export class FakeSession implements ComputerSession {
     const files = [...named, ...(options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))]
     const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
-    list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
+    const moments = liveStepsDemo(runId, now)
+    if (!moments) list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
     const assistantId = `a${this.nextId++}`
-    list.push({ id: assistantId, role: 'assistant', text: demoLongReply()?.written ?? '', createdAt: now + 2, status: 'streaming' })
+    const answer = () => { list.push({ id: assistantId, role: 'assistant', text: demoLongReply()?.written ?? '', createdAt: Date.now() + 2, status: 'streaming' }) }
+    if (!moments) answer()
     this.runIds.set(threadId, runId)
+    // With `?stepsDemo`, what the turn does before it answers plays first.
+    if (moments) this.streams.set(threadId, setInterval(() => {
+      const moment = moments[0]
+      if (!moment) {
+        clearInterval(this.streams.get(threadId))
+        answer()
+        return this.stream(threadId, assistantId, replyFor(text))
+      }
+      if (Date.now() - now < moment.at) return
+      moments.shift()
+      moment.change?.(list)
+      this.turnNow.set(threadId, { phase: moment.phase, ...(moment.step ? { step: moment.step } : {}) })
+      this.emit(threadId)
+    }, 50))
     options?.accepted?.({ runId })
     this.touch(threadId)
     this.done.delete(threadId)
     this.waiting.delete(threadId)
     this.emit(threadId)
-    this.stream(threadId, assistantId, replyFor(text))
+    if (!moments) this.stream(threadId, assistantId, replyFor(text))
     this.emitLists()
   }
 
@@ -717,6 +734,7 @@ export class FakeSession implements ComputerSession {
     if (!this.isActive(threadId)) return
     clearInterval(this.streams.get(threadId))
     this.streams.delete(threadId)
+    this.turnNow.delete(threadId)
     this.runIds.delete(threadId)
     // Like the computer: what waited stays, held, until the person's next message or their Send now.
     const queue = this.queues.get(threadId)
@@ -1076,7 +1094,7 @@ export class FakeSession implements ComputerSession {
     const messageIds = (this.queues.get(threadId) ?? []).flatMap((item) => (item.state === 'steering' ? [item.id] : []))
     const steerWait: SteerWait | undefined = runId && wait && messageIds.length
       ? { messageIds, kind: 'tool', tools: [{ name: 'Bash', detail: this.opts.steerWaitsFor }], since: wait.since, sendNow: { runId, waitRev: wait.waitRev } } : undefined
-    const run = runId ? { runId, ...(steerWait ? { steerWait } : {}) } : {}
+    const run = runId ? { runId, ...this.turnNow.get(threadId), ...(steerWait ? { steerWait } : {}) } : {}
     if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true }, ...run }
     if (threadId === LIMIT_THREAD_ID && !this.limitResumed) {
       return { questions: [], phase: 'paused', pause: { runId: 'run-limit', until: Date.now() + 2 * 3_600_000, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } }
@@ -1131,6 +1149,8 @@ export class FakeSession implements ComputerSession {
 
   /** The run of each thread's running reply, as the computer names it. */
   private readonly runIds = new Map<string, string>()
+  /** What the running turn does, where the demo says so (`?stepsDemo`). */
+  private readonly turnNow = new Map<string, Pick<ThreadDisplayState, 'phase' | 'step'>>()
   /** Threads made here whose first turn the computer still has to set up (`startMs`). */
   private readonly unset = new Set<string>()
   /** Threads whose turn the computer is setting up now, with the step it shows once that takes a moment. */

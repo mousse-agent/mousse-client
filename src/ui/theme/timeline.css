@@ -81,6 +81,15 @@ html[data-theme='light'] {
 .m-tl-turn[data-settled] { content-visibility: auto; }
 .m-tl-earlier { align-self: center; border: 0; background: var(--surface-soft, transparent); color: var(--text-secondary, inherit); font-size: 13px; padding: 6px 12px; border-radius: 999px; }
 .m-tl-answer { --m-tl-answer-gap: 10px; display: flex; flex-direction: column; gap: var(--m-tl-answer-gap); min-width: 0; }
+/* The work a finished turn folds away (GlideFold.tsx). Its box stays when it is closed, so the gap it takes is its own:
+   above it, or below it when it stands first. */
+.m-tl-fold { display: flex; flex-direction: column; gap: var(--m-tl-answer-gap); min-width: 0; }
+.m-tl-answer > .m-glide { margin-top: calc(-1 * var(--m-tl-answer-gap)); }
+.m-tl-answer > .m-glide .m-tl-fold { padding-top: var(--m-tl-answer-gap); }
+.m-tl-answer > .m-glide:first-child { margin-block: 0 calc(-1 * var(--m-tl-answer-gap)); }
+.m-tl-answer > .m-glide:first-child .m-tl-fold { padding-block: 0 var(--m-tl-answer-gap); }
+/* What stands below it starts outside the turn's box as it folds: a turn that skips drawing off screen would cut it. */
+.m-tl-turn:has(.m-glide[data-playing]) { content-visibility: visible; }
 /* message-list.tsx REPLY_GAP: a small, fixed gap under the reply in progress, so the newest text sits
    about two lines above the composer. With the transcript's gap it is the height of the toolbar that
    takes its place when the reply ends, so the text does not move then. */
@@ -683,8 +692,18 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 /* turn-progress.css: the live line at the end of a running turn, laid out like a tool row so the row that comes
    next takes its place. */
 .m-tl-progress-line { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; font-size: 14px; font-weight: 400; line-height: 22px; user-select: none; }
-.m-tl-progress-line__label { flex: none; white-space: nowrap; }
-.m-tl-progress-line__detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--text-secondary) 55%, transparent); }
+/* What the call works on gives way first, then a long tool name; what follows them never does. */
+.m-tl-progress-line__label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-progress-line__detail { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--text-secondary) 55%, transparent); }
+/* What the line says now takes the place of what it said (SoftSwap.tsx): one fades in as the other fades out over it. */
+.m-tl-swap { position: relative; display: inline-flex; min-width: 0; }
+.m-tl-swap > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.m-tl-swap > [data-leaves] { position: absolute; inset: 0 auto 0 0; width: max-content; max-width: 72vw; opacity: 0; animation: m-tl-swap-leave 160ms ease-out; pointer-events: none; }
+.m-tl-swap[data-swaps] > [data-comes] { animation: m-tl-swap-come 200ms ease-out 60ms backwards; }
+@keyframes m-tl-swap-leave { from { opacity: 1; } }
+@keyframes m-tl-swap-come { from { opacity: 0; } }
+.m-tl-live__icon, .m-tl-live__more { flex: none; }
+.m-tl-live__more { white-space: nowrap; color: color-mix(in srgb, var(--text-secondary) 55%, transparent); }
 .m-tl-dots { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 3px; width: 18px; height: 18px; }
 .m-tl-dots > span { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.5; animation: m-tl-dot 1.2s steps(12, jump-none) infinite both; }
 .m-tl-dots > span:nth-child(2) { animation-delay: 0.2s; }

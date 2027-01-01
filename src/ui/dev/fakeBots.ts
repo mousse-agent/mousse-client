@@ -6,6 +6,7 @@ import { replyWords } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { reminderDemoBotChat, reminderDemoCount, reminderDemoReminders, reminderDemoRuns } from './reminderDemo'
+import { stepsDemoBotChat, stepsDemoCount } from './stepsDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { NetError } from '../../net/errors'
@@ -120,6 +121,9 @@ function initialBots(): FakeBot[] {
     schedules: [...bots[0]!.schedules, ...reminderDemoRuns()],
     reminders: [...bots[0]!.reminders, ...reminderDemoReminders((minutes) => minutesAgo(-minutes))],
   })
+  // `?stepsDemo`: it ends with replies that show what the bot did for them (stepsDemo.ts).
+  const steps = stepsDemoCount()
+  if (steps !== undefined) bots[0]!.messages = stepsDemoBotChat(bots[0]!.messages, steps, minutesAgo)
   return bots
 }
 
@@ -834,6 +838,15 @@ export class FakeBots implements ComputerBots {
     if (index < 0 || entry.messages[index]!.author !== 'bot') throw new Error('This message is gone.')
     const { reaction: _reaction, ...rest } = entry.messages[index]!
     entry.messages[index] = { ...rest, ...(emoji ? { reaction: emoji } : {}) }
+    return entry.messages[index]!
+  }
+
+  async undoSettings(botId: string, messageId: string): Promise<BotChatMessage> {
+    const entry = this.find(botId)
+    const index = entry.messages.findIndex((message) => message.id === messageId)
+    if (index < 0) throw new Error('This message is gone.')
+    const message = entry.messages[index]!
+    entry.messages[index] = { ...message, cards: message.cards?.map((card) => { if (card.type !== 'settings') return card; const { undo: _undo, ...rest } = card; return { ...rest, undone: true as const } }) }
     return entry.messages[index]!
   }
 

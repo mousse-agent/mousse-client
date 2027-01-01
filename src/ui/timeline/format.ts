@@ -1,7 +1,7 @@
 // Pure helpers for the thread timeline. Labels, truncation and grouping follow the desktop's
 // agent-elements (mousse/src/renderer/chat/components/agent-elements): tool-registry.ts,
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
-import type { ChatItem, ChatToolCall, TurnSetupStep } from '../../connection/types'
+import type { ChatItem, ChatToolCall, TurnSetupStep, TurnStep } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
 import { isNoticeText } from './mousseContent'
 import { isUsageLimitError } from '../lib/usageLimit'
@@ -694,6 +694,13 @@ export interface Turn {
 /** A notice from Mousse: carried structured, or only as its text (an older computer's). */
 const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item.text)
 
+/** A turn's model or reasoning switch (not a fork or a merge back): one at most, drawn over the turn's work line. */
+export const isModelSwitch = (item: ChatItem): boolean => item.kind === 'handoff' && !item.handoff?.transfer
+
+/** A switch that sits just ahead of its own prompt: saved threads can hold one stamped a moment too early. */
+const isSwitchOf = (item: ChatItem, prompt: ChatItem | undefined): boolean =>
+  prompt?.role === 'user' && !prompt.steered && !isNotice(prompt) && isModelSwitch(item) && item.turnId !== undefined && item.turnId === prompt.turnId
+
 /**
  * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
  * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
@@ -704,7 +711,7 @@ const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
   const turnOf = new Map<string, Turn>()
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const cutOff = item.turnEnd && item.turnId ? turnOf.get(item.turnId) : undefined
     if (cutOff) {
       let end = cutOff.replies.map(({ turnId }) => turnId).lastIndexOf(item.turnId) + 1
@@ -714,7 +721,8 @@ export function groupTurns(items: ChatItem[]): Turn[] {
     }
     // A message steered into a running reply joins that reply where it entered it, and so does a notice.
     if (item.role === 'user' && (item.steered || isNotice(item)) && turns.length) turns[turns.length - 1].replies.push(item)
-    else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
+    else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: index && isSwitchOf(items[index - 1]!, item) ? [items[index - 1]!] : [] })
+    else if (isSwitchOf(item, items[index + 1])) continue
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
     if (item.turnId && !turnOf.has(item.turnId)) turnOf.set(item.turnId, turns[turns.length - 1])
@@ -1236,44 +1244,82 @@ export function liveThoughtText(content: string | undefined): string {
 
 // ---- The live line under Working (turn-progress.tsx) ----
 
+/** What a running turn does now: the second line of its live row (turn-progress.tsx). */
 export interface TurnProgress {
-  kind: 'starting' | 'thinking' | 'writing' | 'preparing-tool' | 'running-tool' | 'finishing'
+  kind: 'starting' | 'waiting' | 'thinking' | 'writing' | 'preparing-tool' | 'running-tool' | 'ran-tool' | 'failed-tool' | 'command' | 'retrying' | 'finishing'
   label: string
-  /** What the running call works on, shown dim after the label. */
+  /** What the call works on, shown dim after the label. */
   detail?: string
-  /** The running tool: the line shows its icon, pulsing. */
+  /** Other calls that run beside the one named: "+2 running". */
+  more?: number
+  /** When a retry starts: the label counts down to it. */
+  until?: number
+  /** The call's tool: the line shows its icon, pulsing while it runs. */
   tool?: string
 }
 
-function inputDetail(input: unknown): string | undefined {
+/** What the computer says of a running turn beside its phase. */
+export interface TurnNow {
+  /** What its setup does, before its agent starts. */
+  setup?: TurnSetupStep
+  /** A new thread's first turn. */
+  starting?: boolean
+  step?: TurnStep
+}
+
+/** The kinds with the thinking icon, whose words shimmer: one steady look from Starting to the first output. */
+const THINKING_KINDS: ReadonlySet<TurnProgress['kind']> = new Set<TurnProgress['kind']>(['starting', 'waiting', 'thinking', 'finishing'])
+export const progressThinks = (progress: Pick<TurnProgress, 'kind'>): boolean => THINKING_KINDS.has(progress.kind)
+
+const cutDetail = (line: string): string => (line.length > 120 ? `${line.slice(0, 117)}…` : line)
+
+/** What a call works on, in a few words: a command as run (no shell around it), a file's name, a query. */
+function callDetail(tool: ChatToolCall): string | undefined {
+  const input = tool.input
   if (!isObject(input)) return undefined
-  for (const key of ['command', 'file_path', 'pattern', 'query', 'url', 'description', 'prompt']) {
+  if (tool.name === 'Bash' && typeof input.command === 'string' && input.command.trim()) return cutDetail(commandLabel(input.command))
+  const path = FILE_TOOLS.has(tool.name) ? filePathOf(input).trim() : ''
+  if (path) return baseName(path)
+  for (const key of ['command', 'pattern', 'query', 'url', 'description', 'prompt']) {
     const value = input[key]
-    if (typeof value === 'string' && value.trim()) {
-      const line = value.trim().split('\n')[0]
-      return line.length > 120 ? `${line.slice(0, 117)}…` : line
-    }
+    if (typeof value === 'string' && value.trim()) return cutDetail(value.trim().split('\n')[0])
   }
   return undefined
 }
 
+const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
 /** Fields a call's row has before its arguments arrive; they say nothing about what it will do. */
 const PLACEHOLDER_INPUT_KEYS = new Set(['label', 'cwd'])
+
+const callName = (tool: ChatToolCall): string => (tool.name === 'Mcp' ? mcpDisplayName(tool) : tool.name === 'Generic' ? tool.rawName || 'tool' : tool.name)
 
 function toolProgress(item: ChatItem): TurnProgress {
   const tool = item.tool
   if (!tool) return { kind: 'running-tool', label: 'Running tools…' }
-  const detail = inputDetail(tool.input)
+  const detail = callDetail(tool)
   if (isSubagentItem(item)) return { kind: 'running-tool', label: 'Running subagent…', detail }
   // A tool search loads tools for the model: the line says what its row says.
   if (tool.name === 'ToolSearch') return { kind: 'running-tool', label: 'Loading tools…', detail, tool: tool.name }
   // Mousse's own tools say what they do ("Creating a thread in Mousse"), and what they work on.
   const mousse = mousseToolOf(tool)
   if (mousse) return { kind: 'running-tool', label: `${mousseToolLabels(mousse, tool.input).running}…`, detail: mousseToolSubject(mousse, tool.input) ?? '', tool: 'Mousse' }
-  const name = tool.name === 'Mcp' ? mcpDisplayName(tool) : tool.name === 'Generic' ? tool.rawName || 'tool' : tool.name
   const noInput = !tool.input || Object.entries(tool.input).every(([key, value]) => PLACEHOLDER_INPUT_KEYS.has(key) || value === undefined || value === null || value === '')
-  if (noInput) return { kind: 'preparing-tool', label: `Preparing ${name}…`, tool: tool.name }
-  return { kind: 'running-tool', label: `Running ${name}…`, detail, tool: tool.name }
+  if (noInput) return { kind: 'preparing-tool', label: `Preparing ${callName(tool)}…`, tool: tool.name }
+  return { kind: 'running-tool', label: `Running ${callName(tool)}…`, detail, tool: tool.name }
+}
+
+/** What a finished call did, by its tool; any other reads "Used …". */
+const RAN: Readonly<Record<string, string>> = { Bash: 'Ran', Read: 'Read', Edit: 'Edited', Write: 'Edited', NotebookEdit: 'Edited', Grep: 'Searched', Glob: 'Searched', WebSearch: 'Searched the web', WebFetch: 'Fetched', ToolSearch: 'Loaded tools' }
+
+/** A call that has just finished, in the past tense: "Ran npm test", "Failed npm test" (turn-progress.tsx `callPhrase`). */
+function finishedCall(item: ChatItem & { tool: ChatToolCall }): TurnProgress {
+  const { tool } = item
+  const failed = toolFailed(item)
+  const kind = failed ? 'failed-tool' as const : 'ran-tool' as const
+  const mousse = mousseToolOf(tool)
+  if (mousse) return { kind, label: mousseToolLabels(mousse, tool.input)[failed ? 'failed' : 'done'], detail: mousseToolSubject(mousse, tool.input) ?? '', tool: 'Mousse' }
+  const label = failed ? (tool.name === 'Bash' ? 'Failed' : `${callName(tool)} failed`) : RAN[tool.name] ?? `Used ${callName(tool)}`
+  return { kind, label, detail: callDetail(tool), tool: tool.name }
 }
 
 /** The desktop's words for each step of a turn's setup (turn-progress.tsx `PREPARING`). */
@@ -1285,40 +1331,65 @@ export const SETUP_LABELS: Record<TurnSetupStep, string> = {
   snapshot: 'Taking snapshot…',
 }
 
-/** A new thread's first turn before the agent starts: "Starting…", or what the computer's setup does. */
+/** A turn before its agent starts: "Starting…", or what the computer's setup does. */
 export function startingLabel(setup: TurnSetupStep | undefined): string {
   return setup ? SETUP_LABELS[setup] : 'Starting…'
 }
 
+const WAITING: TurnProgress = { kind: 'waiting', label: 'Waiting…' }
+
 /**
- * What a running turn does now, in a few words, for the line under its work. Null where something else already
- * says it: a question waiting, a compaction running, or a thought being written (its row is the live line). A turn not
- * started yet says what the computer's setup does once that takes a moment (`setup`, as the desktop); a new thread's
- * first turn (`starting`) reads "Starting…" until then.
+ * What a running turn does now, in a few words, for the line under its work (turn-progress.tsx `describeProgress`).
+ * Null where something else already says it: a question waiting, or a compaction running. A call that just finished
+ * is said in the past tense until something new starts. A turn not started yet reads "Starting…", or what the
+ * computer's setup does once that takes a moment, and one the model has sent nothing for yet "Waiting…".
  */
-export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean, start: { setup?: TurnSetupStep; starting?: boolean } = {}): TurnProgress | null {
+export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean, { setup, starting, step }: TurnNow = {}, now = Date.now()): TurnProgress | null {
   if (waiting || phase === 'awaiting_input') return null
-  if (!replies.length && (phase === undefined || phase === 'queued') && (start.setup || start.starting)) return { kind: 'starting', label: startingLabel(start.setup) }
   // Its row says it, also with a steer that came in since under it.
   if (replies.some((item) => item.kind === 'compaction' && item.status === 'streaming')) return null
+  if (step?.kind === 'retrying') {
+    const seconds = step.until === undefined ? 0 : Math.ceil((step.until - now) / 1000)
+    return seconds > 0 ? { kind: 'retrying', label: `Retrying in ${seconds}s…`, until: step.until } : { kind: 'retrying', label: 'Retrying…' }
+  }
+  // The agent is done for now, and the reply stays open for a command that went on in the background.
+  if (step?.kind === 'command') return { kind: 'command', label: 'Waiting for', detail: cutDetail(commandLabel(step.command)) || 'a command' }
   const last = replies.filter((item) => !item.steering).at(-1)
   // Subagents still starting have no row yet: the line stands for them until each has a name.
   const spawning = replies.filter((item) => isSubagentItem(item) && !subagentStarted(item)).length
   if (spawning) return { kind: 'preparing-tool', label: spawning === 1 ? 'Starting subagent…' : `Starting ${spawning} subagents…` }
-  if (last && isRunningCall(last)) return toolProgress(last)
-  if (isLiveThought(last)) return { kind: 'thinking', label: 'Thinking…' }
-  for (let index = replies.length - 1; index >= 0; index--) if (isRunningCall(replies[index])) return toolProgress(replies[index])
+  const running = replies.filter(isRunningCall)
+  if (running.length) {
+    const named = last && isRunningCall(last) ? last : running.at(-1)!
+    return { ...toolProgress(named), ...(running.length > 1 ? { more: running.length - 1 } : {}) }
+  }
+  if (isLiveThought(last) || step?.kind === 'reasoning') return { kind: 'thinking', label: 'Thinking…' }
+  // One that was stopped part way did not do it.
+  if (last?.tool && !last.tool.interrupted && isActivity(last)) return finishedCall(last as ChatItem & { tool: ChatToolCall })
+  if (setup || step?.kind === 'starting') return { kind: 'starting', label: startingLabel(setup) }
+  if (step?.kind === 'waiting') return WAITING
   switch (phase) {
     case 'streaming':
-      return { kind: 'writing', label: 'Writing…' }
+      // Under a steer it has read, the answer to that is what is waited for.
+      return last?.role === 'user' ? WAITING : { kind: 'writing', label: 'Writing…' }
     case 'tool_running':
       return { kind: 'running-tool', label: 'Running tools…' }
     case 'finalizing':
       return { kind: 'finishing', label: 'Thinking…' }
+    case 'thinking':
+      return replies.length ? { kind: 'thinking', label: 'Thinking…' } : WAITING
     case 'queued':
-      return { kind: 'starting', label: 'Thinking…' }
+      return { kind: 'starting', label: startingLabel(undefined) }
   }
-  return replies.length ? { kind: 'thinking', label: 'Thinking…' } : { kind: 'starting', label: 'Thinking…' }
+  return replies.length && !starting ? { kind: 'thinking', label: 'Thinking…' } : { kind: 'starting', label: startingLabel(undefined) }
+}
+
+/** What a screen reader hears of a step: a few calm words, never a countdown (turn-progress.tsx `announcementOf`). */
+export function progressWords(progress: TurnProgress | null | undefined): string {
+  if (!progress) return ''
+  if (progress.kind === 'retrying') return 'Retrying'
+  const words = progress.label.replace(/…$/, '')
+  return progress.detail ? `${words} ${progress.detail}` : words
 }
 
 export interface FileEdit {

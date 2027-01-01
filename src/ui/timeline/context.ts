@@ -44,3 +44,9 @@ export const RecoveredFailuresContext = createContext<ReadonlySet<string>>(new S
 
 /** True inside the live row's open steps (turn-progress.tsx `LiveRunBodyContext`): a thought being written there shows open. */
 export const LiveRunBodyContext = createContext(false)
+
+/**
+ * True inside a box of its own with an edge or a scroll (an open group, a card). A row there grows its box as it opens
+ * (`Collapse`); one in the conversation itself glides open instead, which costs it one layout (`GlideFold`).
+ */
+export const BoxedRowsContext = createContext(false)

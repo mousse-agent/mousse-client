@@ -22,6 +22,9 @@ const glides = (element: HTMLElement) => typeof element.animate === 'function' &
 /** The fold playing now: another one that starts puts it at its end first, as both move the same rows. */
 let playing: GlideFold | undefined
 
+/** Whether a fold moves rows of `view` now: they can stand past its end, which makes its scroll height longer. */
+export const glidesIn = (view: Element): boolean => !!playing?.moves(view)
+
 export class GlideFold extends Component<Props, { drawn: boolean }> {
   // Drawn while open, and while it folds away.
   state = { drawn: this.props.open }
@@ -65,6 +68,10 @@ export class GlideFold extends Component<Props, { drawn: boolean }> {
 
   componentWillUnmount() {
     this.stop()
+  }
+
+  moves(view: Element): boolean {
+    return this.animations.length > 0 && view.contains(this.root.current)
   }
 
   private stop() {

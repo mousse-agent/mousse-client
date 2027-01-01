@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { chatItem, ThreadProjection } from '../../src/connection/threadProjection'
 import { parseUserContent } from '../../src/connection/timelineItems'
 import { message } from './helpers'
@@ -300,6 +300,29 @@ describe('timeline items', () => {
 })
 
 describe('thread display state', () => {
+  it('reads what a running turn waits for, and counts a retry down from when the phone first saw it', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    try {
+      const state = (data: object, projection = new ThreadProjection('t-steps')) => { projection.change({ type: 'turn.state', data: { turnId: 'run-1', ...data } }); return projection.state() }
+      const projection = new ThreadProjection('t-steps')
+      expect(state({ phase: 'thinking', step: { kind: 'waiting' } }, projection).step).toEqual({ kind: 'waiting' })
+      expect(state({ phase: 'thinking', step: { kind: 'command', command: 'make' } }, projection).step).toEqual({ kind: 'command', command: 'make' })
+      expect(state({ phase: 'queued', step: { kind: 'preparing', what: 'check' } }, projection)).not.toHaveProperty('step')
+      expect(state({ phase: 'thinking', step: { kind: 'dreaming' } }, projection)).not.toHaveProperty('step')
+      const retry = { phase: 'thinking', updatedAt: '2027-01-01T10:00:00.000Z', step: { kind: 'retrying', attempt: 2, maxAttempts: 10, delayMs: 12_000 } }
+      expect(state(retry, projection).step).toEqual({ kind: 'retrying', until: 1_012_000 })
+      vi.setSystemTime(1_005_000)
+      // The same state read again, as when the thread is opened anew, goes on; the next retry starts over.
+      expect(state(retry).step).toEqual({ kind: 'retrying', until: 1_012_000 })
+      expect(state({ ...retry, updatedAt: '2027-01-01T10:00:05.000Z' }).step).toEqual({ kind: 'retrying', until: 1_017_000 })
+      for (const delayMs of [undefined, 0, -5, '12000', Infinity, 1e300]) expect(state({ ...retry, step: { kind: 'retrying', attempt: 1, delayMs } }).step).toEqual({ kind: 'retrying' })
+      // It ends with the turn.
+      expect(state({ phase: 'completed', step: { kind: 'waiting' } }, projection)).not.toHaveProperty('step')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('says what a turn not started yet is set up with, as the computer reports it, until the turn starts', () => {
     const projection = new ThreadProjection('t1')
     projection.replace({ messages: [], activeTurn: { active: true }, turnState: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'check' } } })

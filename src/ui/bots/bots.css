@@ -263,6 +263,11 @@ html[data-theme='light'] .bot-row-computer__offline { color: color-mix(in srgb, 
   padding: 6px 12px;
   text-align: left;
 }
+.bot-settings-line > div { max-width: 90%; padding: 6px 12px; border-radius: 12px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); overflow-wrap: anywhere; }
+.bot-settings-line p { margin: 0; }
+.bot-settings-line button { position: relative; min-height: 28px; margin-right: 14px; padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; font-weight: 600; }
+.bot-settings-line button::after { content: ""; position: absolute; inset: -8px -10px; }
+.bot-settings-line button:disabled { opacity: .5; }
 .bot-system-line > .bot-reply-button { align-self: center; margin-left: 4px; }
 .bot-system-line.is-note > span { overflow-wrap: anywhere; }
 .bot-system-line.is-error > span {
@@ -462,31 +467,45 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-cut-mark { font-size: var(--bot-meta); color: var(--text-secondary); }
 .bot-bubble-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .bot-worked {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 3px;
   min-height: 28px;
   padding: 2px 6px 2px 0;
   font-size: var(--bot-meta);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  -webkit-tap-highlight-color: transparent;
 }
-.bot-worked__chevron { transition: transform 140ms ease; }
-.bot-worked__chevron.is-open { transform: rotate(90deg); }
-.bot-steps {
-  list-style: none;
-  margin: 8px 0 2px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--text-secondary) 7%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--bot-meta);
-  color: var(--text-secondary);
-}
-.bot-steps > li { display: flex; align-items: center; gap: 8px; }
-.bot-steps > li > span { flex: 1; min-width: 0; }
+/* A little around it counts as a press too: a time is short. */
+.bot-worked::after { content: ""; position: absolute; inset: -8px -14px -6px -8px; }
+.bot-worked:active, .bot-worked[aria-expanded='true'] { color: var(--text-primary); }
+.bot-worked:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.bot-worked__chevron { transition: transform 200ms cubic-bezier(0.2, 0, 0, 1); }
+[aria-expanded='true'] > .bot-worked__chevron { transform: rotate(90deg); }
+
+/* A reply's steps, down a thin line that joins their icons. Each row draws its own part of the line, and so does what a
+   step opens, so the line is uncovered along with it. */
+.bot-rail { --rail: color-mix(in srgb, var(--text-primary) 20%, transparent); list-style: none; margin: 0; padding: 2px 0; font-size: var(--bot-meta); line-height: 19px; color: var(--text-secondary); }
+.bot-rail__line { position: relative; display: flex; align-items: center; gap: 8px; }
+.bot-rail__step { position: relative; flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 40px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; -webkit-tap-highlight-color: transparent; }
+button.bot-rail__step:active { color: var(--text-primary); }
+button.bot-rail__step:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
+.bot-rail__icon { position: relative; flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 9%, transparent); }
+.bot-rail > li:not(:first-child) > .bot-rail__line::before, .bot-rail > li:not(:last-child) > .bot-rail__line::after { content: ""; position: absolute; left: 10.5px; top: 0; height: calc(50% - 14px); width: 1px; background: var(--rail); }
+.bot-rail > li:not(:last-child) > .bot-rail__line::after { top: auto; bottom: 0; }
+.bot-rail__text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bot-rail__text > b { margin-left: 3px; font-weight: 400; color: color-mix(in srgb, var(--text-primary) 88%, transparent); }
+.bot-rail__note { display: block; font-size: 12px; line-height: 16px; }
+.bot-rail__step > .bot-reminders-chevron { align-self: center; }
+.bot-rail__more { position: relative; padding: 0 0 10px 32px; }
+.bot-rail > li:not(:last-child) .bot-rail__more::before { content: ""; position: absolute; left: 10.5px; top: 0; bottom: 0; width: 1px; background: var(--rail); }
+.bot-rail__more p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-rail__more pre { margin: 0; padding: 7px 10px; border-radius: 9px; background: color-mix(in srgb, var(--text-primary) 7%, transparent); color: var(--text-primary); font: 12px/1.5 var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-rail__more pre + p { margin: 8px 0 3px; }
 .bot-step-open {
+  position: relative;
   flex: none;
   min-height: 28px;
   padding: 2px 10px;
@@ -496,6 +515,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   color: var(--accent-text);
   background: var(--accent-tint);
 }
+.bot-step-open::after { content: ""; position: absolute; inset: -6px; }
 .bot-memory-tag {
   display: inline-flex;
   align-items: center;

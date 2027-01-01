@@ -893,7 +893,9 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     const messages = [asked, reply(2, { workedMs: 36_000 }), reply(3, { workedMs: 3_725_000 }), reply(4, {})].map((sent) => parseBotMessage(sent)!)
     const { container } = render(<BotChat bot={stubBot()} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
     await screen.findByText('Report 4')
-    expect([...container.querySelectorAll('.bot-worked')].map((line) => line.textContent)).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
+    const times = [...container.querySelectorAll('.bot-worked')]
+    expect(times.map((line) => line.textContent)).toEqual(['36s', '1h 2m', 'Steps'])
+    expect(times.map((line) => line.getAttribute('aria-label'))).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
   })
 
   it('leaves background commands out of the transcript: running ones are a row above the message box', async () => {
@@ -917,7 +919,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(transcript.querySelector('[data-message-id="b-launch"]')).toBeNull()
     expect(within(transcript as HTMLElement).queryByText(/Wait for deploy/)).toBeNull()
     fireEvent.click(within(transcript as HTMLElement).getByRole('button', { name: 'Steps' }))
-    expect(within(transcript as HTMLElement).getByText('Ran in the background · Wait for deploy')).toBeInTheDocument()
+    expect(within(transcript as HTMLElement).getByRole('listitem')).toHaveTextContent('Ran in the background Wait for deploy')
 
     // The bar above the message box has them all in one row, which stops nothing.
     const work = screen.getByRole('group', { name: 'Background work' })
