@@ -56,6 +56,21 @@ export interface Uncommitted {
   selection: CommitSelection
 }
 
+/**
+ * Names exactly what a commit would take, as it was shown. The computer commits what is there when it is asked, which
+ * can be later than the person looked: after a dropped link, or while something else writes in the folder.
+ */
+export const shownChanges = ({ files, selection }: Uncommitted): string =>
+  JSON.stringify([selection, files.map(({ path, version, included }) => [path, version, included])])
+
+export interface CommitInput {
+  branch: string
+  message: string
+  selection: CommitSelection
+  /** `shownChanges` of what the person saw: anything else is not committed (`stale`). */
+  shown: string
+}
+
 export interface PullRequestWords {
   title: string
   body: string
@@ -82,7 +97,7 @@ export interface ThreadGitApi {
   pullRequest(threadId: string, force?: boolean): Promise<GitPullRequestLookup>
   /** A message for what the commit takes, written by the computer. */
   suggest(threadId: string, branch: string, selection: CommitSelection): Promise<string>
-  commit(threadId: string, input: { branch: string; message: string; selection: CommitSelection }, call: StepCall): Promise<void>
+  commit(threadId: string, input: CommitInput, call: StepCall): Promise<void>
   push(threadId: string, branch: string, call: StepCall): Promise<void>
   /** A title and description from the thread and the branch's commits. */
   draft(threadId: string, branch: string, call: StepCall): Promise<PullRequestWords>
@@ -195,8 +210,10 @@ export class SessionThreadGit implements ThreadGitApi {
     return typeof message === 'string' ? message.trim().slice(0, MESSAGE_MAX) : bad('git.suggestCommitMessage')
   }
 
-  async commit(threadId: string, { branch, message, selection }: { branch: string; message: string; selection: CommitSelection }, call: StepCall): Promise<void> {
-    await this.step('git.commit', { threadId, message, expectedBranch: branch, selection }, call)
+  async commit(threadId: string, { branch, message, selection, shown }: CommitInput, call: StepCall): Promise<void> {
+    await this.step('git.commit', { threadId, message, expectedBranch: branch, selection }, call, async () => {
+      if (shownChanges(await this.uncommitted(threadId)) !== shown) throw new NetError('stale', 'The files changed since they were shown.')
+    })
   }
 
   async push(threadId: string, branch: string, call: StepCall): Promise<void> {
@@ -217,9 +234,9 @@ export class SessionThreadGit implements ThreadGitApi {
 
   /**
    * One step, done once: asked again, the computer first says what came of it (it waits for one that still runs), and
-   * only one it never heard of is sent again, under the same key.
+   * only one it never heard of is sent again, under the same key. `check` runs before each time it is sent.
    */
-  private async step(method: string, params: Record<string, unknown>, { key, again, late }: StepCall): Promise<Record<string, unknown>> {
+  private async step(method: string, params: Record<string, unknown>, { key, again, late }: StepCall, check?: () => Promise<void>): Promise<Record<string, unknown>> {
     const name = `routed.${method}`
     if (again && this.link.rpcResult) {
       try {
@@ -228,6 +245,12 @@ export class SessionThreadGit implements ThreadGitApi {
       } catch (error) {
         if (late || !(error instanceof NetError) || error.code !== 'outcome_uncertain') throw error
       }
+    }
+    try {
+      await check?.()
+    } catch (error) {
+      // Asked before, and no longer as it was: it may be this very step that changed it.
+      throw again && error instanceof NetError && error.code === 'stale' ? new NetError('outcome_uncertain') : error
     }
     return routedRead(this.link, method, params, { id: key, idem: key, deadlineMs: STEP_DEADLINE_MS })
   }

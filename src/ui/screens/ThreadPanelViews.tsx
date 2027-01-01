@@ -103,7 +103,7 @@ function FileDiff({ panels, threadId, scope, file }: { panels: ChangesApi; threa
     return diffLines(before, after) ?? null
   }, [value])
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
-  if (error) return <Failed icon={<GitCompare size={28} aria-hidden="true" />} message={error} onRetry={reload} />
+  if (error && !value) return <Failed icon={<GitCompare size={28} aria-hidden="true" />} message={error} onRetry={reload} />
   if (!value) return loading('Loading the diff')
   const reason = why(value.original) ?? why(value.modified)
   if (reason) return <Empty icon={<GitCompare size={28} aria-hidden="true" />}>{reason}</Empty>
@@ -161,7 +161,7 @@ function UncommittedList({ working, committing, onOpen }: { working: Working; co
           <li key={item.path} className="m-changes__file" data-left-out={item.included === 'no' || undefined}>
             <button
               type="button" className="m-changes__tick" role="checkbox" aria-checked={item.included === 'partial' ? 'mixed' : item.included === 'yes'}
-              aria-label={`Commit ${item.path.slice(item.path.lastIndexOf('/') + 1)}`} disabled={locked || item.change === 'conflict'}
+              aria-label={`Commit ${item.path}`} disabled={locked || item.change === 'conflict'}
               // Some of it was picked on the computer: a tap takes the rest in too.
               onClick={() => working.tick(item.path, item.included !== 'yes')}
             >
@@ -218,12 +218,9 @@ export function ChangesPanel({ panels, nodeId, threadId, threadTitle, computerNa
   }, [moment, linked, reload])
 
   // The file's entry, for a rename's old name; a file opened from a route alone has none.
-  const entry = useMemo(() => {
-    if (!file) return undefined
-    const files: readonly Pick<ChangedFile, 'path' | 'oldPath'>[] | undefined = ticks ? working.files?.files : listed?.files
-    const oldPath = files?.find((item) => item.path === file)?.oldPath
-    return { path: file, ...(oldPath ? { oldPath } : {}) }
-  }, [file, ticks, working.files, listed])
+  const files: readonly Pick<ChangedFile, 'path' | 'oldPath'>[] | undefined = ticks ? working.files?.files : listed?.files
+  const oldPath = file ? files?.find((item) => item.path === file)?.oldPath : undefined
+  const entry = useMemo(() => (file ? { path: file, ...(oldPath ? { oldPath } : {}) } : undefined), [file, oldPath])
   const value = listed?.scope === scope ? listed : undefined
   const name = file ? file.slice(file.lastIndexOf('/') + 1) : 'Changes'
   const subtitle = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined

@@ -140,6 +140,72 @@ describe('committing from the phone', () => {
     expect(await screen.findByText('Pull request #424 is open')).toBeInTheDocument()
   })
 
+  it('commits nothing that was not on the page: a file written after that is shown first', async () => {
+    const { git } = open()
+    await openSheet()
+    await waitFor(() => expect(button('Do all three')).toBeEnabled())
+    git().write('t-relay', 'secret.env', 'TOKEN=made-up\n')
+    fireEvent.click(button('Do all three'))
+    expect(await within(await sheet()).findByRole('alert')).toHaveTextContent('The files changed meanwhile')
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('heading')).toHaveTextContent('Commit 5 files'))
+    expect((await git().folder('t-relay')).unpushed).toBe(0)
+    expect(steps(git())).toEqual(['commit'])
+  })
+
+  it('waits for the message that is being written', async () => {
+    const { git } = open()
+    await openSheet()
+    await waitFor(() => expect(button('Do all three')).toBeEnabled())
+    git().stepMs = 60
+    fireEvent.click(button('Write another message'))
+    expect(button('Do all three')).toBeDisabled()
+    await waitFor(() => expect(screen.getByLabelText('Commit message')).toHaveValue('Back off when the relay is away, and start over once it answers'))
+    expect(button('Do all three')).toBeEnabled()
+  })
+
+  it('keeps the person’s message while the page is left', async () => {
+    const { connection } = open()
+    await openSheet()
+    fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'My own words' } })
+    fireEvent.click(button('Close'))
+    fireEvent.click(button('Back to panels'))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'What’s next' })).not.toBeInTheDocument())
+    fireEvent.click(await screen.findByRole('button', { name: /^Changes/ }))
+    fireEvent.click(within(await card()).getByRole('button', { name: 'Commit' }))
+    expect(screen.getByLabelText('Commit message')).toHaveValue('My own words')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(screen.getByLabelText('Commit message')).toHaveValue('My own words')
+    // And it is gone with the commit.
+    await waitFor(() => expect(button('Do all three')).toBeEnabled())
+    fireEvent.click(button('Do all three'))
+    await screen.findByText('Pull request #424 is open')
+    expect(connection.sessions.get('node-studio')!.git.calls.find(({ method }) => method === 'commit')!.input).toMatchObject({ message: 'My own words' })
+  })
+
+  it('stops saying a push failed once it was pushed on the computer', async () => {
+    const { git } = open()
+    await openSheet()
+    git().failures.set('push', new NetError('git_failed', 'The remote said no.'))
+    await waitFor(() => expect(button('Do all three')).toBeEnabled())
+    fireEvent.click(button('Do all three'))
+    await within(await sheet()).findByRole('alert')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await git().push('t-relay', 'relay-backoff', { key: 'on-the-computer' })
+    fireEvent.click(button('Refresh'))
+    await waitFor(async () => expect(await card()).toHaveTextContent('No pull request yet'))
+    expect(screen.queryByText('The push didn’t go through')).not.toBeInTheDocument()
+  })
+
+  it('keeps the focus in the sheet as it moves on', async () => {
+    open()
+    await openSheet()
+    await waitFor(() => expect(button('Do all three')).toBeEnabled())
+    button('Do all three').focus()
+    fireEvent.click(button('Do all three'))
+    await screen.findByText('Pull request #424 is open')
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+  })
+
   it('stops at a push that is refused: it can be tried again, or handed to the agent', async () => {
     const { git } = open()
     await openSheet()
@@ -224,6 +290,12 @@ describe('committing from the phone', () => {
     await waitFor(() => expect(git()).not.toBe(before), { timeout: 5_000 })
     await waitFor(() => expect(git().calls.some(({ method }) => method === 'uncommitted')).toBe(true), { timeout: 5_000 })
     expect(await card()).toHaveTextContent('4 files to commit')
+  })
+
+  it('asks once more what the computer takes when it didn’t answer', async () => {
+    vi.spyOn(FakeThreadGit.prototype, 'offered').mockRejectedValueOnce(new NetError('timeout'))
+    open()
+    await waitFor(async () => expect(await card()).toHaveTextContent('4 files to commit'), { timeout: 5_000 })
   })
 
   it('shows the page as before on a computer that takes no commits from a phone', async () => {

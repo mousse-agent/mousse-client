@@ -96,11 +96,12 @@ describe('the files of a thread’s next commit', () => {
     const { git, files } = opened()
     let answer: (value: GitPullRequestLookup) => void = () => undefined
     const looks = vi.spyOn(git, 'pullRequest').mockImplementation(() => new Promise((resolve) => { answer = resolve }))
-    await files.refresh()
+    const first = files.refresh()
+    await vi.waitFor(() => expect(ticks(files)).toBe('✓✓✓✓'))
     const pull = { number: 7, state: 'open' } as GitPullRequestInfo
     files.found(pull)
     answer({ state: 'none', isDefaultBranch: false })
-    await Promise.resolve()
+    await first
     expect(files.view().pullRequest).toEqual({ state: 'found', pullRequest: pull })
     looks.mockRejectedValueOnce(new NetError('peer_offline'))
     await files.lookUp(true)
@@ -111,5 +112,21 @@ describe('the files of a thread’s next commit', () => {
     looks.mockResolvedValue({ state: 'none', isDefaultBranch: true })
     await files.refresh()
     await vi.waitFor(() => expect(files.view().pullRequest).toEqual({ state: 'none', isDefaultBranch: true }))
+  })
+
+  it('reads the files again only once the agent there is done', async () => {
+    const { git, files } = opened()
+    const folder = await git.folder('t-relay')
+    const says = vi.spyOn(git, 'folder').mockResolvedValue({ ...folder, agentWorking: true })
+    await files.refresh()
+    git.write('t-relay', 'late.ts', 'late\n')
+    await files.watchAgent()
+    expect(ticks(files)).toBe('✓✓✓✓')
+    says.mockRejectedValueOnce(new NetError('peer_offline'))
+    await files.watchAgent()
+    expect([ticks(files), files.view().folder?.agentWorking]).toEqual(['✓✓✓✓', true])
+    says.mockResolvedValue(folder)
+    await files.watchAgent()
+    expect([ticks(files), files.view().folder?.agentWorking]).toEqual(['✓✓✓✓✓', false])
   })
 })

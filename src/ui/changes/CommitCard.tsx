@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ComputerStore } from '../../connection/computerStore'
 import type { CommitRun, CommitStep } from '../../connection/commitRuns'
-import { MESSAGE_MAX, type ThreadGitApi } from '../../connection/threadGit'
+import { MESSAGE_MAX, shownChanges, type ThreadGitApi } from '../../connection/threadGit'
 import { pullRequestBadge } from '../../github/panelLogic'
 import type { GitPullRequestInfo } from '../../github/types'
 import { BakedBotFace } from '../bots/face/BotFace'
@@ -15,7 +15,7 @@ import { Sheet } from '../components/Sheet'
 import { returnToComposer } from '../lib/composerPrefs'
 import { showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
-import { ASK_CONFLICTS, askAgent, DOING, filesMoved, foundWords, goWords, nextStep, plural, reaches, runProblem, runWords, STEP_NAMES, stepsTo, usualReach, type NextStep } from './commitLogic'
+import { ASK_CONFLICTS, askAgent, DOING, filesMoved, foundWords, goWords, nextStep, overtaken, plural, reaches, runProblem, runWords, STEP_NAMES, stepsTo, usualReach, type NextStep } from './commitLogic'
 import { useCommitMessage } from './useCommitMessage'
 import type { Working } from './useWorkingFiles'
 import './commit.css'
@@ -50,7 +50,7 @@ export function useCommitRun(store: ComputerStore, threadId: string): CommitRun 
 }
 
 export function CommitCard({ store, git, nodeId, threadId, threadTitle, computerName, working, hidden, onPullRequest, onAsked }: CommitCardProps) {
-  const { folder, files, pullRequest: lookup, ticking, refresh, found } = working
+  const { folder, files, pullRequest: lookup, ticking, upToDate, refresh, found } = working
   const run = useCommitRun(store, threadId)
   const [open, setOpen] = useState(false)
   const [picked, setPicked] = useState<CommitStep>()
@@ -67,7 +67,7 @@ export function CommitCard({ store, git, nodeId, threadId, threadTitle, computer
   // A commit that was refused goes back to its form, with the message as it was. Anything after it shows as steps.
   const refused = run?.state === 'failed' && run.steps[run.at] === 'commit' && first === 'commit'
   const going = run && !refused ? run : undefined
-  const message = useCommitMessage(git, threadId, folder?.branch ?? null, files, open && !run && !ticking && first === 'commit')
+  const message = useCommitMessage(git, store.commits.drafts, threadId, folder?.branch ?? null, files, open && !run && !ticking && first === 'commit')
 
   const committed = run?.steps[0] === 'commit' && run.at > 0
   const { clear } = message
@@ -75,8 +75,14 @@ export function CommitCard({ store, git, nodeId, threadId, threadTitle, computer
   const opened = run?.pullRequest
   useEffect(() => { if (opened) found(opened) }, [opened, found])
   // An end nobody has open any more is over: the card says what is next.
-  const over = run?.state === 'done' && !open
-  useEffect(() => { if (over) store.commits.clear(threadId) }, [over, store, threadId])
+  // So is a failure that was put right since, on the computer.
+  const over = !!run && !open && (run.state === 'done' || (upToDate && folder && files && overtaken(run, folder, files, lookup)))
+  useEffect(() => {
+    if (!over) return
+    // The commit was made after all: its message goes with it.
+    if (run.steps[run.at] === 'commit') clear()
+    store.commits.clear(threadId)
+  }, [over, run, clear, store, threadId])
   // Done meanwhile on the computer, or nothing left: the sheet has nothing to ask.
   const nothing = open && !going && folder !== undefined && !first
   useEffect(() => { if (nothing) setOpen(false) }, [nothing])
@@ -163,9 +169,9 @@ export function CommitCard({ store, git, nodeId, threadId, threadTitle, computer
     const steps = stepsTo(first, reach)
     const count = next.kind === 'commit' ? next.chosen : 0
     // While the pull request is looked up, how far it usually goes is not known: the button waits, or the person picks.
-    const ready = !blocked && !ticking && (chosen !== undefined || lookup !== undefined) && (next.kind !== 'commit' || (count > 0 && message.text.trim() !== ''))
+    const ready = !blocked && !ticking && !message.writing && (chosen !== undefined || lookup !== undefined) && (next.kind !== 'commit' || (count > 0 && message.text.trim() !== ''))
     const start = () => {
-      void store.commits.start(threadId, { branch: folder.branch!, steps, message: message.text.trim(), selection: files.selection }).then(ended)
+      void store.commits.start(threadId, { branch: folder.branch!, steps, message: message.text.trim(), selection: files.selection, shown: shownChanges(files) }).then(ended)
     }
     sheet = {
       title: next.kind === 'commit' ? `Commit ${plural(count, 'file')}` : next.kind === 'push' ? `Push ${plural(next.commits, 'commit')}` : 'Open a pull request',
@@ -221,6 +227,13 @@ export function CommitCard({ store, git, nodeId, threadId, threadTitle, computer
     pull && { key: 'pull', rank: !run && sentWith === left ? BOX_RANK.asks : BOX_RANK.done, row: <BoxRow {...pullRow(pull, onPullRequest)} /> },
   ]
 
+  // The button that was pressed is gone with the form: the focus stays in the sheet.
+  const inside = useRef<HTMLDivElement>(null)
+  const phase = going ? `${going.state}` : 'form'
+  useEffect(() => {
+    if (open && document.activeElement === document.body) inside.current?.closest<HTMLElement>('[role="dialog"]')?.focus()
+  }, [open, phase])
+
   // On its way out the sheet keeps what it showed: closing an end forgets the run.
   const last = useRef(sheet)
   if (open && sheet) last.current = sheet
@@ -229,7 +242,7 @@ export function CommitCard({ store, git, nodeId, threadId, threadTitle, computer
   return (
     <>
       {!hidden && <Foot items={items} />}
-      <Sheet open={open && shown !== undefined} title={shown?.title ?? ''} onClose={close} footer={shown?.footer} swipeToClose toastsAbove>{shown?.body}</Sheet>
+      <Sheet open={open && shown !== undefined} title={shown?.title ?? ''} onClose={close} footer={shown?.footer} swipeToClose toastsAbove><div ref={inside} className="m-commit">{shown?.body}</div></Sheet>
     </>
   )
 }

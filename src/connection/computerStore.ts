@@ -1052,7 +1052,7 @@ export class ComputerStore {
 
   /** Something the person sent still waits for the link, so it goes on reconnecting with no screen that follows it. */
   private sendsWait(): boolean {
-    return !!this.answers.pending() || !!this.secrets.pending() || this.outbox.items().some((item) => item.state !== 'failed')
+    return !!this.answers.pending() || !!this.secrets.pending() || this.commits.busy() || this.outbox.items().some((item) => item.state !== 'failed')
   }
 
   /** Settles calls waiting for the link with how it is now. */

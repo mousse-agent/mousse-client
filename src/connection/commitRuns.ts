@@ -4,17 +4,23 @@
 // asked about, never done twice.
 import { newId } from '../net/canonical'
 import type { GitPullRequestInfo } from '../github/types'
-import type { CommitSelection, PullRequestWords, StepCall, ThreadGitApi } from './threadGit'
+import type { CommitInput, PullRequestWords, StepCall, ThreadGitApi } from './threadGit'
 import { isUnreachable } from './types'
 
 export type CommitStep = 'commit' | 'push' | 'pullRequest'
 
-export interface CommitPlan {
-  branch: string
+export interface CommitPlan extends CommitInput {
   /** In the order they are done, without one left out between two. */
   steps: readonly CommitStep[]
-  message: string
-  selection: CommitSelection
+}
+
+/** A message that is being written for a thread's next commit. */
+export interface CommitDraft {
+  text: string
+  /** The person's own words: nothing replaces them unasked. */
+  theirs: boolean
+  /** What the computer wrote it for. */
+  writtenFor?: string
 }
 
 export interface CommitRun {
@@ -48,8 +54,15 @@ interface Work { run: CommitRun; plan: CommitPlan; words?: PullRequestWords; sto
 export class CommitRuns {
   private readonly works = new Map<string, Work>()
   private readonly listeners = new Set<() => void>()
+  /** The messages not committed yet, by thread: they wait while the person looks elsewhere, and go once committed. */
+  readonly drafts = new Map<string, CommitDraft>()
 
   constructor(private readonly gate: CommitRunsGate) {}
+
+  /** A run is under way. */
+  busy(): boolean {
+    return [...this.works.values()].some(({ run }) => run.state === 'running')
+  }
 
   /** The thread's run: under way, failed, or done and not looked at yet. The same object until it moves on. */
   of(threadId: string): CommitRun | undefined {
@@ -87,6 +100,7 @@ export class CommitRuns {
   dropAll(): void {
     for (const { stop } of this.works.values()) stop.abort()
     this.works.clear()
+    this.drafts.clear()
     this.tell()
   }
 
@@ -108,6 +122,7 @@ export class CommitRuns {
       while (work.run.at < work.plan.steps.length) {
         const made = await this.step(threadId, work, work.plan.steps[work.run.at]!)
         if (signal.aborted) return undefined
+        if (work.plan.steps[work.run.at] === 'commit') this.drafts.delete(threadId)
         show({ at: work.run.at + 1, ...made })
       }
       show({ state: 'done' })

@@ -100,6 +100,9 @@ describe('the outbox keeps the app going for its sends with files', () => {
     expect(out.log).toEqual([{ count: 1, sent: 0, total: 0, words }])
     const sent = holdUpload('m1')
     expect(uploadSummary()).toEqual({ count: 1, sent: 0, total: 0 })
+    await vi.advanceTimersByTimeAsync(1_000)
+    // A message asks, also when something else kept the app going before it.
+    expect(out.log.filter((entry) => entry === 'prepare')).toHaveLength(1)
     sent()
     expect(uploadSummary()).toEqual({ count: 1, sent: 0, total: 0, words })
     release()

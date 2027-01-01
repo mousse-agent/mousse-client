@@ -3,6 +3,7 @@
 import type { CommitRun, CommitStep } from '../../connection/commitRuns'
 import type { GitFolder, Uncommitted } from '../../connection/threadGit'
 import { panelMessage } from '../../connection/threadPanels'
+import { isUnreachable } from '../../connection/types'
 import { pullRequestBadge } from '../../github/panelLogic'
 import type { GitPullRequestInfo, GitPullRequestLookup } from '../../github/types'
 
@@ -127,19 +128,29 @@ export function goWords(steps: readonly CommitStep[]): string {
 export const STEP_NAMES: Record<CommitStep, string> = { commit: 'Commit', push: 'Push', pullRequest: 'Open the pull request' }
 export const DOING: Record<CommitStep, string> = { commit: 'Committing…', push: 'Pushing…', pullRequest: 'Opening the pull request…' }
 const DID_NOT: Record<CommitStep, string> = { commit: 'Nothing was committed', push: 'The push didn’t go through', pullRequest: 'The pull request didn’t open' }
+/** The computer never said: it may be done. */
+const MAY_NOT: Record<CommitStep, string> = { commit: 'The commit may not have gone through', push: 'The push may not have gone through', pullRequest: 'The pull request may not have opened' }
+
+const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
+const unsure = (error: unknown): boolean => codeOf(error) === 'outcome_uncertain' || isUnreachable(error)
+
+/** The step that failed is done after all, or needs no doing any more: on the computer, or before the answer got lost. */
+export function overtaken(run: CommitRun, folder: GitFolder, { files }: Uncommitted, lookup: GitPullRequestLookup | undefined): boolean {
+  if (run.state !== 'failed') return false
+  const step = run.steps[run.at]
+  return step === 'commit' ? !files.length : step === 'push' ? !folder.unpushed : openPullRequest(lookup) !== undefined
+}
 
 /** What a run says of itself in a line, and a quieter one under it. */
 export function runWords(run: CommitRun, computer: string): { title: string; detail?: string } {
   const step = run.steps[run.at]
   if (run.state === 'running' && step) return { title: DOING[step], ...(run.steps.length > 1 ? { detail: `Step ${run.at + 1} of ${run.steps.length}` } : {}) }
-  if (run.state === 'failed' && step) return { title: DID_NOT[step], detail: runProblem(run.error) }
+  if (run.state === 'failed' && step) return { title: (unsure(run.error) ? MAY_NOT : DID_NOT)[step], detail: runProblem(run.error) }
   if (run.pullRequest) return { title: `Pull request #${run.pullRequest.number} is open`, detail: run.existing ? 'It has your new commits.' : 'Its checks start now.' }
   return run.steps.includes('push')
     ? { title: 'Pushed', detail: `It’s online, on the branch ${run.branch}.` }
     : { title: 'Committed', detail: `It stays on ${computer} until you push.` }
 }
-
-const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
 
 /** The files are not what was shown: they are read again, and the person looks again. */
 export const filesMoved = (error: unknown): boolean => codeOf(error) === 'stale' || codeOf(error) === 'nothing_selected'

@@ -63,10 +63,17 @@ export class WorkingFiles {
   }
 
   /** Reads it all again; asked for while it reads, once more after that. `force`: GitHub is asked anew too. */
-  refresh(force = false): Promise<void> {
-    void this.lookUp(force)
+  async refresh(force = false): Promise<void> {
+    const look = this.lookUp(force)
     if (this.reading) this.again = true
-    return (this.reading ??= this.readAll().finally(() => { this.reading = undefined }))
+    await (this.reading ??= this.readAll().finally(() => { this.reading = undefined }))
+    await look
+  }
+
+  /** Whether the agent still works there, which nothing tells: it can be another thread's. Then it all is read again. */
+  async watchAgent(): Promise<void> {
+    const folder = await this.git.folder(this.threadId).catch(() => undefined)
+    if (folder && !folder.agentWorking) await this.refresh()
   }
 
   private async readAll(): Promise<void> {

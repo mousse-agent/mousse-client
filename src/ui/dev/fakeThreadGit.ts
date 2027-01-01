@@ -1,7 +1,7 @@
 // Git of the threads' folders for the fake connection: files to commit, a push and a pull request, without a desktop.
 // The relay thread has work of its own on a branch, the redesign thread one file for the pull request it has, and the
 // voices thread works on main. Everything else is committed.
-import type { ThreadGitApi, GitFolder, PullRequestWords, StepCall, Uncommitted, UncommittedFile, CommitSelection } from '../../connection/threadGit'
+import { shownChanges, type CommitInput, type GitFolder, type PullRequestWords, type StepCall, type ThreadGitApi, type Uncommitted, type UncommittedFile } from '../../connection/threadGit'
 import type { ChangedFileSides } from '../../connection/threadPanels'
 import type { GitPullRequestInfo, GitPullRequestLookup } from '../../github/types'
 import { NetError } from '../../net/errors'
@@ -143,20 +143,31 @@ export class FakeThreadGit implements ThreadGitApi {
   }
 
   uncommitted(threadId: string): Promise<Uncommitted> {
-    return this.answer('uncommitted', threadId, () => {
-      const folder = this.at(threadId)
-      return {
-        files: folder.files.map(({ path, before, after, included }) => {
-          const lines = (diffLines(before ?? '', after) ?? []).flatMap((hunk) => hunk.lines)
-          return {
-            path, change: before === null ? 'added' : 'modified', included, version: this.version(path), binary: false, tooLarge: false,
-            additions: lines.filter((line) => line.kind === '+').length, deletions: lines.filter((line) => line.kind === '-').length,
-          }
-        }),
-        truncated: false,
-        selection: folder.chosen ? { mode: 'chosen', token: `choice-${this.round}` } : { mode: 'all' },
-      }
-    })
+    return this.answer('uncommitted', threadId, () => this.list(threadId))
+  }
+
+  /** Something on the computer writes a file meanwhile, for tests. */
+  write(threadId: string, path: string, after: string): void {
+    const { files } = this.at(threadId)
+    const found = files.find((entry) => entry.path === path)
+    if (found) found.after = after
+    else files.push(file(path, null, after))
+    this.round += 1
+  }
+
+  private list(threadId: string): Uncommitted {
+    const folder = this.at(threadId)
+    return {
+      files: folder.files.map(({ path, before, after, included }) => {
+        const lines = (diffLines(before ?? '', after) ?? []).flatMap((hunk) => hunk.lines)
+        return {
+          path, change: before === null ? 'added' : 'modified', included, version: this.version(path), binary: false, tooLarge: false,
+          additions: lines.filter((line) => line.kind === '+').length, deletions: lines.filter((line) => line.kind === '-').length,
+        }
+      }),
+      truncated: false,
+      selection: folder.chosen ? { mode: 'chosen', token: `choice-${this.round}` } : { mode: 'all' },
+    }
   }
 
   include(threadId: string, which: Pick<UncommittedFile, 'path' | 'version'> | 'all', include: boolean): Promise<void> {
@@ -183,10 +194,10 @@ export class FakeThreadGit implements ThreadGitApi {
     }, { ms: this.stepMs })
   }
 
-  commit(threadId: string, input: { branch: string; message: string; selection: CommitSelection }, call: StepCall): Promise<void> {
+  commit(threadId: string, input: CommitInput, call: StepCall): Promise<void> {
     return this.step('commit', threadId, call, { branch: input.branch, message: input.message, selection: input.selection }, () => {
       const folder = this.at(threadId)
-      if (input.selection.mode === 'chosen' && input.selection.token !== `choice-${this.round}`) throw new NetError('stale', 'The files changed since they were chosen.')
+      if (input.shown !== shownChanges(this.list(threadId))) throw new NetError('stale', 'The files changed since they were shown.')
       folder.files = folder.files.filter((entry) => entry.included === 'no').map((entry) => ({ ...entry, included: 'yes' }))
       folder.chosen = false
       folder.unpushed += 1

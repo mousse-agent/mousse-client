@@ -5,7 +5,7 @@ import { CommitRuns, STEP_TRY_MS, type CommitPlan } from '../../src/connection/c
 import type { StepCall, ThreadGitApi } from '../../src/connection/threadGit'
 import type { GitPullRequestInfo } from '../../src/github/types'
 
-const PLAN: CommitPlan = { branch: 'relay-backoff', steps: ['commit', 'push', 'pullRequest'], message: 'Back off', selection: { mode: 'all' } }
+const PLAN: CommitPlan = { branch: 'relay-backoff', steps: ['commit', 'push', 'pullRequest'], message: 'Back off', selection: { mode: 'all' }, shown: 'a' }
 const WORDS = { title: 'Back off', body: 'Why', base: 'main' }
 const PULL = { number: 7 } as GitPullRequestInfo
 
@@ -41,6 +41,20 @@ describe('a commit on its way', () => {
     expect([hold.mock.calls.length, release.mock.calls.length]).toEqual([1, 1])
     runs.clear('t1')
     expect(runs.of('t1')).toBeUndefined()
+  })
+
+  it('keeps the message until it is committed, and is busy until the end', async () => {
+    let refuse = true
+    const { git } = computer({ commit: () => { if (refuse) throw new NetError('git_failed', 'Lint failed.') } })
+    const runs = new CommitRuns({ git: async () => git })
+    runs.drafts.set('t1', { text: 'Back off', theirs: true })
+    const end = runs.start('t1', PLAN)
+    expect(runs.busy()).toBe(true)
+    expect(await end).toMatchObject({ state: 'failed' })
+    expect([runs.busy(), runs.drafts.has('t1')]).toEqual([false, true])
+    refuse = false
+    await runs.retry('t1')
+    expect(runs.drafts.has('t1')).toBe(false)
   })
 
   it('goes only as far as it was asked to', async () => {

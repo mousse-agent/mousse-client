@@ -107,6 +107,7 @@ export function uploadSummary(): UploadSummary {
 export function startUploadKeepAlive(sink: UploadKeepAliveSink | undefined = nativeSink()): () => void {
   if (!sink) return () => undefined
   let shown = false
+  let prepared = false
   let lastShown = 0
   let lastKey = ''
   let update: ReturnType<typeof setTimeout> | undefined
@@ -118,7 +119,8 @@ export function startUploadKeepAlive(sink: UploadKeepAliveSink | undefined = nat
     const key = `${summary.count}:${summary.sent}:${summary.total}:${summary.words?.title ?? ''}`
     if (shown && key === lastKey) return
     // Asked for with a message only: the app is kept going without it, and only the notification stays hidden.
-    if (!shown && !summary.words) sink.prepare()
+    if (!prepared && !summary.words) sink.prepare()
+    prepared ||= !summary.words
     shown = true
     lastKey = key
     lastShown = Date.now()
@@ -141,6 +143,7 @@ export function startUploadKeepAlive(sink: UploadKeepAliveSink | undefined = nat
       clearTimeout(update)
       update = undefined
       shown = false
+      prepared = false
       lastKey = ''
       sink.hide()
     }, KEEP_ALIVE_LINGER_MS)

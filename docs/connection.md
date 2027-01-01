@@ -129,7 +129,9 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   request, as far as the person chose. The run is the store's, not the screen's: it goes on with its sheet closed, in
   another thread, and over the next link. Each step has one key until it is answered. When the answer gets lost the
   computer is first asked what came of it (`result.get`), and only a step it never heard of is sent again, for up to 10
-  minutes. The app keeps running in the background meanwhile, as for a send with files. A run ends with the app: the
+  minutes. The files are read again right before each send: the commit takes what the page showed, or nothing. A
+  message the person began waits in the store while the page is left. The app keeps running in the background
+  meanwhile, as for a send with files. A run ends with the app: the
   step under way finishes on the computer, and Changes shows what is left. Choosing files is not queued: it fails at
   once while the link is down.
 - **Dictation.** `store.speech()` is the same object across reconnects. A recording is sent while it is made and its

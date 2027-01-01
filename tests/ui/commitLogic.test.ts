@@ -4,7 +4,7 @@ import { NetError } from '../../src/net/errors'
 import type { CommitRun } from '../../src/connection/commitRuns'
 import type { GitFolder, Uncommitted, UncommittedFile } from '../../src/connection/threadGit'
 import type { GitPullRequestInfo, GitPullRequestLookup } from '../../src/github/types'
-import { askAgent, checksRun, foundWords, goWords, nextStep, reaches, runProblem, runWords, stepsTo, usualReach } from '../../src/ui/changes/commitLogic'
+import { askAgent, checksRun, foundWords, goWords, nextStep, overtaken, reaches, runProblem, runWords, stepsTo, usualReach } from '../../src/ui/changes/commitLogic'
 
 const folder = (change: Partial<GitFolder> = {}): GitFolder => ({ isRepo: true, branch: 'relay-backoff', published: true, unpushed: 0, behind: 0, hasRemote: true, agentWorking: false, ...change })
 const file = (path: string, change: Partial<UncommittedFile> = {}): UncommittedFile => ({ path, change: 'modified', additions: 1, deletions: 0, binary: false, tooLarge: false, version: 'v1', included: 'yes', ...change })
@@ -102,6 +102,21 @@ describe('what it says of a run', () => {
     expect(runProblem(undefined)).toBe('It didn’t work.')
     expect(askAgent(run({ state: 'failed', error: new NetError('git_failed', 'Rejected.\nFetch first.') }))).toBe('Pushing the branch `relay-backoff` failed:\n\n> Rejected.\n> Fetch first.\n\nPlease sort it out and finish it.')
     expect(askAgent(run({ at: 0, state: 'failed', error: new NetError('git_failed', 'Lint failed.') }))).toContain('Committing on the branch `relay-backoff` failed')
+  })
+
+  it('does not say that nothing happened when the computer never said', () => {
+    const title = (at: number, error: unknown) => runWords(run({ at, state: 'failed', error }), 'Mac').title
+    expect([title(0, new NetError('outcome_uncertain')), title(1, new NetError('peer_offline')), title(2, new NetError('outcome_uncertain'))])
+      .toEqual(['The commit may not have gone through', 'The push may not have gone through', 'The pull request may not have opened'])
+    expect(title(0, new NetError('git_failed', 'Lint failed.'))).toBe('Nothing was committed')
+  })
+
+  it('knows a failure that was put right since', () => {
+    const over = (at: number, where: GitFolder, left: Uncommitted, lookup: GitPullRequestLookup) => overtaken(run({ at, state: 'failed' }), where, left, lookup)
+    expect([over(0, folder(), files(file('a')), none), over(0, folder({ unpushed: 1 }), files(), none)]).toEqual([false, true])
+    expect([over(1, folder({ unpushed: 1 }), files(), none), over(1, folder(), files(file('a')), none)]).toEqual([false, true])
+    expect([over(2, folder(), files(), none), over(2, folder(), files(), found())]).toEqual([false, true])
+    expect(overtaken(run({ at: 0 }), folder(), files(), none)).toBe(false)
   })
 
   it('says how a pull request stands', () => {

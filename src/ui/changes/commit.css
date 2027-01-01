@@ -29,6 +29,7 @@
 .m-diff__status[data-status='conflict'] { color: var(--status-waiting); background: color-mix(in srgb, var(--status-waiting) 16%, transparent); }
 
 /* ---------- The sheet ---------- */
+.m-commit { display: contents; }
 .m-commit__message { position: relative; flex: none; }
 .m-commit__message > textarea {
   display: block;
