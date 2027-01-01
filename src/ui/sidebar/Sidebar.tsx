@@ -527,6 +527,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
             state={line.resting ? 'paused' : bot.state}
             size={48}
             view="head"
+            round
             still={bot.state === 'idle' || bot.state === 'paused'}
           />
           {unread > 0 && <span className="bot-row-dot" aria-hidden="true" />}

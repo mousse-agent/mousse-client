@@ -380,6 +380,7 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(within(junoRow).getByLabelText('1 unread')).toBeInTheDocument()
     expect(within(junoRow).getByText('CI is green.')).toBeInTheDocument()
     expect(junoRow.querySelector('.bot-row-face.is-resting')).not.toBeNull()
+    for (const row of [pipRow, junoRow]) expect(row.querySelector('.bot-row-face > .bot-face--round')).not.toBeNull()
 
     // Section folds and unfolds, persisting to localStorage.
     const foldBtn = screen.getByRole('button', { name: /Bots/i })
