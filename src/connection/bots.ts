@@ -229,6 +229,9 @@ export interface BotRemoteGalleryCard {
   files: Array<{ name: string; caption?: string; index?: number; path?: string }>
 }
 
+/** What a bot's turn did to an automation or reminder its message shows. Absent on a card: it only listed it. */
+export type BotReminderDid = 'set' | 'removed'
+
 export interface BotAutomationCard {
   type: 'automation'
   jobId: string
@@ -236,17 +239,23 @@ export interface BotAutomationCard {
   label: string
   /** The fixed line it says, whole. Absent for one that runs a prompt. */
   say?: string
+  /** What each run did, on one the bot removed: nothing else holds it any more. */
+  does?: string
   /** Its time alone, "every weekday · 09:00". */
   time?: string
+  /** Its repeating time, also once the automation is gone. */
+  when?: BotScheduleWhen
+  did?: BotReminderDid
 }
 
-/** A one-off reminder the bot set or listed. Whether it still waits is in the bot's `reminders`. */
+/** A one-off reminder the bot set, removed or listed. Whether it still waits is in the bot's `reminders`. */
 export interface BotReminderCard {
   type: 'reminder'
   reminderId: string
   text: string
   /** When it is said (ISO). */
   dueAt: string
+  did?: BotReminderDid
 }
 
 export interface BotWatcherCard {
@@ -698,6 +707,8 @@ export interface BotRunItem {
   paused?: true
   name?: string
   does?: string
+  /** What each run does, in full, when `does` is cut. */
+  instructions?: string
   lastAt?: string
   lastOutcome?: 'ok' | 'failed' | 'stopped'
   /** Its repeating time. Absent for one that runs once or when started. */
@@ -1566,6 +1577,8 @@ function parseQuestion(value: unknown): BotChatQuestion | undefined {
   }
 }
 
+const reminderDid = (did: unknown): { did?: BotReminderDid } => (did === 'set' || did === 'removed' ? { did } : {})
+
 function parseCard(value: unknown): RemoteBotCard | undefined {
   if (!isObject(value) || typeof value.type !== 'string') return undefined
   const title = str(value.title)
@@ -1600,11 +1613,14 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
     return {
       type: 'automation', jobId: value.jobId as string, name: value.name as string, label: value.label,
       ...(str(value.say) ? { say: value.say as string } : {}),
+      ...(str(value.does) ? { does: value.does as string } : {}),
       ...(str(value.time) ? { time: value.time as string } : {}),
+      ...scheduleWhen(value.when),
+      ...reminderDid(value.did),
     }
   }
   if (value.type === 'reminder' && str(value.reminderId) && typeof value.text === 'string' && Number.isFinite(Date.parse(String(value.dueAt)))) {
-    return { type: 'reminder', reminderId: value.reminderId as string, text: value.text, dueAt: value.dueAt as string }
+    return { type: 'reminder', reminderId: value.reminderId as string, text: value.text, dueAt: value.dueAt as string, ...reminderDid(value.did) }
   }
   if (value.type === 'offer' && str(value.message)) {
     const state = OFFER_STATES.has(value.state as BotOfferState) ? (value.state as BotOfferState) : undefined
@@ -1972,6 +1988,7 @@ export function parseDetail(value: unknown): BotDetail | undefined {
           ...(entry.paused === true ? { paused: true as const } : {}),
           ...(str(entry.name) ? { name: entry.name as string } : {}),
           ...(str(entry.does) ? { does: entry.does as string } : {}),
+          ...(str(entry.instructions) ? { instructions: entry.instructions as string } : {}),
           ...(str(entry.lastAt) ? { lastAt: entry.lastAt as string } : {}),
           ...(entry.lastOutcome === 'ok' || entry.lastOutcome === 'failed' || entry.lastOutcome === 'stopped' ? { lastOutcome: entry.lastOutcome } : {}),
           ...scheduleWhen(entry.when),

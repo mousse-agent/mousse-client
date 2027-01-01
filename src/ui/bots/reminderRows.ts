@@ -1,7 +1,9 @@
-// A reminder row under a bot's reply (BotReminderRows.tsx), worked out from its card and the bot's automations and
-// reminders as last read; ported from mousse/src/renderer/components/bots/reminderRows.ts, with its words. A phone has
-// no pointer to rest on a row, so its time line says both what the desktop shows at rest and what it shows on hover.
-import type { BotAutomationCard, BotReminderCard, BotReminderItem, BotRunItem, RemoteBotCard } from '../../connection/bots'
+// The reminders of a bot's reply (BotReminderRows.tsx): the line that stands for them all ("3 reminders set"), and each
+// one's row, worked out from its card and the bot's automations and reminders as last read: its name, what the bot did
+// to it, whether it is on, paused or gone, and its time. Ported from mousse/src/renderer/components/bots/reminderRows.ts,
+// with its words. A phone has no pointer to rest on a row, so its time line says both what the desktop shows at rest and
+// what it shows on hover.
+import type { BotAutomationCard, BotDetail, BotReminderCard, BotReminderItem, BotRunItem, RemoteBotCard } from '../../connection/bots'
 import { clockText, dayOffset, repeatText } from './scheduleLabel'
 
 export type ReminderRowCard = BotAutomationCard | BotReminderCard
@@ -10,9 +12,9 @@ export type ReminderRowCard = BotAutomationCard | BotReminderCard
 export type ReminderRowState = 'on' | 'paused' | 'gone' | 'done'
 
 export interface ReminderRow {
-  /** Its name as written, emoji and all; a name that is only its words cut short is those words in full. */
+  /** Its name, emoji and all: its own, or the start of its words (`reminderName`). */
   title: string
-  /** What it says or does, when that is more than its name. */
+  /** What it says or does beyond its name, in full. */
   detail?: string
   state: ReminderRowState
   /** When it next goes off (ms since epoch), while on. */
@@ -55,26 +57,106 @@ export function countdownText(ms: number): string {
   return `in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-/** An automation's words: its name, then what it says or does when that is more than the name. Never the same twice. */
-function automationWords(name: string, more: string | undefined): { title: string; detail?: string } {
-  const title = oneLine(name)
-  const words = oneLine(more ?? '')
-  if (!words || words === title) return { title }
-  // A name that is only its first words cut short, as an automation is named from its first line.
-  const start = title.endsWith('…') ? title.slice(0, -1).trimEnd() : ''
-  return start && words.startsWith(start) ? { title: words } : { title, detail: words }
+const MAX_NAME_CHARS = 60
+/** How much of a reminder's words is read for its name: a name is far shorter, and it stays quick on any text. */
+const NAME_READ_CHARS = 400
+
+/**
+ * A short name from a reminder's words: their first sentence ("Plant check. Read garden.md, …" is "Plant check"), cut at
+ * a word when that is long. A short word before a full stop ("Dr.", "e.g.") ends no sentence.
+ */
+export function reminderName(words: string): string {
+  const text = oneLine(words.trimStart().slice(0, NAME_READ_CHARS))
+  const sentence = /^.*?(?:[^\s.]{4,}\.|[!?])(?=\s)/u.exec(text)?.[0].replace(/\.$/, '') ?? text
+  if (sentence.length <= MAX_NAME_CHARS) return sentence
+  const cut = sentence.slice(0, MAX_NAME_CHARS - 1)
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : undefined).replace(/[\s,;:\uD800-\uDBFF]+$/, '')}…`
 }
 
-/** An automation's row: as the bot's automations say (`runs`), or as its card says until they are read. */
+/** A reminder's name, and the words it has beyond that: what follows a name they start with, all of them under a cut one. */
+function named(title: string, words: string): { title: string; detail?: string } {
+  const all = words.trim()
+  const detail = all.startsWith(title) ? all.slice(title.length).replace(/^[\s.]+/, '') : oneLine(all) === title ? '' : all
+  return detail ? { title, detail } : { title }
+}
+
+/** Whether `name` is only the first words of `words` cut short, as an automation is named from its first line. */
+function cutOf(name: string, words: string): boolean {
+  const start = name.endsWith('…') ? name.slice(0, -1).trimEnd() : ''
+  return start.length > 0 && words.startsWith(start)
+}
+
+/** An automation's words: its own name, or one from what it says or does when it was named from that, then all of it. */
+export function automationWords(name: string, more: string | undefined): { title: string; detail?: string } {
+  const own = oneLine(name)
+  const words = more ?? ''
+  const line = oneLine(words)
+  if (!line) return named(reminderName(own), own)
+  return named(line === own || cutOf(own, line) ? reminderName(line) : own, words)
+}
+
+// ---- What the bot did
+
+/** What the bot did to a reminder in its reply. `changed`: it removed one and set one of the same name, its only way to. */
+export type ReminderChange = 'set' | 'changed' | 'removed'
+
+export interface ReminderEntry {
+  card: ReminderRowCard
+  /** Absent: the bot only listed it. */
+  change?: ReminderChange
+  /** What it was before it changed. */
+  was?: ReminderRowCard
+}
+
+const nameOf = (card: ReminderRowCard) => (card.type === 'automation' ? automationWords(card.name, card.say).title : reminderName(card.text)).toLowerCase()
+
+/** The reminders a reply shows: those it set or changed, those it removed, then those it only listed. */
+export function reminderEntries(cards: readonly RemoteBotCard[] | undefined): ReminderEntry[] {
+  const all = (cards ?? []).filter(isRowCard)
+  const removed = all.filter((card) => card.did === 'removed')
+  const set = all.filter((card) => card.did === 'set').map((card): ReminderEntry => {
+    const at = removed.findIndex((gone) => nameOf(gone) === nameOf(card))
+    return at < 0 ? { card, change: 'set' } : { card, change: 'changed', was: removed.splice(at, 1)[0]! }
+  })
+  return [...set, ...removed.map((card): ReminderEntry => ({ card, change: 'removed' })), ...all.filter((card) => !card.did).map((card) => ({ card }))]
+}
+
+/** All of them in a few words: "3 reminders set", "1 reminder removed", "5 reminder changes", or "4 reminders" it only listed. */
+export function reminderSummary(entries: readonly ReminderEntry[]): string {
+  const changes = entries.flatMap((entry) => entry.change ?? [])
+  const count = changes.length || entries.length
+  if (new Set(changes).size > 1) return `${count} reminder changes`
+  return [count, count === 1 ? 'reminder' : 'reminders', ...changes.slice(0, 1)].join(' ')
+}
+
+/** Whether rows say what was done to each: not when the line above them says it of all. */
+export const saysEachChange = (entries: readonly ReminderEntry[]): boolean => new Set(entries.map((entry) => entry.change)).size > 1
+
+/** What was done to a reminder, before its time: "Set ·", "Removed ·", or "Was Daily 8:00, now" when its time changed. */
+export function changeText({ change, was }: ReminderEntry, row: ReminderRow, each: boolean, now: Date, locale?: string): string | undefined {
+  // One that is gone since says only that.
+  if (!change || (row.state === 'gone' && change !== 'removed')) return undefined
+  const before = was && rowOf(was, undefined, now, locale).when
+  if (before && before !== row.when) return `Was ${before}, now`
+  return each ? `${capital(change)} ·` : undefined
+}
+
+/** A card's row, from the bot's automations and reminders (`detail`), or from the card alone until they are read. */
+export function rowOf(card: ReminderRowCard, detail: Pick<BotDetail, 'runs' | 'reminders'> | undefined, now: Date, locale?: string): ReminderRow {
+  return card.type === 'automation' ? automationRow(card, detail?.runs, now, locale) : reminderRow(card, detail?.reminders, now, locale)
+}
+
+/** An automation's row: as the bot's automations say (`runs`), or as its card says until they are read and once it is removed. */
 export function automationRow(card: BotAutomationCard, runs: readonly BotRunItem[] | undefined, now: Date, locale?: string): ReminderRow {
   const run = runs?.find((entry) => entry.jobId === card.jobId)
   const nextAt = run?.nextAt ? Date.parse(run.nextAt) : NaN
   const next = Number.isFinite(nextAt) ? new Date(nextAt) : undefined
-  const when = (run?.when && repeatText(run.when, next, locale))
+  const repeats = run ? run.when : card.when
+  const when = (repeats && repeatText(repeats, next, locale))
     ?? (next ? reminderAtText(nextAt, now, locale) : run?.when ? 'Custom' : capital(card.time ?? ''))
   return {
-    ...automationWords(run?.name ?? card.name, run?.say ?? card.say ?? run?.does),
-    state: runs && !run ? 'gone' : run?.paused ? 'paused' : 'on',
+    ...automationWords(run?.name ?? card.name, run?.say ?? card.say ?? run?.instructions ?? run?.does ?? card.does),
+    state: card.did === 'removed' || (runs && !run) ? 'gone' : run?.paused ? 'paused' : 'on',
     ...(next && !run?.paused ? { dueAt: nextAt } : {}),
     when,
     ...(run ? { scheduleId: run.id } : {}),
@@ -92,9 +174,9 @@ const CLOCK_SLACK_MS = 30_000
 export function reminderRow(card: BotReminderCard, reminders: readonly BotReminderItem[] | undefined, now: Date, locale?: string): ReminderRow {
   const waiting = reminders?.find((entry) => entry.id === card.reminderId)
   const dueAt = Date.parse(waiting?.dueAt ?? card.dueAt)
-  const state: ReminderRowState = waiting || !reminders ? 'on' : dueAt <= now.getTime() + CLOCK_SLACK_MS ? 'done' : 'gone'
+  const state: ReminderRowState = card.did === 'removed' ? 'gone' : waiting || !reminders ? 'on' : dueAt <= now.getTime() + CLOCK_SLACK_MS ? 'done' : 'gone'
   return {
-    title: oneLine(waiting?.text ?? card.text),
+    ...named(reminderName(waiting?.text ?? card.text), waiting?.text ?? card.text),
     state,
     ...(state === 'on' ? { dueAt } : {}),
     when: reminderAtText(dueAt, now, locale),
@@ -102,8 +184,12 @@ export function reminderRow(card: BotReminderCard, reminders: readonly BotRemind
   }
 }
 
-/** A row's time line: `now`, what holds now ("in 1:35", "paused", "cancelled"), and `when`, the time it goes off. */
-export function rowTime(row: ReminderRow, kind: ReminderRowCard['type'], now: number, locale?: string): { now?: string; when: string } {
+/**
+ * A row's time line: `now`, what holds now ("in 1:35", "paused", "cancelled"), and `when`, the time it goes off. One the
+ * bot removed itself (`removed`) says only the time it had.
+ */
+export function rowTime(row: ReminderRow, kind: ReminderRowCard['type'], now: number, removed = false, locale?: string): { now?: string; when: string } {
+  if (removed) return { when: row.when }
   if (row.state === 'paused') return { now: 'paused', when: row.when }
   if (row.state === 'gone') return { now: kind === 'reminder' ? 'cancelled' : 'removed', when: row.when }
   if (row.state === 'on' && row.dueAt !== undefined && row.dueAt - now <= COUNTDOWN_MS) {
@@ -134,8 +220,7 @@ const undoing = new Set<string>()
 /** Finishing: shown as gone until the bot's automations say so too. */
 const going = new Set<string>()
 const listeners = new Set<() => void>()
-let version = 0
-const changed = () => { version += 1; for (const listener of [...listeners]) listener() }
+const changed = () => { for (const listener of [...listeners]) listener() }
 const settled = (step: () => Promise<unknown>) => step().then(() => undefined, () => undefined)
 
 /**
@@ -171,10 +256,9 @@ export function undoCancel(key: string): void {
   void entry.done.then((cancelled) => (cancelled ? settled(entry.steps.undo) : undefined)).finally(() => { pending.delete(key); undoing.delete(key); changed() })
 }
 
-export const cancelPending = (key: string) => pending.has(key)
-export const cancelUndoing = (key: string) => undoing.has(key)
-export const cancelGoing = (key: string) => going.has(key)
-export const cancelsVersion = () => version
+/** Where a reminder's Cancel stands: `undo` while "Cancelled … Undo" shows, `undoing` once Undo is pressed, `going` after. */
+export const cancelStage = (key: string): 'undo' | 'undoing' | 'going' | undefined =>
+  (undoing.has(key) ? 'undoing' : pending.has(key) ? 'undo' : going.has(key) ? 'going' : undefined)
 export function subscribeCancels(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

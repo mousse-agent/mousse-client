@@ -58,7 +58,7 @@ import { Button, Spinner } from '../components/primitives'
 import { BotFace } from './face/BotFace'
 import { BotSandboxRow } from './BotSandboxSettings'
 import { permissionHasDetail, permissionSummary } from './permissionText'
-import { putBotDetail } from './botDetailStore'
+import { showBotChange } from './botDetailStore'
 import { reminderTitle } from './reminderText'
 import { Sheet } from '../components/Sheet'
 import { useBotPose } from './BotHeader'
@@ -322,9 +322,8 @@ export function useBotAbout(bot: ListBot, bots: ComputerBots, onError: (message:
   /** Runs a change that answers with the bot's detail, and shows what it answers. */
   const change = useCallback(async (run: () => Promise<BotDetail>, what: string) => {
     try {
-      const value = await run()
+      const value = await showBotChange(bots, bot.id, run())
       setDetail(value)
-      putBotDetail(bots, bot.id, value)
       setDetailRead(scope)
     } catch (error) {
       errorRef.current(isBotsUnsupported(error) ? `${what} on the computer: update Mousse there to do it from your phone.` : errorText(error))

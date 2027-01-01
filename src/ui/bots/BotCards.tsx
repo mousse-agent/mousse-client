@@ -19,7 +19,6 @@ import { BOT_SANDBOX_WAITING, botSandboxCardPolicy, botSandboxReasonText } from 
 import { loadSandbox, useBotSandbox } from './botSandboxStore'
 import { BotSandboxActions } from './BotSandboxSettings'
 import { BotImageFiles } from './BotImages'
-import { BotReminderRows } from './BotReminderRows'
 import { isRowCard } from './reminderRows'
 
 /** A fact's value: plain words with inline `code`, **bold**, and [links](url). */
@@ -203,8 +202,9 @@ export function galleryIndices(cards: readonly RemoteBotCard[] | undefined): Rea
 }
 
 /**
- * A message's cards in the order the bot made them. A background command (watcher) is not drawn here, as on the
- * computer: a running one is listed above the composer with its Stop, and the message's steps name it.
+ * A message's cards in the order the bot made them. Its reminders are not drawn here but in its foot
+ * (BotReminderRows.tsx), nor is a background command (watcher), as on the computer: a running one is listed above the
+ * composer with its Stop, and the message's steps name it.
  */
 export function BotCards({ cards, bots, botId, messageId }: {
   cards: readonly RemoteBotCard[]
@@ -212,7 +212,7 @@ export function BotCards({ cards, bots, botId, messageId }: {
   botId: string
   messageId: string
 }) {
-  if (!cards.some((card) => card.type !== 'watcher')) return null
+  if (cards.every((card) => card.type === 'watcher' || isRowCard(card))) return null
   return (
     <div className="bot-cards">
       {cards.map((card, index) => {
@@ -222,10 +222,7 @@ export function BotCards({ cards, bots, botId, messageId }: {
         if (card.type === 'gallery') return <GalleryCard key={index} card={card} bots={bots} botId={botId} messageId={messageId} />
         if (card.type === 'offer') return <OfferCard key={index} card={card} />
         if (card.type === 'sandbox') return <SandboxCard key={index} card={card} bots={bots} botId={botId} cardKey={`${messageId}:${index}`} />
-        // The first of a run of automations and reminders draws them all, as one list.
-        if (!isRowCard(card) || (index > 0 && isRowCard(cards[index - 1]!))) return null
-        const end = cards.findIndex((next, at) => at > index && !isRowCard(next))
-        return <BotReminderRows key={index} bots={bots} botId={botId} cards={cards.slice(index, end < 0 ? undefined : end).filter(isRowCard)} />
+        return null
       })}
     </div>
   )
