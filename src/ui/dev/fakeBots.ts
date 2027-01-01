@@ -1,6 +1,7 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
+import type { FileStart } from '../../connection/fileStart'
 import { replyWords } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
@@ -92,10 +93,13 @@ export const DEMO_BOT_APPLET: AppletSubmission = {
 /** A long message Juno sent Pip: as a chat row keeps another bot's message (botMessages.ts). */
 const DEMO_BOT_MESSAGE = `**Message from your bot Juno**\n\n> Nightly 20261110 is done. Here is everything I found, so you can pick it up in the morning.\n>\n> ## Results\n>\n> - **2,814 tests** ran, **0 failures**, 6 skipped on purpose.\n> - The Windows build took **4 minutes longer** than usual: 23m 10s against a usual 19m.\n> - The macOS and Linux builds kept their usual times.\n>\n> ## What slowed Windows down\n>\n> 1. The package cache missed on the first try, so every dependency downloaded again.\n> 2. The signing step waited 90 seconds for the timestamp server.\n> 3. The installer test ran twice after a flaky retry.\n>\n> The cache key changed with yesterday's lockfile update:\n>\n> \`\`\`\n> cache-key: win-node22-7f3a9c → win-node22-b81e04\n> \`\`\`\n>\n> ## What I suggest\n>\n> - Leave it for tonight: the next run should hit the new cache.\n> - If tomorrow's build is still slow, look at the timestamp server first.\n> - Full logs: [nightly 20261110](https://example.com/nightly/20261110).\n>\n> I'll tell you here if tonight's run is slow again.`
 const DEMO_APPLET_REF: BotAppletRef = { appletId: 'nightly-times', revisionId: 'rev-1', sourceHash: appletSourceHash(DEMO_BOT_APPLET), title: DEMO_BOT_APPLET.title, description: DEMO_BOT_APPLET.description }
-/** The demo files in the bots' files folders, by their places there. */
-const DEMO_FILES: Record<string, BotFile> = {
+/** The demo files in the bots' files folders, by their places there, with how those with words start. */
+const DEMO_FILES: Record<string, BotFile & { start?: FileStart }> = {
   'inbox/statement.pdf': { mime: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4\n% Demo statement\n') },
   'charts/spending.png': { mime: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) },
+  'out/spending.csv': { mime: 'text/csv', bytes: new TextEncoder().encode('Week,Paid,Note\n1,42,Groceries\n2,118,Train\n3,35,Books\n'), start: { text: 'Week\tPaid\tNote\n1\t42\tGroceries\n2\t118\tTrain\n3\t35\tBooks' } },
+  'out/bank-letter.docx': { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: new Uint8Array(5200), start: { title: 'To the bank', text: 'Please send my statements by email from now on, and close the paper ones.' } },
+  'out/receipts.zip': { mime: 'application/zip', bytes: new Uint8Array(8900) },
   // A full-size photo: larger than the computer hands over as a message's file (`bots.chat.attachment`).
   'inbox/receipt.png': { mime: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) },
 }
@@ -138,7 +142,7 @@ function demoBots(): FakeBot[] {
         { seq: 1, id: 'm1', at: minutesAgo(60 * 24 * 3), author: 'bot', kind: 'text', text: "Hi! I'm **Pip**. Each morning at 8 I'll sort your inbox and tell you what needs you.", chips: [{ icon: 'name', text: 'Picked a name', highlight: 'Pip' }] },
         { seq: 2, id: 'm1b', at: minutesAgo(60 * 24 * 3 - 1), author: 'bot', kind: 'text', text: 'Tell me what matters most, and I’ll remember it.', chips: [] },
         { seq: 3, id: 'm1c', at: minutesAgo(60 * 24 * 2), author: 'owner', kind: 'text', text: 'Here’s the receipt from the bank, keep an eye out for more like it.', chips: [], attachments: [{ name: 'receipt.png', mime: 'image/png', image: true, path: 'inbox/receipt.png' }, { name: 'statement.pdf', mime: 'application/pdf', path: 'inbox/statement.pdf' }] },
-        { seq: 4, id: 'm1d', at: minutesAgo(60 * 24 * 2 - 2), author: 'bot', kind: 'text', text: `Got it. This week so far:\n\n![Mail this week](data:image/png;base64,${PICTURE})\n\nSpending by week, from my files folder:\n\n![Spending by week](/Users/me/.mousse/profiles/demo/bots/files/bot-inbox/charts/spending.png)\n\nMore on [the bank’s site](https://example.com/statements).`, chips: [{ icon: 'memory', text: 'Remembered', highlight: 'bank receipts' }] },
+        { seq: 4, id: 'm1d', at: minutesAgo(60 * 24 * 2 - 2), author: 'bot', kind: 'text', text: `Got it. This week so far:\n\n![Mail this week](data:image/png;base64,${PICTURE})\n\nSpending by week, from my files folder:\n\n![Spending by week](/Users/me/.mousse/profiles/demo/bots/files/bot-inbox/charts/spending.png)\n\nMore on [the bank’s site](https://example.com/statements).`, chips: [{ icon: 'memory', text: 'Remembered', highlight: 'bank receipts' }], attachments: [{ name: 'spending.csv', mime: 'text/csv', path: 'out/spending.csv' }, { name: 'bank-letter.docx', path: 'out/bank-letter.docx' }, { name: 'receipts.zip', path: 'out/receipts.zip' }] },
         { seq: 5, id: 'bm_rem_0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: 'Reminder: water the plants.', chips: [], reminder: { expiresAt: minutesAgo(-120) } },
         // A long message from another of the owner's bots: the chat folds it behind one quiet line.
         { seq: 6, id: 'bm_botmsg_bot-release_5f1c2a7e-8d3b-4c9a-a1e2-7b6d0c4f9e31', at: minutesAgo(30), author: 'bot', kind: 'text', text: DEMO_BOT_MESSAGE, chips: [] },
@@ -770,7 +774,7 @@ export class FakeBots implements ComputerBots {
     this.find(botId)
     const file = DEMO_FILES[path]
     if (!file) throw new Error('This file is gone.')
-    return { size: file.bytes.length, mime: file.mime }
+    return { size: file.bytes.length, mime: file.mime, ...(file.start ? { start: file.start } : {}) }
   }
 
   async filePieces(botId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void): Promise<{ size: number; mimeType: string }> {

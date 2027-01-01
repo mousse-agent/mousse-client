@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import {
+  everyLocalModel,
   LeafComputerSpeech,
   SpeechError,
   finalRecordingError,
@@ -56,6 +57,12 @@ describe('computer speech client', () => {
     // An older computer says none of it.
     const old = await new LeafComputerSpeech(fakeRpc(() => ({ ok: true, selection: null, providers: [], local: [] })).rpc).options('readAloud')
     for (const field of ['voices', 'language', 'shares', 'runsElsewhere', 'onlyWhenPicked']) expect(old).not.toHaveProperty(field)
+  })
+
+  it('reads the languages of a model that comes as a download per language, each a model of its own to choose', async () => {
+    const { rpc } = fakeRpc(() => ({ ok: true, selection: null, providers: [], local: [{ id: 'tinyasr-en', label: 'TinyASR', bytes: 35, state: { status: 'downloaded' }, languages: [{ id: 'tinyasr-en', language: 'English', bytes: 0, state: { status: 'downloaded' } }, { id: 'tinyasr-hi', language: 'Hindi', bytes: 36 }] }] }))
+    const { local } = await new LeafComputerSpeech(rpc).options('dictation')
+    expect(everyLocalModel(local)).toMatchObject([{ id: 'tinyasr-en', label: 'TinyASR English', state: { status: 'downloaded' } }, { id: 'tinyasr-hi', label: 'TinyASR Hindi', bytes: 36, state: { status: 'not-downloaded' } }])
   })
 
   it('cancels a download, deletes a model and changes the settings on the computer, and says when it will not', async () => {

@@ -89,7 +89,7 @@ export function toastFloorMoved(): void {
 interface Placement {
   /** px from the layout viewport's bottom edge. */
   bottom: number
-  /** Set over a message box: they take its shape. */
+  /** Set over a message box, or the card at the foot of Changes: they take its shape. */
   box?: boolean
   /** The height of the bar above the message box (BoxBar.tsx) that they lie over while they show. */
   over?: number
@@ -131,8 +131,8 @@ function readPlacement(): Placement {
     const style = getComputedStyle(element)
     if (style.visibility === 'hidden') continue
     const inner = rect.width - px(style.paddingLeft) - px(style.paddingRight)
-    const box = element.classList.contains('m-thread__composer')
-    // The bar above the message box makes way for a toast: it lies right over it, and nothing piles up. Open, it is a
+    const box = element.matches('.m-thread__composer, .m-changes__foot')
+    // The bar above the message box (or at the foot of Changes) makes way for a toast: it lies right over it, and nothing piles up. Open, it is a
     // list in use, which reaches up over the conversation, and the toast goes above it.
     const bar = box ? element.querySelector('.m-box-bar:not([data-open])')?.getBoundingClientRect() : undefined
     const list = box ? element.querySelector('.m-box-bar[data-open] > .m-box-bar__card')?.getBoundingClientRect() : undefined

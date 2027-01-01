@@ -287,7 +287,7 @@ describe('bot applets and files in the chat', () => {
     const createObjectURL = vi.fn(() => 'blob:file')
     Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
-    const open = await screen.findByRole('button', { name: /^Open statement\.pdf, PDF/ }, { timeout: 5000 })
+    const open = await screen.findByRole('button', { name: /^Open statement\.pdf/ }, { timeout: 5000 })
     fireEvent.click(open)
     expect(await screen.findByRole('dialog', { name: 'statement.pdf' })).toBeInTheDocument()
   })

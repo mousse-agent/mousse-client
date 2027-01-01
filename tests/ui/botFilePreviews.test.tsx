@@ -102,26 +102,28 @@ describe('what each bot file shows as', () => {
     expect(shownFiles(files, '', 'bot-1').map((entry) => entry.index)).toEqual([0, 1, 3])
   })
 
-  it('links a file a later bot message sends again to the first message that shows it', () => {
+  it('links a picture or video a later bot message sends again to the first message that shows it', () => {
     const repeats = earlierFiles([
-      { id: 'm1', author: 'bot', attachments: [{ name: 'a.pdf', path: 'a.pdf' }] },
-      { id: 'o1', author: 'owner', attachments: [{ name: 'a.pdf', path: 'a.pdf' }] },
-      { id: 'm2', author: 'bot', attachments: [{ name: 'a.pdf', path: 'a.pdf' }, { name: 'b.pdf', path: 'b.pdf' }] },
+      { id: 'm1', author: 'bot', attachments: [{ name: 'a.png', path: 'a.png' }] },
+      { id: 'o1', author: 'owner', attachments: [{ name: 'a.png', path: 'a.png' }] },
+      { id: 'm2', author: 'bot', attachments: [{ name: 'a.png', path: 'a.png' }, { name: 'b.pdf', path: 'b.pdf' }] },
+      // Any other file is a small card each time.
+      { id: 'm3', author: 'bot', attachments: [{ name: 'b.pdf', path: 'b.pdf' }] },
     ])
     expect([...repeats.keys()]).toEqual(['m2'])
-    expect(repeats.get('m2')).toEqual(new Map([['a.pdf', 'm1']]))
+    expect(repeats.get('m2')).toEqual(new Map([['a.png', 'm1']]))
   })
 
   it('keeps a preview on screen when older messages with the same file load above it', () => {
     const decided = new Map<string, Map<string, string | null>>()
-    const m2 = { id: 'm2', author: 'bot' as const, attachments: [{ name: 'a.pdf', path: 'a.pdf' }] }
-    const m3 = { id: 'm3', author: 'bot' as const, attachments: [{ name: 'a.pdf', path: 'a.pdf' }] }
+    const m2 = { id: 'm2', author: 'bot' as const, attachments: [{ name: 'a.png', path: 'a.png' }] }
+    const m3 = { id: 'm3', author: 'bot' as const, attachments: [{ name: 'a.png', path: 'a.png' }] }
     expect(earlierFiles([m2], decided).size).toBe(0)
-    const m1 = { id: 'm1', author: 'bot' as const, attachments: [{ name: 'a.pdf', path: 'a.pdf' }] }
+    const m1 = { id: 'm1', author: 'bot' as const, attachments: [{ name: 'a.png', path: 'a.png' }] }
     // m2 was a preview before m1 loaded: it stays one. A new message links to the first preview.
     const repeats = earlierFiles([m1, m2, m3], decided)
     expect(repeats.has('m2')).toBe(false)
-    expect(repeats.get('m3')).toEqual(new Map([['a.pdf', 'm1']]))
+    expect(repeats.get('m3')).toEqual(new Map([['a.png', 'm1']]))
     // A link whose message is no longer loaded shows the preview again.
     expect(earlierFiles([m2, m3], decided).has('m3')).toBe(false)
   })
@@ -268,7 +270,7 @@ describe('previews in the chat', () => {
   it('shows a PDF as a card with its first page and page count, drawn once and kept', async () => {
     const { bots, file } = folderBots({ 'out/report.pdf': { mime: 'application/pdf', text: '%PDF-1.7 report' } })
     const view = render(<BotOtherFiles files={[{ name: 'report.pdf', path: 'out/report.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
-    const card = await screen.findByRole('button', { name: /^Open report\.pdf, PDF · 3 pages · 15 B/ })
+    const card = await screen.findByRole('button', { name: 'Open report.pdf, 3 pages · 15 B' })
     expect(card.querySelector('img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm')
     expect(pdfFirstPage).toHaveBeenCalledTimes(1)
     view.unmount()
@@ -278,12 +280,28 @@ describe('previews in the chat', () => {
     expect(file).toHaveBeenCalledTimes(1)
   })
 
-  it('plays a sound in a compact player once it is read to the phone', async () => {
+  it('shows a file with words as a card that says how it starts, from its first page alone', async () => {
+    const calls: string[] = []
+    const bots = new SessionBots(async (method, params) => {
+      calls.push(`${method} ${params.path as string}`)
+      return params.path === 'spent.csv'
+        ? { size: 149, offset: 0, mime: 'text/csv', dataB64: b64('Day,Paid'), start: { text: 'Day\tPaid\nMonday\t4200' } }
+        // A file with nothing to read, and a start that is not one.
+        : { size: 2048, offset: 0, mime: 'application/zip', dataB64: b64('PK'), start: { text: 7 } }
+    }) as unknown as ComputerBots
+    render(<BotOtherFiles files={[{ name: 'spent.csv', path: 'spent.csv' }, { name: 'photos.zip', path: 'photos.zip' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    const table = await screen.findByRole('button', { name: 'Open spent.csv, 149 B' })
+    expect([...table.querySelectorAll('.is-table > span')].map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([['Day', 'Paid'], ['Monday', '4200']])
+    expect((await screen.findByRole('button', { name: 'Open photos.zip, 2 KB' })).querySelector('.bot-file-card__words')).toBeNull()
+    expect(calls).toEqual(['bots.chat.file spent.csv', 'bots.chat.file photos.zip'])
+  })
+
+  it('plays a sound in its card once it is read to the phone', async () => {
     const { bots, filePieces } = folderBots({ 'song.mp3': { mime: 'audio/mpeg', text: 'ID3 song' } })
     render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     expect(document.querySelector('audio')).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Play song.mp3' }))
-    await waitFor(() => expect(document.querySelector('audio')).toHaveAttribute('controls'))
+    await waitFor(() => expect(document.querySelector('audio')).toHaveAttribute('src'))
     expect(filePieces).toHaveBeenCalledWith('bot-1', 'song.mp3', expect.any(Function), expect.any(AbortSignal))
   })
 
@@ -438,7 +456,7 @@ describe('previews in the chat', () => {
     render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     await act(async () => { finish() })
     await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(document.querySelector('.bot-pdf__page img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm'))
+    await waitFor(() => expect(document.querySelector('.bot-file-card__face img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm'))
   })
 
   it('shows a folder picture drawn small, read while what it is is still being learned, and reads it whole to view', async () => {
@@ -618,13 +636,13 @@ describe('one preview per file in a bot chat', () => {
   const bot: ListBot = { id: 'bot-1', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
   const message = (overrides: Partial<BotChatMessage>): BotChatMessage => ({ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Here', chips: [], ...overrides })
 
-  it('shows a file sent twice in a message once, and a later message’s copy as a link to the first', async () => {
-    const files = { 'out/report.pdf': { mime: 'application/pdf', text: '%PDF report' } }
+  it('shows a file sent twice in a message once, and a later message’s video as a link to the first', async () => {
+    const files = { 'out/tour.mp4': { mime: 'video/mp4', text: 'mp4' }, 'out/report.pdf': { mime: 'application/pdf', text: '%PDF report' } }
     const { bots } = folderBots(files, {
       chat: vi.fn(async () => ({
         messages: [
-          message({ attachments: [{ name: 'report.pdf', path: 'out/report.pdf' }, { name: 'report.pdf', path: 'out/report.pdf' }] }),
-          message({ seq: 2, id: 'm2', text: 'Again', attachments: [{ name: 'report.pdf', path: 'out/report.pdf' }] }),
+          message({ attachments: [{ name: 'report.pdf', path: 'out/report.pdf' }, { name: 'report.pdf', path: 'out/report.pdf' }, { name: 'tour.mp4', path: 'out/tour.mp4' }] }),
+          message({ seq: 2, id: 'm2', text: 'Again', attachments: [{ name: 'report.pdf', path: 'out/report.pdf' }, { name: 'tour.mp4', path: 'out/tour.mp4' }] }),
         ],
       })),
     })
@@ -636,8 +654,10 @@ describe('one preview per file in a bot chat', () => {
     })
     expect(within(first).getAllByRole('button', { name: /^Open report\.pdf/ })).toHaveLength(1)
     const later = document.querySelector<HTMLElement>('[data-message-id="m2"]')!
-    expect(within(later).queryByRole('button', { name: /^Open report\.pdf/ })).toBeNull()
-    const link = within(later).getByRole('button', { name: 'report.pdf: same file as above. Show it' })
+    // A small card is the same card again; only what is large becomes a link.
+    expect(within(later).getAllByRole('button', { name: /^Open report\.pdf/ })).toHaveLength(1)
+    expect(within(later).queryByRole('button', { name: /^Open Video: tour\.mp4/ })).toBeNull()
+    const link = within(later).getByRole('button', { name: 'tour.mp4: same file as above. Show it' })
     const scroll = vi.fn()
     first.scrollIntoView = scroll
     fireEvent.click(link)

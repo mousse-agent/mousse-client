@@ -233,9 +233,14 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     return { files: files.map(({ before: _before, after: _after, ...file }) => file), truncated: false }
   }
 
-  async changedFile(threadId: string, _scope: ReviewScopeKind, file: Pick<ChangedFile, 'path'>): Promise<ChangedFileSides> {
+  /** A file of the thread that is not committed yet (fakeThreadGit.ts). */
+  uncommitted?: (threadId: string, path: string) => ChangedFileSides | undefined
+
+  async changedFile(threadId: string, scope: ReviewScopeKind, file: Pick<ChangedFile, 'path'>): Promise<ChangedFileSides> {
     this.calls.push({ method: 'changedFile', threadId })
     await this.wait()
+    const sides = scope === 'worktree' ? this.uncommitted?.(threadId, file.path) : undefined
+    if (sides) return sides
     const found = FILES.find((entry) => entry.path === file.path)
     if (!found) throw new NetError('not_found', 'This file is gone.')
     return { original: found.before === null ? null : { content: found.before }, modified: found.after === null ? null : { content: found.after } }

@@ -40,6 +40,8 @@ class MousseUploadsPlugin : Plugin() {
             call.getInt("count", 1) ?: 1,
             call.getDouble("sent", 0.0)?.toLong() ?: 0,
             call.getDouble("total", 0.0)?.toLong() ?: 0,
+            call.getObject("words")?.getString("title"),
+            call.getObject("words")?.getString("text"),
         )
         val shown = MousseUploadService.show(context, state)
         call.resolve(com.getcapacitor.JSObject().put("shown", shown))

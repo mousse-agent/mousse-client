@@ -1,7 +1,7 @@
 // Settings › Voice › Listening or Speaking: every model a computer can use for it, its own and online ones, to pick,
 // download and delete there. A tap on a row does the next thing: gets a model that is not there, or uses one that is.
 import { useEffect, useState, type ReactNode } from 'react'
-import type { LocalModelState, SpeechChoice, SpeechKind, SpeechLocalModel, SpeechOptions } from '../../connection/speech'
+import { everyLocalModel, type LocalModelState, type SpeechChoice, type SpeechKind, type SpeechLocalModel, type SpeechOptions } from '../../connection/speech'
 import { ConnectionNotice } from '../components/ConnectionNotice'
 import { Check, Download, Globe, Monitor, Plus, Trash2, X } from '../components/icons'
 import { SearchField, Spinner } from '../components/primitives'
@@ -37,15 +37,31 @@ const RESELLERS = new Set(['speech-openrouter', 'openrouter', 'speech-vercel', '
 export function modelRows(options: SpeechOptions): ModelRow[] {
   const chosen = options.runsElsewhere ? null : options.selection
   const local = options.local.map((model): ModelRow => {
-    const choice: SpeechChoice = { source: 'local', modelId: model.id }
-    const ready = model.state.status === 'downloaded'
-    return { key: `here:${model.id}`, name: model.label, source: HERE, language: modelLanguages(model.description), bytes: model.bytes, ready, used: ready && isSelected(chosen, choice), choice, local: model }
+    // Of a model that comes per language, the one in use is the row's.
+    const used = model.languages?.find(({ id }) => isSelected(chosen, { source: 'local', modelId: id })) ?? model
+    const choice: SpeechChoice = { source: 'local', modelId: used.id }
+    const ready = used.state.status === 'downloaded'
+    return { key: `here:${model.languages ? model.label : model.id}`, name: model.label, source: HERE, language: modelLanguages(model.description), bytes: model.bytes, ready, used: ready && isSelected(chosen, choice), choice, local: { ...model, id: used.id, state: used.state } }
   })
   const online = [...options.providers, ...(options.onlyWhenPicked ?? [])].map((model): ModelRow => {
     const choice: SpeechChoice = { source: 'provider', providerId: model.providerId, modelId: model.modelId }
     return { key: `${model.providerId}:${model.modelId}`, name: model.label, source: model.providerId, sourceName: model.providerLabel, language: { text: '', count: 0 }, bytes: 0, ready: true, used: isSelected(chosen, choice), choice }
   })
   return [...local, ...online]
+}
+
+/**
+ * `rows` with `words` in the name or the provider. Of a model that comes per language, the languages found are rows of
+ * their own, so that a tap is about that language.
+ */
+export function findRows(rows: ModelRow[], words: string): ModelRow[] {
+  return rows.flatMap((row) => {
+    if (`${row.name} ${row.sourceName ?? ''}`.toLowerCase().includes(words)) return [row]
+    return everyLocalModel(row.local?.languages ? [row.local] : []).filter(({ label }) => label.toLowerCase().includes(words)).map((local): ModelRow => {
+      const ready = local.state.status === 'downloaded'
+      return { ...row, key: `here:${local.id}`, name: local.label, language: { text: '', count: 1 }, bytes: local.bytes, ready, used: row.used && local.id === row.local!.id, choice: { source: 'local', modelId: local.id }, local }
+    })
+  })
 }
 
 /** The one in use first, then what is ready, then the rest as the computer lists them; or by one column. */
@@ -92,7 +108,7 @@ function Models({ nodeId, name, kind }: { nodeId: string; name: string; kind: Sp
   const online = [...new Map(rows.filter((row) => row.source !== HERE).map((row) => [row.source, row.sourceName ?? row.source]))]
   const source = picked && (picked === HERE || online.some(([id]) => id === picked)) ? picked : rows.find((row) => row.used)?.source ?? HERE
   const words = find.trim().toLowerCase()
-  const list = sortRows(words ? rows.filter((row) => `${row.name} ${row.sourceName ?? ''}`.toLowerCase().includes(words)) : rows.filter((row) => row.source === source), sort)
+  const list = sortRows(words ? findRows(rows, words) : rows.filter((row) => row.source === source), sort)
   const canAdd = !!view.connections && connectable(view.connections, kind).length > 0
   const hasSizes = list.some((row) => row.local)
   const provider = !words && source !== HERE ? online.find(([id]) => id === source)?.[1] : undefined

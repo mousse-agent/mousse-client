@@ -260,8 +260,28 @@ export class FakeGitHub implements GitHubApi {
   readonly calls: Array<{ method: string; threadId: string; change?: PullRequestChange }> = []
   private readonly pages: GitHubPage[] = [demoFlag('prReady') ? ready(pull()) : demoFlag('prBig') ? big(pull()) : pull(), linked(), issue()]
   private sent = 0
+  /** The pull requests the other threads opened (fakeThreadGit.ts). */
+  private readonly opened = new Map<string, PullRequestDetail>()
 
   constructor(private readonly latencyMs = 0) {}
+
+  /** One that a thread opens: its checks start to run. */
+  open(threadId: string, branch: string, { title, body }: { title: string; body: string }): PullRequestDetail {
+    const number = 424 + this.opened.size
+    const checks = [check('typecheck', 'pending'), check('test', 'pending')]
+    const url = `https://${HOST}/${REPOSITORY}/pull/${number}`
+    const page: PullRequestDetail = {
+      ...pull(), identity: { host: HOST, nameWithOwner: REPOSITORY, number }, number, title, url, body, headRefName: branch, checks: 'pending', checkCounts: countsOf(checks), checkRuns: checks, author: VIEWER,
+      reviewDecision: null, reviews: [], reviewRequests: [], assignees: [], labels: [], comments: [], closingIssues: [], additions: 31, deletions: 3, changedFiles: 3, commitCount: 1, createdAt: ago(0), updatedAt: ago(0),
+      activity: { viewer: VIEWER, canWrite: true, behind: 0, waitingRuns: [], photos: {}, bots: [], events: [], eventsTruncated: false, threads: {}, reactions: {} },
+    }
+    this.opened.set(threadId, page)
+    return page
+  }
+
+  private ofThread(threadId: string): PullRequestDetail | undefined {
+    return threadId === 't-redesign' ? this.pages[0] as PullRequestDetail : this.opened.get(threadId)
+  }
 
   private async answer<T>(method: string, threadId: string, value: () => T, change?: PullRequestChange): Promise<T> {
     this.calls.push({ method, threadId, ...(change ? { change } : {}) })
@@ -271,17 +291,21 @@ export class FakeGitHub implements GitHubApi {
 
   /** As the thread's computer: only what the thread links, or its own repository has. */
   private page(threadId: string, { host, nameWithOwner, number }: GitHubTarget): GitHubPage {
-    const page = threadId === 't-redesign' && host === HOST ? this.pages.find((entry) => entry.number === number && entry.identity.nameWithOwner === nameWithOwner.toLowerCase()) : undefined
+    const pages = threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))
+    const page = host === HOST ? pages.find((entry) => entry.number === number && entry.identity.nameWithOwner === nameWithOwner.toLowerCase()) : undefined
     if (!page) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
     return page
   }
 
   find(threadId: string): Promise<GitPullRequestLookup> {
-    return this.answer('find', threadId, () => (threadId === 't-redesign' ? { state: 'found', pullRequest: this.pages[0] as PullRequestDetail } : { state: 'none', isDefaultBranch: false }))
+    return this.answer('find', threadId, () => {
+      const pullRequest = this.ofThread(threadId)
+      return pullRequest ? { state: 'found', pullRequest } : { state: 'none', isDefaultBranch: false }
+    })
   }
 
   own(threadId: string): Promise<PullRequestDetail> {
-    return this.answer('own', threadId, () => this.pages[0] as PullRequestDetail)
+    return this.answer('own', threadId, () => this.ofThread(threadId) ?? this.pages[0] as PullRequestDetail)
   }
 
   read(threadId: string, target: GitHubTarget): Promise<GitHubPage> {

@@ -675,10 +675,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const filesOffered = useOffered(session?.files, session)
   const terminalsOffered = useOffered(session?.terminals, session)
   const screen = useRef<HTMLElement>(null)
-  // A terminal goes on over the next connection, so it stays through a drop as the thread does.
-  const pageReady = Boolean(panel === 'terminal' ? threadSession : session) && link !== 'removed' && mayWrite((session ?? threadSession)?.access)
+  // A terminal and the thread's changes go on over the next connection, so they stay through a drop as the thread does.
+  const pageReady = Boolean(panel === 'terminal' || panel === 'changes' ? threadSession : session) && link !== 'removed' && mayWrite((session ?? threadSession)?.access)
   const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
   const swipePage = useSwipePage(screen, open, pageReady, () => showPanel('choose'))
+  const changes = store.changes()
   // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
   // list of panels, whichever panel was open last.
   const shownView = swipePage.shown?.view ?? 'choose'
@@ -717,6 +718,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           file={swipePage.shown?.file}
           pullRequest={swipePage.shown?.pullRequest}
           offers={offers}
+          {...(changes ? { changes } : {})}
           {...(session?.panels ? { panels: session.panels } : {})}
           {...(session?.github ? { github: session.github } : {})}
           onShow={showPanel}

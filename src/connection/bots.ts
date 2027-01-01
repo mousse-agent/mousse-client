@@ -6,6 +6,7 @@
 // method it does not offer fails with `BotsUnsupportedError`, and a missing field reads as absent. A
 // computer that turned this phone off lists no bots and refuses every call
 // (`BotsNotSharedError`).
+import { asFileStart, type FileStart } from './fileStart'
 import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
 import type { AppletSubmission } from './types'
@@ -493,6 +494,8 @@ export interface BotFileInfo {
    * (the link gives no change time), so a preview or a copy read to the phone of the old one is not shown for it.
    */
   head?: string
+  /** How it starts, for its card: from a file with words. */
+  start?: FileStart
 }
 
 /** FNV-1a of a page's base64, as 8 hex digits: cheap, and only to tell two versions of one place apart. */
@@ -3256,10 +3259,12 @@ export class SessionBots implements ComputerBots {
     // Only the size and type are wanted: a file over any limit still names them on its first page.
     const page = isObject(raw) && typeof raw.size === 'number' && Number.isSafeInteger(raw.size) && raw.size >= 0 ? raw : undefined
     if (!page) throw new Error('This file couldn’t be read. Try again.')
+    const start = asFileStart(page.start)
     return {
       size: page.size as number,
       mime: str(page.mime)?.slice(0, 128) ?? 'application/octet-stream',
       ...(typeof page.dataB64 === 'string' ? { head: pageHash(page.dataB64) } : {}),
+      ...(start ? { start } : {}),
     }
   }
 

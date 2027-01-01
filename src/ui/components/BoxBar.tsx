@@ -36,7 +36,7 @@ const RowContext = createContext<RowPlace>({ whole: true })
 /** Whether a row shows all it has, or only its first button. */
 export const useWholeRow = (): boolean => useContext(RowContext).whole
 
-export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefined)[] }) {
+export function BoxBar({ items, label = 'Above the message box' }: { items: readonly (BoxBarItem | false | undefined)[]; label?: string }) {
   const rows = items.filter((item): item is BoxBarItem => !!item).sort((a, b) => a.rank - b.rank)
   const lead = rows[0]
   const [open, setOpen] = useState(false)
@@ -99,7 +99,7 @@ export function BoxBar({ items }: { items: readonly (BoxBarItem | false | undefi
     </button>
   )
   return (
-    <section ref={bar} className="m-box-bar" aria-label="Above the message box" data-open={expanded || undefined} style={expanded ? { height } : undefined}>
+    <section ref={bar} className="m-box-bar" aria-label={label} data-open={expanded || undefined} style={expanded ? { height } : undefined}>
       {/* The first row is at the foot of the card, where the closed bar has it; the rest open above it. */}
       <div id={cardId} className="m-box-bar__card">
         {spoken && (

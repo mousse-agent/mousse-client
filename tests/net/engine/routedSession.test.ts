@@ -121,6 +121,18 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpcResult('rpc_2', 'projects.list')).rejects.toMatchObject({ code: 'outcome_uncertain' })
   })
 
+  it('asks the result of a call named by its routed name, unwrapped as the call itself is', async () => {
+    const asked: Array<Record<string, unknown>> = []
+    const { connection, link } = make((stream, message) => {
+      asked.push(message.header)
+      stream.send({ t: 'result', result: asked.length === 1 ? { ok: true, result: { commit: 'abc' } } : { ok: false, error: { code: 'stale', message: 'Files moved.' } } })
+    })
+    expect(await link.rpcResult('rpc_1', 'routed.git.commit', 60_000)).toEqual({ commit: 'abc' })
+    await expect(link.rpcResult('rpc_1', 'routed.git.commit')).rejects.toMatchObject({ code: 'stale' })
+    expect(asked[0]).toMatchObject({ t: 'result.get', id: 'rpc_1' })
+    expect(connection.opened.map((o) => o.label)).toEqual(['mousse.rpc', 'mousse.rpc'])
+  })
+
   it('maps routed refusals to NetErrors with the word as reason', async () => {
     const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'not_found', message: 'That thread is gone.' } } }))
     await expect(link.rpc('threads.get', { threadId: 'x' })).rejects.toMatchObject({ code: 'not_found', reason: 'not_found', message: 'That thread is gone.' })
