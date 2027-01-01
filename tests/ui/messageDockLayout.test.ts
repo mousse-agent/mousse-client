@@ -28,8 +28,8 @@ describe.skipIf(!ready)('the bar for a held message', () => {
     return page
   }
   const measure = (page: Page) => page.evaluate(async () => {
-    // With less motion a change of style still takes 1 ms (app.css): two frames later all is as it stays.
-    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    // With reduced motion every change still takes 1 ms (app.css): until then the box that hides is measured in sight.
+    await Promise.all(document.getAnimations().map((each) => each.finished))
     const dock = document.querySelector('.m-message-dock')!
     const parts = [...dock.querySelectorAll<HTMLElement>('button')]
     return {
