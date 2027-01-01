@@ -984,6 +984,46 @@ describe('answers to approvals and questions', () => {
     store.dispose()
   })
 
+  it('keeps reconnecting for a commit on its way while no screen follows the link, and asks with the same key', async () => {
+    let reachable = true
+    const sessions: Session[] = []
+    const asked: Array<{ key: string; again?: boolean }> = []
+    const store = new ComputerStore({
+      nodeId: 'node',
+      accountId: 'acct',
+      cache: memoryListsCache(),
+      drop: () => undefined,
+      open: async () => {
+        if (!reachable) throw offline()
+        const session = new Session()
+        const first = !sessions.length
+        const git = {
+          // The first link drops before the answer is there.
+          commit: (_threadId: string, _plan: unknown, call: { key: string; again?: boolean }) => {
+            asked.push(call)
+            return first ? new Promise<void>((_, reject) => { session.onStateChange(() => reject(offline())) }) : Promise.resolve()
+          },
+        }
+        sessions.push(Object.assign(session, { git }))
+        return session as unknown as ComputerSession
+      },
+    })
+    const leave = store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    const run = store.commits.start('t1', { branch: 'b', message: 'Back off', selection: { mode: 'all' }, shown: '', steps: ['commit'] })
+    await vi.advanceTimersByTimeAsync(0)
+    leave()
+    reachable = false
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(3 * 60_000)
+    expect(store.commits.of('t1')).toMatchObject({ state: 'running' })
+    reachable = true
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(await run).toMatchObject({ state: 'done' })
+    expect(asked).toEqual([{ key: asked[0]!.key }, { key: asked[0]!.key, again: true }])
+    store.dispose()
+  })
+
   it('makes no dial kept only for an answer once that answer is gone', async () => {
     let opens = 0
     const sessions: Session[] = []
