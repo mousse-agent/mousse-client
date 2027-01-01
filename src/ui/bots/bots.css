@@ -39,8 +39,9 @@
 .bot-row-face.is-resting .bot-face[data-state='paused'][data-drawn] .bot-face-canvas,
 .bot-row-face.is-resting .bot-face[data-state='paused'] .bot-face-shot { opacity: 1; }
 /* A resting face's fade is a layer of its own: an older Android WebView (124) can paint only a sliver of the face in a
- * row after a cold start, until something repaints it. */
-.bot-list-row .bot-face[data-state='paused'] .bot-face-layers { will-change: opacity; }
+ * row, or over a thread the bot started, after a cold start, until something repaints it. */
+.bot-list-row .bot-face[data-state='paused'] .bot-face-layers,
+.bot-thread-banner .bot-face[data-state='paused'] .bot-face-layers { will-change: opacity; }
 .bot-row-dot {
   position: absolute;
   top: 0;
@@ -1563,7 +1564,8 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-request__action { flex: none; color: var(--text-primary); }
 .bot-page__face { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; }
 /* The whole mouse stands in it (`whole`, BotFace.tsx), its body cut at the face's foot. Nothing cuts its head. */
-.bot-page__face .bot-face-window { clip-path: inset(-20px -20px 0); }
+.bot-page__face .bot-face-window,
+.bot-thread-banner .bot-face-window { clip-path: inset(-20px -20px 0); }
 
 @media (prefers-reduced-motion: reduce) {
   .bot-tasks-pill { transition: none; }

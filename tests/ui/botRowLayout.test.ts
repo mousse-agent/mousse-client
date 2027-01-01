@@ -145,11 +145,11 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
   }, 90_000)
 
   /**
-   * The bots of `?header` or `?page` in what frames each one's face, as painted: how far the head and the body reach from
+   * The bots of `?header`, `?page` or `?thread` in what frames each one's face, or the face itself where nothing does, as painted: how far the head and the body reach from
    * the frame's middle, and the face's edges from there. `cut` names the pictures that end in a straight line.
    */
-  async function framed(screen: 'header' | 'page', frame: string) {
-    const page = await browser.newPage({ viewport: { width: 1720, height: 1400 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+  async function framed(screen: 'header' | 'page' | 'thread', frame: string, { height, scale } = { height: 1400, scale: 2 }) {
+    const page = await browser.newPage({ viewport: { width: 1720, height }, deviceScaleFactor: scale, reducedMotion: 'reduce' })
     await page.goto(new URL(`tests/fixtures/botRow/index.html?${screen}`, server.resolvedUrls!.local[0]).href)
     await page.locator(frame).first().waitFor({ timeout: 60_000 })
     // Without the pill, badge and z, which cover some of the face.
@@ -158,7 +158,7 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
       const canvas = document.createElement('canvas')
       const context = canvas.getContext('2d', { willReadFrequently: true })!
       const seen: string[] = []
-      for (const picture of document.querySelectorAll<HTMLImageElement>(`${frame} .bot-face img`)) {
+      for (const picture of document.querySelectorAll<HTMLImageElement>(`${frame} img`)) {
         await picture.decode()
         const side = canvas.width = canvas.height = picture.naturalWidth
         context.drawImage(picture, 0, 0)
@@ -171,7 +171,7 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     }, frame)
     const withFaces = (await page.screenshot()).toString('base64')
     await page.evaluate(async (frame) => {
-      for (const face of document.querySelectorAll<HTMLElement>(`${frame} .bot-face`)) face.style.visibility = 'hidden'
+      for (const face of document.querySelectorAll<HTMLElement>(`:is(${frame}) .bot-face-window`)) face.style.visibility = 'hidden'
       // Painted by the second frame from here.
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
     }, frame)
@@ -190,7 +190,7 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
       return [...document.querySelectorAll<HTMLElement>(frame)].map((element) => {
         const box = element.getBoundingClientRect()
         const [x, y] = [(box.left + box.width / 2) * scale, (box.top + box.height / 2) * scale]
-        const { kind, state, accessory } = element.querySelector<HTMLElement>('.bot-face')!.dataset
+        const { kind, state, accessory } = (element.matches('.bot-face') ? element : element.querySelector<HTMLElement>('.bot-face')!).dataset
         let [head, body, left, top, right, foot] = [0, 0, 0, 0, 0, 0]
         // As far as 12 px past the frame.
         const room = Math.round((box.width / 2 + 12) * scale)
@@ -205,7 +205,7 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
         }
         return { face: `${kind} ${state} ${accessory}`, head, body, left, top, right, foot }
       })
-    }, { shots: [withFaces, without], scale: 2, frame })
+    }, { shots: [withFaces, without], scale, frame })
     await page.close()
     expect(faces).toHaveLength(40)
     // The ear a tilted mouse swings out to the left, which went past the face's own square and was cut there.
@@ -231,5 +231,15 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     expect(tilted).toHaveLength(8)
     expect(tilted.filter((face) => face.left <= 20.5)).toEqual([])
     expect(faces.filter((face) => Math.abs(face.foot - 20) > 0.6)).toEqual([])
+  }, 90_000)
+
+  it('shows the whole head beside “Started by” over a thread in every state, clear of the arrow and the words', async () => {
+    const { cut, faces, tilted } = await framed('thread', '.bot-thread-banner .bot-face', { height: 420, scale: 4 })
+    expect(cut).toEqual([])
+    // The face is 22 px, 11 px from its middle to its side, with 6 px to the arrow and the words.
+    expect(faces.filter((face) => Math.max(face.left, face.top, face.right) > 14 || face.head < 9)).toEqual([])
+    expect(faces.filter((face) => Math.abs(face.foot - 11) > 0.6)).toEqual([])
+    expect(tilted).toHaveLength(8)
+    expect(tilted.filter((face) => face.left <= 11.1)).toEqual([])
   }, 90_000)
 })
