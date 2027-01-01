@@ -172,10 +172,13 @@ function world() {
 let server: ReturnType<typeof world>
 let end: (() => Promise<void>) | undefined
 
-/** The app starts, with nothing in memory. */
 /** How much is encrypted, opened or hashed now: a busy computer takes its time for it. */
 let sealing = 0
-async function start() {
+/**
+ * The app starts, with nothing in memory. `shown`: on the Groups tab. Its list has a live watch of its own, and either that
+ * or what the phone kept may come first: a test about the watch of a message that waits starts on another tab.
+ */
+async function start(shown = true) {
   await end?.()
   vi.resetModules()
   phone.source = server.source
@@ -213,7 +216,7 @@ async function start() {
     /** Signed out, or in as `profile`. */
     async signIn(profile?: string) { server.state.profile = profile; server.state.session++; await act(async () => server.signInChanged()); await settle() },
   }
-  let view = render(<App shown />)
+  let view = render(<App shown={shown} />)
   await settle()
   return app
 }
@@ -951,7 +954,8 @@ describe('a private message', () => {
   it('ends the watch begun for it with its channel', async () => {
     await left('For Jo')
     server.next['groups.private.send'] = [fails('unavailable')]
-    const app = await start()
+    const app = await start(false)
+    await app.show()
     expect(server.watches()).toBe('waiting,list')
     server.state.groups[0]!.channels.pop()
     await app.listAgain()
@@ -962,7 +966,8 @@ describe('a private message', () => {
     await left('For Jo')
     // Access changed as it went: nothing was sent.
     server.next['groups.private.send'] = [fails('not_available')]
-    const app = await start()
+    const app = await start(false)
+    await app.show()
     expect(server.watches()).toBe('waiting,list')
     await app.open('plans')
     expect(server.watches()).toBe('screen')
@@ -989,7 +994,8 @@ describe('a private message', () => {
     server.next['groups.private.send'] = [never]
     await answer(app, 'For Jo')
     server.next['groups.private.send'] = [fails('unavailable')]
-    const next = await start()
+    const next = await start(false)
+    await next.show()
     await talk(next)
     expect(server.state.drafts).toHaveLength(1)
     expect(card()).toBe('Sending privately…For Jo')
