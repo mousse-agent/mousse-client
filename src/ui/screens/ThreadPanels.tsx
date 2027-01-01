@@ -10,6 +10,7 @@ import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, L
 import { IconButton, TopBar } from '../components/primitives'
 import { SteerRow } from '../components/SteerRow'
 import type { GitHubApi } from '../../connection/github'
+import type { ThreadPullRequest } from '../../github/threadPullRequests'
 import type { ThreadPanelsApi } from '../../connection/threadPanels'
 import { GitHubPanel } from '../github/GitHubPanel'
 import { TerminalPanel } from './TerminalPanel'
@@ -93,6 +94,8 @@ export interface ThreadPanelPageProps {
   file?: string
   /** In Pull request: one, or an issue, a link in the thread names, shown in place of the thread's own. */
   pullRequest?: LinkedPullRequest
+  /** Every pull request the thread came with or made, oldest first. */
+  pullRequests?: readonly ThreadPullRequest[]
   offers: PanelOffers
   /** The computer's reads behind Changes, over whichever link is open. */
   changes?: ChangesApi
@@ -114,11 +117,13 @@ export interface ThreadPanelPageProps {
   onOpenInBrowser(url: string): void
   /** Opens a link of the page over it when it is a pull request's or an issue's: false for another. */
   onPageLink(href: string): boolean
+  /** Shows a pull request of the thread over the one that shows. */
+  onPullRequest(picked: LinkedPullRequest): void
   /** The page is on its way out: its route closed, and it slides out. */
   closing?: boolean
 }
 
-export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, offers, changes, panels, github, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, onPageLink, closing }: ThreadPanelPageProps) {
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, pullRequests, offers, changes, panels, github, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, onPageLink, onPullRequest, closing }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
   // A panel's Back goes to the list of panels, as Android's back does; the list's Back goes to the thread.
   const toPanels = <IconButton label="Back to panels" onClick={() => onShow('choose')}><ChevronLeft size={22} /></IconButton>
@@ -159,7 +164,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
         key={pullRequest ? `linked-${openingOf(pullRequest)}` : 'own'} api={github} nodeId={nodeId} threadId={threadId} file={file}
         // One opened from another's page goes back to that one.
         bar={{ leading: <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton>, trailing: choose }}
-        onFile={(opened, replace) => onStep({ file: opened }, replace)} onBack={onBack} onLink={onPageLink} onAsked={onClose}
+        onFile={(opened, replace) => onStep({ file: opened }, replace)} onBack={onBack} onLink={onPageLink} onAsked={onClose} mine={pullRequests} onPullRequest={onPullRequest}
         {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})}
       />
     )

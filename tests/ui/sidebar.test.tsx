@@ -5,6 +5,8 @@ import { chatPreview, hiddenLabel, matchesThreadShow, mergedKey, mergeLists, pro
 import { ARCHIVED_REFRESH_MS, Sidebar } from '../../src/ui/sidebar/Sidebar'
 import type { ComputerLists } from '../../src/connection/types'
 
+const pullRequest = (number: number, state: 'open' | 'merged', checkCounts?: { passed: number; failed: number; pending: number; waiting: number; total: number }) => ({ number, url: `https://github.com/acme/notes/pull/${number}`, nameWithOwner: 'acme/notes', state, ...(checkCounts ? { checkCounts } : {}) })
+
 describe('sidebar', () => {
   beforeEach(() => installMatchMedia())
 
@@ -145,7 +147,7 @@ describe('sidebar', () => {
     it('names the computer on a thread card even with one computer paired, and leaves chat rows alone', () => {
       const one: ComputerLists = {
         projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
-        threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, prCount: 2 }],
+        threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, pullRequests: [pullRequest(1, 'merged'), pullRequest(2, 'open', { passed: 3, failed: 1, pending: 0, waiting: 0, total: 4 })] }],
         chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: 0 }],
         bots: [],
         status: {},
@@ -155,7 +157,10 @@ describe('sidebar', () => {
       const { unmount } = render(<Sidebar lists={one} tab="threads" order="recent" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
       const row = screen.getByText('Only thread').closest('button')!
       expect(within(row).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
-      expect(within(row).getByLabelText('2 pull requests')).toHaveTextContent('2')
+      // The open one, whose checks failed, is what the mark is of.
+      const mark = within(row).getByRole('img', { name: '2 pull requests, 1 open, 1 merged, 1 check failed' })
+      expect(mark).toHaveTextContent('2')
+      expect([...mark.children].map((icon) => (icon as HTMLElement | SVGElement).dataset)).toEqual([{ checks: 'failing' }, { tone: 'passing' }].map((data) => expect.objectContaining(data)))
       unmount()
       render(<Sidebar lists={one} tab="chats" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
       expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()

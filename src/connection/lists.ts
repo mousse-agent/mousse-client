@@ -6,6 +6,7 @@ import type { LiveState } from '../net/liveReader'
 import { accessEnded, type LiveModel } from './liveViews'
 import { mayKeepThread } from './threadCache'
 import { parseBots } from './bots'
+import { threadPullRequestsOf } from '../github/threadPullRequests'
 import type { ComputerLists, ListChat, ListProject, ListsHandlers, ListThread, RunState, ThreadHide, ThreadSetupFailure, ThreadStatus } from './types'
 
 const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed', 'waiting', 'paused'])
@@ -104,15 +105,12 @@ function botsOf(value: Record<string, unknown>): Pick<ListThread, 'startedByBot'
   }
 }
 
-/** What a thread's row shows beside its title: its pull request count and its model's provider. */
-function rowExtras(value: Record<string, unknown>): Pick<ListThread, 'prCount' | 'provider'> {
-  const listed = Array.isArray(value.pullRequests) ? value.pullRequests.filter(isObject) : []
-  const urls = new Set(listed.map((entry) => entry.url).filter((url): url is string => typeof url === 'string'))
-  const link = isObject(value.pullRequest) && typeof value.pullRequest.url === 'string' ? value.pullRequest.url : undefined
-  const prCount = Math.min(listed.length + (link && !urls.has(link) ? 1 : 0), 99)
+/** What a thread's row shows beside its title: its pull requests and its model's provider. */
+function rowExtras(value: Record<string, unknown>): Pick<ListThread, 'pullRequests' | 'provider'> {
+  const pullRequests = threadPullRequestsOf(value)
   const override = isObject(value.modelOverride) ? value.modelOverride : undefined
   const provider = text(override?.instanceId) ?? text(override?.llmProvider)
-  return { ...(prCount ? { prCount } : {}), ...(provider ? { provider: provider.slice(0, 64) } : {}) }
+  return { ...(pullRequests.length ? { pullRequests } : {}), ...(provider ? { provider: provider.slice(0, 64) } : {}) }
 }
 
 /** Where a thread sits in its family (`Thread.lineage`): under a parent (a subagent, a helper mirror) or a side chat. */

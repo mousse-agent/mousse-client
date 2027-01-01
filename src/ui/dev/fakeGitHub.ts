@@ -9,6 +9,7 @@ import { withPullRequestAnswer } from '../../github/headerLogic'
 import type { IssueDetail, IssueLabel } from '../../github/issues'
 import type { PageActivity, RemarkCode, RemarkThread } from '../../github/remarks'
 import type { GitPullRequestLookup, PullRequestCheck, PullRequestCheckLog, PullRequestComment, PullRequestDetail, PullRequestMergeMethod, PullRequestReview } from '../../github/types'
+import type { ThreadPullRequest } from '../../github/threadPullRequests'
 import { diffLines } from '../lib/lineDiff'
 
 const REPOSITORY = 'mousse-agent/mousse-client'
@@ -151,10 +152,13 @@ const check = (name: string, state: PullRequestCheck['state'], minutes = 0): Pul
   name, state, workflowName: 'CI', url: `${PULL}/checks`, job: `job-${name}`, run: 'run-1', ...(minutes ? { startedAt: ago(230), completedAt: ago(230 - minutes) } : {}),
 })
 const CHECKS = [check('unit tests', 'failing', 3), check('android build', 'pending'), check('typecheck', 'passing'), check('lint', 'passing'), check('web build', 'passing'), check('licences', 'passing'), check('ios build', 'skipped')]
+/** As a computer counts them: one that was skipped is among the passed. */
 const countsOf = (checks: readonly PullRequestCheck[]) => {
   const count = (state: PullRequestCheck['state']) => checks.filter((entry) => entry.state === state).length
-  return { passed: count('passing'), failed: count('failing'), pending: count('pending'), waiting: 0, total: checks.length }
+  return { passed: count('passing') + count('skipped'), failed: count('failing'), pending: count('pending'), waiting: 0, total: checks.length }
 }
+/** The two pages with files and commits of their own number; the others have a few. */
+const isLong = ({ number }: GitHubTarget) => number === 412 || number === 2931
 
 const BODY = `Swipe right in a thread to open its panels: files, changes, terminal and the pull request, as they sit beside a thread on the computer.
 
@@ -208,6 +212,32 @@ const pull = (): PullRequestDetail => ({
   imageProxies: { 'https://github.com/user-attachments/assets/7d1f0a4c-7c2e-4a53-9a43-3f1f0f0a1c11': 'https://private-user-images.githubusercontent.com/1/swipe.webm' },
 })
 
+/** The pull requests of the demo threads, as their rows list them. */
+export function fakeThreadPullRequests(threadId: string): ThreadPullRequest[] | undefined {
+  const entry = (number: number, title: string, state: ThreadPullRequest['state'], failed = 0, pending = 0, over: Partial<ThreadPullRequest> = {}): ThreadPullRequest => ({
+    number, url: `https://${HOST}/${over.nameWithOwner ?? REPOSITORY}/pull/${number}`, nameWithOwner: REPOSITORY, title, ...(state ? { state } : {}), checkCounts: { passed: 4 - failed - pending, failed, pending, waiting: 0, total: 4 }, ...over,
+  })
+  switch (threadId) {
+    case 't-redesign': return [entry(2931, 'Open pull request links in the Pull request panel', 'merged', 0, 0, { nameWithOwner: 'mousse-agent/mousse' }), entry(409, 'A list of panels over the thread', 'merged'), entry(412, 'Thread panels on the phone', 'open', 1), entry(415, 'Panels: bigger touch targets', 'open', 0, 0, { isDraft: true })]
+    case 't-relay': return [entry(2950, 'Wait longer between tries after a dropped link', 'open', 0, 2, { nameWithOwner: 'mousse-agent/mousse' })]
+    case 't-voices': return [entry(2938, 'Fetch a voice when it is first picked', 'open', 0, 0, { nameWithOwner: 'mousse-agent/mousse' })]
+    case 't-landing': return [entry(87, 'Shorter words on the landing page', 'merged', 0, 0, { nameWithOwner: 'mousse-agent/website' }), entry(88, 'A bolder headline', 'closed', 0, 0, { nameWithOwner: 'mousse-agent/website' })]
+    default: return undefined
+  }
+}
+
+/** The page of one that a demo thread lists: short, and written by the viewer. */
+function listedPage({ number, url, nameWithOwner, title = '', state = 'open', isDraft, checkCounts }: ThreadPullRequest): PullRequestDetail {
+  const counts = checkCounts!
+  const checks = ['typecheck', 'test', 'build', 'rules'].map((name, index) => check(name, index < counts.failed ? 'failing' : index < counts.failed + counts.pending ? 'pending' : 'passing'))
+  return {
+    ...pull(), identity: { host: HOST, nameWithOwner, number }, number, title, url, state, isDraft: isDraft === true, body: `${title}, and nothing else.`, headRefName: `change-${number}`, headRepository: nameWithOwner, baseRepository: nameWithOwner,
+    checks: counts.failed ? 'failing' : counts.pending ? 'pending' : 'passing', checkCounts: countsOf(checks), checkRuns: checks, author: VIEWER, reviewDecision: null, reviews: [], reviewRequests: [], assignees: [], labels: [], comments: [], closingIssues: [],
+    additions: 31, deletions: 3, changedFiles: 3, commitCount: 1, createdAt: ago(2 * DAY), updatedAt: ago(DAY), ...(state === 'merged' ? { mergedAt: ago(DAY) } : {}), ...(state === 'open' ? {} : { mergeState: 'unknown' as const }),
+    activity: { viewer: VIEWER, canWrite: true, behind: 0, waitingRuns: [], photos: {}, bots: [], events: [], eventsTruncated: false, threads: {}, reactions: {} },
+  }
+}
+
 /** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
 const linked = (): PullRequestDetail => {
   const url = `https://${HOST}/mousse-agent/mousse/pull/2931`
@@ -259,6 +289,8 @@ export class FakeGitHub implements GitHubApi {
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string; change?: PullRequestChange }> = []
   private readonly pages: GitHubPage[] = [demoFlag('prReady') ? ready(pull()) : demoFlag('prBig') ? big(pull()) : pull(), linked(), issue()]
+  /** The other ones the threads' rows list, by their thread. */
+  private readonly listed = new Map(['t-redesign', 't-relay', 't-voices', 't-landing'].map((id) => [id, fakeThreadPullRequests(id)!.filter(({ number }) => number !== 412 && number !== 2931).map(listedPage)]))
   private sent = 0
   /** The pull requests the other threads opened (fakeThreadGit.ts). */
   private readonly opened = new Map<string, PullRequestDetail>()
@@ -291,10 +323,15 @@ export class FakeGitHub implements GitHubApi {
 
   /** As the thread's computer: only what the thread links, or its own repository has. */
   private page(threadId: string, { host, nameWithOwner, number }: GitHubTarget): GitHubPage {
-    const pages = threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))
+    const pages = [...(threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))), ...(this.listed.get(threadId) ?? [])]
     const page = host === HOST ? pages.find((entry) => entry.number === number && entry.identity.nameWithOwner === nameWithOwner.toLowerCase()) : undefined
     if (!page) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
     return page
+  }
+
+  private put(threadId: string, page: GitHubPage, next: GitHubPage): void {
+    for (const pages of [this.pages, this.listed.get(threadId) ?? []] as GitHubPage[][]) if (pages.includes(page)) pages[pages.indexOf(page)] = next
+    if (this.opened.get(threadId) === page) this.opened.set(threadId, next as PullRequestDetail)
   }
 
   find(threadId: string): Promise<GitPullRequestLookup> {
@@ -335,7 +372,7 @@ export class FakeGitHub implements GitHubApi {
           activity: { ...next.activity!, threads: { ...next.activity!.threads, ...Object.fromEntries(comments.map((entry) => [entry.id, thread(entry.id, { reviewId: id })])) } },
         }
       }
-      this.pages[this.pages.indexOf(page)] = next
+      this.put(threadId, page, next)
       return changed
     }, change)
   }
@@ -347,7 +384,7 @@ export class FakeGitHub implements GitHubApi {
   merge(threadId: string, target: GitHubTarget): Promise<void> {
     return this.answer('merge', threadId, () => {
       const page = this.page(threadId, target)
-      this.pages[this.pages.indexOf(page)] = { ...(page as PullRequestDetail), state: 'merged', mergedAt: ago(0) }
+      this.put(threadId, page, { ...(page as PullRequestDetail), state: 'merged', mergedAt: ago(0) })
     })
   }
 
@@ -355,8 +392,8 @@ export class FakeGitHub implements GitHubApi {
     return this.answer('checkLog', threadId, () => ({ step: 'Run npm test', lines: LOG, truncated: true, none: null }))
   }
 
-  files(threadId: string, _target: GitHubTarget, { commit }: { commit?: string } = {}): Promise<PullRequestFiles> {
-    return this.answer('files', threadId, () => ({ headSha: HEAD, files: commit ? LISTED.slice(3, 6) : demoFlag('prBig') ? Array.from({ length: 24 }, (_, copy) => LISTED.map((file) => ({ ...file, path: `packages/part-${copy + 1}/${file.path}` }))).flat() : LISTED, truncated: false }))
+  files(threadId: string, target: GitHubTarget, { commit }: { commit?: string } = {}): Promise<PullRequestFiles> {
+    return this.answer('files', threadId, () => ({ headSha: HEAD, files: commit ? LISTED.slice(3, 6) : !isLong(target) ? LISTED.slice(0, 3) : demoFlag('prBig') ? Array.from({ length: 24 }, (_, copy) => LISTED.map((file) => ({ ...file, path: `packages/part-${copy + 1}/${file.path}` }))).flat() : LISTED, truncated: false }))
   }
 
   file(threadId: string, _target: GitHubTarget, { path }: { path: string }): Promise<PullRequestFileContent> {
@@ -369,9 +406,10 @@ export class FakeGitHub implements GitHubApi {
     })
   }
 
-  commits(threadId: string): Promise<PullRequestCommits> {
+  commits(threadId: string, target?: GitHubTarget): Promise<PullRequestCommits> {
+    const own = !target || isLong(target) ? COMMITS : COMMITS.slice(0, 1)
     return this.answer('commits', threadId, () => ({
-      commits: COMMITS.map(([sha, title, minutes, checks]) => ({ sha: shaOf(sha), title, body: title.startsWith('Leave') ? 'A wide table or a code block keeps its own swipe.' : '', author: AUTHOR, committedAt: ago(minutes), checks })).reverse(), total: COMMITS.length, before: null,
+      commits: own.map(([sha, title, minutes, checks]) => ({ sha: shaOf(sha), title, body: title.startsWith('Leave') ? 'A wide table or a code block keeps its own swipe.' : '', author: AUTHOR, committedAt: ago(minutes), checks })).reverse(), total: own.length, before: null,
     }))
   }
 }
