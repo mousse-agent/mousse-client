@@ -23,6 +23,13 @@ describe('a thread’s pull requests', () => {
     const entries = [pull(1, 'open'), pull(2, 'open', { isDraft: true, title: 'Beds', checkCounts: counts({ failed: 3 }) })]
     expect(asShown(entries, page)).toEqual([pull(1, 'open'), pull(2, 'merged', { title: 'Beds by the wall' })])
     expect(asShown(entries, { ...page, identity: { ...page.identity, host: 'code.acme.example' } })).toEqual(entries)
+    expect(asShown(entries, { ...page, state: 'open', checkCounts: { total: 3 } as never })[1]).toEqual(pull(2, 'open', { title: 'Beds by the wall' }))
+    // The row heard of it after the page was read. A merge stays one.
+    const later = threadPullRequestsOf({ pullRequests: [{ ...pull(2, 'closed'), askedAt: 200 }] })
+    expect(asShown(later, { ...page, state: 'open', askedAt: 100 })).toEqual(later)
+    expect(asShown(later, { ...page, state: 'open', askedAt: 300 })[0]!.state).toBe('open')
+    expect(asShown(later, { ...page, state: 'open' })[0]!.state).toBe('open')
+    expect(asShown(later, { ...page, askedAt: 100 })[0]!.state).toBe('merged')
   })
 
   it('show as the open one that may still need something, and the worst of the open ones’ checks', () => {

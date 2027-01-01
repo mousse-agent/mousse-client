@@ -19,6 +19,8 @@ export interface GitPullRequestInfo {
   checks: PullRequestCheckState
   /** `waiting` counts checks that need a maintainer's approval to run; they are also in `pending`. */
   checkCounts: { passed: number; failed: number; pending: number; waiting: number; total: number }
+  /** When the computer asked the host for this; absent from older computers. */
+  askedAt?: number
 }
 
 export type GitPullRequestLookup =
