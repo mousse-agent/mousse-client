@@ -315,7 +315,7 @@ describe('thread display state', () => {
       // The same state read again, as when the thread is opened anew, goes on; the next retry starts over.
       expect(state(retry).step).toEqual({ kind: 'retrying', until: 1_012_000 })
       expect(state({ ...retry, updatedAt: '2027-01-01T10:00:05.000Z' }).step).toEqual({ kind: 'retrying', until: 1_017_000 })
-      expect(state({ ...retry, step: { kind: 'retrying', attempt: 1 } }).step).toEqual({ kind: 'retrying' })
+      for (const delayMs of [undefined, 0, -5, '12000', Infinity, 1e300]) expect(state({ ...retry, step: { kind: 'retrying', attempt: 1, delayMs } }).step).toEqual({ kind: 'retrying' })
       // It ends with the turn.
       expect(state({ phase: 'completed', step: { kind: 'waiting' } }, projection)).not.toHaveProperty('step')
     } finally {

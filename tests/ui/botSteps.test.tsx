@@ -140,7 +140,7 @@ describe('a quote in plain words', () => {
     expect(line('**1. Take the bus.** [Timetable](https://example.com/bus): `8:10`')).toBe('1. Take the bus. Timetable: 8:10')
     expect(line('2. Pack for wind & rain')).toBe('2. Pack for wind & rain')
     expect(line('I have 3 * 4 apples')).toBe('I have 3 * 4 apples')
-    expect(line('__init__.py, my_notes.md')).toBe('__init__.py, my_notes.md')
+    for (const names of ['__init__.py, my_notes.md', '__init__.py, my notes.md', '_draft_ (2).pdf', `__init__.py, __main__.py, ${'x'.repeat(133)}…`]) expect(line(names)).toBe(names)
   })
 
   it('closes what the cut left open', () => {

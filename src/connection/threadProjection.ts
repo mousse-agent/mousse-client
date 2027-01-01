@@ -29,7 +29,7 @@ function turnStepOf(turn: Record<string, unknown>, threadId: string, now = Date.
   if (step.kind === 'starting' || step.kind === 'waiting' || step.kind === 'reasoning') return { kind: step.kind }
   if (step.kind === 'command') return { kind: 'command', command: typeof step.command === 'string' ? step.command : '' }
   if (step.kind !== 'retrying') return undefined
-  if (typeof step.delayMs !== 'number' || !(step.delayMs > 0)) return { kind: 'retrying' }
+  if (typeof step.delayMs !== 'number' || !(step.delayMs > 0 && step.delayMs <= RETRY_KEPT_MS)) return { kind: 'retrying' }
   for (const [key, at] of retriesSeen) if (now - at > RETRY_KEPT_MS) retriesSeen.delete(key)
   const key = JSON.stringify([threadId, turn.updatedAt, step])
   const seen = retriesSeen.get(key) ?? now

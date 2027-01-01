@@ -273,6 +273,8 @@ describe('timeline format', () => {
     expect(describeTurnProgress([call('r', 'Read', { file_path: '/home/me/garden/notes.md' })], 'thinking', false)).toMatchObject({ label: 'Read', detail: 'notes.md' })
     expect(describeTurnProgress([call('g', 'Generic', { q: 1 }, { tool: tool('Generic', { rawName: 'lookup', input: { q: 1 } }) })], 'thinking', false)?.label).toBe('Used lookup')
     expect(describeTurnProgress([call('m', 'Mcp', { query: 'lake' }, { tool: tool('Mcp', { rawName: 'web_search', server: 'mousse', input: { query: 'lake' }, output: 'ok' }) })], 'thinking', false)).toMatchObject({ label: 'Searched the web', detail: 'lake', tool: 'Mousse' })
+    // One that was stopped part way did not do it.
+    for (const name of ['Edit', 'Bash']) expect(describeTurnProgress([call('i', name, { command: 'make', file_path: 'a.ts' }, { tool: tool(name, { input: { command: 'make', file_path: 'a.ts' }, interrupted: true }) })], 'thinking', false)?.label).toBe('Thinking…')
     // Text after it, or a thought, is what the turn does now.
     expect(describeTurnProgress([bash, item('a', { kind: 'message', text: 'All' , status: 'streaming' })], 'streaming', false)?.label).toBe('Writing…')
     expect(describeTurnProgress([bash], 'thinking', false, { step: { kind: 'reasoning' } })?.label).toBe('Thinking…')

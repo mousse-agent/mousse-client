@@ -101,6 +101,23 @@ describe.skipIf(!ready)('a fold in a conversation', () => {
     await page.close()
   }, 60_000)
 
+  it('goes on without a jump when the conversation grows meanwhile', async () => {
+    const page = await open()
+    await tap(page, 11)
+    await at(page, 40)
+    const moved = await page.evaluate(async () => {
+      const [line, last] = ['button', 'time'].map((name) => [...document.querySelectorAll<HTMLElement>(`article > ${name}`)].at(-1)!)
+      const before = line!.getBoundingClientRect().top
+      last!.style.height = `${last!.offsetHeight + 10}px`
+      await new Promise((done) => setTimeout(done, 80))
+      return before - line!.getBoundingClientRect().top
+    })
+    expect(Math.round(moved)).toBe(10)
+    expect(await finish(page)).toBeLessThan(1)
+    expect(await state(page)).toMatchObject({ rows: 4, fromEnd: 0 })
+    await page.close()
+  }, 60_000)
+
   it('in the middle, moves only what stands below it', async () => {
     const page = await open()
     await page.evaluate(() => {

@@ -1364,7 +1364,8 @@ export function describeTurnProgress(replies: ChatItem[], phase: string | undefi
     return { ...toolProgress(named), ...(running.length > 1 ? { more: running.length - 1 } : {}) }
   }
   if (isLiveThought(last) || step?.kind === 'reasoning') return { kind: 'thinking', label: 'Thinking…' }
-  if (last?.tool && isActivity(last)) return finishedCall(last as ChatItem & { tool: ChatToolCall })
+  // One that was stopped part way did not do it.
+  if (last?.tool && !last.tool.interrupted && isActivity(last)) return finishedCall(last as ChatItem & { tool: ChatToolCall })
   if (setup || step?.kind === 'starting') return { kind: 'starting', label: startingLabel(setup) }
   if (step?.kind === 'waiting') return WAITING
   switch (phase) {

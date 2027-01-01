@@ -63,6 +63,21 @@ describe.skipIf(!ready)('the work behind a turn’s line', () => {
     await page.close()
   }, 60_000)
 
+  it('on a small phone, a long tool name gives way to how many calls run beside it', async () => {
+    const page = await open('?live')
+    await page.setViewportSize({ width: 320, height: 700 })
+    const edges = await page.evaluate(() => ['.m-tl-progress-line__label', '.m-tl-live__more', '.m-tl-live__toggle'].map((name) => {
+      const { left, right } = document.querySelector(`.m-tl-live ${name}`)!.getBoundingClientRect()
+      return [Math.round(left), Math.round(right)]
+    }))
+    const [label, more, toggle] = edges as Array<[number, number]>
+    expect(label![1]).toBeGreaterThan(label![0] + 60)
+    expect(label![1]).toBeLessThanOrEqual(more![0])
+    expect(more![1]).toBeLessThanOrEqual(toggle![0])
+    expect(toggle![1]).toBeLessThanOrEqual(320)
+    await page.close()
+  }, 60_000)
+
   it('taller than the view, opens under the line that was tapped and keeps it in view', async () => {
     const page = await open('?tall')
     expect((await places(page)).fromEnd).toBe(0)

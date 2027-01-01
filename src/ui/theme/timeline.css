@@ -692,8 +692,9 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 /* turn-progress.css: the live line at the end of a running turn, laid out like a tool row so the row that comes
    next takes its place. */
 .m-tl-progress-line { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; font-size: 14px; font-weight: 400; line-height: 22px; user-select: none; }
-.m-tl-progress-line__label { flex: none; white-space: nowrap; }
-.m-tl-progress-line__detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--text-secondary) 55%, transparent); }
+/* What the call works on gives way first, then a long tool name; what follows them never does. */
+.m-tl-progress-line__label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-progress-line__detail { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--text-secondary) 55%, transparent); }
 /* What the line says now takes the place of what it said (SoftSwap.tsx): one fades in as the other fades out over it. */
 .m-tl-swap { position: relative; display: inline-flex; min-width: 0; }
 .m-tl-swap > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }

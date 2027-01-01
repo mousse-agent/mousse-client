@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { replyTop } from '../lib/replyTop'
 import { keepTouch, PULLED_EVENT } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
+import { glidesIn } from '../components/GlideFold'
 
 /** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
 export const END_SLACK = 2
@@ -149,6 +150,8 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   const unfolded = useRef(false)
   /** Where the end was when the view last landed on it. */
   const landed = useRef(0)
+  /** What the view scrolls beside `content` (its padding, a spacer), read while no fold plays. */
+  const around = useRef<number>()
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
     unfolded.current = false
@@ -169,9 +172,14 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
         return
       }
     }
-    element.scrollTop = element.scrollHeight
+    // While a fold glides, what it moves makes the view's scroll height longer than it ends: the end is where the
+    // content's own height puts it, so a reply that grows meanwhile does not throw the view there and back.
+    const height = content.current?.offsetHeight
+    const gliding = around.current !== undefined && height !== undefined && glidesIn(element)
+    if (!gliding && height !== undefined) around.current = element.scrollHeight - height
+    element.scrollTop = gliding ? height + around.current! - element.clientHeight : element.scrollHeight
     landed.current = element.scrollTop
-  }, [scroller, setFollowing])
+  }, [scroller, content, setFollowing])
   const toEnd = useCallback(() => {
     setFollowing(true)
     if (passed.current === undefined) passed.current = null

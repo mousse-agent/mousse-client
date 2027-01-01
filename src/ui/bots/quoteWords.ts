@@ -8,7 +8,7 @@ import { lexAllWords } from '../timeline/markdownLexer'
 /** A quote is kept at this many characters, its last one "…" when it was cut. */
 const CUT_AT = 160
 /** Names of files alone, as a message of files is quoted: text, not Markdown (`__init__.py` is not bold). */
-const FILE_NAMES = /^[\p{L}\p{N}_.-]+\.\w+(?:, [\p{L}\p{N}_.-]+\.\w+)*$/u
+const FILE_NAMES = /^[\p{L}\p{N}_.][\p{L}\p{N}_. ()-]*\.\w+(?:, [\p{L}\p{N}_.][\p{L}\p{N}_. ()-]*\.\w+)*$/u
 
 function wordsOf(tokens: Token[] | undefined): string {
   return (tokens ?? []).map((token) => {
@@ -39,7 +39,8 @@ export function quoteLine(quote: BotChatQuote): string {
   const text = quote.text.replace(/\s+/g, ' ').trim()
   const cut = text.length >= CUT_AT && text.endsWith('…')
   let line = text
-  if (!FILE_NAMES.test(text)) {
+  // (A list of them that was cut ends within a name.)
+  if (!FILE_NAMES.test(cut ? text.slice(0, Math.max(0, text.lastIndexOf(', '))) : text)) {
     // A list item keeps its number.
     const written = (cut ? closed(text.slice(0, -1)) : text).replace(/^(\d{1,9})([.)])(?= )/, '$1\\$2')
     line = wordsOf(lexAllWords(written)).replace(/\s+/g, ' ').trim()

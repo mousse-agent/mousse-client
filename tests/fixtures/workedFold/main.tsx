@@ -24,13 +24,20 @@ const items = Array.from({ length: 5 }, (_, turn): ChatItem[] => {
   ]
 }).flat()
 
+/** `?live`: a turn that runs three calls at once, the last of a tool with a long name. */
+const LIVE = new URLSearchParams(location.search).has('live')
+const live: ChatItem[] = [
+  { id: 'ql', role: 'user', kind: 'message', text: 'And now?', createdAt: at + 9_000_000, status: 'done', turnId: 'run-live' },
+  ...['one', 'two', 'three'].map((id): ChatItem => ({ id, role: 'tool', kind: 'tool', text: '', createdAt: at + 9_001_000, status: 'streaming', turnId: 'run-live', tool: { name: 'Generic', rawName: 'a_service_with_a_very_long_name_for_a_small_phone', title: '', summary: '', details: [], input: { query: 'what it works on' } } })),
+]
+
 function Page() {
   const scroller = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   useFollowEnd(scroller, content)
   return (
     <div ref={scroller} className="m-thread__scroll" style={{ height: 700, overflowY: 'auto', overflowAnchor: 'none', scrollPaddingTop: 80 }}>
-      <div ref={content}><Timeline items={items} display={{ questions: [], phase: 'idle' }} active={false} /></div>
+      <div ref={content}><Timeline items={LIVE ? [...items, ...live] : items} display={{ questions: [], phase: LIVE ? 'tool_running' : 'idle' }} active={LIVE} /></div>
     </div>
   )
 }
