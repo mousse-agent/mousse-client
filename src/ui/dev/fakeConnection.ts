@@ -51,7 +51,7 @@ import { isSteerNotReady, isUncertain, replyGone } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
 import { FakeSecretRequests, FakeThreadSecretShares, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
-import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
+import { demoLongReply, LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
@@ -368,6 +368,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 
 function replyFor(text: string): string {
   if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
+  const long = demoLongReply()
+  if (long) return long.whole
   const { quotes, words } = demoQuotesOf(text)
   if (quotes.length) {
     const more = quotes.length > 1 ? ` and ${quotes.length - 1} more passage${quotes.length > 2 ? 's' : ''}` : ''
@@ -697,7 +699,7 @@ export class FakeSession implements ComputerSession {
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
     const assistantId = `a${this.nextId++}`
-    list.push({ id: assistantId, role: 'assistant', text: '', createdAt: now + 2, status: 'streaming' })
+    list.push({ id: assistantId, role: 'assistant', text: demoLongReply()?.written ?? '', createdAt: now + 2, status: 'streaming' })
     this.runIds.set(threadId, runId)
     options?.accepted?.({ runId })
     this.touch(threadId)

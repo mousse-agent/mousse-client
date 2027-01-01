@@ -56,6 +56,17 @@ export const DEMO_LONG_REPLY = [
   'Want me to open a pull request with this change?',
 ].join('\n')
 
+/**
+ * `&longReply=6`: a message sent in the demo is answered with a reply of that many parts, all but the last two already
+ * written when it starts, to watch and measure a long reply as it grows.
+ */
+export function demoLongReply(search = typeof location === 'undefined' ? '' : location.search): { written: string; whole: string } | undefined {
+  const parts = Number(new URLSearchParams(search).get('longReply')) || 0
+  if (parts < 1) return undefined
+  const all = Array.from({ length: parts }, (_, index) => `# Part ${index + 1}\n\n${DEMO_LONG_REPLY}\n\n`)
+  return { written: all.slice(0, -2).join(''), whole: all.join('') }
+}
+
 /** One long word with no place to break: a made-up token. */
 export const DEMO_UNBROKEN = `Here is the token from the test run: ${'a1B2c3D4e5F6g7H8i9J0'.repeat(40)}`
 

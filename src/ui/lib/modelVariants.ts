@@ -213,7 +213,20 @@ export function compareModelsNewestFirst(a: string, b: string): number {
   return b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' })
 }
 
-export function groupModelsByFamily(providerId: string, models: LlmModelOption[]): ModelFamily[] {
+/** A list's families, by provider. The title bar and the closed model sheet read them on every draw of a thread. */
+const grouped = new WeakMap<LlmModelOption[], Map<string, readonly ModelFamily[]>>()
+
+export function groupModelsByFamily(providerId: string, models: LlmModelOption[]): readonly ModelFamily[] {
+  const known = grouped.get(models) ?? new Map<string, readonly ModelFamily[]>()
+  let families = known.get(providerId)
+  if (!families) {
+    families = familiesOf(providerId, models)
+    grouped.set(models, known.set(providerId, families))
+  }
+  return families
+}
+
+function familiesOf(providerId: string, models: LlmModelOption[]): ModelFamily[] {
   const byFamily = new Map<string, ParsedModelVariant[]>()
   for (const model of models) {
     const parsed = parseModelVariant(model)

@@ -1,0 +1,33 @@
+/* The band over a working line's words (Shine.tsx). A gradient moved behind the letters repainted the text, and ran the
+   page, for every frame the screen showed, 120 times a second on a fast phone. Here a window with soft edges slides over
+   the line, and the lit copy inside slides back by as much, so its letters stay on the line's own. Transforms only. */
+.m-shine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  /* Half the line, lit most in the middle; from just before the line to just past it. */
+  width: 50%;
+  overflow: hidden;
+  color: var(--shine, var(--text-primary));
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000, transparent);
+  pointer-events: none;
+  animation: m-shine 1.2s linear infinite;
+  will-change: transform;
+}
+.m-shine::before {
+  content: attr(data-words);
+  display: block;
+  /* The line's own width. The last bit is for rounding: a copy a hair narrower would end in an ellipsis of its own. */
+  width: calc(200% + 0.05px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: m-shine-words 1.2s linear infinite;
+  will-change: transform;
+}
+@keyframes m-shine { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
+@keyframes m-shine-words { from { transform: translateX(50%); } to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) { .m-shine { display: none; } }
+@media (forced-colors: active) { .m-shine { display: none; } }

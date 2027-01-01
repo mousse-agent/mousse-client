@@ -2,7 +2,7 @@
 // (agent-elements/markdown.tsx). marked only tokenizes; every token renders as a React element,
 // so raw HTML in a reply shows as text and never runs.
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Token, Tokens } from 'marked'
+import type { Token, Tokens, TokensList } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
 import { lexInWorker, useHighlight } from './useHighlight'
 import { Check, Copy, TextWrap } from './icons'
@@ -348,6 +348,32 @@ function blocks(tokens: Token[], key = 'b', live = false): ReactNode[] {
   return tokens.map((token, index) => block(token, `${key}.${index}`, live && index === lastContent(tokens)))
 }
 
+/** One top-level block, drawn again only when its own token changes (`keepWritten`), not with every word of the reply. */
+const Block = memo(function Block({ token, name, live }: { token: Token; name: string; live: boolean }) {
+  return <>{block(token, name, live)}</>
+})
+
+/** The blocks of a whole text, each drawn on its own. */
+function textBlocks(tokens: Token[], live: boolean): ReactNode[] {
+  const last = live ? lastContent(tokens) : -1
+  return tokens.map((token, index) => <Block key={`b.${index}`} token={token} name={`b.${index}`} live={index === last} />)
+}
+
+/** The link addresses a text defines (`[1]: https://…`): one can change how the words before it read. */
+const definitions = (tokens: Token[]): string => JSON.stringify((tokens as Partial<TokensList>).links ?? {})
+
+/**
+ * `next` with the tokens of `last` for the blocks both begin with, so a reply that grows keeps what it has written: only
+ * from the first block that differs on are there new ones. What a block holds follows from its own text, the text before
+ * it and the links defined anywhere.
+ */
+export function keepWritten(last: Token[] | undefined, next: Token[]): Token[] {
+  if (!last?.length || last === next || definitions(last) !== definitions(next)) return next
+  let same = 0
+  while (same < last.length && same < next.length && last[same]!.type === next[same]!.type && last[same]!.raw === next[same]!.raw) same += 1
+  return same ? [...last.slice(0, same), ...next.slice(same)] : next
+}
+
 function lastContent(tokens: Token[]): number {
   let index = tokens.length - 1
   while (index > 0 && tokens[index].type === 'space') index--
@@ -413,8 +439,10 @@ function useTokens(source: string, keep: boolean): Token[] {
   const [shown, setShown] = useState<{ source: string; tokens: Token[] } | undefined>(undefined)
   const cached = markdownTokens.get(source)
   const needsWork = !cached && shown !== undefined && shown.source !== source && typeof Worker !== 'undefined'
+  // What the worker read for this text: a reply being written is not in the cache, and would be lexed again here.
+  const read = shown?.source === source ? shown.tokens : undefined
   // Lex in place when the worker cannot help: a cached text, the first draw, or no workers at all.
-  const direct = useMemo(() => (needsWork ? undefined : cached ?? parseMarkdown(source, keep)), [needsWork, cached, source, keep])
+  const direct = useMemo(() => (needsWork ? undefined : cached ?? read ?? parseMarkdown(source, keep)), [needsWork, cached, read, source, keep])
   useEffect(() => {
     if (direct) {
       if (shown?.source !== source) setShown({ source, tokens: direct })
@@ -499,10 +527,14 @@ export const Markdown = memo(function Markdown({ text, className = '', streaming
   const short = useMemo(() => (!shorten || streaming || full ? undefined : shortenedText(text)), [shorten, streaming, full, text])
   const source = short ?? text
   const lexed = useTokens(source, !streaming)
-  const tokens = useMemo(() => (literalHtml ? withLiteralHtml(lexed) : lexed), [literalHtml, lexed])
+  const written = useRef<Token[]>()
+  const kept = useMemo(() => keepWritten(written.current, lexed), [lexed])
+  useEffect(() => { written.current = kept }, [kept])
+  const tokens = useMemo(() => (literalHtml ? withLiteralHtml(kept) : kept), [literalHtml, kept])
+  const drawn = useMemo(() => textBlocks(tokens, !!streaming), [tokens, streaming])
   return (
     <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>
-      {blocks(tokens, 'b', !!streaming)}
+      {drawn}
       {short !== undefined && (
         <button type="button" className="m-md-more" onClick={() => setFull(true)}>
           Show full message ({Math.ceil((text.length - short.length) / 1000)}k more characters)

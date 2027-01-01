@@ -661,6 +661,19 @@ function steerItemOf(message: DesktopMessage): Pick<ChatItem, 'steerItemId'> {
   return typeof message.steerItemId === 'string' && message.steerItemId ? { steerItemId: message.steerItemId } : {}
 }
 
+/** Thoughts merged before, by the two that were: the same two give the same item, so a row no word changed is not drawn again. */
+const mergedThoughts = new WeakMap<ChatItem, WeakMap<ChatItem, ChatItem>>()
+
+function mergeThoughts(first: ChatItem, next: ChatItem): ChatItem {
+  const known = mergedThoughts.get(first) ?? new WeakMap<ChatItem, ChatItem>()
+  let merged = known.get(next)
+  if (!merged) {
+    merged = { ...first, text: [first.text, next.text].filter((part) => part.trim()).join('\n\n'), status: next.status }
+    mergedThoughts.set(first, known.set(next, merged))
+  }
+  return merged
+}
+
 /**
  * Merges back-to-back thoughts into one row (the latest segment owns the live state) and folds an
  * assistant text that exactly repeats the one before it, like the desktop.
@@ -670,11 +683,7 @@ export function foldItems(items: ChatItem[]): ChatItem[] {
   for (const item of items) {
     const previous = out[out.length - 1]
     if (previous?.kind === 'thinking' && item.kind === 'thinking') {
-      out[out.length - 1] = {
-        ...previous,
-        text: [previous.text, item.text].filter((part) => part.trim()).join('\n\n'),
-        status: item.status,
-      }
+      out[out.length - 1] = mergeThoughts(previous, item)
       continue
     }
     if (
