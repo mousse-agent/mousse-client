@@ -52,7 +52,7 @@ describe('the computer’s answers, as its code makes them', () => {
   })
 
   it.each([
-    ['confirm', { state: 'confirm_on_computer' }], ['adding', { state: 'adding' }], ['added', { state: 'added' }],
+    ['confirm', { state: 'confirm_on_computer' }], ['adding', { state: 'adding' }], ['added', { state: 'added', botId: '0123456789abcdef0123456789abcdef' }],
     ['expired', { state: 'refused', code: 'expired' }], ['notConfirmed', { state: 'refused', code: 'not_confirmed' }],
     ['stale', { state: 'refused', code: 'stale_revision' }], ['unknown', { state: 'unknown' }],
   ] as const)('reads the state `%s`', async (name, state) => {

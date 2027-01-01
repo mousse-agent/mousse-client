@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from '../components/icons'
 import { Button, Field, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -307,6 +307,7 @@ export function AddYourBot({ computers, ...props }: Omit<Parameters<typeof AddBo
   const [nodeId, setNodeId] = useState(() => {
     const asked = askedComputer(signInOf(session), { groupId: group.groupId, memberId: group.myMemberId })
     if (asked) return asked
+    if (props.first) return props.first.nodeId
     const connected = computers.filter(one => one.link)
     return connected.length === 1 ? connected[0]!.nodeId : undefined
   })
@@ -317,7 +318,7 @@ export function AddYourBot({ computers, ...props }: Omit<Parameters<typeof AddBo
       {...(computers.length > 1 ? { onBack: () => setNodeId(undefined) } : {})} />
   }
   return (
-    <Sheet open title="Add your bot" onClose={onClose}>
+    <Sheet open title="Add your bot" onClose={() => onClose()}>
       <div className="mg-sheet mg-stack">
         <p>{computers.length ? 'Which computer is your bot on?' : 'None of your computers can do this now.'}</p>
         {computers.length > 0 && <div className="mg-card">{computers.map(one => (
@@ -334,10 +335,15 @@ export function AddYourBot({ computers, ...props }: Omit<Parameters<typeof AddBo
  * Adds one of this person's own bots, through the computer it is on: which, what for, who can use it, and where. New
  * abilities start at Only me. The person confirms on that computer, and only it says that the bot was added.
  */
-function AddBotSheet({ directory, computer, offered, group, roles: listing, channels, done, onBack, onClose }: {
+function AddBotSheet({ directory, computer, offered, group, roles: listing, channels, first, done, onBack, onClose }: {
   directory: Directory; computer: OwnerComputer; /** The Group gives its roles now. */ offered: boolean; group: GroupInfo; roles: RolesRead
   channels: Pick<ChannelInfo, 'channelId' | 'name' | 'isGeneral'>[]
-  done(): void; /** To the choice of computers, where there is one. */ onBack?(): void; onClose(): void
+  /** The bot it opens with, and where that one is to go. */
+  first?: { nodeId: string; mousseBotId: string; channelId: string }
+  /** `botId`: of the one that was asked for here. */
+  done(botId?: string): void; /** To the choice of computers, where there is one. */ onBack?(): void
+  /** `waits`: the bot that was asked for here, and may still be added. */
+  onClose(waits?: JoinableBot): void
 }) {
   const { groupId, myMemberId: memberId } = group
   const { nodeId, name: where, grant, link } = computer
@@ -357,6 +363,16 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
   const open = isOpen(add)
   // The ID that what is filled in here was sent under.
   const [sentAs, setSentAs] = useState<string>()
+  const wanted = useRef(first?.nodeId === nodeId ? first : undefined)
+  useLayoutEffect(() => {
+    const at = wanted.current, bot = list?.bots.find(one => one.mousseBotId === at?.mousseBotId)
+    if (!at || !list) return
+    wanted.current = undefined
+    // One that is here, or on its way, says so in the list.
+    if (!bot || bot.joined || isOpen(asks.of(bot.mousseBotId))) return
+    setOpened({ bot, snapshotId: list.snapshotId, rolesVersion: list.rolesVersion, past: pastOf(bot.mousseBotId) })
+    setChannelId(at.channelId)
+  }, [list])
   const there = opened && list?.bots.find(one => one.mousseBotId === opened.bot.mousseBotId)
   // One that was sent stays as it was sent. Else it may have gone, or be here already.
   const sent = open && add?.opId === sentAs
@@ -404,7 +420,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
     opening.current = false
     if (!added) return
     for (const mousseBotId of added.split('\n')) asks.forget(mousseBotId)
-    if (!first) latest.current.done()
+    if (!first) latest.current.done(add && add.opId === sentAs ? add.botId : undefined)
   }, [added])
   const stuck = !open && !!link && settled(directory, groupId) && (unread(listing) || (apart && !read.loading && !listing.loading))
   // A yes is to what is on screen, which is what there is now.
@@ -416,7 +432,7 @@ function AddBotSheet({ directory, computer, offered, group, roles: listing, chan
     setSentAs(asks.send({ groupId, channelId, mousseBotId: opened.bot.mousseBotId, snapshotId: opened.snapshotId, ...changeOf(form, true) }))
   }
   // What a refusal said was read.
-  const close = () => { asks.forget(); asks.leave(); onClose() }
+  const close = () => { asks.forget(); asks.leave(); onClose(sent ? opened?.bot : undefined) }
   const back = () => {
     if (bot && !open) { asks.forget(bot.mousseBotId); setOpened(undefined); setChanged(undefined) } else if (onBack) { asks.forget(); onBack() } else close()
   }

@@ -54,7 +54,7 @@ describe('caret queries', () => {
 })
 
 describe('names of a Group', () => {
-  const names = ['Sam', 'Anna Berg', 'José', 'Rosa Diaz', 'Lisa', 'Scout'].map((name) => ({ id: name, name, ...(name === 'Scout' ? { onlyPicked: true as const } : {}) }))
+  const names = ['Sam', 'Anna Berg', 'José', 'Rosa Diaz', 'Lisa', 'Scout'].map((name) => ({ id: name, name, ...(name === 'Scout' ? { adds: () => {} } : {}) }))
 
   it('finds the @ a name is typed after, with spaces in it', () => {
     expect(nameQuery('Hi @Anna B')).toEqual({ query: 'Anna B', start: 3 })
@@ -88,7 +88,7 @@ describe('names of a Group', () => {
     expect(typed(previous, next, caret)).toEqual({ id: name, name, start: next.indexOf('@'), end: next.indexOf('@') + name.length + 1 })
   })
   it.each<[string, string, string]>([
-    ['a bot', '@Scout', '@Scout '],
+    ['a bot that is not there yet', '@Scout', '@Scout '],
     ['a pasted name', 'Hi ', 'Hi @Sam '],
     ['part of a name', '@Anna', '@Anna '],
     ['more than a name', '@Samu', '@Samu '],
