@@ -69,7 +69,7 @@ describe('moving bot faces (the desktop’s performance mode)', () => {
     expect(mousse!.left).toBeCloseTo((60 - mousse!.width) / 2, 3)
   })
 
-  it('leaves the faces outside the header’s glass as their own pictures', () => {
+  it('leaves a face that is not `whole` as its own pictures', () => {
     const { container } = render(<BotFace look={{ colour: 'teal', accessory: 'none' }} state="paused" size={40} view="head" moving />)
     const stage = container.querySelector<HTMLElement>('.bot-face-stage')!
     expect([stage.style.left, stage.style.width, stage.style.transformOrigin]).toEqual(['', '', ''])
