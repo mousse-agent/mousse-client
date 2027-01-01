@@ -112,7 +112,7 @@ import { keepInPlace } from '../lib/keepInPlace'
 import { firstRow, OpeningContext, useOpening } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
 import { useTopRoom } from '../hooks/useTopRoom'
-import { quotedAs, quoteLine, type QuotedAs } from './quoteWords'
+import { quotedAs, quoteLine, withAppletNames, type QuotedAs } from './quoteWords'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps, WorkedToggle } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
@@ -220,7 +220,8 @@ export function quoteOf(message: BotChatMessage): BotChatQuote {
   const shown = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
   // A reply of yours is quoted by its own words, not the quote it opens with.
   const own = message.author === 'owner' ? ownWords(shown).trim() || shown : shown
-  const line = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
+  const first = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
+  const line = withAppletNames(first, message.applets)
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
 }
 

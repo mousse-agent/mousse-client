@@ -160,7 +160,7 @@ describe('a quote in plain words', () => {
     expect(quotedAs(message({ text: 'Names\n\n_draft_.pdf', plainFrom: 0, attachments: [{ name: '_draft_.pdf' }] }))).toBe('names')
     // A picture beside an applet is not a picture alone: the computer names both.
     const budget = message({ text: '[Applet: Budget]', plainFrom: 0, attachments: [{ name: 'chart.png' }], applets: [{ appletId: 'a1', revisionId: 'r1', title: 'Budget' } as NonNullable<BotChatMessage['applets']>[number]] })
-    expect(quoteLine({ id: 'm1', author: 'bot', text: 'Applet: Budget · chart.png' }, quotedAs(budget))).toBe('Applet: Budget · chart.png')
+    expect(quoteLine(quoteOf(budget), quotedAs(budget))).toBe('Applet: Budget · chart.png')
   })
 
   it('keeps a picture’s name that was written or selected as words', () => {
@@ -168,6 +168,8 @@ describe('a quote in plain words', () => {
       expect(quoteLine(quoteOf(message({ text })), quotedAs(message({ text })))).toBe(text)
       expect(quoteLine({ id: 'm1', author: 'bot', text }, 'part')).toBe(text)
     }
+    // Words selected are as they show, whatever they look like.
+    expect(quoteLine({ id: 'm1', author: 'bot', text: '_draft_ (2).pdf' }, 'part')).toBe('_draft_ (2).pdf')
     // The same quote, before and after its message is loaded.
     const quote = { id: 'm1', author: 'bot' as const, text: 'logo.png' }
     expect([quoteLine(quote), quoteLine(quote, 'words'), quoteLine(quote, 1), quoteLine(quote)]).toEqual(['photo', 'logo.png', 'photo', 'photo'])

@@ -51,6 +51,14 @@ export function quotedAs(message: BotChatMessage): QuotedAs {
   return !more && files.length && files.every((file) => isImageFile(file.name)) ? files.length : 'names'
 }
 
+/** A quote's line with the applets of its message named first, as the computer names them (the desktop's `withAppletNames`). */
+export function withAppletNames(line: string, applets: BotChatMessage['applets']): string {
+  const titles = (applets ?? []).map((applet) => applet.title.trim()).filter(Boolean)
+  if (!titles.length) return line
+  const names = `${titles.length === 1 ? 'Applet' : 'Applets'}: ${titles.join(', ')}`
+  return line ? `${names} · ${line}` : names
+}
+
 /** Each quote's line, read once: the one above the message box is drawn again and again while a reply is written. */
 const read = new WeakMap<BotChatQuote, { as?: QuotedAs; line: string }>()
 
@@ -71,12 +79,13 @@ export function quoteLine(quote: BotChatQuote, as?: QuotedAs): string {
 
 function lineOf(quote: BotChatQuote, as?: Exclude<QuotedAs, number>): string {
   const text = quote.text.replace(/\s+/g, ' ').trim()
+  // Names, and words selected as they show, are no Markdown.
+  if (as === 'names' || as === 'part') return text || 'Files'
   const cut = text.length >= CUT_AT && text.endsWith('…')
   let line = text
   const names = text.split(', ')
-  const looksNamed = () => (cut ? CUT_NAMES : FILE_NAMES).test(text) && !UNDERLINED.test(text)
-  if (as === undefined && names.every((name) => !/\s/.test(name) && isImageFile(name))) line = photosLabel(names.length)
-  else if (as === 'words' || (as !== 'names' && !looksNamed())) {
+  if (!as && names.every((name) => !/\s/.test(name) && isImageFile(name))) line = photosLabel(names.length)
+  else if (as || !(cut ? CUT_NAMES : FILE_NAMES).test(text) || UNDERLINED.test(text)) {
     // A list item keeps its number.
     const written = (cut ? closed(text.slice(0, -1)) : text).replace(/^(\d{1,9})([.)])(?= )/, '$1\\$2')
     line = wordsOf(lexAllWords(written)).replace(/\s+/g, ' ').trim()
