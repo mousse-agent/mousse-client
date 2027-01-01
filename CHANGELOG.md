@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
 - Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.
 - Cards a bot designs itself, like a weather card or a timetable, now show in its chat on the phone.

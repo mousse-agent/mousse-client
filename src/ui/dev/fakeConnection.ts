@@ -467,6 +467,8 @@ export class FakeSession implements ComputerSession {
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
+    // By name, so the busy ones are not on top by themselves.
+    if (opts.manyProjects) this.projects.sort((a, b) => a.name.localeCompare(b.name))
     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar, opts.speechSet)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.botComputers ? demoBotsOn(nodeId, BASE_TIME) : opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId) ? [] : undefined)
     this.linkPreviews = new FakeLinkPreviews(opts.latencyMs)
