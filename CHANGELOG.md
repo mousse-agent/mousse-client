@@ -17,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In threads and bot chats, Go to latest is a small round arrow at the side. It no longer covers what you read.
 - Group channels have the same arrow now, after you scroll up. Tap it to go back to the newest messages.
 - Scrolling up in a Group or bot chat shows a small spinner while earlier messages load, in place of the words.
+- In the bot list, the circle behind each face is now filled with that bot's own colour.
 - In the bot list, a bot's computer now has its own small line under the message, so more of the message shows.
 - In the bot list, each bot's face now stands in a thin circle, and a sleeping mouse's ears are no longer cut off.
 - At the top of a bot's chat and its own page, a sleeping mouse's ear is no longer cut off either.

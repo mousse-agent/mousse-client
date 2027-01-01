@@ -38,8 +38,9 @@ export interface BotFaceProps {
    */
   moving?: boolean
   /**
-   * The head stands in a round frame (the Bots list). The `head` pictures end at a square that a tilted head's ear
-   * crosses, so these are the `full` ones, placed by `face.css` so the ears fit and only the circle cuts the body.
+   * The head stands in a circle tinted with the bot's colour (the Bots list). The `head` pictures end at a square that a
+   * tilted head's ear crosses, so these are the `full` ones, placed by `face.css` so the ears fit and only the circle cuts
+   * the body.
    * Always the pictures, also with `LIVE_FACES`.
    */
   round?: boolean
@@ -99,7 +100,8 @@ export function BakedBotFace(props: BotFaceProps) {
   const { look, state, size, view } = normalizeFaceProps(props)
   const [failed, setFailed] = useState(false)
   const motionOff = useMotionScale() === 0
-  if (failed) return props.round ? <span className="bot-face bot-face--round" style={{ width: size, height: size }}><BotFaceStill {...props} /></span> : <BotFaceStill {...props} />
+  const box = { width: size, height: size, ...(props.round ? { '--bot-face-colour': BOT_COLOUR_HEX[look.colour] } : {}) } as CSSProperties
+  if (failed) return props.round ? <span className="bot-face bot-face--round" style={box}><BotFaceStill {...props} /></span> : <BotFaceStill {...props} />
   const place = props.whole ? wholeHeadPlace(look, state, size) : undefined
   const layers = (
     <BakedLayers
@@ -114,7 +116,7 @@ export function BakedBotFace(props: BotFaceProps) {
   return (
     <span
       className={`bot-face${props.round ? ' bot-face--round' : ''}${props.className ? ` ${props.className}` : ''}`}
-      style={{ width: size, height: size }}
+      style={box}
       data-state={state}
       data-view={view}
       data-colour={look.colour}
