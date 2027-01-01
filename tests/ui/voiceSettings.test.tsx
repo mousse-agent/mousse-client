@@ -6,7 +6,7 @@ import { LinkDownError, type MousseConnection } from '../../src/connection/types
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { resetVoicePrefs, setSpeechComputer, setVoiceValues, speechComputer, voicePill, voiceValues } from '../../src/ui/lib/voicePrefs'
-import { modelLanguages, voiceMouse, voiceName, languageChoices } from '../../src/ui/settings/speechNames'
+import { modelLanguages, voiceMouse, voiceName } from '../../src/ui/settings/speechNames'
 import { SpeechSetup } from '../../src/ui/settings/speechSetup'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetBackgroundVoice, type PillAccess } from '../../src/ui/speech/backgroundVoice'
@@ -102,6 +102,44 @@ describe('Settings › Voice', () => {
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'French' }))
     await waitFor(() => expect(speech.language).toBe('fr'))
     expect(await screen.findByRole('button', { name: 'Language French' })).toBeInTheDocument()
+  })
+
+  it('listens in another language of a model that comes per language, downloaded first, and keeps the one picked last', async () => {
+    setSpeechComputer('node-studio')
+    const { connection } = renderApp({ signedIn: true, speechSet: true, routes: VOICE })
+    const speech = await studio(connection)
+    speech.states['tinyasr-en'] = { status: 'downloaded' }
+    speech.selections.dictation = { source: 'local', modelId: 'tinyasr-en', label: 'TinyASR English' }
+    const ends = new Map<string, () => void>()
+    vi.spyOn(speech, 'download').mockImplementation((_kind, id) => new Promise((resolve) => ends.set(id, () => resolve((speech.states[id] = { status: 'downloaded' })))))
+    fireEvent.click(await screen.findByRole('button', { name: /^Listening/ }))
+    await screen.findByRole('button', { name: 'TinyASR, in use' })
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('button', { name: 'Listening TinyASR' })).toBeInTheDocument()
+
+    const pick = (language: string, now: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name: now }))
+      const sheet = within(screen.getByRole('dialog', { name: 'Language' }))
+      fireEvent.change(sheet.getByRole('searchbox'), { target: { value: language.slice(0, 4) } })
+      fireEvent.click(sheet.getByRole('button', { name: language }))
+    }
+    pick('Hindi', /^Language English/)
+    pick('Tamil', /^Language Hindi 0%/)
+    await act(async () => ends.get('tinyasr-ta')!())
+    await waitFor(() => expect(speech.selections.dictation?.modelId).toBe('tinyasr-ta'))
+    await act(async () => ends.get('tinyasr-hi')!())
+    expect(await screen.findByRole('button', { name: 'Language Tamil' })).toBeInTheDocument()
+    expect(speech.selections.dictation?.modelId).toBe('tinyasr-ta')
+  })
+
+  it('finds a language among the models, and a tap downloads that one', async () => {
+    const { connection } = renderApp({ signedIn: true, speechSet: true, routes: models('dictation') })
+    const speech = await studio(connection)
+    const download = vi.spyOn(speech, 'download')
+    expect(await screen.findByRole('button', { name: 'Download TinyASR' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'tamil' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Download TinyASR Tamil' }))
+    expect(download.mock.calls[0]!.slice(0, 2)).toEqual(['dictation', 'tinyasr-ta'])
   })
 
   it('moves a speed asked for by voice on this phone along with the computer’s, or a change here would do nothing', async () => {
@@ -331,10 +369,5 @@ describe('names', () => {
     expect(modelLanguages('English, fastest')).toEqual({ text: 'EN', count: 1 })
     expect(modelLanguages('French voices')).toEqual({ text: 'FR', count: 1 })
     expect(modelLanguages('')).toEqual({ text: '', count: 0 })
-  })
-
-  it('offers a small model only the languages it knows, with no Auto', () => {
-    expect(languageChoices('tinyasr-en-es-it-pt', 'auto')).toMatchObject({ picked: 'en', choices: [{ id: 'en' }, { id: 'it' }, { id: 'pt' }, { id: 'es' }] })
-    expect(languageChoices('whisper-small', 'auto').choices[0]).toEqual({ id: 'auto', name: 'Auto' })
   })
 })

@@ -201,6 +201,7 @@ html[data-theme='light'] .s-menu { --s-desc: var(--text-secondary); }
 .s-models { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .s-model, .s-models__head { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 38px 62px 40px; align-items: center; }
 .s-model { min-height: 48px; }
+.s-model--language { grid-template-columns: minmax(0, 1fr) 62px 40px; }
 .s-model::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--ui-line); opacity: 0.7; pointer-events: none; }
 .s-models__sort { min-height: 40px; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; text-align: left; color: var(--text-secondary); -webkit-tap-highlight-color: transparent; }
 .s-models__sort[data-end] { text-align: right; }
