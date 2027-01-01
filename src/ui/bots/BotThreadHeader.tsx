@@ -21,7 +21,7 @@ export function BotThreadHeader({ bot, thread, onBackToBot }: {
     >
       <button type="button" className="bot-thread-banner__back" onClick={onBackToBot} aria-label={`Back to ${bot.name}’s chat`}>
         <ChevronLeft size={15} aria-hidden />
-        <LazyBotFace look={bot.look} state={bot.state} size={22} view="head" still />
+        <LazyBotFace look={bot.look} state={bot.state} size={22} view="head" whole still />
         <span>Started by <strong>{bot.name}</strong></span>
       </button>
       {meta && <span className="bot-thread-banner__meta">{meta}</span>}
