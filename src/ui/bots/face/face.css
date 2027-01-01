@@ -94,6 +94,7 @@
    eyes, nose and whiskers turn round the head in two halves by transforms and short animations; the stage hops and
    shudders. Nothing loops. */
 .bot-face-stage { transform-origin: 50% 92%; }
+.bot-face-window,
 .bot-face-eyes,
 .bot-face-eye,
 .bot-face-blink,

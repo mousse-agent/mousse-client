@@ -1,5 +1,6 @@
 // A bot's row in Chromium with the app's styles: the message has the row's whole width, the computer a line of its own
-// under it, and Offline is never cut and stays readable. Its round face holds the whole head. Locally it runs when Playwright's Chromium is installed
+// under it, and Offline is never cut and stays readable. Its round face holds the whole
+// head, as the glass in the chat's header does. Locally it runs when Playwright's Chromium is installed
 // (`npx playwright install chromium`); CI installs it.
 import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -141,5 +142,71 @@ describe.skipIf(!ready)('a bot’s row with its computer', () => {
     expect(faces.filter((face) => face.outside > 0)).toEqual([])
     // Large enough to fill the circle, whose cut is then the body's only edge.
     expect(faces.filter((face) => face.reach < 0.7 || !face.body)).toEqual([])
+  }, 90_000)
+
+  it('shows the whole head in the glass of the chat header in every state, and the glass cuts the body inside its rim', async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 1400 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+    await page.goto(new URL('tests/fixtures/botRow/index.html?header', server.resolvedUrls!.local[0]).href)
+    await page.locator('.bot-header__glass').first().waitFor({ timeout: 60_000 })
+    // Without the pill, badge and z, which cover some of the face.
+    await page.addStyleTag({ content: '.bot-header__name, .bot-header__status, .bot-sticker, .bot-face-z { visibility: hidden !important }' })
+    const cut = await page.evaluate(async () => {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d', { willReadFrequently: true })!
+      const seen: string[] = []
+      for (const face of document.querySelectorAll<HTMLElement>('.bot-header .bot-face')) {
+        for (const picture of face.querySelectorAll('img')) {
+          await picture.decode()
+          const side = canvas.width = canvas.height = picture.naturalWidth
+          context.drawImage(picture, 0, 0)
+          const { data } = context.getImageData(0, 0, side, side)
+          const drawn = (x: number, y: number) => data[(y * side + x) * 4 + 3]! >= 60
+          // Something drawn right at the picture's top or sides goes on past it: a straight cut.
+          for (let at = 0; at < side; at++) if (drawn(at, 0) || drawn(0, at) || drawn(side - 1, at)) { seen.push(new URL(picture.src).pathname); break }
+        }
+      }
+      return [...new Set(seen)]
+    })
+    const withFaces = (await page.screenshot()).toString('base64')
+    await page.evaluate(async () => {
+      for (const face of document.querySelectorAll<HTMLElement>('.bot-face')) face.style.visibility = 'hidden'
+      // Painted by the second frame from here.
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    })
+    const without = (await page.screenshot()).toString('base64')
+    const faces = await page.evaluate(async ({ shots, scale }) => {
+      const [face, empty] = await Promise.all(shots.map(async (png) => {
+        const picture = new Image()
+        picture.src = `data:image/png;base64,${png}`
+        await picture.decode()
+        const canvas = document.createElement('canvas')
+        ;[canvas.width, canvas.height] = [picture.width, picture.height]
+        const context = canvas.getContext('2d', { willReadFrequently: true })!
+        context.drawImage(picture, 0, 0)
+        return context.getImageData(0, 0, picture.width, picture.height)
+      })) as [ImageData, ImageData]
+      return [...document.querySelectorAll<HTMLElement>('.bot-header__glass')].map((glass) => {
+        const box = glass.getBoundingClientRect()
+        const [x, y] = [(box.left + box.width / 2) * scale, (box.top + box.height / 2) * scale]
+        const { kind, state, accessory } = glass.querySelector<HTMLElement>('.bot-face')!.dataset
+        let [head, body] = [0, 0]
+        // What the face paints, as far as 12 px past the glass: how far its head and its body reach from the middle.
+        const room = Math.round((box.width / 2 + 12) * scale)
+        for (let down = -room; down < room; down++) for (let across = -room; across < room; across++) {
+          const at = (Math.round(y + down) * face.width + Math.round(x + across)) * 4
+          if (Math.max(...[0, 1, 2].map((part) => Math.abs(face.data[at + part]! - empty.data[at + part]!))) <= 8) continue
+          const far = Math.hypot(across + 0.5, down + 0.5) / scale
+          if (down < 12 * scale) head = Math.max(head, far)
+          else body = Math.max(body, far)
+        }
+        return { face: `${kind} ${state} ${accessory}`, head, body }
+      })
+    }, { shots: [withFaces, without], scale: 2 })
+    await page.close()
+    expect(cut).toEqual([])
+    expect(faces).toHaveLength(40)
+    // The glass is 76 px with a 1 px rim. The ears keep off it, and the body goes on down to it.
+    expect(faces.filter((face) => face.head > 36 || face.head < 25)).toEqual([])
+    expect(faces.filter((face) => face.body > 37.8 || face.body < 36)).toEqual([])
   }, 90_000)
 })

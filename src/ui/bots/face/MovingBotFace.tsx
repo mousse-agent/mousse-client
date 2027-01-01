@@ -5,7 +5,7 @@ import { botEyesOf, botKindOf, type KnownBotLook } from '../look'
 import { a11y, PausedZ, type BotFaceState } from './BotFace'
 import { bakedFaceLayers, bakedFaceUrl, type BakedFace, type BakedFaceView } from './bakedFaces'
 import { movingFaceGeometry, type MovingFaceGeometry } from './faceGeometry'
-import { hop } from './facePoses'
+import { hop, wholeHeadPlace } from './facePoses'
 
 /**
  * A bot face that moves without WebGL, as the desktop's performance mode (Settings → Labs → Performance, its
@@ -22,27 +22,33 @@ export interface MovingBotFaceProps {
   state: BotFaceState
   size: number
   view: BakedFaceView
+  /** The head drawn from the `full` pictures, cut by what frames it alone (`BotFaceProps.whole`). */
+  whole?: boolean
   label?: string
   className?: string
 }
 
-export function MovingBotFace({ look, state, size, view, label, className }: MovingBotFaceProps) {
+export function MovingBotFace({ look, state, size, view, whole, label, className }: MovingBotFaceProps) {
   const root = useRef<HTMLSpanElement>(null)
   const stage = useRef<HTMLSpanElement>(null)
   const eyes = useRef<(HTMLSpanElement | null)[]>([null, null])
   const blinks = useRef<(HTMLSpanElement | null)[]>([null, null])
   const features = useRef<HTMLSpanElement>(null)
   const halves = useRef<(HTMLSpanElement | null)[]>([null, null])
-  const layers = bakedFaceLayers(look, state, view, size)
+  // The pictures drawn, and their side: with `whole` larger than the face, lying over it.
+  const place = whole ? wholeHeadPlace(look, state, size) : undefined
+  const shown = place ? 'full' : view
+  const side = place?.size ?? size
+  const layers = bakedFaceLayers(look, state, shown, size)
   const eyeLayer = layers.find((face) => face.layer.layer === 'eyes')
   const noseLayer = layers.find((face) => face.layer.layer === 'nose')
   const whiskerLayer = layers.find((face) => face.layer.layer === 'whiskers')
   const featureLayers = [noseLayer, whiskerLayer].filter((face): face is BakedFace => face !== undefined)
   const seen = useOnScreen(root)
   const geometry = useMemo(
-    () => movingFaceGeometry(look, state, view, size),
+    () => movingFaceGeometry(look, state, shown, side),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [look.colour, look.accessory, look.kind, look.eyes, state, view, size],
+    [look.colour, look.accessory, look.kind, look.eyes, state, shown, side],
   )
   const live = useRef(geometry)
   live.current = geometry
@@ -50,7 +56,10 @@ export function MovingBotFace({ look, state, size, view, label, className }: Mov
   useEffect(() => {
     if (!seen) return
     return direct(state, () => live.current, stage, eyes, blinks, halves, Math.random, features)
-  }, [seen, state, size, view, look.accessory, look.kind, look.eyes])
+  }, [seen, state, side, shown, look.accessory, look.kind, look.eyes])
+
+  // It hops and leans from the same point of the face as one without `whole` (`.bot-face-stage`).
+  const stageAt = place && { left: place.left, top: place.top, width: side, height: side, transformOrigin: `${size * 0.5 - place.left}px ${size * 0.92 - place.top}px` }
 
   return (
     <span
@@ -66,54 +75,56 @@ export function MovingBotFace({ look, state, size, view, label, className }: Mov
       data-moving={seen ? 'true' : undefined}
       {...a11y(label)}
     >
-      <span className="bot-face-layers bot-face-stage" ref={stage} aria-hidden>
-        {layers.map((face) => {
-          if (face === eyeLayer) {
-            return (
-              <span key="eyes" className="bot-face-eyes">
-                {([0, 1] as const).map((index) => {
-                  const place = geometry.eyes[index]
-                  const origin = `${place.x.toFixed(2)}px ${place.y.toFixed(2)}px`
-                  return (
+      <span className="bot-face-window" aria-hidden>
+        <span className="bot-face-layers bot-face-stage" ref={stage} style={stageAt} aria-hidden>
+          {layers.map((face) => {
+            if (face === eyeLayer) {
+              return (
+                <span key="eyes" className="bot-face-eyes">
+                  {([0, 1] as const).map((index) => {
+                    const place = geometry.eyes[index]
+                    const origin = `${place.x.toFixed(2)}px ${place.y.toFixed(2)}px`
+                    return (
+                      <span
+                        key={index}
+                        className="bot-face-eye"
+                        ref={(element) => { eyes.current[index] = element }}
+                        style={{
+                          transformOrigin: origin,
+                          clipPath: index === 0 ? `inset(0 ${(side - geometry.seam).toFixed(2)}px 0 0)` : `inset(0 0 0 ${geometry.seam.toFixed(2)}px)`,
+                        }}
+                      >
+                        <span className="bot-face-blink" ref={(element) => { blinks.current[index] = element }} style={{ transformOrigin: origin }}>
+                          <LayerPicture face={face} />
+                        </span>
+                      </span>
+                    )
+                  })}
+                </span>
+              )
+            }
+            if (face === noseLayer) {
+              return (
+                <span key="features" className="bot-face-features" ref={features}>
+                  {([0, 1] as const).map((half) => (
                     <span
-                      key={index}
-                      className="bot-face-eye"
-                      ref={(element) => { eyes.current[index] = element }}
+                      key={half}
+                      className="bot-face-half"
+                      ref={(element) => { halves.current[half] = element }}
                       style={{
-                        transformOrigin: origin,
-                        clipPath: index === 0 ? `inset(0 ${(size - geometry.seam).toFixed(2)}px 0 0)` : `inset(0 0 0 ${geometry.seam.toFixed(2)}px)`,
+                        clipPath: half === 0 ? `inset(0 ${(side - geometry.seam - 0.5).toFixed(2)}px 0 0)` : `inset(0 0 0 ${(geometry.seam - 0.5).toFixed(2)}px)`,
                       }}
                     >
-                      <span className="bot-face-blink" ref={(element) => { blinks.current[index] = element }} style={{ transformOrigin: origin }}>
-                        <LayerPicture face={face} />
-                      </span>
+                      {featureLayers.map((feature) => <LayerPicture key={feature.layer.layer} face={feature} />)}
                     </span>
-                  )
-                })}
-              </span>
-            )
-          }
-          if (face === noseLayer) {
-            return (
-              <span key="features" className="bot-face-features" ref={features}>
-                {([0, 1] as const).map((half) => (
-                  <span
-                    key={half}
-                    className="bot-face-half"
-                    ref={(element) => { halves.current[half] = element }}
-                    style={{
-                      clipPath: half === 0 ? `inset(0 ${(size - geometry.seam - 0.5).toFixed(2)}px 0 0)` : `inset(0 0 0 ${(geometry.seam - 0.5).toFixed(2)}px)`,
-                    }}
-                  >
-                    {featureLayers.map((feature) => <LayerPicture key={feature.layer.layer} face={feature} />)}
-                  </span>
-                ))}
-              </span>
-            )
-          }
-          if (face === whiskerLayer) return null
-          return <LayerPicture key={face.layer.layer} face={face} />
-        })}
+                  ))}
+                </span>
+              )
+            }
+            if (face === whiskerLayer) return null
+            return <LayerPicture key={face.layer.layer} face={face} />
+          })}
+        </span>
       </span>
       {state === 'paused' && <PausedZ size={size} />}
     </span>
