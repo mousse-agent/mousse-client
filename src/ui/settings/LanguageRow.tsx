@@ -18,6 +18,7 @@ export function LanguageRow({ kind, options, view, setup }: { kind: SpeechKind; 
   const used = options.selection?.modelId
   const share = ({ id }: SpeechLanguage): string => `${Math.floor((view.downloads.get(id) ?? 0) * 100)}%`
   const coming = model.languages.filter(({ id }) => view.downloads.has(id)).at(-1)
+  const searched = model.languages.length > 12
   const words = find.trim().toLowerCase()
   // The one in use first, then the ones that are there, then the rest by name.
   const rank = ({ id, state }: SpeechLanguage): number => (id === used ? 0 : state.status === 'downloaded' ? 1 : 2)
@@ -38,8 +39,8 @@ export function LanguageRow({ kind, options, view, setup }: { kind: SpeechKind; 
         onClick={() => setOpen(true)}
       />
       <Sheet open={open} title="Language" onClose={close} swipeToClose>
-        {model.languages.length > 12 && <SearchField value={find} onChange={setFind} placeholder="Search languages" />}
-        <ul className="s-models" aria-label="Languages">
+        {searched && <SearchField value={find} onChange={setFind} placeholder="Search languages" />}
+        <ul className="s-models" aria-label="Languages" data-searched={searched || undefined}>
           {list.map((entry) => (
             <li key={entry.id} className="s-model s-model--language" data-ready={entry.state.status === 'downloaded' || undefined} data-used={entry.id === used || undefined}>
               <button type="button" className="s-model__pick" aria-current={entry.id === used || undefined} onClick={() => pick(entry)}>
