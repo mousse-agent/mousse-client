@@ -87,25 +87,8 @@ html[data-theme='light'] {
 .m-tl-reply-gap { flex: none; height: 20px; }
 
 /* ---------- Shimmer (agent-ui.css .an-text-shimmer) ---------- */
-@keyframes m-tl-shimmer { from { background-position: 100% center; } to { background-position: 0% center; } }
-.m-tl-shimmer--active {
-  /* The resting colour and the band that sweeps it; light sets its own pair above. */
-  background-image: linear-gradient(
-    90deg,
-    var(--an-shimmer-base, var(--an-foreground-subtle)) 0%,
-    var(--an-shimmer-base, var(--an-foreground-subtle)) 40%,
-    var(--an-shimmer-peak, var(--an-foreground-muted)) 50%,
-    var(--an-shimmer-base, var(--an-foreground-subtle)) 60%,
-    var(--an-shimmer-base, var(--an-foreground-subtle)) 100%
-  );
-  background-size: 250% 100%;
-  background-repeat: no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent !important;
-  animation: m-tl-shimmer 1.2s linear infinite;
-}
-.m-tl-shimmer--active * { color: transparent !important; }
+/* The words at rest, and the band that sweeps them (components/shine.css); light sets its own pair above. */
+.m-tl-shimmer--active { position: relative; overflow: hidden; color: var(--an-shimmer-base, var(--an-foreground-subtle)) !important; --shine: var(--an-shimmer-peak, var(--an-foreground-muted)); }
 
 /* thinking-icon.css: while the model thinks the brain pulses gently, like a running tool's icon: opacity only, in
    steps. Still with reduced motion and once the thought is done. */
@@ -900,8 +883,7 @@ html[data-theme='light'] .m-approval { box-shadow: inset 0 0 0 1px var(--ui-line
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .m-tl-shimmer--active { animation: none; background: none; color: var(--text-secondary) !important; }
-  .m-tl-shimmer--active * { color: inherit !important; }
+  .m-tl-shimmer--active { color: var(--text-secondary) !important; }
   .m-tl-spin, .m-tl-waiting__dot, .m-tl-icon[data-state='running'], .m-tl-dots > span, .m-tl-group-scroll, .m-tl-approval__scroll, .m-approval__heading, .m-approval__body[data-open] { animation: none; }
   .m-tl-jump { transition: none; }
 }

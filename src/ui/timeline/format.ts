@@ -1501,25 +1501,38 @@ export function formatTokensPerSecond(rate?: number): string {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(rate)
 }
 
-/** Every image the thread shows, in order: prompt attachments, then images in replies (image-sources.ts). */
-export function threadImages(items: ChatItem[], safe: (href: string) => string | undefined): Array<{ src: string; name: string }> {
-  const out: Array<{ src: string; name: string }> = []
-  const seen = new Set<string>()
-  const add = (src: string | undefined, name: string) => {
-    if (!src || seen.has(src)) return
-    seen.add(src)
-    out.push({ src, name })
-  }
-  for (const item of items) {
-    for (const image of item.images ?? []) if (image.data) add(`data:${image.mimeType};base64,${image.data}`, image.name)
-    if (item.role !== 'assistant' || item.kind !== 'message') continue
+interface ThreadImage { src: string; name: string }
+
+/** One message's pictures. An item that changes is a new object, so each is read once, not with every word of a reply. */
+const imagesOfItem = new WeakMap<ChatItem, readonly ThreadImage[]>()
+
+function itemImages(item: ChatItem, safe: (href: string) => string | undefined): readonly ThreadImage[] {
+  const known = imagesOfItem.get(item)
+  if (known) return known
+  const out: ThreadImage[] = []
+  for (const image of item.images ?? []) if (image.data) out.push({ src: `data:${image.mimeType};base64,${image.data}`, name: image.name })
+  if (item.role === 'assistant' && item.kind === 'message') {
     const texts = item.parts ? item.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])) : [item.text]
     for (const text of texts)
       for (const match of text.matchAll(PICTURE)) {
         // A picture file on the computer stays named by its path: the viewer opens it once read (replyImageSources.ts).
         const src = safe(match[2]) ?? galleryPictureSource(match[2])
-        if (src && !src.startsWith('mailto:')) add(src, match[1].trim() || 'Image')
+        if (src && !src.startsWith('mailto:')) out.push({ src, name: match[1].trim() || 'Image' })
       }
   }
+  imagesOfItem.set(item, out)
+  return out
+}
+
+/** Every image the thread shows, in order: prompt attachments, then images in replies (image-sources.ts). */
+export function threadImages(items: ChatItem[], safe: (href: string) => string | undefined): ThreadImage[] {
+  const out: ThreadImage[] = []
+  const seen = new Set<string>()
+  for (const item of items)
+    for (const image of itemImages(item, safe)) {
+      if (seen.has(image.src)) continue
+      seen.add(image.src)
+      out.push(image)
+    }
   return out
 }

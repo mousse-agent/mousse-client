@@ -90,6 +90,8 @@ function ignoreLiftedClick(): void {
 function useInputModality(): void {
   useEffect(() => {
     const root = document.documentElement
+    // A phone is driven by a finger from the start: marked only at its first touch, that touch styled every message again.
+    if (!root.dataset.input && window.matchMedia?.('(pointer: coarse)').matches) root.dataset.input = 'touch'
     const onPointer = (event: PointerEvent) => { root.dataset.input = event.pointerType === 'touch' ? 'touch' : 'pointer' }
     const onTouch = () => { root.dataset.input = 'touch' }
     document.addEventListener('pointerdown', onPointer, true)

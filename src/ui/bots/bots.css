@@ -450,20 +450,12 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   text-overflow: ellipsis;
   color: var(--text-secondary);
 }
-.bot-typing-row:not(.is-still) .bot-typing-status {
-  color: transparent;
-  background: linear-gradient(90deg, var(--text-secondary) 0 35%, var(--text-primary) 50%, var(--text-secondary) 65% 100%) 0 0 / 300% 100% no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: bot-typing-glint 1.2s linear 360ms infinite backwards;
-}
-@keyframes bot-typing-glint {
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
-}
-@media (forced-colors: active) {
-  .bot-typing-row:not(.is-still) .bot-typing-status { color: inherit; background: none; animation: none; }
-}
+/* A wider band than a thread's, and a moment's rest before the first (components/shine.css). */
+.bot-typing-row .bot-typing-status { position: relative; }
+.bot-typing-status > .m-shine { width: 90%; animation-name: bot-shine; animation-delay: 360ms; animation-fill-mode: backwards; }
+.bot-typing-status > .m-shine::before { width: calc(100% / 0.9 + 0.05px); animation-name: bot-shine-words; animation-delay: 360ms; animation-fill-mode: backwards; }
+@keyframes bot-shine { from { transform: translateX(-105.556%); } to { transform: translateX(116.667%); } }
+@keyframes bot-shine-words { from { transform: translateX(95%); } to { transform: translateX(-105%); } }
 
 /* Worked for / Steps & memory tag. A reply cut off in the middle is muted, and says "Stopped". */
 .bot-msg.is-cut .bot-msg__text { opacity: .7; }
@@ -1356,7 +1348,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 @media (prefers-reduced-motion: reduce) {
   .bot-mascot__body { animation: none; }
   .bot-typing-dots > i { animation: none; opacity: 0.6; }
-  .bot-typing-row .bot-typing-status { color: var(--text-secondary); background: none; animation: none; }
   .bot-header__status[data-kind='connecting'] > svg { animation: none; }
   .bot-section-chevron, .bot-about-fold__chevron, .bot-worked__chevron, .bot-switch, .bot-switch__thumb { transition: none; }
 }

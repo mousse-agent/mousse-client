@@ -42,6 +42,7 @@ import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
+import { Shine } from '../components/Shine'
 import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
 import { failedOnItsWay, isTakenBack, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
@@ -359,7 +360,7 @@ function TypingBubble({ bot, offline, status, starts }: { bot: ListBot; offline:
           ) : (
             <span className={`bot-typing-row${still ? ' is-still' : ''}`}>
               <span className="bot-typing-dots" aria-hidden><i /><i /><i /></span>
-              <span className="bot-typing-status" title={words}>{words}</span>
+              <span className="bot-typing-status" title={words}>{words}{!still && <Shine words={words} />}</span>
             </span>
           )}
         </div>
