@@ -8,6 +8,7 @@ import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { FOLD_OPEN_EVENT } from '../../src/ui/components/FoldedText'
 import { OPENING_MS, OpeningContext, useOpening } from '../../src/ui/lib/readingPlace'
 import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
+import { ThreadPicturesContext } from '../../src/ui/timeline/replyImageSources'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 
 const STARTING = 'mousse.applets.starting'
@@ -129,6 +130,31 @@ describe('in-response applets', () => {
     expect(card.querySelector('iframe')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Run' }))
     expect(card.querySelector('iframe')!.getAttribute('srcdoc')).toContain('"income":"7000"')
+  })
+
+  it('goes on from what its computer has, saves what is done there, and starts again when that changed elsewhere', async () => {
+    const at = { held: { income: '5000' } as unknown }
+    const places = {
+      prefix: 'pc', computer: 'PC',
+      appletPlace: ({ appletId, revisionId }: { appletId: string; revisionId: string }) => ({
+        key: `pc\nt1\n${appletId}/${revisionId}`,
+        read: async () => at.held,
+        save: async (state: unknown) => { at.held = state },
+      }),
+    }
+    const saves = { ...source, js: 'window.mousseApplet.saveState({})' }
+    render(<ThreadPicturesContext.Provider value={places}><Timeline items={[reply('kept', { source: saves })]} display={idle} active={false} /></ThreadPicturesContext.Provider>)
+    const card = screen.getByRole('region', { name: 'Applet: Budget' })
+    const doc = () => card.querySelector('iframe')?.getAttribute('srcdoc') ?? ''
+    await vi.waitFor(() => expect(doc()).toContain('"income":"5000"'))
+    post(card.querySelector('iframe')!, 'state', { income: '7000' })
+    await vi.waitFor(() => expect(at.held).toEqual({ income: '7000' }))
+
+    at.held = { income: '9000' }
+    fireEvent(document, new Event('visibilitychange'))
+    await vi.waitFor(() => expect(doc()).toContain('"income":"9000"'))
+    fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
+    expect(screen.getByRole('dialog', { name: 'Budget' })).not.toHaveTextContent('stay on this phone')
   })
 
   it('runs again on Restart, without taking its first page load for the applet leaving its page', () => {

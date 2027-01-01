@@ -24,6 +24,7 @@ import { checkCancelled, NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
 import type { LiveSubject } from '../net/live'
 import { validateAppletSubmission } from './applets'
+import { SessionAppletStates, type ThreadAppletStates } from './appletStates'
 import { FollowedLists, parseLists } from './lists'
 import { LiveViews } from './liveViews'
 import { FollowedThread, REJOIN_PAGE_MESSAGES, type ItemsListener } from './followedThread'
@@ -387,6 +388,7 @@ export class RealComputerSession implements ComputerSession {
   readonly panels?: SessionThreadPanels
   readonly github?: SessionGitHub
   readonly git?: SessionThreadGit
+  readonly applets?: ThreadAppletStates
   readonly quickActions?: QuickActionsApi
   readonly usageLimits?: UsageLimitsApi
   readonly linkPreviews?: LinkPreviewsApi
@@ -451,6 +453,7 @@ export class RealComputerSession implements ComputerSession {
       this.panels = new SessionThreadPanels(this.leaf)
       this.github = new SessionGitHub(this.leaf)
       this.git = new SessionThreadGit(this.leaf)
+      this.applets = new SessionAppletStates(this.leaf)
       // The phone method's reply may come in pages, put together here.
       this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
       this.usageLimits = new SessionUsageLimits(

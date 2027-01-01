@@ -528,7 +528,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           )}
           {!accessLost && (!thread.loading || !connected || startingFirst) && (shownItems.length > 0 || thread.display.questions.length > 0) && (
             <OutgoingRowsContext.Provider value={outgoing.context}>
-            <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
+            <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName} applets={store?.applets()}>
             <Timeline
               items={shownItems}
               display={thread.display}

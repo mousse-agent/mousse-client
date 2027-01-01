@@ -4,6 +4,7 @@
 // type only (`thread.messageImage`). Each is read once it is near the view, kept per picture (`pictureStore.ts`), and
 // shows a box while it comes, the picture once read, or its name and why when it can't be shown.
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { AppletId, ThreadAppletStates } from '../../connection/appletStates'
 import type { ComputerSession } from '../../connection/types'
 import { REPLY_IMAGE_MAX_BYTES, type ThreadPicture } from '../../connection/threadPictures'
 import { safeHref } from './actions'
@@ -44,7 +45,14 @@ async function readMessagePicture(session: ComputerSession, threadId: string, me
 }
 
 /** Gives the transcript, or the queue, under it the pictures of `threadId` on the session's computer. */
-export function ThreadPicturesProvider({ session, threadId, computerName, children }: { session: ComputerSession; threadId: string; computerName?: string; children: ReactNode }) {
+export function ThreadPicturesProvider({ session, threadId, computerName, applets, children }: {
+  session: ComputerSession
+  threadId: string
+  computerName?: string
+  /** The store's, which outlives the session (`ComputerStore.applets`). */
+  applets?: ThreadAppletStates
+  children: ReactNode
+}) {
   const prefix = picturesPrefix(session.nodeId, threadId)
   const source = useMemo<ThreadPictureSource>(
     () => ({
@@ -55,11 +63,18 @@ export function ThreadPicturesProvider({ session, threadId, computerName, childr
       ...(session.handedFile ? { handedFile: (messageId, file, sink, signal) => session.handedFile!(threadId, messageId, file, sink, signal) } : {}),
       ...(session.readerApplet ? { readerApplet: (messageId: string, fileId: string) => session.readerApplet!(threadId, messageId, fileId) } : {}),
       ...(session.handedFileStates ? { handedFileStates: (messageId: string) => session.handedFileStates!(threadId, messageId) } : {}),
+      ...(applets ? {
+        appletPlace: (applet: AppletId) => ({
+          key: `${prefix}${applet.appletId}/${applet.revisionId}`,
+          read: () => applets.appletState(threadId, applet),
+          save: (state: unknown) => applets.saveAppletState(threadId, applet, state),
+        }),
+      } : {}),
       threadId,
       sentScope: `${session.nodeId}.${threadId}`,
       ...(session.attachedFile ? { attachedFile: (path, sink, signal) => session.attachedFile!(threadId, path, sink, signal) } : {}),
     }),
-    [session, threadId, computerName, prefix],
+    [session, threadId, computerName, prefix, applets],
   )
   // A session made again (after a reconnect) reads again the pictures of this thread that could not be shown.
   useEffect(() => againPictures(prefix), [session, prefix])

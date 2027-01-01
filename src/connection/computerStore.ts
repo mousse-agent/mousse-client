@@ -12,6 +12,7 @@ import { parseBots, type BotSendOptions, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch, type ThreadPanelsApi } from './threadPanels'
 import { THREAD_GIT_READS, type ThreadGitApi } from './threadGit'
+import type { ThreadAppletStates } from './appletStates'
 import { CommitRuns } from './commitRuns'
 import { NetError } from '../net/errors'
 import { isTakenBack, Outbox, type OutboxItem } from './outbox'
@@ -289,7 +290,7 @@ const OLD_NEWS_MS = 3_000
  * bot action needs the link open at the moment it is asked for (see `liveApi`).
  */
 const BOT_READS: ReadonlySet<string> = new Set([
-  'chat', 'get', 'memory', 'attachment', 'attachmentPicture', 'file', 'folder', 'filePicture', 'fileInfo', 'filePieces', 'appletSource', 'canReact', 'fileLimit', 'models', 'talkUsage', 'folders',
+  'chat', 'get', 'memory', 'attachment', 'attachmentPicture', 'file', 'folder', 'filePicture', 'fileInfo', 'filePieces', 'appletSource', 'appletState', 'canReact', 'fileLimit', 'models', 'talkUsage', 'folders',
   'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'newBotChoices', 'newBotHost',
 ])
 /**
@@ -912,7 +913,8 @@ export class ComputerStore {
           }
         },
       },
-      isBotRead,
+      // What was done in an applet waits for the link too (see `applets`).
+      (name, args) => isBotRead(name, args) || name === 'saveAppletState',
     )
     const bots = this.botsApi
     // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads. A chat that is
@@ -939,6 +941,17 @@ export class ComputerStore {
   changes(): Pick<ThreadPanelsApi, 'changedFiles' | 'changedFile'> | undefined {
     if (!this.latestSession()?.panels) return undefined
     return (this.changesApi ??= liveApi<Pick<ThreadPanelsApi, 'changedFiles' | 'changedFile'>>(this.source(), (session) => session.panels, this.outbox, {}, () => true))
+  }
+
+  private appletsApi?: ThreadAppletStates
+
+  /**
+   * What was done in the threads' applets, read and saved over whichever link is open. A save waits for the link like a
+   * read: only the newest state of an applet waits, and the applet's screen looks at the computer's first (`appletStates.ts`).
+   */
+  applets(): ThreadAppletStates | undefined {
+    if (!this.latestSession()?.applets) return undefined
+    return (this.appletsApi ??= liveApi<ThreadAppletStates>(this.source(), (session) => session.applets, this.outbox, {}, () => true))
   }
 
   private source() {

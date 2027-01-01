@@ -720,6 +720,11 @@ const Message = memo(function Message({
             sourceKey={sourceKey}
             applet={{ appletId: applet.appletId, revisionId: applet.revisionId, title: applet.title.slice(0, 120) || 'Applet', description: applet.description.slice(0, 1000) }}
             loadSource={bots.appletSource ? () => bots.appletSource!(bot.id, message.id, applet) : undefined}
+            place={bots.appletState && bots.saveAppletState ? {
+              key: sourceKey,
+              read: () => bots.appletState!(bot.id, message.id, applet),
+              save: (state) => bots.saveAppletState!(bot.id, message.id, applet, state),
+            } : undefined}
             unreadable="This applet could not be read on the phone. Open the chat on the computer to use it."
           />
           )
