@@ -152,7 +152,7 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
         title={current.label}
         subtitle={bot.name}
         // The bot itself, its eyes moving as in the chat's header (the Settings tab's big face is a still picture).
-        trailing={<span className="bot-page__face"><BotFace look={bot.look} state={pose} size={40} view="head" moving /></span>}
+        trailing={<span className="bot-page__face"><BotFace look={bot.look} state={pose} size={40} view="head" whole moving /></span>}
       />
       <div className="m-scroll bot-page__scroll" data-overscroll="">
         <div className="bot-about bot-page__panel" id="bot-page-panel" role="tabpanel" aria-labelledby={`bot-page-tab-${tab}`}>
