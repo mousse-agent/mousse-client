@@ -54,9 +54,6 @@ function subscribe(listener: () => void): () => void {
 
 export const useWorkBubble = (): WorkBubble => useSyncExternalStore(subscribe, current, current)
 
-/** Only whether it is put aside: a change of side draws nothing again. */
-export const useWorkAside = (): boolean => useSyncExternalStore(subscribe, () => current().aside, () => current().aside)
-
 /** Forgets what was read, so the next look comes from storage (tests). */
 export function resetWorkBubbleForTests(): void {
   cached = undefined

@@ -35,13 +35,12 @@ import { SetupFailureNotice } from '../components/SetupFailureNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { SpeechProvider, useReadAloudRow } from '../speech/readAloud'
-import { BoxBar, failedItem, linkItem, type BoxBarItem } from '../components/BoxBar'
+import { BoxBar, BubbleRoom, failedItem, linkItem, type BoxBarItem } from '../components/BoxBar'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
 import { bringInView, lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { backgroundItem, useBackgroundJobs } from '../components/BackgroundWork'
-import { useWorkAside } from '../lib/workBubble'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
 import { dismissToast, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
@@ -155,8 +154,6 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const background = useBackgroundJobs(session, threadId)
   // Out of reach, none of it is known to still run: the jobs stay, with no ring turning and no time counting up.
   const jobs = useMemo(() => (offline ? background.jobs.map((job) => ({ ...job, working: false, since: undefined })) : background.jobs), [offline, background.jobs])
-  // Put aside as a bubble, it floats over the conversation, which leaves room for it at the end.
-  const bubble = useWorkAside() && jobs.length > 0
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
@@ -336,7 +333,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
       if (!following.current && element.scrollTop < element.clientHeight * EARLIER_AHEAD) turnWindow.current?.showEarlier()
     }
     land()
-  }, [shownItems, thread.display, thread.loadingEarlier, queue.items, oldest, bubble, following, land])
+  }, [shownItems, thread.display, thread.loadingEarlier, queue.items, oldest, following, land])
 
   // Scrolling up a long thread: the older turns the phone holds are drawn well before the reader reaches the top, then
   // near the top the page before the oldest message comes from the computer.
@@ -515,7 +512,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           checkBack(event.currentTarget)
         }}
       >
-        <div ref={transcript} className="m-transcript" data-work-bubble={bubble || undefined} role="log" aria-live="polite" aria-busy={(thread.replying && !offline) || undefined}>
+        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={(thread.replying && !offline) || undefined}>
           {connected && thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
@@ -585,6 +582,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
         {thread.items.length > 0 && <JumpToLatest live={thread.replying && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
+        <BubbleRoom on={jobs.length > 0} conversation={transcript} land={land} />
         {writes && <SelectionActions source={scroller} />}
         {!writes && bar([])}
         {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} menu={menu} onOpenThread={onOpenThread} bar={bar} />}

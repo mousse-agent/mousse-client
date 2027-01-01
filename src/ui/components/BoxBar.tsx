@@ -4,7 +4,7 @@
 // show (toast/ToastHost.tsx). Whatever a screen puts here is a `BoxRow`: one look, one order, never a pile of cards.
 // What only runs can be swiped out of the way, to either side: it is a small bubble there, over the conversation, until
 // a tap brings its row back.
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import '../theme/box-bar.css'
 import { useSwipeAside } from '../hooks/useSwipeAside'
@@ -154,6 +154,20 @@ export function BoxBar({ items, label = 'Above the message box' }: { items: read
       </div>
     </section>
   </>
+}
+
+/**
+ * Leaves room for the bubble at the end of `conversation` while there is one (`on`: there is work), so the last words
+ * stay clear of it, and keeps a view that follows the end there (`land`). A component of its own, which draws nothing:
+ * putting the work aside never draws the conversation again.
+ */
+export function BubbleRoom({ on, conversation, land }: { on: boolean; conversation: RefObject<HTMLElement>; land(): void }) {
+  const shown = useWorkBubble().aside && on
+  useLayoutEffect(() => {
+    conversation.current?.toggleAttribute('data-work-bubble', shown)
+    land()
+  }, [shown, conversation, land])
+  return null
 }
 
 /** Makes a change that takes `pressed` away; the focus, when it was there, goes to what comes in its place. */
